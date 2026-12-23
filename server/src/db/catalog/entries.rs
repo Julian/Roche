@@ -148,14 +148,6 @@ impl CatalogRepo<'_> {
                 .await?;
         let total_log_count = usize::try_from(total_log_count_raw).unwrap_or(0);
 
-        let has_consumed_raw: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM consumption_log WHERE entry_id = ? AND status = 'consumed')",
-        )
-        .bind(&entry.id)
-        .fetch_one(tx.conn())
-        .await?;
-        let has_consumed_log = has_consumed_raw != 0;
-
         let log_history: Vec<ConsumptionLogRow> = sqlx::query_as(
             "SELECT id, entry_id, ts, status, notes, created_at
              FROM consumption_log
@@ -169,14 +161,7 @@ impl CatalogRepo<'_> {
         .await?;
 
         tx.commit().await?;
-        Ok(Some(EntryDetailView {
-            entry,
-            children,
-            parents,
-            log_history,
-            total_log_count,
-            has_consumed_log,
-        }))
+        Ok(Some(EntryDetailView { entry, children, parents, log_history, total_log_count }))
     }
 
     async fn load_entry_detail_child_rows_in_tx(
@@ -1100,7 +1085,8 @@ impl CatalogRepo<'_> {
         let ident_changed =
             attach_missing_identifiers_in_tx(tx.conn(), &canon_id, kind, identifiers).await?;
 
-        let already_stamped = has_media_art_attempt_stamp_json(&existing_meta_json);
+        let already_stamped = serde_json::from_str::<serde_json::Value>(&existing_meta_json)
+            .is_ok_and(|v| CatalogEntry::has_media_art_attempt_stamp_value(&v));
         let inc_newer = biblio_changed || ident_changed || !already_stamped;
         let merged_meta_json =
             merge_media_art_attempt_stamp(&existing_meta_json, attempted_at, inc_newer);
@@ -2055,17 +2041,6 @@ async fn attach_missing_identifiers_in_tx(
         }
     }
     Ok(ident_changed)
-}
-
-fn has_media_art_attempt_stamp_json(raw_meta_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(raw_meta_json)
-        .ok()
-        .and_then(|v| {
-            v.get("media_art_attempted_at")
-                .and_then(serde_json::Value::as_str)
-                .map(|s| !s.trim().is_empty())
-        })
-        .unwrap_or(false)
 }
 
 fn merge_media_art_attempt_stamp(

@@ -386,13 +386,13 @@ async fn test_items_save_dismiss_and_tags() {
         assert_eq!(bad_progress_res.status(), StatusCode::BAD_REQUEST);
     }
 
-    // Update read_progress and read_at via PATCH /api/v1/items/{id} and verify persistence
+    // Update read_progress via PATCH /api/v1/items/{id} and verify persistence
     let patch_progress = Request::builder()
         .method("PATCH")
         .uri(format!("/api/v1/items/{item_id}"))
         .header(header::AUTHORIZATION, &auth)
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"read_progress":0.75,"read_at":"2026-03-31T09:30:00Z"}"#))
+        .body(Body::from(r#"{"read_progress":0.75}"#))
         .unwrap();
     let patch_res = app.clone().oneshot(patch_progress).await.unwrap();
     assert_eq!(patch_res.status(), StatusCode::OK);
@@ -400,22 +400,6 @@ async fn test_items_save_dismiss_and_tags() {
         serde_json::from_slice(&to_bytes(patch_res.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(patch_body["read_progress"], 0.75);
-    assert_eq!(patch_body["read_at"], "2026-03-31T09:30:00Z");
-
-    // Clear read_at back to null via PATCH /api/v1/items/{id}
-    let clear_read_at = Request::builder()
-        .method("PATCH")
-        .uri(format!("/api/v1/items/{item_id}"))
-        .header(header::AUTHORIZATION, &auth)
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"read_at":null}"#))
-        .unwrap();
-    let clear_res = app.clone().oneshot(clear_read_at).await.unwrap();
-    assert_eq!(clear_res.status(), StatusCode::OK);
-    let clear_body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(clear_res.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert!(clear_body["read_at"].is_null());
 
     let get_item = Request::builder()
         .uri(format!("/api/v1/items/{item_id}"))
@@ -495,10 +479,10 @@ async fn test_media_serving_and_inbox_projections() {
         .await
         .unwrap();
 
-    // Star the item and verify ?is_favorite=true filter + thumbnail_media_id + duration projection
+    // Star the item and verify is_favorite + thumbnail_media_id + duration projection on /items/inbox
     db.items().update(&item.id, None, Some(true), None, ReadAtPatch::Unchanged).await.unwrap();
     let list_request = Request::builder()
-        .uri("/api/v1/items/inbox?is_favorite=true")
+        .uri("/api/v1/items/inbox")
         .header(header::AUTHORIZATION, &auth)
         .body(Body::empty())
         .unwrap();
@@ -507,6 +491,7 @@ async fn test_media_serving_and_inbox_projections() {
     let list_body: serde_json::Value =
         serde_json::from_slice(&to_bytes(list_response.into_body(), usize::MAX).await.unwrap())
             .unwrap();
+    assert_eq!(list_body["items"][0]["is_favorite"], true);
     assert_eq!(list_body["items"][0]["thumbnail_media_id"], thumb.id);
     assert_eq!(list_body["items"][0]["duration"], 1694);
     assert_eq!(list_body["items"][0]["tag_names"], serde_json::json!(["rust"]));
@@ -1986,21 +1971,6 @@ async fn test_api_item_patch_respects_reader_auto_read_threshold() {
     let done_body: serde_json::Value =
         serde_json::from_slice(&to_bytes(done_res.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert!(done_body["read_at"].is_string());
-
-    // Explicit read_at: null still overrides auto-read threshold
-    let patch_unread = Request::builder()
-        .method("PATCH")
-        .uri(format!("/api/v1/items/{item_id}"))
-        .header(header::AUTHORIZATION, &auth)
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"read_progress":1.0,"read_at":null}"#))
-        .unwrap();
-    let unread_res = app.oneshot(patch_unread).await.unwrap();
-    assert_eq!(unread_res.status(), StatusCode::OK);
-    let unread_body: serde_json::Value =
-        serde_json::from_slice(&to_bytes(unread_res.into_body(), usize::MAX).await.unwrap())
-            .unwrap();
-    assert!(unread_body["read_at"].is_null());
 }
 
 #[tokio::test]
@@ -3229,7 +3199,7 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
     let pair_json: serde_json::Value = serde_json::from_str(&pair_raw).unwrap();
     let device_id = pair_json["device"]["id"].as_str().unwrap().to_owned();
     assert_eq!(pair_json["device"]["name"], "Den TV");
-    assert_eq!(pair_json["device"]["screen_id"], "scr-api-1");
+    assert!(pair_json["device"].get("screen_id").is_none());
 
     // 4. List devices via Bearer auth
     let list_resp = app
@@ -3267,7 +3237,6 @@ async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
     let status_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(status_resp.into_body(), usize::MAX).await.unwrap())
             .unwrap();
-    assert_eq!(status_json["device_id"], device_id);
     assert_eq!(status_json["online"], true);
     assert_eq!(status_json["playback"]["state"], "playing");
     assert_eq!(status_json["playback"]["video_id"], "dQw4w9WgXcQ");
@@ -3967,8 +3936,6 @@ async fn test_api_audio_queue_crud_order_validation_and_durations() {
     assert_eq!(get0.status(), StatusCode::OK);
     let json0: serde_json::Value =
         serde_json::from_slice(&to_bytes(get0.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(json0["total_count"], 0);
-    assert_eq!(json0["total_duration_secs"], 0);
     assert_eq!(json0["remaining_duration_secs"], 0);
     assert_eq!(json0["items"].as_array().unwrap().len(), 0);
 
@@ -4091,8 +4058,6 @@ async fn test_api_audio_queue_crud_order_validation_and_durations() {
     let ids3: Vec<&str> =
         json3["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!(ids3, vec![ep2.as_str(), ep3.as_str(), ep1.as_str()]);
-    assert_eq!(json3["total_count"], 3);
-    assert_eq!(json3["total_duration_secs"], 3600);
     assert_eq!(json3["remaining_duration_secs"], 3300);
     // Verify Item shape parity
     assert_eq!(json3["items"][0]["feed_title"], "API Pod");
@@ -4192,7 +4157,7 @@ async fn test_api_audio_queue_crud_order_validation_and_durations() {
     assert_eq!(del_one.status(), StatusCode::OK);
     let del_one_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(del_one.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(del_one_json["total_count"], 2);
+    assert_eq!(del_one_json["items"].as_array().unwrap().len(), 2);
 
     // 6. DELETE /api/v1/audio-queue
     let del_all = app
@@ -4209,8 +4174,7 @@ async fn test_api_audio_queue_crud_order_validation_and_durations() {
     assert_eq!(del_all.status(), StatusCode::OK);
     let del_all_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(del_all.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(del_all_json["total_count"], 0);
-    assert_eq!(del_all_json["total_duration_secs"], 0);
+    assert_eq!(del_all_json["items"].as_array().unwrap().len(), 0);
     assert_eq!(del_all_json["remaining_duration_secs"], 0);
 }
 
@@ -4783,10 +4747,28 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
         serde_json::from_slice(&to_bytes(home_resp.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(home_json["unread_total"], 1);
-    let home_items = home_json["unread_items"].as_array().unwrap();
-    assert_eq!(home_items.len(), 1);
-    assert_eq!(home_items[0]["id"], visible_item.id);
-    assert_eq!(home_items[0]["feed_show_in_inbox"], true);
+    assert!(visible_item.feed_show_in_inbox);
+
+    let global_inbox_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/items/inbox?inbox_only=true")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global_inbox_resp.status(), StatusCode::OK);
+    let global_inbox_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(global_inbox_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    let global_inbox_items = global_inbox_json["items"].as_array().unwrap();
+    assert_eq!(global_inbox_items.len(), 1);
+    assert_eq!(global_inbox_items[0]["id"], visible_item.id);
+    assert_eq!(global_inbox_items[0]["feed_show_in_inbox"], true);
 
     let session_resp = app
         .clone()
@@ -4890,7 +4872,25 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
         serde_json::from_slice(&to_bytes(home_after_on.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(home_after_on_json["unread_total"], 2);
-    assert_eq!(home_after_on_json["unread_items"].as_array().unwrap().len(), 2);
+
+    let global_inbox_after_on = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/items/inbox?inbox_only=true")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global_inbox_after_on.status(), StatusCode::OK);
+    let global_inbox_after_on_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(global_inbox_after_on.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(global_inbox_after_on_json["items"].as_array().unwrap().len(), 2);
 
     let session_after_on = app
         .clone()

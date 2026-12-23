@@ -168,20 +168,54 @@ pub trait FeedFetcher: Send + Sync + 'static {
 /// Upper bound for fallback text fetches of `YouTube` channel/handle/watch HTML pages.
 pub const MAX_YOUTUBE_DISCOVERY_HTML_BYTES: usize = 5 * 1024 * 1024;
 
-/// Fetches a `YouTube` HTML page via [`FeedFetcher::fetch_html`], optionally falling back to
+/// Failure mode returned by [`fetch_youtube_html`].
+pub enum YoutubeHtmlFetchError {
+    Upstream(anyhow::Error),
+    Timeout,
+}
+
+async fn run_opt_timeout<T>(
+    timeout: Option<Duration>,
+    fut: impl Future<Output = Result<T>>,
+) -> std::result::Result<Result<T>, ()> {
+    match timeout {
+        Some(dur) => tokio::time::timeout(dur, fut).await.map_err(|_| ()),
+        None => Ok(fut.await),
+    }
+}
+
+/// Fetches a `YouTube` HTML page via [`FeedFetcher::fetch_html`], falling back to
 /// [`FeedFetcher::fetch_text_bounded`] capped at [`MAX_YOUTUBE_DISCOVERY_HTML_BYTES`] when
-/// `fetch_html` returns `Ok(None)`.
-pub async fn fetch_youtube_html_with_fallback<F: FeedFetcher>(
+/// `allow_text_fallback` is `true` and `fetch_html` returns `Ok(None)`.
+///
+/// Returns `Ok(Some(html))` on success, `Ok(None)` when `allow_text_fallback` is `false` and
+/// `fetch_html` returned `Ok(None)`, or `Err((error, retryable))` on failure/timeout.
+pub async fn fetch_youtube_html<F: FeedFetcher>(
     fetcher: &F,
     url: &Url,
+    timeout: Option<Duration>,
     allow_text_fallback: bool,
-) -> Result<Option<String>> {
-    match fetcher.fetch_html(url).await? {
-        Some(html) => Ok(Some(html)),
-        None if allow_text_fallback => {
-            fetcher.fetch_text_bounded(url, MAX_YOUTUBE_DISCOVERY_HTML_BYTES).await.map(Some)
+) -> std::result::Result<Option<String>, (YoutubeHtmlFetchError, bool)> {
+    match run_opt_timeout(timeout, fetcher.fetch_html(url)).await {
+        Ok(Ok(Some(html))) => Ok(Some(html)),
+        Ok(Ok(None)) if allow_text_fallback => match run_opt_timeout(
+            timeout,
+            fetcher.fetch_text_bounded(url, MAX_YOUTUBE_DISCOVERY_HTML_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(html)) => Ok(Some(html)),
+            Ok(Err(err)) => Err((YoutubeHtmlFetchError::Upstream(err), false)),
+            Err(()) => Err((YoutubeHtmlFetchError::Timeout, false)),
+        },
+        Ok(Ok(None)) => Ok(None),
+        Ok(Err(err)) => {
+            let retryable = err.chain().any(|c| {
+                c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
+            });
+            Err((YoutubeHtmlFetchError::Upstream(err), retryable))
         }
-        None => Ok(None),
+        Err(()) => Err((YoutubeHtmlFetchError::Timeout, true)),
     }
 }
 

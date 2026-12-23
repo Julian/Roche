@@ -20,7 +20,7 @@ use crate::{
         http_auth::RequestSecurityContext,
     },
     db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
-    domain::{CollectionRole, ConsumptionStatus, ItemSortField, ItemStatusFilter},
+    domain::{CollectionRole, ConsumptionStatus, ItemSortField},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
 };
 
@@ -55,8 +55,6 @@ pub(in crate::api) async fn inbox_page_get(
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RefreshAllResponse {
-    feeds_refreshed: usize,
-    boards_refreshed: usize,
     total: usize,
 }
 
@@ -64,26 +62,13 @@ pub(in crate::api) async fn refresh_all_sources(
     State(service): State<Arc<RocheService>>,
 ) -> Result<Json<RefreshAllResponse>, ApiError> {
     let outcome = service.refresh_all_sources_in_background().await?;
-    Ok(Json(RefreshAllResponse {
-        feeds_refreshed: outcome.feeds,
-        boards_refreshed: outcome.boards,
-        total: outcome.total,
-    }))
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(in crate::api) struct HomeQuery {
-    #[serde(default = "crate::util::default_true")]
-    #[cfg_attr(test, ts(as = "Option<_>", optional))]
-    include_unread: bool,
+    Ok(Json(RefreshAllResponse { total: outcome.total }))
 }
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct HomePayload {
     in_progress: Vec<InProgressRow>,
-    unread_items: Vec<Item>,
     unread_total: i64,
     want_to_read_items: Vec<Item>,
     want_to_read_total: usize,
@@ -107,7 +92,6 @@ pub(in crate::api) struct HomePayload {
 pub(in crate::api) async fn home_get(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,
-    ProblemQuery(query): ProblemQuery<HomeQuery>,
 ) -> Result<Json<HomePayload>, ApiError> {
     let wtr_filter = ItemFilter {
         collection_id: Some(WANT_TO_READ_COLLECTION_ID.to_owned()),
@@ -118,45 +102,29 @@ pub(in crate::api) async fn home_get(
     };
 
     let catalog = service.catalog();
+    let catalog_repo = service.db().catalog();
     let items = service.items();
     let items_repo = service.db().items();
-    let unread_fut = async {
-        if query.include_unread {
-            let unread_filter = ItemFilter {
-                status: Some(ItemStatusFilter::Unread),
-                inbox_only: Some(true),
-                include_content: Some(false),
-                per_page: Some(20),
-                ..ItemFilter::default()
-            };
-            items.list_page(&unread_filter).await.map(Some)
-        } else {
-            Ok(None)
-        }
-    };
     let (
         active_generators_res,
-        unread_page_res,
         in_progress_res,
         want_to_read_page_res,
         unread_total_res,
         recent_diary_res,
         collections_res,
     ) = tokio::join!(
-        catalog.list_collection_generators(true),
-        unread_fut,
+        catalog_repo.list_collection_generators(true),
         service.list_in_progress(Some(6)),
         items.list_page(&wtr_filter),
         items_repo.count_unread(),
-        catalog.list_diary(crate::db::DiaryQuery {
+        catalog_repo.list_diary(crate::db::DiaryQuery {
             status: Some(ConsumptionStatus::Consumed),
             limit: 8,
             ..crate::db::DiaryQuery::default()
         }),
-        catalog.list_collections(true, false),
+        catalog_repo.list_collections(true, false),
     );
     let mut active_generators = active_generators_res?;
-    let unread_page = unread_page_res?;
     let in_progress_all = in_progress_res?;
     let want_to_read_page = want_to_read_page_res?;
     let unread_total = unread_total_res?;
@@ -166,9 +134,6 @@ pub(in crate::api) async fn home_get(
     let mut in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
     let in_progress_ids: HashSet<String> =
         in_progress.iter().map(|r| r.entry_id().to_owned()).collect();
-    let mut unread_items: Vec<Item> = unread_page.map_or_default(|page| {
-        page.items.into_iter().filter(|i| !in_progress_ids.contains(i.id.as_str())).collect()
-    });
     let mut want_to_read_items: Vec<Item> = want_to_read_page
         .items
         .into_iter()
@@ -189,9 +154,6 @@ pub(in crate::api) async fn home_get(
     let mut hydration = ViewHydrationInput::default();
     for row in &in_progress {
         hydration.push_in_progress(row);
-    }
-    for item in &unread_items {
-        hydration.push_title(&item.id, &item.title);
     }
     for item in &want_to_read_items {
         hydration.push_title(&item.id, &item.title);
@@ -223,12 +185,6 @@ pub(in crate::api) async fn home_get(
         sanitize_in_progress_plain_fields(row);
     }
     collect_item_favicons_and_sanitize(
-        &mut unread_items,
-        sec.forwarded_https,
-        true,
-        &mut favicon_candidates,
-    );
-    collect_item_favicons_and_sanitize(
         &mut want_to_read_items,
         sec.forwarded_https,
         true,
@@ -243,7 +199,6 @@ pub(in crate::api) async fn home_get(
 
     Ok(Json(HomePayload {
         in_progress,
-        unread_items,
         unread_total,
         want_to_read_items,
         want_to_read_total: wtr_total,
@@ -264,13 +219,10 @@ pub(in crate::api) async fn home_get(
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RichSearchQuery {
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     q: String,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     limit: Option<usize>,
 }
 

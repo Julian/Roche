@@ -55,6 +55,13 @@ pub const fn format_sync_volume_boost(value: Option<VolumeBoost>) -> &'static st
     }
 }
 
+/// Returns `true` if `id` carries the case-insensitive `"enclosure:"` media prefix.
+#[must_use]
+pub(super) fn is_enclosure_media_id(id: &str) -> bool {
+    const PREFIX: &[u8] = b"enclosure:";
+    id.as_bytes().get(..PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+}
+
 pub type InsertedItemCandidate = (String, PollItemCandidate);
 
 const fn default_poll_interval() -> i64 {

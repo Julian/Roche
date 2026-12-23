@@ -33,7 +33,7 @@ pub(super) async fn audio_queue_get(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,
 ) -> Result<Json<AudioQueueResponse>, ApiError> {
-    let items = service.audio_queue().list().await?;
+    let items = service.db().audio_queue().list_audio_queue().await?;
     Ok(Json(AudioQueueResponse::from_items(items, sec.forwarded_https)))
 }
 
@@ -43,8 +43,9 @@ pub(super) async fn audio_queue_add_item(
     ProblemJson(req): ProblemJson<AddAudioQueueItemRequest>,
 ) -> Result<Json<AudioQueueResponse>, ApiError> {
     let items = service
+        .db()
         .audio_queue()
-        .add_item(&req.entry_id, req.placement, req.active_entry_id.as_deref())
+        .add_to_audio_queue(&req.entry_id, req.placement, req.active_entry_id.as_deref())
         .await?;
     Ok(Json(AudioQueueResponse::from_items(items, sec.forwarded_https)))
 }
@@ -54,7 +55,7 @@ pub(super) async fn audio_queue_reorder(
     sec: RequestSecurityContext,
     ProblemJson(req): ProblemJson<ReorderAudioQueueRequest>,
 ) -> Result<Json<AudioQueueResponse>, ApiError> {
-    let items = service.audio_queue().reorder(&req.entry_ids).await?;
+    let items = service.db().audio_queue().reorder_audio_queue(&req.entry_ids).await?;
     Ok(Json(AudioQueueResponse::from_items(items, sec.forwarded_https)))
 }
 
@@ -63,7 +64,7 @@ pub(super) async fn audio_queue_remove_item(
     sec: RequestSecurityContext,
     ProblemPath(entry_id): ProblemPath<String>,
 ) -> Result<Json<AudioQueueResponse>, ApiError> {
-    let items = service.audio_queue().remove_item(&entry_id).await?;
+    let items = service.db().audio_queue().remove_from_audio_queue(&entry_id).await?;
     Ok(Json(AudioQueueResponse::from_items(items, sec.forwarded_https)))
 }
 
@@ -71,6 +72,6 @@ pub(super) async fn audio_queue_clear(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,
 ) -> Result<Json<AudioQueueResponse>, ApiError> {
-    let items = service.audio_queue().clear().await?;
+    let items = service.db().audio_queue().clear_audio_queue().await?;
     Ok(Json(AudioQueueResponse::from_items(items, sec.forwarded_https)))
 }

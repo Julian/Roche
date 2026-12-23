@@ -3,15 +3,16 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet};
 use url::Url;
 
-use super::{
-    FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedService, YoutubeHtmlFetchError,
-};
+use super::{FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedService};
 use crate::{
     content::HttpFetchError,
     db::Feed,
     domain::FeedType,
     feeds::discover_feed_metadata,
-    ingest::{FeedFetcher, FeedIngester, discover_feed_icon_detailed, is_offline_blocked},
+    ingest::{
+        FeedFetcher, FeedIngester, YoutubeHtmlFetchError, discover_feed_icon_detailed,
+        is_offline_blocked,
+    },
     service::AppError,
     util::{
         media_urls::extract_youtube_channel_id,

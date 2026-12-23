@@ -34,65 +34,70 @@ use crate::db::{
 
 const PURE_PULL_PEER_FRESHNESS_SECS: i64 = 30;
 
+/// Tracks clean vs. tainted primary keys for a single sync entity table during a `WriteTx`.
+///
+/// Any key written non-cleanly, written more than once, or explicitly tainted moves permanently
+/// into `tainted` so it can never be suppressed by echo skipping.
+#[derive(Debug)]
+pub(in crate::db::sync) struct EchoKeySet<K: Eq + std::hash::Hash> {
+    clean: HashSet<K>,
+    tainted: HashSet<K>,
+}
+
+impl<K: Eq + std::hash::Hash> Default for EchoKeySet<K> {
+    fn default() -> Self {
+        Self { clean: HashSet::new(), tainted: HashSet::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash> EchoKeySet<K> {
+    pub fn record(&mut self, key: K, is_clean: bool) {
+        if !is_clean || self.tainted.contains(&key) || self.clean.contains(&key) {
+            self.clean.remove(&key);
+            self.tainted.insert(key);
+        } else {
+            self.clean.insert(key);
+        }
+    }
+
+    pub fn taint(&mut self, key: K) {
+        self.clean.remove(&key);
+        self.tainted.insert(key);
+    }
+
+    pub fn contains<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.clean.contains(key)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clean.is_empty()
+    }
+}
+
 /// Conservative allowlist of primary keys cleanly written by the requesting peer during the
 /// current `WriteTx` with zero ID remapping, sanitization alterations, server LWW overrides,
 /// conflict merges, or side-effect mutations.
 ///
 /// Any entity touched twice in the same batch or mutated by a side effect / conflict is moved to
-/// its corresponding `tainted_*` set so it can never be suppressed.
+/// its `tainted` set so it can never be suppressed.
 #[derive(Debug, Default)]
 pub(in crate::db::sync) struct CleanEchoSkipSet {
-    entries: HashSet<String>,
-    tainted_entries: HashSet<String>,
-    collection_entries: HashSet<(String, String)>,
-    tainted_collection_entries: HashSet<(String, String)>,
-    collection_generators: HashSet<String>,
-    tainted_collection_generators: HashSet<String>,
-    consumption_log: HashSet<String>,
-    tainted_consumption_log: HashSet<String>,
-    comparisons: HashSet<String>,
-    tainted_comparisons: HashSet<String>,
-    tombstones: HashSet<(ActivityEntityType, String)>,
-    tainted_tombstones: HashSet<(ActivityEntityType, String)>,
-    boards: HashSet<String>,
-    tainted_boards: HashSet<String>,
-    board_item_states: HashSet<(String, String)>,
-    tainted_board_item_states: HashSet<(String, String)>,
-    feed_links: HashSet<(String, String)>,
-    tainted_feed_links: HashSet<(String, String)>,
-    entry_links: HashSet<(String, String)>,
-    tainted_entry_links: HashSet<(String, String)>,
+    pub entries: EchoKeySet<String>,
+    pub collection_entries: EchoKeySet<(String, String)>,
+    pub collection_generators: EchoKeySet<String>,
+    pub consumption_log: EchoKeySet<String>,
+    pub comparisons: EchoKeySet<String>,
+    pub tombstones: EchoKeySet<(ActivityEntityType, String)>,
+    pub boards: EchoKeySet<String>,
+    pub board_item_states: EchoKeySet<(String, String)>,
+    pub feed_links: EchoKeySet<(String, String)>,
+    pub entry_links: EchoKeySet<(String, String)>,
 }
 
 impl CleanEchoSkipSet {
-    fn record_key<K: Eq + std::hash::Hash>(
-        clean: &mut HashSet<K>,
-        tainted: &mut HashSet<K>,
-        key: K,
-        is_clean: bool,
-    ) {
-        if !is_clean || tainted.contains(&key) {
-            clean.remove(&key);
-            tainted.insert(key);
-            return;
-        }
-        if clean.contains(&key) {
-            clean.remove(&key);
-            tainted.insert(key);
-        } else {
-            clean.insert(key);
-        }
-    }
-
-    fn taint_key<K: Eq + std::hash::Hash>(
-        clean: &mut HashSet<K>,
-        tainted: &mut HashSet<K>,
-        key: K,
-    ) {
-        clean.remove(&key);
-        tainted.insert(key);
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
             && self.collection_entries.is_empty()
@@ -106,9 +111,28 @@ impl CleanEchoSkipSet {
             && self.entry_links.is_empty()
     }
 
+    pub fn taint_collection_entries_for_entry(&mut self, entry_id: &str) {
+        let matching: Vec<(String, String)> = self
+            .collection_entries
+            .clean
+            .iter()
+            .filter(|(_, eid)| eid == entry_id)
+            .cloned()
+            .collect();
+        for key in matching {
+            self.collection_entries.taint(key);
+        }
+        for sys_col_id in [
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+            roche_core::identity::UP_NEXT_COLLECTION_ID,
+        ] {
+            self.collection_entries.taint((sys_col_id.to_owned(), entry_id.to_owned()));
+        }
+    }
+
     #[cfg(test)]
     pub fn insert_clean_entry(&mut self, id: String) {
-        self.entries.insert(id);
+        self.entries.clean.insert(id);
     }
 }
 
@@ -127,70 +151,30 @@ impl EchoSkipFilter {
         row_sync_seq > self.pre_merge_seq && row_sync_seq <= self.post_merge_seq
     }
 
-    pub fn skip_entry(&self, id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq) && self.clean.entries.contains(id)
-    }
-
-    pub fn skip_collection_entry(&self, col_id: &str, entry_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq)
-            && !self.clean.collection_entries.is_empty()
-            && self.clean.collection_entries.contains(&(col_id.to_owned(), entry_id.to_owned()))
-    }
-
-    pub fn skip_generator(&self, col_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq) && self.clean.collection_generators.contains(col_id)
-    }
-
-    pub fn skip_consumption_log(&self, log_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq) && self.clean.consumption_log.contains(log_id)
-    }
-
-    pub fn skip_comparison(&self, comp_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq) && self.clean.comparisons.contains(comp_id)
-    }
-
-    pub fn skip_tombstone(
+    pub fn skip_key<K, Q>(
         &self,
-        entity_type: ActivityEntityType,
-        natural_key: &str,
         sync_seq: i64,
-    ) -> bool {
-        self.in_merge_window(sync_seq)
-            && !self.clean.tombstones.is_empty()
-            && self.clean.tombstones.contains(&(entity_type, natural_key.to_owned()))
+        select: impl FnOnce(&CleanEchoSkipSet) -> &EchoKeySet<K>,
+        key: &Q,
+    ) -> bool
+    where
+        K: Eq + std::hash::Hash + std::borrow::Borrow<Q>,
+        Q: ?Sized + Eq + std::hash::Hash,
+    {
+        self.in_merge_window(sync_seq) && select(&self.clean).contains(key)
     }
 
-    pub fn skip_board(&self, board_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq) && self.clean.boards.contains(board_id)
-    }
-
-    pub fn skip_board_item_state(&self, board_id: &str, external_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq)
-            && !self.clean.board_item_states.is_empty()
-            && self.clean.board_item_states.contains(&(board_id.to_owned(), external_id.to_owned()))
-    }
-
-    pub fn skip_feed_link(&self, first_feed_id: &str, second_feed_id: &str, sync_seq: i64) -> bool {
-        self.in_merge_window(sync_seq)
-            && !self.clean.feed_links.is_empty()
-            && self
-                .clean
-                .feed_links
-                .contains(&(first_feed_id.to_owned(), second_feed_id.to_owned()))
-    }
-
-    pub fn skip_entry_link(
+    pub fn skip_lazy<K: Eq + std::hash::Hash>(
         &self,
-        first_entry_id: &str,
-        second_entry_id: &str,
         sync_seq: i64,
+        select: impl FnOnce(&CleanEchoSkipSet) -> &EchoKeySet<K>,
+        make_key: impl FnOnce() -> K,
     ) -> bool {
-        self.in_merge_window(sync_seq)
-            && !self.clean.entry_links.is_empty()
-            && self
-                .clean
-                .entry_links
-                .contains(&(first_entry_id.to_owned(), second_entry_id.to_owned()))
+        if !self.in_merge_window(sync_seq) {
+            return false;
+        }
+        let set = select(&self.clean);
+        !set.is_empty() && set.contains(&make_key())
     }
 }
 
@@ -241,248 +225,9 @@ impl<'a> MergeContext<'a> {
         Some(EchoSkipFilter { pre_merge_seq, post_merge_seq, clean })
     }
 
-    pub fn record_entry_echo(&mut self, id: &str, is_clean: bool) {
+    pub fn echo(&mut self, f: impl FnOnce(&mut CleanEchoSkipSet)) {
         if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.entries,
-                &mut skip.tainted_entries,
-                id.to_owned(),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_entry_echo(&mut self, id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.entries,
-                &mut skip.tainted_entries,
-                id.to_owned(),
-            );
-        }
-    }
-
-    pub fn record_collection_entry_echo(&mut self, col_id: &str, entry_id: &str, is_clean: bool) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.collection_entries,
-                &mut skip.tainted_collection_entries,
-                (col_id.to_owned(), entry_id.to_owned()),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_collection_entry_echo(&mut self, col_id: &str, entry_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.collection_entries,
-                &mut skip.tainted_collection_entries,
-                (col_id.to_owned(), entry_id.to_owned()),
-            );
-        }
-    }
-
-    pub fn taint_all_collection_entries_for_entry_echo(&mut self, entry_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            let matching: Vec<(String, String)> = skip
-                .collection_entries
-                .iter()
-                .filter(|(_, eid)| eid == entry_id)
-                .cloned()
-                .collect();
-            for key in matching {
-                skip.collection_entries.remove(&key);
-                skip.tainted_collection_entries.insert(key);
-            }
-            for sys_col_id in [
-                roche_core::identity::WANT_TO_READ_COLLECTION_ID,
-                roche_core::identity::UP_NEXT_COLLECTION_ID,
-            ] {
-                CleanEchoSkipSet::taint_key(
-                    &mut skip.collection_entries,
-                    &mut skip.tainted_collection_entries,
-                    (sys_col_id.to_owned(), entry_id.to_owned()),
-                );
-            }
-        }
-    }
-
-    pub fn record_generator_echo(&mut self, col_id: &str, is_clean: bool) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.collection_generators,
-                &mut skip.tainted_collection_generators,
-                col_id.to_owned(),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_generator_echo(&mut self, col_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.collection_generators,
-                &mut skip.tainted_collection_generators,
-                col_id.to_owned(),
-            );
-        }
-    }
-
-    pub fn record_consumption_log_echo(&mut self, log_id: &str, is_clean: bool) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.consumption_log,
-                &mut skip.tainted_consumption_log,
-                log_id.to_owned(),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_consumption_log_echo(&mut self, log_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.consumption_log,
-                &mut skip.tainted_consumption_log,
-                log_id.to_owned(),
-            );
-        }
-    }
-
-    pub fn record_comparison_echo(&mut self, comp_id: &str, is_clean: bool) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.comparisons,
-                &mut skip.tainted_comparisons,
-                comp_id.to_owned(),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_comparison_echo(&mut self, comp_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.comparisons,
-                &mut skip.tainted_comparisons,
-                comp_id.to_owned(),
-            );
-        }
-    }
-
-    pub fn record_tombstone_echo(
-        &mut self,
-        entity_type: ActivityEntityType,
-        natural_key: &str,
-        is_clean: bool,
-    ) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.tombstones,
-                &mut skip.tainted_tombstones,
-                (entity_type, natural_key.to_owned()),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_tombstone_echo(&mut self, entity_type: ActivityEntityType, natural_key: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.tombstones,
-                &mut skip.tainted_tombstones,
-                (entity_type, natural_key.to_owned()),
-            );
-        }
-    }
-
-    pub fn record_board_echo(&mut self, board_id: &str, is_clean: bool) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.boards,
-                &mut skip.tainted_boards,
-                board_id.to_owned(),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_board_echo(&mut self, board_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.boards,
-                &mut skip.tainted_boards,
-                board_id.to_owned(),
-            );
-        }
-    }
-
-    pub fn record_board_item_state_echo(
-        &mut self,
-        board_id: &str,
-        external_id: &str,
-        is_clean: bool,
-    ) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.board_item_states,
-                &mut skip.tainted_board_item_states,
-                (board_id.to_owned(), external_id.to_owned()),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn record_feed_link_echo(
-        &mut self,
-        first_feed_id: &str,
-        second_feed_id: &str,
-        is_clean: bool,
-    ) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.feed_links,
-                &mut skip.tainted_feed_links,
-                (first_feed_id.to_owned(), second_feed_id.to_owned()),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_feed_link_echo(&mut self, first_feed_id: &str, second_feed_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.feed_links,
-                &mut skip.tainted_feed_links,
-                (first_feed_id.to_owned(), second_feed_id.to_owned()),
-            );
-        }
-    }
-
-    pub fn record_entry_link_echo(
-        &mut self,
-        first_entry_id: &str,
-        second_entry_id: &str,
-        is_clean: bool,
-    ) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::record_key(
-                &mut skip.entry_links,
-                &mut skip.tainted_entry_links,
-                (first_entry_id.to_owned(), second_entry_id.to_owned()),
-                is_clean,
-            );
-        }
-    }
-
-    pub fn taint_entry_link_echo(&mut self, first_entry_id: &str, second_entry_id: &str) {
-        if let Some(ref mut skip) = self.echo_skip {
-            CleanEchoSkipSet::taint_key(
-                &mut skip.entry_links,
-                &mut skip.tainted_entry_links,
-                (first_entry_id.to_owned(), second_entry_id.to_owned()),
-            );
+            f(skip);
         }
     }
 }

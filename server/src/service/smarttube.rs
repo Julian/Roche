@@ -156,7 +156,6 @@ pub struct TvPlaybackState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvStatusResponse"))]
 pub struct TvDeviceStatus {
-    pub device_id: String,
     pub online: bool,
     pub playback: Option<TvPlaybackState>,
 }
@@ -290,18 +289,17 @@ impl SmartTubeService<'_> {
 
         if !is_online {
             *session_guard = None;
-            return Ok(TvDeviceStatus { device_id: device.id, online: false, playback: None });
+            return Ok(TvDeviceStatus { online: false, playback: None });
         }
 
         let had_cached_session = session_guard.is_some();
         let (device, mut playback) =
             self.bind_and_send_locked(device, &mut session_guard, "getNowPlaying", &[]).await?;
-        let device_id = device.id.clone();
         if playback.is_none() && had_cached_session {
             playback = self.rebind_for_playback_locked(device, &mut session_guard).await?;
         }
         drop(session_guard);
-        Ok(TvDeviceStatus { device_id, online: true, playback })
+        Ok(TvDeviceStatus { online: true, playback })
     }
 
     pub async fn play(
@@ -650,7 +648,12 @@ impl SmartTubeService<'_> {
         let detail = self.service.items().get(raw_item_id).await?;
         let self_vid = extract_youtube_video_id(&detail.item.url);
         let siblings = if self_vid.is_none() || start_seconds.is_none() {
-            self.service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default()
+            self.service
+                .db()
+                .simulcast()
+                .list_linked_entries(&detail.item.id)
+                .await
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -679,8 +682,13 @@ impl SmartTubeService<'_> {
         target_video_id: Option<&str>,
     ) -> Option<f64> {
         let detail = self.service.items().get(item_id).await.ok()?;
-        let siblings =
-            self.service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default();
+        let siblings = self
+            .service
+            .db()
+            .simulcast()
+            .list_linked_entries(&detail.item.id)
+            .await
+            .unwrap_or_default();
         let progress = crate::db::compute_group_progress(&detail.item, &siblings);
         let self_matches_target = target_video_id
             .is_some_and(|vid| extract_youtube_video_id(&detail.item.url).as_deref() == Some(vid));
@@ -1124,7 +1132,7 @@ mod tests {
         let dev =
             service.smarttube().pair("123 456 789 012", Some("Living\x07 Room\n")).await.unwrap();
         assert_eq!(dev.name, "Living Room");
-        assert_eq!(dev.screen_id, "scr-living");
+        assert_eq!(db.tv_devices().get(&dev.id).await.unwrap().unwrap().screen_id, "scr-living");
 
         // Re-pair same screen without custom name preserves custom name and device id
         let repaired = service.smarttube().pair("123-456-789-012", None).await.unwrap();
@@ -1261,7 +1269,6 @@ mod tests {
             .with_lounge_transport(transport.clone());
 
         let status1 = service.smarttube().status("tv-expiring").await.unwrap();
-        assert_eq!(status1.device_id, "tv-expiring");
         assert!(status1.online);
         let pb1 = status1.playback.unwrap();
         assert_eq!(pb1.state, TvPlaybackStatus::Playing);

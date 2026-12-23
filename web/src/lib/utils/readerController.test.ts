@@ -57,7 +57,6 @@ function makeDetail(overrides: Partial<ItemDetail> = {}): ItemDetail {
     entry_kind: 'article',
     feed_id: 'feed-1',
     feed_url: 'https://editorial.example/rss.xml',
-    feed_site_url: 'https://editorial.example',
     feed_title: 'Editorial Essays',
     feed_thumbnail_url: null,
     feed_show_in_inbox: true,
@@ -110,7 +109,6 @@ function makePayload(overrides: Partial<ItemReaderPayload> = {}): ItemReaderPayl
     can_rank: true,
     rank_slug: 'articles',
     entry_release_year: null,
-    entry_arxiv_id: null,
     pdf_media_id: null,
     video_media_id: null,
     audio_media_id: null,
@@ -652,7 +650,6 @@ describe('ReaderController', () => {
     vi.spyOn(toast, 'show').mockReturnValue(1);
     vi.spyOn(endpoints.items, 'finish').mockResolvedValueOnce({
       item: makeDetail({ id: 'yt-1', is_finished: true }),
-      has_feed: true,
       rank_slug: 'podcast_episodes',
       rank_entry_id: 'pod-1',
     });

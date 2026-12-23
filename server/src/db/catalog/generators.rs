@@ -40,6 +40,23 @@ struct RawGeneratorStateRow {
     updated_at: UtcDateTime,
 }
 
+macro_rules! generator_pool_stats_columns_sql {
+    () => {
+        "COUNT(*) AS total_pool,
+         COALESCE(SUM(CASE WHEN EXISTS (
+             SELECT 1 FROM consumption_log cl
+             WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
+         ) THEN 1 ELSE 0 END), 0) AS consumed_count,
+         COALESCE(SUM(CASE WHEN NOT EXISTS (
+             SELECT 1 FROM consumption_log cl
+             WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
+         ) AND EXISTS (
+             SELECT 1 FROM consumption_log cl
+             WHERE cl.entry_id = ce.entry_id AND cl.status = 'abandoned'
+         ) THEN 1 ELSE 0 END), 0) AS abandoned_count"
+    };
+}
+
 macro_rules! list_generators_sql {
     ($extra_where:literal, $order_prefix:literal) => {
         concat!(
@@ -52,20 +69,9 @@ macro_rules! list_generators_sql {
              JOIN collection_specs cs ON cs.collection_id = cg.collection_id
              JOIN entries e ON e.id = cg.collection_id
              LEFT JOIN (
-                 SELECT ce.collection_id,
-                        COUNT(*) AS total_pool,
-                        COALESCE(SUM(CASE WHEN EXISTS (
-                            SELECT 1 FROM consumption_log cl
-                            WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
-                        ) THEN 1 ELSE 0 END), 0) AS consumed_count,
-                        COALESCE(SUM(CASE WHEN NOT EXISTS (
-                            SELECT 1 FROM consumption_log cl
-                            WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
-                        ) AND EXISTS (
-                            SELECT 1 FROM consumption_log cl
-                            WHERE cl.entry_id = ce.entry_id AND cl.status = 'abandoned'
-                        ) THEN 1 ELSE 0 END), 0) AS abandoned_count
-                 FROM collection_entries ce
+                 SELECT ce.collection_id, ",
+            generator_pool_stats_columns_sql!(),
+            "    FROM collection_entries ce
                  JOIN entries m ON m.id = ce.entry_id
                  WHERE m.merged_into_id IS NULL
                  GROUP BY ce.collection_id
@@ -164,27 +170,17 @@ impl CatalogRepo<'_> {
             |row| (row.enabled, row.current_entry_id, row.drawn_at, row.updated_at),
         );
 
-        let (total_pool, consumed_count, abandoned_count): (i64, i64, i64) = sqlx::query_as(
-            "SELECT
-                 COUNT(*),
-                 COALESCE(SUM(CASE WHEN EXISTS (
-                     SELECT 1 FROM consumption_log cl
-                     WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
-                 ) THEN 1 ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN NOT EXISTS (
-                     SELECT 1 FROM consumption_log cl
-                     WHERE cl.entry_id = ce.entry_id AND cl.status = 'consumed'
-                 ) AND EXISTS (
-                     SELECT 1 FROM consumption_log cl
-                     WHERE cl.entry_id = ce.entry_id AND cl.status = 'abandoned'
-                 ) THEN 1 ELSE 0 END), 0)
-             FROM collection_entries ce
-             JOIN entries e ON e.id = ce.entry_id
-             WHERE ce.collection_id = ? AND e.merged_into_id IS NULL",
-        )
-        .bind(&col.id)
-        .fetch_one(tx.conn())
-        .await?;
+        let (total_pool, consumed_count, abandoned_count): (i64, i64, i64) =
+            sqlx::query_as(concat!(
+                "SELECT ",
+                generator_pool_stats_columns_sql!(),
+                " FROM collection_entries ce
+                 JOIN entries e ON e.id = ce.entry_id
+                 WHERE ce.collection_id = ? AND e.merged_into_id IS NULL"
+            ))
+            .bind(&col.id)
+            .fetch_one(tx.conn())
+            .await?;
 
         let current_entry = match current_entry_id.as_deref() {
             Some(cid) => Self::get_entry_in_tx(tx.conn(), cid).await?,

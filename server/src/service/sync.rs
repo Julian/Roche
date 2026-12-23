@@ -23,7 +23,6 @@ use crate::{
         SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncMembershipRepairRequest,
         SyncMembershipRepairResponse,
     },
-    domain::ItemStatus,
     feeds::FeedSource,
     ingest::FeedIngester,
     util::{
@@ -57,9 +56,7 @@ struct SanitizedEntryUrls {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SyncStatus {
     pub status: &'static str,
-    pub feeds_count: usize,
     pub unread_items_count: i64,
-    pub archived_items_count: i64,
     pub is_refreshing: bool,
     pub active_refresh_count: usize,
     pub timestamp: UtcDateTime,
@@ -71,17 +68,12 @@ pub struct SyncService<'a> {
 
 impl SyncService<'_> {
     pub async fn status(&self) -> Result<SyncStatus, AppError> {
-        let feeds_count = self.service.db.feeds().count().await?;
         let unread_items_count = self.service.db.items().count_unread().await?;
-        let archived_items_count =
-            self.service.db.items().count_by_status(ItemStatus::Archived).await?;
 
         let active_refresh_count = self.service.active_refresh_count();
         Ok(SyncStatus {
             status: "ok",
-            feeds_count,
             unread_items_count,
-            archived_items_count,
             is_refreshing: active_refresh_count > 0,
             active_refresh_count,
             timestamp: now_utc(),

@@ -31,13 +31,10 @@ pub(super) struct EntryLinksResponse {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct LinkCandidatesQuery {
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     q: Option<String>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     limit: Option<usize>,
 }
 
@@ -104,18 +101,7 @@ pub(super) struct SimulcastScanRequest {
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[allow(clippy::struct_field_names)]
-pub(super) struct CreateFeedLinkRequest {
-    feed_a_id: String,
-    feed_b_id: String,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    static_video_feed_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_field_names)]
-pub(super) struct UpdateFeedLinkRequest {
+pub(super) struct FeedLinkMutationRequest {
     feed_a_id: String,
     feed_b_id: String,
     #[serde(default)]
@@ -137,7 +123,7 @@ async fn build_entry_links_response(
         Some(fid) => service.feeds().get(fid).await.ok(),
         None => None,
     };
-    let siblings = service.simulcast().list_linked_entries(&detail.item.id).await?;
+    let siblings = service.db().simulcast().list_linked_entries(&detail.item.id).await?;
     let linked_sources = build_reader_linked_sources(&detail.item, feed.as_ref(), &siblings);
     Ok(EntryLinksResponse { entry_id: detail.item.id, linked_sources })
 }
@@ -181,7 +167,7 @@ pub(super) async fn entry_link_candidates_get(
 pub(super) async fn feed_links_list(
     State(service): State<Arc<RocheService>>,
 ) -> Result<Json<FeedLinksResponse>, ApiError> {
-    let mut links = service.simulcast().list_feed_links().await?;
+    let mut links = service.db().simulcast().list_feed_links().await?;
     for link in &mut links {
         sanitize_feed_link_view(link);
     }
@@ -202,7 +188,7 @@ pub(super) async fn simulcast_scan_post(
 
 pub(super) async fn feed_links_create(
     State(service): State<Arc<RocheService>>,
-    ProblemJson(req): ProblemJson<CreateFeedLinkRequest>,
+    ProblemJson(req): ProblemJson<FeedLinkMutationRequest>,
 ) -> Result<Json<FeedLinkView>, ApiError> {
     let mut view = service
         .simulcast()
@@ -214,7 +200,7 @@ pub(super) async fn feed_links_create(
 
 pub(super) async fn feed_links_update(
     State(service): State<Arc<RocheService>>,
-    ProblemJson(req): ProblemJson<UpdateFeedLinkRequest>,
+    ProblemJson(req): ProblemJson<FeedLinkMutationRequest>,
 ) -> Result<Json<FeedLinkView>, ApiError> {
     let mut view = service
         .simulcast()

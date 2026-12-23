@@ -51,7 +51,7 @@ pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
     CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
     ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
-    EntryReaderMeta, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
+    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
     SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
     UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
     normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,

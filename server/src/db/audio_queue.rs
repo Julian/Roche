@@ -708,8 +708,7 @@ mod tests {
         let mut q_with_rich_title = q;
         q_with_rich_title[0].title = "Ep 2 in <i>Nature</i> &amp; H<sub>2</sub>O".to_owned();
         let resp = crate::api::views::AudioQueueResponse::from_items(q_with_rich_title, false);
-        assert_eq!(resp.total_count, 4);
-        assert_eq!(resp.total_duration_secs, 3600);
+        assert_eq!(resp.items.len(), 4);
         assert_eq!(resp.remaining_duration_secs, 3300);
         assert_eq!(
             resp.title_html.get(ep2.as_str()).map(String::as_str),

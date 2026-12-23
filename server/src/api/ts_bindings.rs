@@ -29,21 +29,17 @@ use super::{
     boards::{BoardItemsPagePayload, BoardItemsQuery, BoardsListResponse, UpdateBoardRequest},
     catalog::{
         AddCollectionEntryRequest, CreateCollectionRequest, GeneratorAdvanceRequest,
-        GeneratorAdvanceResponse, GeneratorUpdateRequest, LogConsumptionRequest, MergeEntryRequest,
-        UpdateDiaryLogRequest, UpsertEntryResponse,
+        GeneratorAdvanceResponse, GeneratorUpdateRequest, MergeEntryRequest, UpdateDiaryLogRequest,
+        UpsertEntryResponse,
     },
-    feeds::{
-        AntennaPodImportQuery, BackfillFeedRequest, CreateFeedRequest, FeedsListResponse,
-        OpmlImportResponse,
-    },
+    feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
         SaveItemResponse, UpdateItemRequest,
     },
     simulcast::{
-        CreateFeedLinkRequest, EntryLinksResponse, FeedLinksResponse, LinkCandidateItem,
-        LinkCandidatesQuery, LinkCandidatesResponse, LinkEntriesRequest, SimulcastScanRequest,
-        UpdateFeedLinkRequest,
+        EntryLinksResponse, FeedLinkMutationRequest, FeedLinksResponse, LinkCandidateItem,
+        LinkCandidatesResponse, LinkEntriesRequest, SimulcastScanRequest,
     },
     tags::TagsListResponse,
     tv::{
@@ -56,13 +52,13 @@ use super::{
         BoardUndismissViewResponse, DiaryPagePayload, DiaryPageQuery, EntryDetailRichPayload,
         EntryDetailRichQuery, EntryLogRequest, EntryLogResponse, EntryParentListLink,
         EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest, FinishItemResponse,
-        HomePayload, HomeQuery, InboxPagePayload, ItemReaderPayload, ItemReaderQuery,
-        ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode,
-        QueuesPayload, QueuesQuery, QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload,
-        RankSubmitRequest, RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink,
-        ReaderLinkedSource, ReaderVideoSource, RefreshAllResponse, ResolveAddListEntryRequest,
-        ResolveAddListEntryResponse, RichSearchPayload, RichSearchQuery, UnfinishItemRequest,
-        WantCompleteRequest, WantCompleteResponse,
+        HomePayload, InboxPagePayload, ItemReaderPayload, ItemReaderQuery, ListDetailPayload,
+        ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode, QueuesPayload,
+        QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload, RankSubmitRequest,
+        RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink, ReaderLinkedSource,
+        ReaderVideoSource, RefreshAllResponse, ResolveAddListEntryRequest,
+        ResolveAddListEntryResponse, RichSearchPayload, UnfinishItemRequest, WantCompleteRequest,
+        WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -75,11 +71,11 @@ use crate::{
     },
     service::{
         BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
-        CreateBoardInput, DiscoveredEntryLinkView, DiscoveredFeedLinkView, EntryListAppearance,
-        EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView, InProgressRow,
-        ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SimulcastScanReport,
-        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
-        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
+        CreateBoardInput, DiscoveredEntryLinkView, EntryListAppearance, EntryQueueToggleOutcome,
+        FeedBackfillResult, FeedLinkSuggestionView, InProgressRow, ItemDetail, QuickLogInput,
+        RankedCollectionView, RankedEntryRow, SimulcastScanReport, SyncStatus, TvControlAction,
+        TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult, UpdateEntryPatch,
+        UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -244,7 +240,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<EntryQueueToggleOutcome>(&cfg, &mut bundle);
     push_decl::<EntryLogRequest>(&cfg, &mut bundle);
     push_decl::<EntryLogResponse>(&cfg, &mut bundle);
-    push_decl::<LogConsumptionRequest>(&cfg, &mut bundle);
     push_decl::<UpdateDiaryLogRequest>(&cfg, &mut bundle);
     push_decl::<MergeEntryRequest>(&cfg, &mut bundle);
     push_decl::<GeneratorUpdateRequest>(&cfg, &mut bundle);
@@ -286,16 +281,13 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<ItemReaderPayload>(&cfg, &mut bundle);
     push_decl::<LinkEntriesRequest>(&cfg, &mut bundle);
     push_decl::<EntryLinksResponse>(&cfg, &mut bundle);
-    push_decl::<LinkCandidatesQuery>(&cfg, &mut bundle);
     push_decl::<LinkCandidateItem>(&cfg, &mut bundle);
     push_decl::<LinkCandidatesResponse>(&cfg, &mut bundle);
     push_decl::<FeedLinkView>(&cfg, &mut bundle);
     push_decl::<FeedLinkSuggestionView>(&cfg, &mut bundle);
     push_decl::<FeedLinksResponse>(&cfg, &mut bundle);
-    push_decl::<CreateFeedLinkRequest>(&cfg, &mut bundle);
-    push_decl::<UpdateFeedLinkRequest>(&cfg, &mut bundle);
+    push_decl::<FeedLinkMutationRequest>(&cfg, &mut bundle);
     push_decl::<SimulcastScanRequest>(&cfg, &mut bundle);
-    push_decl::<DiscoveredFeedLinkView>(&cfg, &mut bundle);
     push_decl::<DiscoveredEntryLinkView>(&cfg, &mut bundle);
     push_decl::<SimulcastScanReport>(&cfg, &mut bundle);
     push_decl::<FetchFullContentRequest>(&cfg, &mut bundle);
@@ -313,17 +305,13 @@ fn render_web_ts_bindings() -> GeneratedBundle {
 
     // --- API Query Parameters ---
     push_decl::<BackgroundQuery>(&cfg, &mut bundle);
-    push_decl::<AntennaPodImportQuery>(&cfg, &mut bundle);
     push_decl::<ItemFilter>(&cfg, &mut bundle);
     push_decl::<BoardItemsQuery>(&cfg, &mut bundle);
-    push_decl::<HomeQuery>(&cfg, &mut bundle);
-    push_decl::<RichSearchQuery>(&cfg, &mut bundle);
     push_decl::<ItemReaderQuery>(&cfg, &mut bundle);
     push_decl::<ListsOverviewQuery>(&cfg, &mut bundle);
     push_decl::<ListDetailQuery>(&cfg, &mut bundle);
     push_decl::<EntryDetailRichQuery>(&cfg, &mut bundle);
     push_decl::<DiaryPageQuery>(&cfg, &mut bundle);
-    push_decl::<QueuesQuery>(&cfg, &mut bundle);
     push_decl::<RankSessionApiQuery>(&cfg, &mut bundle);
 
     // --- SmartTube / TV Casting ---

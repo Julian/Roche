@@ -9,9 +9,7 @@ function makeSyncStatus(
 ): SyncStatus {
   return {
     status: 'ok',
-    feeds_count: 2,
     unread_items_count: unreadCount,
-    archived_items_count: 5,
     is_refreshing: false,
     active_refresh_count: 0,
     timestamp: '2026-05-01T00:00:00Z',

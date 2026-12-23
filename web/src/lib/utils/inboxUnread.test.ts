@@ -16,7 +16,6 @@ function makeItem(overrides: Partial<Item> = {}): Item {
     entry_kind: 'article',
     feed_id: 'feed-1',
     feed_url: 'https://example.org/rss.xml',
-    feed_site_url: 'https://example.org',
     feed_title: 'Example Feed',
     feed_thumbnail_url: null,
     feed_show_in_inbox: true,

@@ -538,24 +538,14 @@ impl ItemRepo<'_> {
     /// (avoiding duplicate Diary rows) while still removing `id` and all live linked siblings from
     /// Audio `Up Next` and Want queues.
     ///
-    /// Returns `Ok(None)` if `id` is not a live reader item, or `Ok(Some((has_feed, logged)))`.
+    /// Returns `Ok(None)` if `id` is not a live reader item, or `Ok(Some(logged))`.
     pub async fn finish_reader_item(
         &self,
         id: &str,
         notes: Option<&str>,
-    ) -> Result<Option<(bool, ConsumptionLogView)>> {
+    ) -> Result<Option<ConsumptionLogView>> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-
-        let has_feed = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM collection_entries ce
-             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-             WHERE ce.entry_id = ? LIMIT 1",
-        )
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        .is_some();
 
         let found = Self::update_in_tx(
             &mut tx,
@@ -611,7 +601,7 @@ impl ItemRepo<'_> {
         let logged = CatalogRepo::new(self.pool, self.write_lock)
             .load_consumption_log_view(&log_id, &canon_id)
             .await?;
-        Ok(Some((has_feed, logged)))
+        Ok(Some(logged))
     }
 
     /// Atomically undoes reader completion in a single SQLite write transaction:

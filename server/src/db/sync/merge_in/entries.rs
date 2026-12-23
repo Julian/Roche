@@ -1296,9 +1296,9 @@ impl SyncRepo<'_> {
         .await?
         {
             if !incoming_id.is_empty() {
-                ctx.taint_entry_echo(incoming_id);
+                ctx.echo(|s| s.entries.taint(incoming_id.to_owned()));
             }
-            ctx.taint_entry_echo(&det_id);
+            ctx.echo(|s| s.entries.taint(det_id.clone()));
             return Ok(None);
         }
 
@@ -1369,7 +1369,7 @@ impl SyncRepo<'_> {
             && rec.title == fields.raw_entry_title
             && !outcome.url_changed
             && !outcome.deferred_url_collision;
-        ctx.record_entry_echo(&outcome.local_id, is_clean);
+        ctx.echo(|s| s.entries.record(outcome.local_id.clone(), is_clean));
         ctx.id_resolver.record(&rec.id, &outcome.local_id);
         Ok(Some(outcome))
     }
@@ -1965,7 +1965,7 @@ impl SyncRepo<'_> {
         {
             let trimmed_id = rec.id.trim();
             if !trimmed_id.is_empty() {
-                ctx.taint_entry_echo(trimmed_id);
+                ctx.echo(|s| s.entries.taint(trimmed_id.to_owned()));
             }
             return Ok(());
         }
@@ -2038,7 +2038,7 @@ impl SyncRepo<'_> {
                 && rec.created_at == Some(safe_created_at);
             (local_id, is_clean)
         };
-        ctx.record_entry_echo(&local_id, is_clean);
+        ctx.echo(|s| s.entries.record(local_id.clone(), is_clean));
         ctx.id_resolver.record(rec_id, &local_id);
         Ok(())
     }
@@ -2179,7 +2179,7 @@ impl SyncRepo<'_> {
                 .await?
             };
             if suppressed {
-                ctx.taint_entry_echo(rec_id);
+                ctx.echo(|s| s.entries.taint(rec_id.to_owned()));
                 return Ok(None);
             }
         }
@@ -2188,7 +2188,7 @@ impl SyncRepo<'_> {
             Self::check_item_tombstone_suppression_in_tx(tx.conn(), item, ctx).await?;
         if tombstone_action == ItemTombstoneAction::SkipEntry {
             if !rec_id.is_empty() {
-                ctx.taint_entry_echo(rec_id);
+                ctx.echo(|s| s.entries.taint(rec_id.to_owned()));
             }
             return Ok(None);
         }
@@ -2203,7 +2203,7 @@ impl SyncRepo<'_> {
             Self::upsert_or_merge_work_entry_in_tx(tx, item, &target, cache, ctx).await?
         else {
             if !rec_id.is_empty() {
-                ctx.taint_entry_echo(rec_id);
+                ctx.echo(|s| s.entries.taint(rec_id.to_owned()));
             }
             return Ok(None);
         };
@@ -2234,7 +2234,7 @@ impl SyncRepo<'_> {
         };
 
         let is_clean = !suppress_payload && outcome.entry_row_clean && content_clean && state_clean;
-        ctx.record_entry_echo(&outcome.target_id, is_clean);
+        ctx.echo(|s| s.entries.record(outcome.target_id.clone(), is_clean));
 
         Ok(build_inserted_item_candidate(
             prep,
@@ -2284,7 +2284,7 @@ impl SyncRepo<'_> {
         if let Some(existing_id) = pre_matched_id {
             if Self::is_immutable_or_collection_target_in_tx(tx.conn(), &existing_id, cache).await?
             {
-                ctx.taint_entry_echo(&existing_id);
+                ctx.echo(|s| s.entries.taint(existing_id.clone()));
                 return Ok(None);
             }
             let (incoming_won_entry_hlc, merge_row_clean) =
@@ -2323,7 +2323,7 @@ impl SyncRepo<'_> {
             if let Some(ref pid) = preferred_id
                 && Self::is_immutable_or_collection_target_in_tx(tx.conn(), pid, cache).await?
             {
-                ctx.taint_entry_echo(pid);
+                ctx.echo(|s| s.entries.taint(pid.to_owned()));
                 return Ok(None);
             }
             let (created_id, db_created_new, direct_insert_clean) =
@@ -3443,11 +3443,6 @@ struct DirectInsertWorkParams<'a> {
     cached_sync_seq: i64,
 }
 
-fn is_enclosure_media_id(id: &str) -> bool {
-    const PREFIX: &[u8] = b"enclosure:";
-    id.as_bytes().get(..PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
-}
-
 async fn persisted_entry_media_matches_in_tx(
     tx: &mut SqliteConnection,
     entry_id: &str,
@@ -3473,7 +3468,7 @@ async fn persisted_entry_media_matches_in_tx(
             audio_url = remote_url;
         } else if video_url.is_none()
             && media_type == "video"
-            && is_enclosure_media_id(&id)
+            && crate::db::sync::models::is_enclosure_media_id(&id)
             && remote_url.is_some()
         {
             video_url = remote_url;

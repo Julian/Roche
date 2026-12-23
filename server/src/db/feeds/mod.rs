@@ -517,7 +517,6 @@ impl<'a> FeedRepo<'a> {
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
         url_str: &str,
-        _det_id: &str,
         requested_feed_type: Option<FeedType>,
         title: Option<&str>,
         description: Option<&str>,
@@ -606,53 +605,30 @@ impl<'a> FeedRepo<'a> {
         }
 
         let entry_hlc = tx.next_hlc().await?;
-        if prefer_incoming_title {
-            sqlx::query(
-                "UPDATE entries
-                 SET kind = ?,
-                     title = COALESCE(?, title),
-                     summary = COALESCE(?, summary),
-                     url = COALESCE(?, url),
-                     url_match_key = COALESCE(?, url_match_key),
-                     thumbnail_url = COALESCE(?, thumbnail_url),
-                     updated_at = ?,
-                     hlc = ?
-                 WHERE id = ?",
-            )
-            .bind(target_kind)
-            .bind(resolved_title)
-            .bind(description)
-            .bind(yt_channel_url.as_deref())
-            .bind(yt_url_match_key.as_deref())
-            .bind(thumbnail_url)
-            .bind(now)
-            .bind(&entry_hlc)
-            .bind(&existing_id)
-            .execute(tx.conn())
-            .await?;
-        } else {
-            sqlx::query(
-                "UPDATE entries
-                 SET kind = ?,
-                     title = COALESCE(?, title),
-                     url = COALESCE(?, url),
-                     url_match_key = COALESCE(?, url_match_key),
-                     thumbnail_url = COALESCE(?, thumbnail_url),
-                     updated_at = ?,
-                     hlc = ?
-                 WHERE id = ?",
-            )
-            .bind(target_kind)
-            .bind(resolved_title)
-            .bind(yt_channel_url.as_deref())
-            .bind(yt_url_match_key.as_deref())
-            .bind(thumbnail_url)
-            .bind(now)
-            .bind(&entry_hlc)
-            .bind(&existing_id)
-            .execute(tx.conn())
-            .await?;
-        }
+        let summary_update = prefer_incoming_title.then_some(description).flatten();
+        sqlx::query(
+            "UPDATE entries
+             SET kind = ?,
+                 title = COALESCE(?, title),
+                 summary = COALESCE(?, summary),
+                 url = COALESCE(?, url),
+                 url_match_key = COALESCE(?, url_match_key),
+                 thumbnail_url = COALESCE(?, thumbnail_url),
+                 updated_at = ?,
+                 hlc = ?
+             WHERE id = ?",
+        )
+        .bind(target_kind)
+        .bind(resolved_title)
+        .bind(summary_update)
+        .bind(yt_channel_url.as_deref())
+        .bind(yt_url_match_key.as_deref())
+        .bind(thumbnail_url)
+        .bind(now)
+        .bind(&entry_hlc)
+        .bind(&existing_id)
+        .execute(tx.conn())
+        .await?;
 
         if let Some(cid) = yt_channel_id {
             entries_core::upsert_entry_identifier_in_tx(tx.conn(), &existing_id, "youtube", &cid)
@@ -738,7 +714,6 @@ impl<'a> FeedRepo<'a> {
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             &mut tx,
             url_str,
-            &id,
             Some(feed_type),
             clean_title,
             description,
@@ -1012,7 +987,6 @@ impl<'a> FeedRepo<'a> {
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             tx,
             xml_url_str,
-            &id,
             (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast),
             clean_title,
             None,
@@ -1120,12 +1094,6 @@ impl<'a> FeedRepo<'a> {
                 .fetch_optional(self.pool)
                 .await?;
         Ok(raw.map(Feed::try_from).transpose()?)
-    }
-
-    pub async fn count(&self) -> Result<usize> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM feed_sources").fetch_one(self.pool).await?;
-        Ok(usize::try_from(count).unwrap_or(0))
     }
 
     /// Returns the subset of `ids` that currently exist as non-merged rows in `feed_sources`.

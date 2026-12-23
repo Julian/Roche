@@ -40,20 +40,19 @@ impl TvDeviceRow {
         TvDeviceSummary {
             id: self.id,
             name: self.name,
-            screen_id: self.screen_id,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
     }
 }
 
-/// Public API projection of a paired TV device (intentionally excludes `lounge_token`).
+/// Public API projection of a paired TV device (intentionally excludes `lounge_token` and
+/// internal `screen_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TvDevice"))]
 pub struct TvDeviceSummary {
     pub id: String,
     pub name: String,
-    pub screen_id: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -71,7 +70,7 @@ impl<'a> TvDeviceRepo<'a> {
 
     pub async fn list(&self) -> Result<Vec<TvDeviceSummary>> {
         let rows = sqlx::query_as::<_, TvDeviceSummary>(
-            "SELECT id, name, screen_id, created_at, updated_at
+            "SELECT id, name, created_at, updated_at
              FROM tv_devices
              ORDER BY created_at ASC, id ASC",
         )
@@ -195,10 +194,11 @@ mod tests {
         assert!(!debug_str.contains("secret-lounge-token-1"));
         assert!(debug_str.contains("[REDACTED]"));
 
-        // Serialized summary must never contain lounge_token.
+        // Serialized summary must never contain lounge_token or internal screen_id.
         let summary_json = serde_json::to_string(&paired.into_summary()).unwrap();
         assert!(!summary_json.contains("secret-lounge-token-1"));
         assert!(!summary_json.contains("lounge_token"));
+        assert!(!summary_json.contains("screen_id"));
 
         // update_token updates token, expiration, and updated_at.
         repo.update_token(
@@ -218,7 +218,6 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "tv-1");
         assert_eq!(listed[0].name, "Living Room TV");
-        assert_eq!(listed[0].screen_id, "screen-abc");
 
         assert!(repo.delete("tv-1").await.unwrap());
         assert!(!repo.delete("tv-1").await.unwrap());

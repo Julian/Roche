@@ -11,7 +11,6 @@ function makeEpisode(id: string, title: string, duration = 1800, readProgress = 
     entry_kind: 'podcast_episode',
     feed_id: 'feed-1',
     feed_url: 'https://podcast.example/feed.xml',
-    feed_site_url: null,
     feed_title: 'Example Show',
     feed_thumbnail_url: null,
     feed_show_in_inbox: true,
@@ -49,7 +48,6 @@ function makeQueueResponse(
   titlePlain?: Record<string, string>,
   faviconCandidates?: Record<string, string[]>,
 ): AudioQueueResponse {
-  const total = items.reduce((sum, i) => sum + (i.duration ?? 0), 0);
   const remaining = items.reduce(
     (sum, i) => sum + Math.round((i.duration ?? 0) * (1 - i.read_progress)),
     0,
@@ -59,8 +57,6 @@ function makeQueueResponse(
     ...(titleHtml ? { title_html: titleHtml } : {}),
     ...(titlePlain ? { title_plain: titlePlain } : {}),
     ...(faviconCandidates ? { favicon_candidates: faviconCandidates } : {}),
-    total_count: items.length,
-    total_duration_secs: total,
     remaining_duration_secs: remaining,
   };
 }

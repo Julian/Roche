@@ -170,7 +170,7 @@ export async function pairSyncToken(
   deviceName: string
 ): Promise<string> {
   const apiPairCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
-  const pairRes = await fetch(`${baseUrl}/api/v1/auth/pair`, {
+  const pairRes = await fetch(`${baseUrl}/auth/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ device_name: deviceName, pairing_code: apiPairCode }),

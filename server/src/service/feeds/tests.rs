@@ -1,7 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use url::Url;
 
 use super::{backfill::MAX_YOUTUBE_CONTINUATION_BYTES, *};
-use crate::{config::Config, db::Db};
+use crate::{config::Config, content::HttpFetchError, db::Db, ingest::FeedFetcher};
 
 struct MapFeedFetcher(HashMap<String, String>);
 

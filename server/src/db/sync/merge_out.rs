@@ -11,7 +11,6 @@ use roche_core::{
     identity::{
         CollectionMembershipsDigestHasher, UP_NEXT_COLLECTION_ID, collection_entry_natural_key,
     },
-    simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
     url_guard::{is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone},
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -27,7 +26,7 @@ use super::{
         SyncConsumptionLogRecord, SyncEntityCounts, SyncEntryContent, SyncEntryLinkRecord,
         SyncEntryRecord, SyncEntryState, SyncFeedLinkRecord, SyncFeedSource,
         SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncResetReason,
-        format_sync_volume_boost,
+        format_sync_volume_boost, is_enclosure_media_id,
     },
     tombstones::SyncTombstone,
 };
@@ -97,44 +96,9 @@ struct RawSyncEntryRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct RawOutgoingCollectionEntryRow {
-    collection_id: String,
-    entry_id: String,
-    position: Option<f64>,
-    added_at: UtcDateTime,
-    hlc: String,
-    sync_seq: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawOutgoingGeneratorRow {
-    collection_id: String,
-    enabled: bool,
-    current_entry_id: Option<String>,
-    drawn_at: Option<UtcDateTime>,
-    updated_at: UtcDateTime,
-    hlc: String,
-    sync_seq: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawOutgoingConsumptionLogRow {
-    id: String,
-    entry_id: String,
-    ts: UtcDateTime,
-    status: crate::db::ConsumptionStatus,
-    notes: Option<String>,
-    created_at: Option<UtcDateTime>,
-    hlc: String,
-    sync_seq: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawOutgoingTombstoneRow {
-    entity_type: ActivityEntityType,
-    natural_key: String,
-    deleted_at: UtcDateTime,
-    hlc: String,
+struct SequencedRow<T> {
+    #[sqlx(flatten)]
+    record: T,
     sync_seq: i64,
 }
 
@@ -277,60 +241,17 @@ struct RawSyncBoardRow {
 #[derive(sqlx::FromRow)]
 struct RawSyncBoardItemRow {
     board_id: String,
-    external_id: String,
-    rank: i64,
-    title: String,
-    url: String,
-    discussion_url: Option<String>,
-    author: Option<String>,
-    domain: Option<String>,
-    published_at: Option<UtcDateTime>,
-    score: Option<i64>,
-    comment_count: Option<i64>,
-    summary: Option<String>,
-    self_text_html: Option<String>,
-    metadata_json: String,
-    fetched_at: UtcDateTime,
+    #[sqlx(flatten)]
+    record: SyncBoardItemRecord,
 }
 
 #[derive(sqlx::FromRow)]
 struct RawSyncBoardItemStateRow {
-    board_id: String,
-    external_id: String,
-    seen_at: Option<UtcDateTime>,
-    dismissed_at: Option<UtcDateTime>,
-    last_seen_in_snapshot_at: UtcDateTime,
-    updated_at: UtcDateTime,
-    hlc: String,
+    #[sqlx(flatten)]
+    record: SyncBoardItemStateRecord,
     sync_seq: i64,
     board_source_url: String,
     in_snapshot: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawOutgoingFeedLinkRow {
-    feed_a_id: String,
-    feed_b_id: String,
-    status: LinkStatus,
-    origin: FeedLinkOrigin,
-    static_video_feed_id: Option<String>,
-    created_at: UtcDateTime,
-    updated_at: UtcDateTime,
-    hlc: String,
-    sync_seq: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct RawOutgoingEntryLinkRow {
-    entry_a_id: String,
-    entry_b_id: String,
-    status: LinkStatus,
-    origin: EntryLinkOrigin,
-    confidence: Option<f64>,
-    created_at: UtcDateTime,
-    updated_at: UtcDateTime,
-    hlc: String,
-    sync_seq: i64,
 }
 
 struct SyncPageDelta {
@@ -1054,40 +975,54 @@ impl SyncRepo<'_> {
         }))
     }
 
+    async fn load_sequenced_outgoing_in_tx<T>(
+        conn: &mut SqliteConnection,
+        sql: &'static str,
+        effective_since: i64,
+        cutoff_seq: i64,
+        keep: impl Fn(&T, i64) -> bool,
+    ) -> Result<Vec<T>>
+    where
+        for<'r> T: sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> + Send + Unpin,
+    {
+        let rows: Vec<SequencedRow<T>> = sqlx::query_as(sql)
+            .bind(effective_since)
+            .bind(cutoff_seq)
+            .fetch_all(&mut *conn)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| keep(&row.record, row.sync_seq))
+            .map(|row| row.record)
+            .collect())
+    }
+
     async fn load_outgoing_feed_links_in_tx(
         conn: &mut SqliteConnection,
         effective_since: i64,
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncFeedLinkRecord>> {
-        let rows: Vec<RawOutgoingFeedLinkRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id,
                     created_at, updated_at, hlc, sync_seq
              FROM feed_links
              WHERE sync_seq > ? AND sync_seq <= ?
              ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |row: &SyncFeedLinkRecord, sync_seq| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_lazy(
+                        sync_seq,
+                        |c| &c.feed_links,
+                        || (row.feed_a_id.clone(), row.feed_b_id.clone()),
+                    )
+                })
+            },
         )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                !echo_filter
-                    .is_some_and(|f| f.skip_feed_link(&row.feed_a_id, &row.feed_b_id, row.sync_seq))
-            })
-            .map(|row| SyncFeedLinkRecord {
-                feed_a_id: row.feed_a_id,
-                feed_b_id: row.feed_b_id,
-                status: row.status,
-                origin: row.origin,
-                static_video_feed_id: row.static_video_feed_id,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                hlc: row.hlc,
-            })
-            .collect())
+        .await
     }
 
     async fn load_outgoing_entry_links_in_tx(
@@ -1096,35 +1031,26 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncEntryLinkRecord>> {
-        let rows: Vec<RawOutgoingEntryLinkRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT entry_a_id, entry_b_id, status, origin, confidence,
                     created_at, updated_at, hlc, sync_seq
              FROM entry_links
              WHERE sync_seq > ? AND sync_seq <= ?
              ORDER BY sync_seq ASC",
-        )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
+            effective_since,
+            cutoff_seq,
+            |row: &SyncEntryLinkRecord, sync_seq| {
                 !echo_filter.is_some_and(|f| {
-                    f.skip_entry_link(&row.entry_a_id, &row.entry_b_id, row.sync_seq)
+                    f.skip_lazy(
+                        sync_seq,
+                        |c| &c.entry_links,
+                        || (row.entry_a_id.clone(), row.entry_b_id.clone()),
+                    )
                 })
-            })
-            .map(|row| SyncEntryLinkRecord {
-                entry_a_id: row.entry_a_id,
-                entry_b_id: row.entry_b_id,
-                status: row.status,
-                origin: row.origin,
-                confidence: row.confidence,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                hlc: row.hlc,
-            })
-            .collect())
+            },
+        )
+        .await
     }
 
     async fn load_outgoing_collection_entries_in_tx(
@@ -1133,33 +1059,27 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncCollectionEntryRecord>> {
-        let rows: Vec<RawOutgoingCollectionEntryRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT ce.collection_id, ce.entry_id, ce.position, ce.added_at, ce.hlc, ce.sync_seq
              FROM collection_entries ce
              LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
              WHERE ce.sync_seq > ? AND ce.sync_seq <= ?
                AND (cs.rule_json IS NULL OR TRIM(cs.rule_json) = '')
              ORDER BY ce.sync_seq ASC",
-        )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
+            effective_since,
+            cutoff_seq,
+            |row: &SyncCollectionEntryRecord, sync_seq| {
                 !echo_filter.is_some_and(|f| {
-                    f.skip_collection_entry(&row.collection_id, &row.entry_id, row.sync_seq)
+                    f.skip_lazy(
+                        sync_seq,
+                        |c| &c.collection_entries,
+                        || (row.collection_id.clone(), row.entry_id.clone()),
+                    )
                 })
-            })
-            .map(|row| SyncCollectionEntryRecord {
-                collection_id: row.collection_id,
-                entry_id: row.entry_id,
-                position: row.position,
-                added_at: row.added_at,
-                hlc: row.hlc,
-            })
-            .collect())
+            },
+        )
+        .await
     }
 
     async fn load_outgoing_generators_in_tx(
@@ -1168,30 +1088,21 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncCollectionGeneratorRecord>> {
-        let rows: Vec<RawOutgoingGeneratorRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT collection_id, enabled, current_entry_id, drawn_at, updated_at, hlc, sync_seq
              FROM collection_generators
              WHERE sync_seq > ? AND sync_seq <= ?
              ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |row: &SyncCollectionGeneratorRecord, sync_seq| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_key(sync_seq, |c| &c.collection_generators, row.collection_id.as_str())
+                })
+            },
         )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                !echo_filter.is_some_and(|f| f.skip_generator(&row.collection_id, row.sync_seq))
-            })
-            .map(|row| SyncCollectionGeneratorRecord {
-                collection_id: row.collection_id,
-                enabled: row.enabled,
-                current_entry_id: row.current_entry_id,
-                drawn_at: row.drawn_at,
-                updated_at: row.updated_at,
-                hlc: row.hlc,
-            })
-            .collect())
+        .await
     }
 
     async fn load_outgoing_consumption_log_in_tx(
@@ -1200,31 +1111,20 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncConsumptionLogRecord>> {
-        let rows: Vec<RawOutgoingConsumptionLogRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT id, entry_id, ts, status, notes, created_at, hlc, sync_seq
              FROM consumption_log
              WHERE sync_seq > ? AND sync_seq <= ?
              ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |row: &SyncConsumptionLogRecord, sync_seq| {
+                !echo_filter
+                    .is_some_and(|f| f.skip_key(sync_seq, |c| &c.consumption_log, row.id.as_str()))
+            },
         )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                !echo_filter.is_some_and(|f| f.skip_consumption_log(&row.id, row.sync_seq))
-            })
-            .map(|row| SyncConsumptionLogRecord {
-                id: row.id,
-                entry_id: row.entry_id,
-                ts: row.ts,
-                status: row.status,
-                notes: row.notes,
-                created_at: row.created_at,
-                hlc: row.hlc,
-            })
-            .collect())
+        .await
     }
 
     async fn load_outgoing_raw_entries_in_tx(
@@ -1246,7 +1146,7 @@ impl SyncRepo<'_> {
         .fetch_all(&mut *conn)
         .await?;
         if let Some(filter) = echo_filter {
-            rows.retain(|row| !filter.skip_entry(&row.id, row.sync_seq));
+            rows.retain(|row| !filter.skip_key(row.sync_seq, |c| &c.entries, row.id.as_str()));
         }
         Ok(rows)
     }
@@ -1461,20 +1361,17 @@ impl SyncRepo<'_> {
             .into_iter()
             .filter(|row| {
                 !echo_filter.is_some_and(|f| {
-                    f.skip_board_item_state(&row.board_id, &row.external_id, row.sync_seq)
+                    f.skip_lazy(
+                        row.sync_seq,
+                        |c| &c.board_item_states,
+                        || (row.record.board_id.clone(), row.record.external_id.clone()),
+                    )
                 }) && is_syncable_public_url(&row.board_source_url)
                     && (row.in_snapshot
-                        || row.last_seen_in_snapshot_at.max(row.updated_at) >= grace_cutoff)
+                        || row.record.last_seen_in_snapshot_at.max(row.record.updated_at)
+                            >= grace_cutoff)
             })
-            .map(|row| SyncBoardItemStateRecord {
-                board_id: row.board_id,
-                external_id: row.external_id,
-                seen_at: row.seen_at,
-                dismissed_at: row.dismissed_at,
-                last_seen_in_snapshot_at: row.last_seen_in_snapshot_at,
-                updated_at: row.updated_at,
-                hlc: row.hlc,
-            })
+            .map(|row| row.record)
             .collect();
 
         let boards = Self::load_outgoing_boards_in_tx(
@@ -1511,7 +1408,7 @@ impl SyncRepo<'_> {
         .fetch_all(&mut *conn)
         .await?;
         if let Some(filter) = echo_filter {
-            raw_boards.retain(|b| !filter.skip_board(&b.id, b.sync_seq));
+            raw_boards.retain(|b| !filter.skip_key(b.sync_seq, |c| &c.boards, b.id.as_str()));
         }
 
         let stub_board_ids = Self::append_future_referenced_boards_in_tx(
@@ -1737,30 +1634,25 @@ impl SyncRepo<'_> {
         cutoff_seq: i64,
         echo_filter: Option<&EchoSkipFilter>,
     ) -> Result<Vec<SyncTombstone>> {
-        let rows: Vec<RawOutgoingTombstoneRow> = sqlx::query_as(
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
             "SELECT entity_type, natural_key, deleted_at, hlc, sync_seq
              FROM sync_tombstones
              WHERE sync_seq > ? AND sync_seq <= ?
              ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |t: &SyncTombstone, sync_seq| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_lazy(
+                        sync_seq,
+                        |c| &c.tombstones,
+                        || (t.entity_type, t.natural_key.clone()),
+                    )
+                }) && is_syncable_tombstone(t.entity_type.as_str(), &t.natural_key)
+            },
         )
-        .bind(effective_since)
-        .bind(cutoff_seq)
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|t| {
-                !echo_filter
-                    .is_some_and(|f| f.skip_tombstone(t.entity_type, &t.natural_key, t.sync_seq))
-                    && is_syncable_tombstone(t.entity_type.as_str(), &t.natural_key)
-            })
-            .map(|t| SyncTombstone {
-                entity_type: t.entity_type,
-                natural_key: t.natural_key,
-                deleted_at: t.deleted_at,
-                hlc: t.hlc,
-            })
-            .collect())
+        .await
     }
 
     async fn load_comparisons_in_tx(
@@ -1782,7 +1674,10 @@ impl SyncRepo<'_> {
 
         Ok(raw_comparisons
             .into_iter()
-            .filter(|row| !echo_filter.is_some_and(|f| f.skip_comparison(&row.id, row.sync_seq)))
+            .filter(|row| {
+                !echo_filter
+                    .is_some_and(|f| f.skip_key(row.sync_seq, |c| &c.comparisons, row.id.as_str()))
+            })
             .filter_map(|row| {
                 let ordering: Vec<Vec<String>> = serde_json::from_str(&row.ordering_json).ok()?;
                 Some(SyncComparisonRecord {
@@ -2406,32 +2301,22 @@ async fn load_board_items_map(
     )
     .await?;
     let mut map: HashMap<String, Vec<SyncBoardItemRecord>> = HashMap::new();
-    for row in rows {
-        if !is_syncable_public_url(&row.url) {
+    for mut row in rows {
+        if !is_syncable_public_url(&row.record.url) {
             continue;
         }
-        let discussion_url = row
+        if row.record.url.trim().len() != row.record.url.len() {
+            let trimmed = row.record.url.trim().to_owned();
+            row.record.url = trimmed;
+        }
+        row.record.discussion_url = row
+            .record
             .discussion_url
             .as_deref()
             .map(str::trim)
             .filter(|u| is_syncable_public_url(u))
             .map(str::to_owned);
-        map.entry(row.board_id).or_default().push(SyncBoardItemRecord {
-            external_id: row.external_id,
-            rank: row.rank,
-            title: row.title,
-            url: row.url.trim().to_owned(),
-            discussion_url,
-            author: row.author,
-            domain: row.domain,
-            published_at: row.published_at,
-            score: row.score,
-            comment_count: row.comment_count,
-            summary: row.summary,
-            self_text_html: row.self_text_html,
-            metadata_json: row.metadata_json,
-            fetched_at: row.fetched_at,
-        });
+        map.entry(row.board_id).or_default().push(row.record);
     }
     Ok(map)
 }
@@ -2461,11 +2346,6 @@ async fn load_entry_identifiers_map(
         }
     }
     Ok(map)
-}
-
-fn is_enclosure_media_id(id: &str) -> bool {
-    const PREFIX: &[u8] = b"enclosure:";
-    id.as_bytes().get(..PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
 }
 
 async fn load_budgeted_content_rows(

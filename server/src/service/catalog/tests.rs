@@ -528,7 +528,6 @@ async fn test_entry_detail_caps_log_history_while_preserving_exact_total_log_cou
     let detail = svc.repo().get_entry_detail(&song.id).await.unwrap().unwrap();
     assert_eq!(detail.total_log_count, 120);
     assert_eq!(detail.log_history.len(), 100);
-    assert!(detail.has_consumed_log);
 }
 
 #[tokio::test]
@@ -711,7 +710,7 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
 }
 
 #[tokio::test]
-async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
+async fn test_diary_validation_search_union_and_log_history_cap() {
     use jiff::SignedDuration;
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -761,7 +760,7 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
     let by_note = svc.repo().search_diary_logs("oceanic", 10).await.unwrap();
     assert_eq!(by_note.len(), 1);
 
-    // L6: has_consumed_log stays true even when >100 newer non-consumed logs exist.
+    // L6: log_history is capped at 100 while total_log_count reports full count.
     for i in 1..=105 {
         let ts = ts_2025 + SignedDuration::from_hours(i);
         svc.repo()
@@ -772,7 +771,6 @@ async fn test_diary_validation_search_union_and_has_consumed_log_beyond_cap() {
     let detail = svc.repo().get_entry_detail(&book.id).await.unwrap().unwrap();
     assert_eq!(detail.total_log_count, 106);
     assert_eq!(detail.log_history.len(), 100);
-    assert!(detail.has_consumed_log);
     assert!(detail.log_history.iter().all(|l| l.status == ConsumptionStatus::Started));
 }
 
@@ -1714,18 +1712,18 @@ async fn test_catalog_service_resolve_add_and_toggle_want_queue() {
     // 2. toggle_entry_want_queue: toggles membership on and off (default + override).
     let added = svc.toggle_entry_want_queue(&created.entry.id, None).await.unwrap();
     assert!(added.in_queue);
-    assert_eq!(added.queue_slug, "want:books");
+    assert_eq!(added.queue_title, "Want: Book");
     let removed = svc.toggle_entry_want_queue(&created.entry.id, None).await.unwrap();
     assert!(!removed.in_queue);
-    assert_eq!(removed.queue_slug, "want:books");
+    assert_eq!(removed.queue_title, "Want: Book");
     let custom_added =
         svc.toggle_entry_want_queue(&created.entry.id, Some(WANT_TO_READ_SLUG)).await.unwrap();
     assert!(custom_added.in_queue);
-    assert_eq!(custom_added.queue_slug, WANT_TO_READ_SLUG);
+    assert_eq!(custom_added.queue_title, "Want to Read");
     let custom_removed =
         svc.toggle_entry_want_queue(&created.entry.id, Some(WANT_TO_READ_SLUG)).await.unwrap();
     assert!(!custom_removed.in_queue);
-    assert_eq!(custom_removed.queue_slug, WANT_TO_READ_SLUG);
+    assert_eq!(custom_removed.queue_title, "Want to Read");
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ mod song_dedup;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use roche_core::UtcDateTime;
 use roche_core::identity::WANT_TO_READ_SLUG;
@@ -27,9 +27,8 @@ pub use self::{
 use super::{AppError, RocheService};
 use crate::{
     db::{
-        CatalogEntry, CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparisonRecord,
-        ConsumptionLogView, Db, DiaryQuery, EntryDetailView, EntryReaderMeta, UpdateEntryInput,
-        UpsertEntryInput,
+        CatalogEntry, CatalogRepo, CollectionSummary, ComparisonRecord, ConsumptionLogView, Db,
+        EntryDetailView, UpdateEntryInput, UpsertEntryInput,
     },
     domain::{CollectionRole, ConsumptionStatus, EntryKind},
     util::Patch,
@@ -48,7 +47,6 @@ pub struct ResolveAddListEntryOutcome {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EntryQueueToggleOutcome {
     pub in_queue: bool,
-    pub queue_slug: String,
     pub queue_title: String,
 }
 
@@ -165,43 +163,10 @@ impl<'a> CatalogService<'a> {
         }
     }
 
-    /// Direct handle to the underlying [`CatalogRepo`] for unit tests.
-    #[cfg(test)]
+    /// Direct handle to the underlying [`CatalogRepo`] for straightforward DB operations.
     #[must_use]
     pub const fn repo(&self) -> CatalogRepo<'a> {
         self.repo
-    }
-
-    pub async fn create_manual_collection(
-        &self,
-        title: &str,
-        slug: Option<&str>,
-        role: CollectionRole,
-        summary: Option<&str>,
-        color: Option<&str>,
-    ) -> Result<CollectionSummary, AppError> {
-        Ok(self.repo.create_manual_collection(title, slug, role, summary, color).await?)
-    }
-
-    pub async fn add_collection_entry(
-        &self,
-        slug_or_id: &str,
-        entry_id: &str,
-        position: Option<f64>,
-    ) -> Result<(), AppError> {
-        Ok(self.repo.add_collection_entry(slug_or_id, entry_id, position).await?)
-    }
-
-    pub async fn remove_collection_entry(
-        &self,
-        slug_or_id: &str,
-        entry_id: &str,
-    ) -> Result<bool, AppError> {
-        Ok(self.repo.remove_collection_entry(slug_or_id, entry_id).await?)
-    }
-
-    pub async fn upsert_entry(&self, input: &UpsertEntryInput) -> Result<CatalogEntry, AppError> {
-        Ok(self.repo.upsert_entry(input).await?)
     }
 
     /// Parses human-friendly `published_date` strings and per-scheme identifier patches (`doi`,
@@ -263,163 +228,6 @@ impl<'a> CatalogService<'a> {
             identifier_updates,
         };
         Ok(self.repo.update_entry(id, &input).await?)
-    }
-
-    pub async fn get_entry_detail(&self, id: &str) -> Result<Option<EntryDetailView>, AppError> {
-        Ok(self.repo.get_entry_detail(id).await?)
-    }
-
-    pub async fn get_entry_reader_meta(
-        &self,
-        id: &str,
-    ) -> Result<Option<EntryReaderMeta>, AppError> {
-        Ok(self.repo.get_entry_reader_meta(id).await?)
-    }
-
-    pub async fn resolve_entry(
-        &self,
-        query: &str,
-        kind: Option<EntryKind>,
-        creator_hint: Option<&str>,
-    ) -> Result<CatalogEntry, AppError> {
-        Ok(self.repo.resolve_entry(query, kind, creator_hint).await?)
-    }
-
-    pub async fn list_collections(
-        &self,
-        include_want: bool,
-        include_tags: bool,
-    ) -> Result<Vec<CollectionSummary>, AppError> {
-        Ok(self.repo.list_collections(include_want, include_tags).await?)
-    }
-
-    pub async fn get_or_create_want_collection(
-        &self,
-        slug: &str,
-    ) -> Result<CollectionSummary, AppError> {
-        Ok(self.repo.get_or_create_want_collection(slug).await?)
-    }
-
-    pub async fn unwant_entry(
-        &self,
-        queue: &str,
-        entry_id_or_query: &str,
-    ) -> Result<CatalogEntry, AppError> {
-        Ok(self.repo.unwant_entry(queue, entry_id_or_query).await?)
-    }
-
-    pub async fn want_entry_ids_in(
-        &self,
-        entry_ids: &[String],
-    ) -> Result<HashSet<String>, AppError> {
-        Ok(self.repo.want_entry_ids_in(entry_ids).await?)
-    }
-
-    pub async fn search_entries(
-        &self,
-        query: Option<&str>,
-        kind: Option<EntryKind>,
-        limit: usize,
-    ) -> Result<Vec<CatalogEntry>, AppError> {
-        Ok(self.repo.search_entries(query, kind, limit).await?)
-    }
-
-    pub async fn load_collection_preview_thumbnails(
-        &self,
-        collections: &[CollectionSummary],
-        per_collection_limit: usize,
-    ) -> Result<HashMap<String, Vec<(String, String)>>, AppError> {
-        Ok(self.repo.load_collection_preview_thumbnails(collections, per_collection_limit).await?)
-    }
-
-    pub async fn find_artist_ids_by_names(
-        &self,
-        names: &[String],
-    ) -> Result<HashMap<String, String>, AppError> {
-        Ok(self.repo.find_artist_ids_by_names(names).await?)
-    }
-
-    pub async fn list_diary(&self, query: DiaryQuery) -> Result<Vec<ConsumptionLogView>, AppError> {
-        Ok(self.repo.list_diary(query).await?)
-    }
-
-    pub async fn list_diary_year_counts(
-        &self,
-        query: DiaryQuery,
-    ) -> Result<Vec<(i32, i64)>, AppError> {
-        Ok(self.repo.list_diary_year_counts(query).await?)
-    }
-
-    pub async fn list_diary_kind_summary(
-        &self,
-        query: DiaryQuery,
-    ) -> Result<(Vec<(EntryKind, usize)>, bool), AppError> {
-        Ok(self.repo.list_diary_kind_summary(query).await?)
-    }
-
-    pub async fn diary_month_counts_for_year(
-        &self,
-        year: i32,
-        query: DiaryQuery,
-    ) -> Result<Vec<(u32, usize)>, AppError> {
-        Ok(self.repo.diary_month_counts_for_year(year, query).await?)
-    }
-
-    pub async fn update_consumption_log(
-        &self,
-        log_id: &str,
-        status: Option<ConsumptionStatus>,
-        notes: Patch<&str>,
-        ts: Option<UtcDateTime>,
-    ) -> Result<ConsumptionLogView, AppError> {
-        Ok(self.repo.update_consumption_log(log_id, status, notes, ts).await?)
-    }
-
-    pub async fn delete_consumption_log(&self, log_id: &str) -> Result<bool, AppError> {
-        Ok(self.repo.delete_consumption_log(log_id).await?)
-    }
-
-    pub async fn list_collection_generators(
-        &self,
-        enabled_only: bool,
-    ) -> Result<Vec<CollectionGeneratorState>, AppError> {
-        Ok(self.repo.list_collection_generators(enabled_only).await?)
-    }
-
-    pub async fn get_collection_generator(
-        &self,
-        slug_or_id: &str,
-    ) -> Result<CollectionGeneratorState, AppError> {
-        Ok(self.repo.get_collection_generator(slug_or_id).await?)
-    }
-
-    pub async fn update_collection_generator(
-        &self,
-        slug_or_id: &str,
-        enabled: Option<bool>,
-        current_entry_id: Option<&str>,
-        drawn_at: Option<UtcDateTime>,
-    ) -> Result<CollectionGeneratorState, AppError> {
-        Ok(self
-            .repo
-            .update_collection_generator(slug_or_id, enabled, current_entry_id, drawn_at)
-            .await?)
-    }
-
-    pub async fn finish_active_generator_entry(
-        &self,
-        slug_or_id: &str,
-        notes: Option<&str>,
-    ) -> Result<(CatalogEntry, CollectionGeneratorState), AppError> {
-        Ok(self.repo.finish_active_generator_entry(slug_or_id, notes).await?)
-    }
-
-    pub async fn abandon_active_generator_entry(
-        &self,
-        slug_or_id: &str,
-        notes: Option<&str>,
-    ) -> Result<(CatalogEntry, CollectionGeneratorState), AppError> {
-        Ok(self.repo.abandon_active_generator_entry(slug_or_id, notes).await?)
     }
 
     fn warm_ep_cache_if_managed(&self) {
@@ -530,13 +338,9 @@ impl<'a> CatalogService<'a> {
                 q.eq_ignore_ascii_case(slug) || q == col.id
             })
         {
-            let slug = col.slug.clone().unwrap_or_else(|| col.id.clone());
-            let _ = self.repo.unwant_entry(&slug, entry_id).await?;
-            return Ok(EntryQueueToggleOutcome {
-                in_queue: false,
-                queue_slug: slug,
-                queue_title: col.title.clone(),
-            });
+            let slug = col.slug.as_deref().unwrap_or(&col.id);
+            let _ = self.repo.unwant_entry(slug, entry_id).await?;
+            return Ok(EntryQueueToggleOutcome { in_queue: false, queue_title: col.title.clone() });
         }
 
         let target_queue_slug =
@@ -546,11 +350,7 @@ impl<'a> CatalogService<'a> {
             );
         let queue_col = self.repo.get_or_create_want_collection(&target_queue_slug).await?;
         self.repo.add_collection_entry(&queue_col.id, entry_id, None).await?;
-        Ok(EntryQueueToggleOutcome {
-            in_queue: true,
-            queue_slug: queue_col.slug.unwrap_or(queue_col.id),
-            queue_title: queue_col.title,
-        })
+        Ok(EntryQueueToggleOutcome { in_queue: true, queue_title: queue_col.title })
     }
 
     /// Handles the Quick Log / Quick Want workflow across UI and API callers.
@@ -599,15 +399,8 @@ impl<'a> CatalogService<'a> {
                 .action
                 .parse()
                 .map_err(|e: anyhow::Error| AppError::bad_request(e.to_string()))?;
-            let logged = self
-                .log_entry_resolved_or_upsert(
-                    None,
-                    Some(&input),
-                    status,
-                    req.notes.as_deref(),
-                    None,
-                )
-                .await?;
+            let logged =
+                self.log_entry_resolved_or_upsert(&input, status, req.notes.as_deref()).await?;
             let rank_slug = if status == ConsumptionStatus::Consumed && req.rank_after {
                 self.rank_target_after_consumption(&logged.entry).await.ok().flatten()
             } else {
@@ -701,33 +494,23 @@ impl<'a> CatalogService<'a> {
         Ok(scope)
     }
 
-    /// Logs a consumption event for either an existing `entry_id` or an inline `UpsertEntryInput`.
+    /// Logs a consumption event for an inline `UpsertEntryInput`.
     ///
-    /// When logging an inline entry without explicit metadata (e.g. a bare title or external ID),
-    /// attempts to resolve an existing catalog entry first; otherwise atomically upserts the
-    /// entry and records the consumption log in a single SQLite write transaction.
+    /// When `input` carries no explicit metadata (e.g. a bare title or external ID), attempts to
+    /// resolve an existing catalog entry first; otherwise atomically upserts the entry and records
+    /// the consumption log in a single SQLite write transaction.
     pub async fn log_entry_resolved_or_upsert(
         &self,
-        entry_id: Option<&str>,
-        entry: Option<&UpsertEntryInput>,
+        input: &UpsertEntryInput,
         status: ConsumptionStatus,
         notes: Option<&str>,
-        ts: Option<UtcDateTime>,
     ) -> Result<ConsumptionLogView, AppError> {
-        if let Some(eid) = entry_id.map(str::trim).filter(|s| !s.is_empty()) {
-            return Ok(self.repo.log_consumption(eid, status, notes, ts).await?);
-        }
-        let Some(input) = entry else {
-            return Err(AppError::bad_request(
-                "Provide either `entry_id` or inline `entry` to log consumption",
-            ));
-        };
         if !Self::has_explicit_metadata(input)
             && let Ok(existing) = self.repo.resolve_entry(&input.title, input.kind, None).await
         {
-            return Ok(self.repo.log_consumption(&existing.id, status, notes, ts).await?);
+            return Ok(self.repo.log_consumption(&existing.id, status, notes, None).await?);
         }
-        Ok(self.repo.upsert_and_log_consumption(input, status, notes, ts).await?)
+        Ok(self.repo.upsert_and_log_consumption(input, status, notes, None).await?)
     }
 
     /// Adds an entry to a Want queue, first attempting to resolve an existing catalog entry

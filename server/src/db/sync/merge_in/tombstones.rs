@@ -157,7 +157,7 @@ impl SyncRepo<'_> {
             && persisted_key == norm.key
             && outcome.applied_incoming
             && outcome.prev_sync_seq.is_none_or(|seq| seq <= ctx.since_seq);
-        ctx.record_tombstone_echo(entity_type, persisted_key, is_clean);
+        ctx.echo(|s| s.tombstones.record((entity_type, persisted_key.to_owned()), is_clean));
         Ok(())
     }
 
@@ -293,7 +293,7 @@ impl SyncRepo<'_> {
                     .bind(key)
                     .execute(&mut *conn)
                     .await?;
-                ctx.taint_entry_echo(key);
+                ctx.echo(|s| s.entries.taint(key.to_owned()));
                 ctx.id_resolver.invalidate_deleted(key);
                 if ctx.tag_index.is_loaded() {
                     ctx.tag_index.remove(key);
@@ -307,7 +307,7 @@ impl SyncRepo<'_> {
                 &tomb_hlc,
             )
             .await?;
-            ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
+            ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Entry, key.to_owned())));
         }
         Ok(())
     }
@@ -334,10 +334,10 @@ impl SyncRepo<'_> {
         .await?;
 
         if let Some(target) = existing {
-            ctx.taint_entry_echo(&target.collection_id);
+            ctx.echo(|s| s.entries.taint(target.collection_id.clone()));
             let live_hlc = max_hlc(&target.fs_hlc, &target.entry_hlc);
             if !tombstone_beats_record(&norm.tomb_hlc, live_hlc) {
-                ctx.taint_tombstone_echo(ActivityEntityType::Feed, &canon_key);
+                ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Feed, canon_key.clone())));
                 return Ok(());
             }
             FeedRepo::delete_feed_preserving_history_at_hlc_in_tx(
@@ -380,10 +380,10 @@ impl SyncRepo<'_> {
         .await?;
 
         let record_key = if let Some((board_id, adapter_type, source_key, live_hlc)) = existing {
-            ctx.taint_board_echo(&board_id);
+            ctx.echo(|s| s.boards.taint(board_id.clone()));
             let natural = board_natural_key(adapter_type.as_str(), &source_key);
             if !tombstone_beats_record(&norm.tomb_hlc, &live_hlc) {
-                ctx.taint_tombstone_echo(ActivityEntityType::Board, &natural);
+                ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Board, natural.clone())));
                 return Ok(());
             }
             sqlx::query("DELETE FROM boards WHERE id = ?")
@@ -473,11 +473,11 @@ impl SyncRepo<'_> {
         if candidates.iter().any(|cand| {
             !tombstone_beats_record(&norm.tomb_hlc, max_hlc(&cand.state_hlc, &cand.entry_hlc))
         }) {
-            ctx.taint_tombstone_echo(ActivityEntityType::Item, &canon_key);
+            ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Item, canon_key.clone())));
             return Ok(());
         }
         for cand in candidates {
-            ctx.taint_entry_echo(&cand.id);
+            ctx.echo(|s| s.entries.taint(cand.id.clone()));
             let _ = ItemRepo::delete_inbox_item_preserving_history_at_hlc_in_tx(
                 tx,
                 &cand.id,
@@ -538,7 +538,7 @@ impl SyncRepo<'_> {
                 tomb_hlc,
             )
             .await?;
-            ctx.taint_tombstone_echo(ActivityEntityType::Item, &migrated_key);
+            ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Item, migrated_key.clone())));
         }
         Ok(())
     }
@@ -615,7 +615,7 @@ impl SyncRepo<'_> {
                 continue;
             };
             if tombstone_beats_record(tomb_hlc, max_hlc(&state_hlc, &entry_hlc)) {
-                ctx.taint_entry_echo(&entry_id);
+                ctx.echo(|s| s.entries.taint(entry_id.clone()));
                 let _ = ItemRepo::delete_inbox_item_preserving_history_at_hlc_in_tx(
                     tx,
                     &entry_id,
@@ -641,11 +641,11 @@ impl SyncRepo<'_> {
         let matched = ctx.tag_index.find_all_for_tombstone(&canon_key);
 
         if matched.iter().any(|tag| !tombstone_beats_record(&norm.tomb_hlc, &tag.hlc)) {
-            ctx.taint_tombstone_echo(ActivityEntityType::Tag, &canon_key);
+            ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Tag, canon_key.clone())));
             return Ok(());
         }
         for tag in matched {
-            ctx.taint_entry_echo(&tag.id);
+            ctx.echo(|s| s.entries.taint(tag.id.clone()));
             sqlx::query("DELETE FROM entries WHERE id = ?")
                 .bind(&tag.id)
                 .execute(&mut *conn)
@@ -675,7 +675,7 @@ impl SyncRepo<'_> {
         let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_col).await?;
         let entry_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_entry).await?;
         let canon_key = collection_entry_natural_key(&col_id, &entry_id);
-        ctx.taint_collection_entry_echo(&col_id, &entry_id);
+        ctx.echo(|s| s.collection_entries.taint((col_id.clone(), entry_id.clone())));
 
         let existing_hlc: Option<String> = sqlx::query_scalar(
             "SELECT hlc FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
@@ -686,7 +686,9 @@ impl SyncRepo<'_> {
         .await?;
 
         if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(&norm.tomb_hlc, h)) {
-            ctx.taint_tombstone_echo(ActivityEntityType::CollectionEntry, &canon_key);
+            ctx.echo(|s| {
+                s.tombstones.taint((ActivityEntityType::CollectionEntry, canon_key.clone()));
+            });
             return Ok(());
         }
         // Generator advancement for any collection whose `current_entry_id` was removed
@@ -731,7 +733,7 @@ impl SyncRepo<'_> {
     ) -> Result<()> {
         let key = norm.key;
         if is_protected_system_collection_id(key) {
-            ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
+            ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Entry, key.to_owned())));
             return Ok(());
         }
         let existing: Option<(String, Option<String>)> =
@@ -740,16 +742,16 @@ impl SyncRepo<'_> {
                 .fetch_optional(&mut *conn)
                 .await?;
         if let Some((ref h, ref merged_into_id)) = existing {
-            ctx.taint_entry_echo(key);
+            ctx.echo(|s| s.entries.taint(key.to_owned()));
             if Self::is_protected_collection_spec_in_tx(&mut *conn, key).await?
                 || merged_into_id.as_deref().is_some_and(|m| !m.trim().is_empty())
                 || !tombstone_beats_record(&norm.tomb_hlc, h)
             {
-                ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
+                ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Entry, key.to_owned())));
                 return Ok(());
             }
             if ItemRepo::entry_has_catalog_history_in_tx(&mut *conn, key).await? {
-                ctx.taint_tombstone_echo(ActivityEntityType::Entry, key);
+                ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Entry, key.to_owned())));
                 ctx.deferred_entry_deletes.push((
                     key.to_owned(),
                     norm.safe_deleted_at,
@@ -782,15 +784,17 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let entity_type = table.entity_type();
-        match table {
-            SimpleTombstoneTable::CollectionGenerator => ctx.taint_generator_echo(key),
-            SimpleTombstoneTable::ConsumptionLog => ctx.taint_consumption_log_echo(key),
-            SimpleTombstoneTable::Comparison => ctx.taint_comparison_echo(key),
-        }
+        ctx.echo(|s| match table {
+            SimpleTombstoneTable::CollectionGenerator => {
+                s.collection_generators.taint(key.to_owned());
+            }
+            SimpleTombstoneTable::ConsumptionLog => s.consumption_log.taint(key.to_owned()),
+            SimpleTombstoneTable::Comparison => s.comparisons.taint(key.to_owned()),
+        });
         let existing_hlc: Option<String> =
             sqlx::query_scalar(table.select_hlc_sql()).bind(key).fetch_optional(&mut *conn).await?;
         if existing_hlc.as_deref().is_some_and(|h| !tombstone_beats_record(&norm.tomb_hlc, h)) {
-            ctx.taint_tombstone_echo(entity_type, key);
+            ctx.echo(|s| s.tombstones.taint((entity_type, key.to_owned())));
             return Ok(());
         }
         sqlx::query(table.delete_sql()).bind(key).execute(&mut *conn).await?;

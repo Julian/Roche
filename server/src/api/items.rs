@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use roche_core::UtcDateTime;
 use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -12,9 +11,8 @@ use super::{
 };
 use crate::{
     db::Media,
-    domain::{ItemStatus, ProgressSource, ReadAtPatch},
+    domain::{ItemStatus, ProgressSource},
     service::{ItemDetail, RocheService},
-    util::{Patch, clock::now_utc},
 };
 
 #[derive(Debug, Deserialize)]
@@ -59,11 +57,6 @@ pub(super) struct UpdateItemRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     progress_source: Option<ProgressSource>,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable, as = "Option<UtcDateTime>"))]
-    read_at: Patch<UtcDateTime>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    is_read: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,15 +105,6 @@ pub(super) async fn items_update(
     ProblemPath(id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<UpdateItemRequest>,
 ) -> Result<Json<ItemDetail>, ApiError> {
-    let resolved_read_at = match req.read_at {
-        Patch::Set(ts) => ReadAtPatch::MarkRead(ts),
-        Patch::Clear => ReadAtPatch::MarkUnread,
-        Patch::Unchanged => match req.is_read {
-            Some(true) => ReadAtPatch::MarkRead(now_utc()),
-            Some(false) => ReadAtPatch::MarkUnread,
-            None => ReadAtPatch::Unchanged,
-        },
-    };
     let mut detail = service
         .items()
         .update_with_source(
@@ -128,7 +112,6 @@ pub(super) async fn items_update(
             req.status,
             req.is_favorite,
             req.read_progress,
-            resolved_read_at,
             req.progress_source,
         )
         .await?;

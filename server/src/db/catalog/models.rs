@@ -51,6 +51,21 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
+    /// Returns `true` when `metadata` carries a non-blank `media_art_attempted_at` stamp.
+    #[must_use]
+    pub fn has_media_art_attempt_stamp_value(metadata: &serde_json::Value) -> bool {
+        metadata
+            .get("media_art_attempted_at")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Returns `true` when this entry's metadata carries a non-blank `media_art_attempted_at` stamp.
+    #[must_use]
+    pub fn has_media_art_attempt_stamp(&self) -> bool {
+        Self::has_media_art_attempt_stamp_value(&self.metadata)
+    }
+
     /// Returns the preferred Spotify identifier for playback when multiple Spotify track URIs
     /// exist on a merged entry (honoring `metadata.preferred_spotify_uri` if still attached),
     /// falling back to the first `spotify` identifier.
@@ -422,15 +437,12 @@ pub struct EntryDetailView {
     pub log_history: Vec<ConsumptionLogRow>,
     #[serde(default)]
     pub total_log_count: usize,
-    #[serde(default)]
-    pub has_consumed_log: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WantSearchMatch {
     pub queue_id: String,
-    pub queue_slug: String,
     pub queue_title: String,
     pub entry: CatalogEntry,
 }

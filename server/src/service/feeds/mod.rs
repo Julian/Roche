@@ -6,62 +6,21 @@ mod import_export;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use super::{
     AppError, RocheService,
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::HttpFetchError,
     db::{CreateFeedParams, Feed},
     domain::{FeedType, PodcastFeedSettingsPatch},
     feeds::{FeedSource, is_placeholder_feed_title, is_url_placeholder_feed_title},
-    ingest::{FeedFetcher, FeedIngester, MAX_YOUTUBE_DISCOVERY_HTML_BYTES, PollOutcome},
+    ingest::{FeedIngester, PollOutcome},
     util::{media_urls::is_youtube_feed_url, url_guard::validate_public_url},
 };
 
 pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
-
-/// Failure mode returned by [`fetch_youtube_html_once`].
-pub enum YoutubeHtmlFetchError {
-    Upstream(anyhow::Error),
-    Timeout,
-}
-
-/// Fetches a `YouTube` HTML page using `fetcher.fetch_html(url)` with a bounded 5 MiB
-/// `fetch_text_bounded` fallback when `fetch_html` returns `Ok(None)`.
-///
-/// Returns `Ok(html)` on success, or `Err((error, retryable))` on failure/timeout.
-pub async fn fetch_youtube_html_once<F: FeedFetcher>(
-    fetcher: &F,
-    url: &Url,
-    timeout: Duration,
-) -> Result<String, (YoutubeHtmlFetchError, bool)> {
-    match tokio::time::timeout(timeout, fetcher.fetch_html(url)).await {
-        Ok(Ok(Some(html))) => Ok(html),
-        Ok(Ok(None)) => match tokio::time::timeout(
-            timeout,
-            fetcher.fetch_text_bounded(url, MAX_YOUTUBE_DISCOVERY_HTML_BYTES),
-        )
-        .await
-        {
-            Ok(Ok(html)) => Ok(html),
-            Ok(Err(err)) => Err((YoutubeHtmlFetchError::Upstream(err), false)),
-            Err(_) => Err((YoutubeHtmlFetchError::Timeout, false)),
-        },
-        Ok(Err(err)) => {
-            let retryable = err.chain().any(|c| {
-                c.downcast_ref::<HttpFetchError>().is_some_and(HttpFetchError::is_retryable)
-            });
-            Err((YoutubeHtmlFetchError::Upstream(err), retryable))
-        }
-        Err(_) => Err((YoutubeHtmlFetchError::Timeout, true)),
-    }
-}
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UpdateFeedRequest"))]

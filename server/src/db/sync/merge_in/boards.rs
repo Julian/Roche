@@ -109,9 +109,9 @@ impl SyncRepo<'_> {
         .await?
         {
             if !raw_id.is_empty() {
-                ctx.taint_board_echo(raw_id);
+                ctx.echo(|s| s.boards.taint(raw_id.to_owned()));
             }
-            ctx.taint_board_echo(&det_id);
+            ctx.echo(|s| s.boards.taint(det_id.clone()));
             return Ok(());
         }
 
@@ -317,7 +317,7 @@ impl SyncRepo<'_> {
             }
         };
 
-        ctx.record_board_echo(&target_board_id, row_clean && snap_clean);
+        ctx.echo(|s| s.boards.record(target_board_id.clone(), row_clean && snap_clean));
         Ok(())
     }
 
@@ -709,7 +709,12 @@ impl SyncRepo<'_> {
                 .await?;
                 existing_states.insert(key, (merged, ctx.since_seq.saturating_add(1)));
             }
-            ctx.record_board_item_state_echo(item.target_board_id, item.external_id, is_clean);
+            ctx.echo(|s| {
+                s.board_item_states.record(
+                    (item.target_board_id.to_owned(), item.external_id.to_owned()),
+                    is_clean,
+                );
+            });
         } else {
             sqlx::query(
                 "INSERT INTO board_item_states
@@ -727,7 +732,12 @@ impl SyncRepo<'_> {
             .execute(&mut *conn)
             .await?;
             existing_states.insert(key, (inc_snap, ctx.since_seq.saturating_add(1)));
-            ctx.record_board_item_state_echo(item.target_board_id, item.external_id, input_exact);
+            ctx.echo(|s| {
+                s.board_item_states.record(
+                    (item.target_board_id.to_owned(), item.external_id.to_owned()),
+                    input_exact,
+                );
+            });
         }
         Ok(())
     }

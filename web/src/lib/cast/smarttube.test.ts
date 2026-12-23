@@ -6,7 +6,6 @@ import { smartTube } from './smarttube.svelte';
 const TV_A: TvDevice = {
   id: 'tv-1',
   name: 'Living Room TV',
-  screen_id: 'screen-1',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 };
@@ -14,7 +13,6 @@ const TV_A: TvDevice = {
 const TV_B: TvDevice = {
   id: 'tv-2',
   name: 'Bedroom TV',
-  screen_id: 'screen-2',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 };
@@ -56,7 +54,6 @@ describe('SmartTubeStore', () => {
     // TV auto-advances to an untracked YouTube recommendation (`videoBBBBBB`)
     vi.advanceTimersByTime(6_000);
     getSpy.mockResolvedValueOnce({
-      device_id: TV_A.id,
       online: true,
       playback: { state: 'playing', video_id: 'videoBBBBBB', current_time: 45, duration: 200 },
     });
@@ -69,7 +66,6 @@ describe('SmartTubeStore', () => {
     // Next progress poll on Video B must NOT post to item-A
     vi.advanceTimersByTime(6_000);
     getSpy.mockResolvedValueOnce({
-      device_id: TV_A.id,
       online: true,
       playback: { state: 'playing', video_id: 'videoBBBBBB', current_time: 120, duration: 200 },
     });
@@ -111,7 +107,6 @@ describe('SmartTubeStore', () => {
 
     vi.advanceTimersByTime(6_000);
     getSpy.mockResolvedValueOnce({
-      device_id: TV_A.id,
       online: true,
       playback: { state: 'playing', video_id: 'videoQQQQQQ', current_time: 50, duration: 200 },
     });
@@ -134,7 +129,6 @@ describe('SmartTubeStore', () => {
       playback: { state: 'playing', video_id: 'videoAAAAAA', current_time: 15, duration: 100 },
     });
     vi.spyOn(api, 'get').mockResolvedValueOnce({
-      device_id: TV_A.id,
       online: false,
       playback: null,
     });

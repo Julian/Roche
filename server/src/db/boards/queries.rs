@@ -73,25 +73,6 @@ macro_rules! board_item_feed_dismissed_sql {
 
 const BOARD_ITEM_FEED_DISMISSED_SQL: &str = board_item_feed_dismissed_sql!();
 
-const COUNT_DISMISSED_BOARD_ITEMS_SQL: &str = concat!(
-    "SELECT COUNT(*)
-     FROM board_items bi
-     LEFT JOIN board_item_states bis
-       ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
-     WHERE bi.board_id = ? AND (bis.dismissed_at IS NOT NULL OR ",
-    board_item_feed_dismissed_sql!(),
-    ")"
-);
-
-const COUNT_VISIBLE_BOARD_ITEMS_SQL: &str = concat!(
-    "SELECT COUNT(*)
-     FROM board_items bi
-     LEFT JOIN board_item_states bis
-       ON bis.board_id = bi.board_id AND bis.external_id = bi.external_id
-     WHERE bi.board_id = ? AND bis.dismissed_at IS NULL AND NOT ",
-    board_item_feed_dismissed_sql!()
-);
-
 macro_rules! board_select_columns_sql {
     () => {
         "SELECT b.id,
@@ -212,21 +193,9 @@ impl BoardRepo<'_> {
         offset: usize,
         limit: usize,
     ) -> Result<BoardItemsSlice> {
-        let mut tx = crate::db::begin_read(self.pool).await?;
-
-        let count_sql = if dismissed_only {
-            COUNT_DISMISSED_BOARD_ITEMS_SQL
-        } else if include_dismissed {
-            "SELECT COUNT(*) FROM board_items bi WHERE bi.board_id = ?"
-        } else {
-            COUNT_VISIBLE_BOARD_ITEMS_SQL
-        };
-        let total_i64: i64 =
-            sqlx::query_scalar(count_sql).bind(board_id).fetch_one(tx.conn()).await?;
-        let total_buffered = usize::try_from(total_i64).unwrap_or(0);
-
+        let mut conn = self.pool.acquire().await?;
         let (views, has_more_buffered) = Self::fetch_items_view_in_conn(
-            tx.conn(),
+            &mut conn,
             board_id,
             order_mode,
             include_dismissed,
@@ -235,8 +204,7 @@ impl BoardRepo<'_> {
             limit,
         )
         .await?;
-        tx.commit().await?;
-        Ok(BoardItemsSlice { items: views, total_buffered, has_more_buffered })
+        Ok(BoardItemsSlice { items: views, has_more_buffered })
     }
 
     pub(super) async fn fetch_items_view_in_conn(

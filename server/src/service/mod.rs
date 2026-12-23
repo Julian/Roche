@@ -1,4 +1,3 @@
-mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
@@ -66,9 +65,8 @@ pub use self::auth::{create_device_token, create_pairing_code};
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
 #[cfg(test)]
-pub use self::simulcast_scan::{DiscoveredEntryLinkView, DiscoveredFeedLinkView};
+pub use self::simulcast_scan::DiscoveredEntryLinkView;
 use self::{
-    audio_queue::AudioQueueService,
     auth::{
         AuthService, MAX_CACHED_TAILSCALE_WEB_SESSIONS, MAX_TRACKED_WEB_SESSION_TOUCHES,
         PairingRateLimiter, WEB_SESSION_TOUCH_INTERVAL,
@@ -188,7 +186,7 @@ impl Drop for ActiveRefreshGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshAllSourcesOutcome {
     pub feeds: usize,
     pub boards: usize,
@@ -369,11 +367,6 @@ impl RocheService {
     }
 
     #[must_use]
-    pub const fn audio_queue(&self) -> AudioQueueService<'_> {
-        AudioQueueService { service: self }
-    }
-
-    #[must_use]
     pub const fn auth(&self) -> AuthService<'_> {
         AuthService { service: self }
     }
@@ -478,7 +471,7 @@ impl RocheService {
         let logged = if status == crate::domain::ConsumptionStatus::Consumed
             && self.db.items().existing_ids(&[entry_id.to_owned()]).await?.contains(entry_id)
         {
-            self.items().finish_reader_item(entry_id, notes).await?.logged
+            self.items().finish_reader_item(entry_id, notes).await?
         } else {
             self.db.catalog().log_consumption(entry_id, status, notes, None).await?
         };

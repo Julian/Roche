@@ -143,7 +143,6 @@ impl ApiRoutes {
             Self::with_body_limit(
                 Router::new()
                     .route("/auth/pair", post(auth::auth_pair))
-                    .route("/api/v1/auth/pair", post(auth::auth_pair))
                     .route("/api/v1/auth/session", get(auth::auth_session_get))
                     .route("/api/v1/auth/login", post(auth::auth_login_post))
                     .route("/api/v1/auth/login/tailscale", post(auth::auth_login_tailscale_post)),
@@ -368,7 +367,6 @@ impl ApiRoutes {
                 "/api/v1/catalog/diary/{id}",
                 patch(catalog::catalog_diary_update).delete(catalog::catalog_diary_delete),
             )
-            .route("/api/v1/catalog/log", post(catalog::catalog_log_create))
             .route("/api/v1/catalog/quick-log", post(views::quick_log_post))
             .route("/api/v1/catalog/queues", get(views::queues_get))
             .route(

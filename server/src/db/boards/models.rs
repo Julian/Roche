@@ -124,11 +124,11 @@ pub struct BoardItemView {
     pub linked_feed_id: Option<String>,
     #[serde(default)]
     pub linked_feed_title: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub linked_feed_url: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub linked_feed_site_url: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub linked_feed_thumbnail_url: Option<String>,
     #[serde(default)]
     pub linked_inbox_state: Option<InboxState>,
@@ -153,7 +153,6 @@ pub struct LiveBoardDiscussion {
 #[derive(Debug, Clone)]
 pub struct BoardItemsSlice {
     pub items: Vec<BoardItemView>,
-    pub total_buffered: usize,
     pub has_more_buffered: bool,
 }
 
@@ -212,18 +211,6 @@ pub enum BoardPromoteAction {
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         notes: Option<String>,
-    },
-    Tag {
-        #[serde(default)]
-        #[cfg_attr(test, ts(optional = nullable))]
-        tag_id: Option<String>,
-        #[serde(default, alias = "name")]
-        #[cfg_attr(test, ts(optional = nullable))]
-        tag_name: Option<String>,
-    },
-    List {
-        #[serde(alias = "collection_id", alias = "slug_or_id", alias = "list_id")]
-        list_slug_or_id: String,
     },
 }
 

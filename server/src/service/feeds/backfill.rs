@@ -2,10 +2,7 @@ use std::time::Duration;
 
 use url::Url;
 
-use super::{
-    FeedBackfillOptions, FeedBackfillResult, FeedService, MAX_BACKFILL_PAGES_PER_CALL,
-    YoutubeHtmlFetchError, fetch_youtube_html_once,
-};
+use super::{FeedBackfillOptions, FeedBackfillResult, FeedService, MAX_BACKFILL_PAGES_PER_CALL};
 use crate::{
     content::retry_with_delays,
     db::{BackfillVideoCandidate, Feed},
@@ -14,7 +11,7 @@ use crate::{
         discover_feed_metadata, is_placeholder_feed_title, parse_youtube_browse_continuation,
         parse_youtube_browse_html,
     },
-    ingest::FeedFetcher,
+    ingest::{FeedFetcher, YoutubeHtmlFetchError, fetch_youtube_html},
     service::AppError,
     util::{
         clock::now_utc,
@@ -280,7 +277,11 @@ impl FeedService<'_> {
     ) -> Result<String, YoutubeHtmlFetchError> {
         retry_with_delays(
             &YOUTUBE_HTML_RETRY_DELAYS,
-            || fetch_youtube_html_once(&self.service.fetcher, url, request_timeout),
+            || async {
+                fetch_youtube_html(&self.service.fetcher, url, Some(request_timeout), true)
+                    .await
+                    .map(Option::unwrap_or_default)
+            },
             |(_, retryable)| *retryable,
         )
         .await

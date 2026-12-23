@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use roche_core::identity::STARRED_COLLECTION_ID;
 #[cfg(test)]
 use sqlx::SqliteConnection;
 use sqlx::{QueryBuilder, Sqlite};
@@ -15,12 +14,12 @@ use super::{
     SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
     item_select_query_builder, push_item_select_projection,
 };
-#[cfg(test)]
-use crate::db::InboxState;
 use crate::db::{
-    DbResult as Result, IN_PROGRESS_MIN_PROGRESS, ItemSortField, ItemStatus, ItemStatusFilter,
+    DbResult as Result, IN_PROGRESS_MIN_PROGRESS, ItemSortField, ItemStatusFilter,
     READER_AUTO_READ_THRESHOLD, SortOrder,
 };
+#[cfg(test)]
+use crate::db::{InboxState, ItemStatus};
 
 impl ItemRepo<'_> {
     pub async fn get(&self, id: &str) -> Result<Option<Item>> {
@@ -173,7 +172,6 @@ impl ItemRepo<'_> {
         let needs_ec = filter.inbox_only != Some(true)
             || filter.content_type.is_some()
             || filter.has_audio.is_some();
-        let needs_fav = filter.is_favorite.is_some();
 
         let mut qb = QueryBuilder::<Sqlite>::new(
             "WITH page_ids(id, ord) AS MATERIALIZED (
@@ -190,11 +188,6 @@ impl ItemRepo<'_> {
         }
         if needs_ec {
             qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
-        }
-        if needs_fav {
-            qb.push(" LEFT JOIN collection_entries ce_fav ON ce_fav.collection_id = ")
-                .push_bind(STARRED_COLLECTION_ID)
-                .push(" AND ce_fav.entry_id = i.id");
         }
         if let Some(fts_match) = &fts_query {
             qb.push(
@@ -267,13 +260,6 @@ impl ItemRepo<'_> {
             }
             Some(ItemStatusFilter::All) | None => {}
         }
-        if let Some(is_read) = filter.is_read {
-            if is_read {
-                qb.push(" AND es.read_at IS NOT NULL");
-            } else {
-                qb.push(" AND es.read_at IS NULL");
-            }
-        }
         if let Some(f) = &filter.feed_id {
             qb.push(
                 " AND EXISTS (SELECT 1 FROM collection_entries ce_ff WHERE ce_ff.entry_id = i.id AND ce_ff.collection_id = ",
@@ -319,13 +305,6 @@ impl ItemRepo<'_> {
                     .push(" OR ")
                     .push(HAS_LINKED_AUDIO_SQL_I)
                     .push(")");
-            }
-        }
-        if let Some(fav) = filter.is_favorite {
-            if fav {
-                qb.push(" AND ce_fav.entry_id IS NOT NULL");
-            } else {
-                qb.push(" AND ce_fav.entry_id IS NULL");
             }
         }
         if filter.in_progress_only == Some(true) {
@@ -398,49 +377,28 @@ impl ItemRepo<'_> {
         Ok(ItemPage { items, page, per_page, has_more })
     }
 
-    pub async fn count_by_status(&self, status: ItemStatus) -> Result<i64> {
+    pub async fn count_unread(&self) -> Result<i64> {
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT COUNT(*)
              FROM entry_state es
              JOIN entries e ON e.id = es.entry_id
-             WHERE e.merged_into_id IS NULL",
+             WHERE e.merged_into_id IS NULL
+               AND es.inbox_state = 'unread' AND NOT ",
         );
-        match status {
-            ItemStatus::Unread => {
-                qb.push(" AND es.inbox_state = 'unread' AND NOT ")
-                    .push(IS_GROUP_DISMISSED_SQL_E)
-                    .push(" AND NOT ")
-                    .push(IS_GROUP_CONSUMED_SQL_E)
-                    .push(" AND NOT ")
-                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
-                    .push(
-                        " AND EXISTS (
-                            SELECT 1 FROM collection_entries ce_f
-                            JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-                            WHERE ce_f.entry_id = e.id
-                              AND fs_f.show_in_inbox = 1
-                        )",
-                    );
-            }
-            ItemStatus::Archived => {
-                qb.push(" AND es.inbox_state IN ('unread', 'dismissed') AND ")
-                    .push(IS_GROUP_DISMISSED_SQL_E)
-                    .push(" AND NOT ")
-                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
-                    .push(
-                        " AND EXISTS (
-                            SELECT 1 FROM collection_entries ce_f
-                            JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-                            WHERE ce_f.entry_id = e.id
-                        )",
-                    );
-            }
-        }
+        qb.push(IS_GROUP_DISMISSED_SQL_E)
+            .push(" AND NOT ")
+            .push(IS_GROUP_CONSUMED_SQL_E)
+            .push(" AND NOT ")
+            .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
+            .push(
+                " AND EXISTS (
+                    SELECT 1 FROM collection_entries ce_f
+                    JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
+                    WHERE ce_f.entry_id = e.id
+                      AND fs_f.show_in_inbox = 1
+                )",
+            );
         Ok(qb.build_query_scalar().fetch_one(self.pool).await?)
-    }
-
-    pub async fn count_unread(&self) -> Result<i64> {
-        self.count_by_status(ItemStatus::Unread).await
     }
 
     /// Returns up to `limit` most recent unread `article` items in `feed_id` along with their
@@ -527,30 +485,12 @@ fn push_sibling_orthogonal_filters(
     fts_query: Option<&str>,
     search_terms: &[super::fts::SearchTerm],
 ) {
-    if let Some(is_read) = filter.is_read {
-        if is_read {
-            qb.push(" AND es_sib.read_at IS NOT NULL");
-        } else {
-            qb.push(" AND es_sib.read_at IS NULL");
-        }
-    }
     if let Some(ref tag_id) = filter.tag_id {
         qb.push(
             " AND EXISTS (SELECT 1 FROM collection_entries ce_tf_s WHERE ce_tf_s.entry_id = e_sib.id AND ce_tf_s.collection_id = ",
         )
         .push_bind(tag_id.clone())
         .push(")");
-    }
-    if let Some(fav) = filter.is_favorite {
-        if fav {
-            qb.push(" AND EXISTS (SELECT 1 FROM collection_entries ce_fav_s WHERE ce_fav_s.collection_id = ")
-                .push_bind(STARRED_COLLECTION_ID)
-                .push(" AND ce_fav_s.entry_id = e_sib.id)");
-        } else {
-            qb.push(" AND NOT EXISTS (SELECT 1 FROM collection_entries ce_fav_s WHERE ce_fav_s.collection_id = ")
-                .push_bind(STARRED_COLLECTION_ID)
-                .push(" AND ce_fav_s.entry_id = e_sib.id)");
-        }
     }
     if filter.in_progress_only == Some(true) {
         qb.push(" AND COALESCE(es_sib.progress, 0.0) >= ")
@@ -572,8 +512,6 @@ fn push_simulcast_shadow_clause(
 ) {
     let has_orthogonal = filter.search.as_deref().is_some_and(|s| !s.trim().is_empty())
         || filter.tag_id.is_some()
-        || filter.is_favorite.is_some()
-        || filter.is_read.is_some()
         || filter.in_progress_only == Some(true);
 
     if filter.inbox_only == Some(true) && !has_orthogonal {
