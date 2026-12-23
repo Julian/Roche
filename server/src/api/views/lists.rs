@@ -80,8 +80,8 @@ pub(in crate::api) async fn lists_overview_get(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(query): ProblemQuery<ListsOverviewQuery>,
 ) -> Result<Json<ListsOverviewPayload>, ApiError> {
-    let catalog = service.catalog();
-    let mut collections = catalog.list_collections(false, false).await?;
+    let catalog_repo = service.db().catalog();
+    let mut collections = catalog_repo.list_collections(false, false).await?;
     let clean_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let raw_kind = query.kind.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let (parsed_kind, invalid_kind) =
@@ -95,7 +95,7 @@ pub(in crate::api) async fn lists_overview_get(
         (Some(Vec::new()), false)
     } else if is_searching {
         let fetch_limit = if parsed_kind.is_none() { 500 } else { CATALOG_SEARCH_LIMIT + 1 };
-        let non_collections: Vec<CatalogEntry> = catalog
+        let non_collections: Vec<CatalogEntry> = catalog_repo
             .search_entries(clean_q, parsed_kind, fetch_limit)
             .await?
             .into_iter()
@@ -110,14 +110,14 @@ pub(in crate::api) async fn lists_overview_get(
         (None, false)
     };
 
-    let mut previews = catalog
+    let mut previews = catalog_repo
         .load_collection_preview_thumbnails(&collections, LIST_PREVIEW_THUMB_LIMIT)
         .await
         .unwrap_or_default();
 
     let mut generators: HashMap<String, CollectionGeneratorState> =
         if collections.iter().any(|c| c.has_generator) {
-            catalog
+            catalog_repo
                 .list_collection_generators(false)
                 .await
                 .unwrap_or_default()
@@ -254,7 +254,7 @@ pub(in crate::api) async fn list_detail_get(
 
     let mut generator = if page.view.collection.has_generator {
         let gen_key = page.view.collection.slug.as_deref().unwrap_or(&page.view.collection.id);
-        service.catalog().get_collection_generator(gen_key).await.ok()
+        service.db().catalog().get_collection_generator(gen_key).await.ok()
     } else {
         None
     };

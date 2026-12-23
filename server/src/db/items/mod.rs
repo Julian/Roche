@@ -226,7 +226,7 @@ pub struct Item {
     pub feed_id: Option<String>,
     #[serde(default)]
     pub feed_url: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub feed_site_url: Option<String>,
     pub feed_title: Option<String>,
     #[serde(default)]
@@ -363,10 +363,6 @@ pub struct ItemFilter {
     pub has_audio: Option<bool>,
     #[cfg_attr(test, ts(optional = nullable))]
     pub podcast_only: Option<bool>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub is_favorite: Option<bool>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub is_read: Option<bool>,
     #[cfg_attr(test, ts(optional = nullable))]
     pub include_content: Option<bool>,
     #[cfg_attr(test, ts(optional = nullable))]

@@ -904,7 +904,7 @@ pub async fn enrich_media_art_detail_with_fetcher<M>(
     let is_manually_edited =
         roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
             .is_some();
-    if !force_refresh && (is_manually_edited || has_media_art_attempt_stamp(&detail.entry)) {
+    if !force_refresh && (is_manually_edited || detail.entry.has_media_art_attempt_stamp()) {
         return;
     }
 
@@ -1046,17 +1046,9 @@ fn should_attempt_album_enrichment(detail: &EntryDetailView) -> bool {
     missing_thumb || missing_tracks
 }
 
-fn has_media_art_attempt_stamp(entry: &CatalogEntry) -> bool {
-    entry
-        .metadata
-        .get("media_art_attempted_at")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-}
-
 fn is_auto_media_art_eligible(entry: &CatalogEntry) -> bool {
     roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&entry.metadata)).is_none()
-        && !has_media_art_attempt_stamp(entry)
+        && !entry.has_media_art_attempt_stamp()
 }
 
 fn book_should_auto_run_document_enrichment(detail: &EntryDetailView) -> bool {
@@ -1985,7 +1977,7 @@ mod tests {
         );
         assert_eq!(detail.entry.identifier("openlibrary"), Some("OL893415W"));
         assert_eq!(detail.entry.identifier("wikipedia"), Some("Dune_(novel)"));
-        assert!(has_media_art_attempt_stamp(&detail.entry));
+        assert!(detail.entry.has_media_art_attempt_stamp());
         assert!(
             roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
                 .is_none(),
@@ -2019,14 +2011,14 @@ mod tests {
         // 1. Transient Retryable error must NOT stamp media_art_attempted_at.
         enrich_media_art_detail_with_fetcher(&service, &mut detail, &RetryableErrorFetcher, false)
             .await;
-        assert!(!has_media_art_attempt_stamp(&detail.entry));
+        assert!(!detail.entry.has_media_art_attempt_stamp());
         assert!(should_attempt_media_art_enrichment(&detail));
 
         // 2. Genuine no-match stamps media_art_attempted_at and prevents repeated auto-enrichment.
         let empty_fetcher = MapTextFetcher::new([]);
         enrich_media_art_detail_with_fetcher(&service, &mut detail, &empty_fetcher, false).await;
         assert!(detail.entry.thumbnail_url.is_none());
-        assert!(has_media_art_attempt_stamp(&detail.entry));
+        assert!(detail.entry.has_media_art_attempt_stamp());
         assert!(!should_attempt_media_art_enrichment(&detail));
 
         let wiki_search_url = media_art::build_wikipedia_media_search_url(
@@ -2400,7 +2392,7 @@ mod tests {
             retryable_urls: vec![itunes_url.to_string()],
         };
         enrich_media_art_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
-        assert!(!has_media_art_attempt_stamp(&detail.entry));
+        assert!(!detail.entry.has_media_art_attempt_stamp());
         assert!(should_attempt_media_art_enrichment(&detail));
     }
 
@@ -2651,7 +2643,7 @@ mod tests {
         );
         assert_eq!(updated.entry.identifier("openlibrary"), Some("OL123W"));
         assert_eq!(updated.entry.metadata.get("custom_note"), Some(&Value::from("keep")));
-        assert!(has_media_art_attempt_stamp(&updated.entry));
+        assert!(updated.entry.has_media_art_attempt_stamp());
         // Already-attempted DOI book must not auto-run document enrichment.
         assert!(!book_should_auto_run_document_enrichment(&updated));
 

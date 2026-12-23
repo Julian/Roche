@@ -52,7 +52,6 @@ function makeQueuedEpisode(id: string, title: string, duration = 1200): Item {
     entry_kind: 'podcast_episode',
     feed_id: 'feed-1',
     feed_url: 'https://podcast.example/feed.xml',
-    feed_site_url: null,
     feed_title: 'Podcast Show',
     feed_thumbnail_url: null,
     feed_show_in_inbox: true,
@@ -88,8 +87,6 @@ function queueRes(items: Item[]): AudioQueueResponse {
   const total = items.reduce((s, i) => s + (i.duration ?? 0), 0);
   return {
     items,
-    total_count: items.length,
-    total_duration_secs: total,
     remaining_duration_secs: total,
   };
 }

@@ -412,7 +412,7 @@ async fn test_dual_auth_isolation_precedence_peer_sync_expiry_and_masked_csrf() 
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/auth/pair")
+                .uri("/auth/pair")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::json!({
@@ -901,18 +901,12 @@ async fn test_spa_api_home_reader_finish_unfinish_and_rank_session() {
         .await
         .unwrap();
 
-    // 1. GET /api/v1/home (both default and include_unread=false)
+    // 1. GET /api/v1/home
     let home_resp = get_authed(&app, "/api/v1/home", &cookie).await;
     assert_eq!(home_resp.status(), StatusCode::OK);
     let home_json = read_body_json(home_resp).await;
     assert_eq!(home_json["unread_total"], 1);
-    assert_eq!(home_json["unread_items"].as_array().unwrap().len(), 1);
-
-    let home_no_unread_resp = get_authed(&app, "/api/v1/home?include_unread=false", &cookie).await;
-    assert_eq!(home_no_unread_resp.status(), StatusCode::OK);
-    let home_no_unread_json = read_body_json(home_no_unread_resp).await;
-    assert_eq!(home_no_unread_json["unread_total"], 1);
-    assert_eq!(home_no_unread_json["unread_items"].as_array().unwrap().len(), 0);
+    assert!(home_json.get("unread_items").is_none());
 
     // 2. GET /api/v1/items/{id}/reader verifies sanitization & accessibility hardening
     let reader_resp = get_authed(&app, &format!("/api/v1/items/{}/reader", item.id), &cookie).await;
@@ -936,7 +930,6 @@ async fn test_spa_api_home_reader_finish_unfinish_and_rank_session() {
     .await;
     assert_eq!(fin_resp.status(), StatusCode::OK);
     let fin_json = read_body_json(fin_resp).await;
-    assert_eq!(fin_json["has_feed"], true);
     assert_eq!(fin_json["item"]["is_finished"], true);
 
     let unfin_resp = post_json_authed(
@@ -1171,9 +1164,9 @@ async fn test_spa_api_contracts_security_and_background_refresh() {
     assert_eq!(want_hits.len(), 1);
     assert!(want_hits[0]["queue_id"].is_string());
     assert!(want_hits[0]["queue_title"].is_string());
-    let actual_queue_slug = want_hits[0]["queue_slug"].as_str().unwrap().to_owned();
+    let actual_queue_id = want_hits[0]["queue_id"].as_str().unwrap().to_owned();
 
-    // Unknown queue slug returns 404; valid queue slug succeeds with empty body
+    // Unknown queue slug returns 404; valid queue ID succeeds with empty body
     let bad_queue_complete = post_json_authed(
         &app,
         &format!("/api/v1/catalog/want/nonexistent-queue/complete/{queued_entry_id}"),
@@ -1189,7 +1182,7 @@ async fn test_spa_api_contracts_security_and_background_refresh() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/catalog/want/{actual_queue_slug}/complete/{queued_entry_id}"))
+                .uri(format!("/api/v1/catalog/want/{actual_queue_id}/complete/{queued_entry_id}"))
                 .header(header::COOKIE, &cookie)
                 .header(CSRF_HEADER_NAME, &csrf)
                 .header("sec-fetch-site", "same-origin")
@@ -1968,7 +1961,7 @@ async fn test_unified_in_progress_home_queues_and_diary_default_finished() {
         .unwrap();
 
     // 3. GET /api/v1/home includes unified in_progress (2 reader items + 1 started book),
-    //    deduplicates shown in_progress from unread_items AND want_to_read_items,
+    //    deduplicates shown in_progress from want_to_read_items,
     //    and filters recent_diary to Finished only.
     let home_json = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
     let home_in_prog = home_json["in_progress"].as_array().unwrap();
@@ -1983,11 +1976,6 @@ async fn test_unified_in_progress_home_queues_and_diary_default_finished() {
             .any(|r| r["source"] == "catalog" && r["entry"]["id"] == book_started.id)
     );
 
-    let home_unread = home_json["unread_items"].as_array().unwrap();
-    assert!(
-        !home_unread.iter().any(|i| i["id"] == art.id),
-        "in-progress feed item must be deduplicated from Home unread_items"
-    );
     let home_wtr = home_json["want_to_read_items"].as_array().unwrap();
     assert!(
         !home_wtr.iter().any(|i| i["id"] == saved_in_prog.id),
@@ -2207,23 +2195,12 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
         "up_next must be hidden from queues"
     );
 
-    // 4. Check /api/v1/home: capped at 4 in_progress, unshown 5th/6th reader items stay in unread_items,
+    // 4. Check /api/v1/home: capped at 4 in_progress,
     //    and legacy up_next does not inflate other_want_total
     let home_json = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
     let home_in_prog = home_json["in_progress"].as_array().unwrap();
     assert_eq!(home_in_prog.len(), 4);
     assert_eq!(home_json["other_want_total"], 0);
-    let home_unread_ids: Vec<&str> = home_json["unread_items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|i| i["id"].as_str())
-        .collect();
-    assert!(
-        home_unread_ids.contains(&boundary_ids[1].as_str())
-            || home_unread_ids.contains(&boundary_ids[2].as_str()),
-        "in-progress reader item past Home's 4-item cap must remain visible in unread_items"
-    );
 
     // 5. POST /api/v1/catalog/entries/{id}/log validation: missing CSRF -> 403, invalid status -> 400
     let no_csrf = post_json_authed(

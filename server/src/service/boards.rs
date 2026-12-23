@@ -108,7 +108,6 @@ pub struct BoardItemsPage {
     pub items: Vec<BoardItemView>,
     pub page: usize,
     pub per_page: usize,
-    pub total_buffered: usize,
     pub has_more_buffered: bool,
     pub has_more_live: bool,
     pub is_live_page: bool,
@@ -136,8 +135,6 @@ pub struct BoardReaderView {
     pub content_html: Option<String>,
     pub extracted_summary: Option<String>,
     pub thumbnail_url: Option<String>,
-    pub is_self_post: bool,
-    pub from_cache: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub fallback_reason: Option<BoardReaderFallbackReason>,
@@ -157,7 +154,6 @@ pub struct BoardDismissOutcome {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BoardPromoteResult {
     pub entry_id: String,
-    pub created_new: bool,
     pub item: Item,
     pub board_item: Option<BoardItemView>,
 }
@@ -396,7 +392,6 @@ impl BoardService<'_> {
                 items: hydrated,
                 page: safe_page,
                 per_page: safe_per_page,
-                total_buffered: buffered_count,
                 has_more_buffered: false,
                 has_more_live: live_fetch.has_more,
                 is_live_page: true,
@@ -427,7 +422,6 @@ impl BoardService<'_> {
             items: slice.items,
             page: safe_page,
             per_page: safe_per_page,
-            total_buffered: slice.total_buffered,
             has_more_buffered: slice.has_more_buffered,
             has_more_live,
             is_live_page: false,
@@ -456,19 +450,16 @@ impl BoardService<'_> {
             None => None,
         };
 
-        let is_self_post = raw_item.is_self_post();
-        if is_self_post {
+        if raw_item.is_self_post() {
             let content_html = raw_item.self_text_html.filter(|h| !h.trim().is_empty());
             let fallback_reason =
                 content_html.is_none().then_some(BoardReaderFallbackReason::SelfPostEmpty);
             return Ok(BoardReaderView {
                 board,
+                item: item_view,
                 content_html,
                 extracted_summary: raw_item.summary,
                 thumbnail_url: None,
-                item: item_view,
-                is_self_post: true,
-                from_cache: true,
                 fallback_reason,
                 linked_entry,
             });
@@ -480,12 +471,10 @@ impl BoardService<'_> {
         {
             return Ok(BoardReaderView {
                 board,
+                item: item_view,
                 content_html: Some(existing_html.clone()),
                 extracted_summary: entry.summary.clone().or_else(|| raw_item.summary.clone()),
                 thumbnail_url: entry.thumbnail_url.clone(),
-                item: item_view,
-                is_self_post: false,
-                from_cache: true,
                 fallback_reason: None,
                 linked_entry,
             });
@@ -497,12 +486,10 @@ impl BoardService<'_> {
         {
             return Ok(BoardReaderView {
                 board,
+                item: item_view,
                 content_html: cached.content_html,
                 extracted_summary: cached.summary.or_else(|| raw_item.summary.clone()),
                 thumbnail_url: cached.thumbnail_url,
-                item: item_view,
-                is_self_post: false,
-                from_cache: true,
                 fallback_reason: None,
                 linked_entry,
             });
@@ -519,8 +506,6 @@ impl BoardService<'_> {
                     content_html: snap.content_html,
                     extracted_summary: snap.summary.or_else(|| raw_item.summary.clone()),
                     thumbnail_url: snap.thumbnail_url,
-                    is_self_post: false,
-                    from_cache: false,
                     fallback_reason: None,
                     linked_entry,
                 })
@@ -531,8 +516,6 @@ impl BoardService<'_> {
                 content_html: None,
                 extracted_summary: raw_item.summary.clone(),
                 thumbnail_url: None,
-                is_self_post: false,
-                from_cache: false,
                 fallback_reason: Some(reason),
                 linked_entry,
             }),
@@ -674,12 +657,7 @@ impl BoardService<'_> {
             .into_iter()
             .next();
 
-        Ok(BoardPromoteResult {
-            entry_id: outcome.entry_id,
-            created_new: outcome.created_new,
-            item: outcome.item,
-            board_item,
-        })
+        Ok(BoardPromoteResult { entry_id: outcome.entry_id, item: outcome.item, board_item })
     }
 
     /// Undoes completion on a promoted board entry (deleting `'consumed'` logs and resetting
@@ -1015,7 +993,6 @@ mod tests {
 
         // Open reader on Ask HN self-post: uses self_text_html, marks seen, 0 HTML fetches, 0 entries.
         let ask_reader = service.boards().open_reader(&board.id, "104").await.unwrap();
-        assert!(ask_reader.is_self_post);
         assert!(ask_reader.item.is_seen);
         assert!(ask_reader.fallback_reason.is_none());
         assert!(ask_reader.content_html.as_deref().unwrap().contains("favorites"));
@@ -1024,8 +1001,6 @@ mod tests {
 
         // Open reader on external article: extracts HTML once, second call hits in-memory cache.
         let ext_reader_1 = service.boards().open_reader(&board.id, "101").await.unwrap();
-        assert!(!ext_reader_1.is_self_post);
-        assert!(!ext_reader_1.from_cache);
         assert!(ext_reader_1.fallback_reason.is_none());
         let body = ext_reader_1.content_html.as_deref().unwrap();
         assert!(body.contains("Extracted full body text."));
@@ -1033,7 +1008,6 @@ mod tests {
         assert_eq!(html_calls.load(Ordering::SeqCst), 1);
 
         let ext_reader_2 = service.boards().open_reader(&board.id, "101").await.unwrap();
-        assert!(ext_reader_2.from_cache);
         assert!(ext_reader_2.fallback_reason.is_none());
         assert_eq!(html_calls.load(Ordering::SeqCst), 1);
         assert!(db.items().list(None, None, None).await.unwrap().is_empty());
@@ -1045,7 +1019,7 @@ mod tests {
         assert!(empty_reader_1.item.is_seen);
         assert_eq!(html_calls.load(Ordering::SeqCst), 2);
         let empty_reader_2 = service.boards().open_reader(&board.id, "105").await.unwrap();
-        assert!(!empty_reader_2.from_cache, "failed/empty extraction must not be cached");
+        assert!(empty_reader_2.content_html.is_none());
         assert_eq!(html_calls.load(Ordering::SeqCst), 3);
 
         // Dismiss item 101 with backfill_offset = 1 -> returns next visible item (rank #3 -> 105).
@@ -1064,7 +1038,6 @@ mod tests {
         let calls_before_promote = html_calls.load(Ordering::SeqCst);
         let promoted =
             service.boards().promote(&board.id, "101", BoardPromoteAction::Queue).await.unwrap();
-        assert!(promoted.created_new);
         assert!(
             promoted.item.content_html.as_deref().unwrap().contains("Extracted full body text.")
         );
@@ -1198,15 +1171,12 @@ Second paragraph of the abstract.</summary>
 
         // 1. Body-less Ask HN must return SelfPostEmpty with ZERO HTTP calls to news.ycombinator.com.
         let bodyless = service.boards().open_reader(&board.id, "501").await.unwrap();
-        assert!(bodyless.is_self_post);
         assert!(bodyless.content_html.is_none());
         assert_eq!(bodyless.fallback_reason, Some(BoardReaderFallbackReason::SelfPostEmpty));
         assert_eq!(html_calls.load(Ordering::SeqCst), 0);
 
         // 2. arXiv paper extracts sanitized abstract HTML (preserving math < > &) & caches it.
         let paper = service.boards().open_reader(&board.id, "502").await.unwrap();
-        assert!(!paper.is_self_post);
-        assert!(!paper.from_cache);
         assert!(paper.fallback_reason.is_none());
         let paper_html = paper.content_html.as_deref().unwrap();
         assert!(paper_html.contains("x &lt; y &amp; z &gt; 0"));
@@ -1215,7 +1185,7 @@ Second paragraph of the abstract.</summary>
         assert_eq!(html_calls.load(Ordering::SeqCst), 0);
 
         let paper_cached = service.boards().open_reader(&board.id, "502").await.unwrap();
-        assert!(paper_cached.from_cache);
+        assert!(paper_cached.content_html.is_some());
         assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
 
         // 3. PDF, Video, FetchFailed, and Unextractable return accurate fallback reasons & never cache.
@@ -1234,7 +1204,7 @@ Second paragraph of the abstract.</summary>
         assert_eq!(failed.fallback_reason, Some(BoardReaderFallbackReason::FetchFailed));
         assert_eq!(html_calls.load(Ordering::SeqCst), 1);
         let failed_retry = service.boards().open_reader(&board.id, "505").await.unwrap();
-        assert!(!failed_retry.from_cache);
+        assert_eq!(failed_retry.fallback_reason, Some(BoardReaderFallbackReason::FetchFailed));
         assert_eq!(html_calls.load(Ordering::SeqCst), 2);
 
         let blank = service.boards().open_reader(&board.id, "506").await.unwrap();
@@ -1242,7 +1212,7 @@ Second paragraph of the abstract.</summary>
         assert_eq!(blank.fallback_reason, Some(BoardReaderFallbackReason::Unextractable));
         assert_eq!(html_calls.load(Ordering::SeqCst), 3);
         let blank_retry = service.boards().open_reader(&board.id, "506").await.unwrap();
-        assert!(!blank_retry.from_cache);
+        assert_eq!(blank_retry.fallback_reason, Some(BoardReaderFallbackReason::Unextractable));
         assert_eq!(html_calls.load(Ordering::SeqCst), 4);
 
         let challenged = service.boards().open_reader(&board.id, "507").await.unwrap();
@@ -1657,25 +1627,22 @@ Second paragraph of the abstract.</summary>
             )
             .await
             .unwrap();
-        assert!(fin_video.created_new);
         let initial_video_read_at = fin_video.item.read_at.expect("Finish must set read_at");
 
         // 2. Uncached Audio Finish: must NOT trigger an empty background fetch task.
-        let fin_audio = service
+        let _fin_audio = service
             .boards()
             .promote(&board.id, "804", BoardPromoteAction::Finish { notes: None })
             .await
             .unwrap();
-        assert!(fin_audio.created_new);
 
         // 3. Cached arXiv paper promoted to Queue (`had_cached_snapshot && should_run_media`):
         //    must NOT perform a second redundant arXiv Atom API call or HTML fetch.
         let arxiv_reader = service.boards().open_reader(&board.id, "805").await.unwrap();
         assert!(arxiv_reader.content_html.is_some());
         assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
-        let queued_arxiv =
+        let _queued_arxiv =
             service.boards().promote(&board.id, "805", BoardPromoteAction::Queue).await.unwrap();
-        assert!(queued_arxiv.created_new);
 
         // 4. Open Board Reader on existing entries 802 and 803 to populate board_reader_cache,
         //    then Finish both to exercise `enrich_existing_promoted_entry_in_tx`.
@@ -1689,7 +1656,6 @@ Second paragraph of the abstract.</summary>
             .promote(&board.id, "802", BoardPromoteAction::Finish { notes: None })
             .await
             .unwrap();
-        assert!(!fin_backfill.created_new);
         assert_eq!(fin_backfill.entry_id, existing_empty.id);
 
         let fin_preserve = service
@@ -1697,7 +1663,6 @@ Second paragraph of the abstract.</summary>
             .promote(&board.id, "803", BoardPromoteAction::Finish { notes: None })
             .await
             .unwrap();
-        assert!(!fin_preserve.created_new);
         assert_eq!(fin_preserve.entry_id, existing_authored.id);
 
         assert!(service.shutdown_background_tasks(Duration::from_secs(5)).await);

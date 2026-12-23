@@ -11,7 +11,6 @@ function makeItem(overrides: Partial<Item> = {}): Item {
     feed_id: 'feed-1',
     feed_title: 'Systems Podcast',
     feed_url: 'https://systems.example/feed.xml',
-    feed_site_url: null,
     feed_thumbnail_url: 'https://cdn.example/show.jpg',
     feed_show_in_inbox: true,
     title: 'Consensus Deep Dive',

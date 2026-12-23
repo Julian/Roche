@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use url::Url;
 
-use super::{FeedService, fetch_youtube_html_once};
+use super::FeedService;
 use crate::{
     domain::FeedType,
     feeds::{discover_feed_metadata, is_url_placeholder_feed_title},
     ingest::{
         FeedFetcher, FeedIngester, MAX_YOUTUBE_DISCOVERY_HTML_BYTES,
-        discover_feed_icon_with_timeout, probe_favicon_candidates_with_timeout,
+        discover_feed_icon_with_timeout, fetch_youtube_html, probe_favicon_candidates_with_timeout,
     },
     service::AppError,
     util::media_urls::{
@@ -74,10 +74,11 @@ impl FeedService<'_> {
         urls_to_try.push(url.clone());
 
         for candidate_url in urls_to_try {
-            if let Ok(html) = fetch_youtube_html_once(
+            if let Ok(Some(html)) = fetch_youtube_html(
                 &self.service.fetcher,
                 &candidate_url,
-                Duration::from_secs(8),
+                Some(Duration::from_secs(8)),
+                true,
             )
             .await
             {

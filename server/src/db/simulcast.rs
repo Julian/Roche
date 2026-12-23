@@ -118,8 +118,6 @@ pub struct LinkedEntrySummary {
     pub in_audio_queue: bool,
     pub metadata_json: String,
     pub link_origin: EntryLinkOrigin,
-    #[allow(dead_code)]
-    pub link_confidence: Option<f64>,
 }
 
 /// Feed snapshot row loaded for simulcast discovery and matching scans.
@@ -182,11 +180,7 @@ struct RawLinkedEntryRow {
 }
 
 impl RawLinkedEntryRow {
-    fn into_summary(
-        self,
-        link_origin: EntryLinkOrigin,
-        link_confidence: Option<f64>,
-    ) -> LinkedEntrySummary {
+    fn into_summary(self, link_origin: EntryLinkOrigin) -> LinkedEntrySummary {
         LinkedEntrySummary {
             entry_id: self.entry_id,
             feed_id: self.feed_id,
@@ -210,7 +204,6 @@ impl RawLinkedEntryRow {
             in_audio_queue: self.in_audio_queue,
             metadata_json: self.metadata_json,
             link_origin,
-            link_confidence,
         }
     }
 }
@@ -312,35 +305,31 @@ impl<'a> SimulcastRepo<'a> {
 
     /// Bounded BFS over live (`merged_into_id IS NULL`) active `'linked'` edges starting at `root`.
     ///
-    /// Returns `(visited_nodes, sibling_edge_meta)` where `visited_nodes` includes `root` and
-    /// `sibling_edge_meta` maps every discovered sibling (`!= root`) to its connecting
-    /// `(origin, confidence)` (`confidence` is preserved for direct 1-hop edges and `None` for
-    /// transitive 2-hop+ edges).
+    /// Returns `(visited_nodes, sibling_origins)` where `visited_nodes` includes `root` and
+    /// `sibling_origins` maps every discovered sibling (`!= root`) to its connecting origin.
     async fn collect_connected_component_in_tx(
         conn: &mut SqliteConnection,
         root: &str,
         max_depth: usize,
         max_nodes: usize,
-    ) -> std::result::Result<
-        (BTreeSet<String>, HashMap<String, (EntryLinkOrigin, Option<f64>)>),
-        sqlx::Error,
-    > {
+    ) -> std::result::Result<(BTreeSet<String>, HashMap<String, EntryLinkOrigin>), sqlx::Error>
+    {
         let trimmed = root.trim();
         let mut visited: BTreeSet<String> = BTreeSet::new();
-        let mut edge_meta: HashMap<String, (EntryLinkOrigin, Option<f64>)> = HashMap::new();
+        let mut edge_origins: HashMap<String, EntryLinkOrigin> = HashMap::new();
         if trimmed.is_empty() || max_nodes == 0 {
-            return Ok((visited, edge_meta));
+            return Ok((visited, edge_origins));
         }
         visited.insert(trimmed.to_owned());
         let mut frontier: Vec<String> = vec![trimmed.to_owned()];
 
-        for depth in 0..max_depth {
+        for _ in 0..max_depth {
             if frontier.is_empty() || visited.len() >= max_nodes {
                 break;
             }
             let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT neighbor_id, origin, confidence FROM (
-                     SELECT el.entry_b_id AS neighbor_id, el.origin, el.confidence
+                "SELECT neighbor_id, origin FROM (
+                     SELECT el.entry_b_id AS neighbor_id, el.origin
                      FROM entry_links el
                      JOIN entries e ON e.id = el.entry_b_id
                      WHERE el.entry_a_id IN (",
@@ -350,7 +339,7 @@ impl<'a> SimulcastRepo<'a> {
                 ") AND el.status = 'linked'
                    AND e.merged_into_id IS NULL
                      UNION ALL
-                     SELECT el.entry_a_id AS neighbor_id, el.origin, el.confidence
+                     SELECT el.entry_a_id AS neighbor_id, el.origin
                      FROM entry_links el
                      JOIN entries e ON e.id = el.entry_a_id
                      WHERE el.entry_b_id IN (",
@@ -363,11 +352,11 @@ impl<'a> SimulcastRepo<'a> {
                  ORDER BY neighbor_id ASC",
             );
 
-            let rows: Vec<(String, EntryLinkOrigin, Option<f64>)> =
+            let rows: Vec<(String, EntryLinkOrigin)> =
                 qb.build_query_as().fetch_all(&mut *conn).await?;
 
             let mut next_frontier = Vec::new();
-            for (neighbor_id, origin, confidence) in rows {
+            for (neighbor_id, origin) in rows {
                 if visited.contains(&neighbor_id) {
                     continue;
                 }
@@ -375,14 +364,13 @@ impl<'a> SimulcastRepo<'a> {
                     break;
                 }
                 visited.insert(neighbor_id.clone());
-                let stored_conf = if depth == 0 { confidence } else { None };
-                edge_meta.entry(neighbor_id.clone()).or_insert((origin, stored_conf));
+                edge_origins.entry(neighbor_id.clone()).or_insert(origin);
                 next_frontier.push(neighbor_id);
             }
             frontier = next_frontier;
         }
 
-        Ok((visited, edge_meta))
+        Ok((visited, edge_origins))
     }
 
     async fn fetch_entry_eligibility_in_tx(
@@ -923,9 +911,9 @@ impl<'a> SimulcastRepo<'a> {
         let mut rows: Vec<LinkedEntrySummary> = raw_rows
             .into_iter()
             .map(|r| {
-                let (link_origin, link_confidence) =
-                    edge_meta.get(&r.entry_id).copied().unwrap_or((EntryLinkOrigin::Manual, None));
-                r.into_summary(link_origin, link_confidence)
+                let link_origin =
+                    edge_meta.get(&r.entry_id).copied().unwrap_or(EntryLinkOrigin::Manual);
+                r.into_summary(link_origin)
             })
             .collect();
 
@@ -2833,15 +2821,6 @@ mod tests {
         assert_eq!(both_prog.len(), 1);
         assert_eq!(both_prog[0].id, pod_id);
 
-        // B2: `is_favorite = Some(true)` returns YouTube when only YouTube is starred.
-        let favs = db
-            .items()
-            .list_filtered(&ItemFilter { is_favorite: Some(true), ..Default::default() })
-            .await
-            .unwrap();
-        assert_eq!(favs.len(), 1);
-        assert_eq!(favs[0].id, physics_vid_id);
-
         // B2: `search` in Global Inbox matches shadowed YouTube title `"Holographic"`!
         let search_inbox = db
             .items()
@@ -3029,7 +3008,7 @@ mod tests {
         // 1. Finish Podcast without notes -> finishing YouTube with notes backfills onto Podcast's
         //    existing log without duplicating Diary rows!
         let _ = db.items().finish_reader_item(&pod_id, None).await.unwrap();
-        let (_, yt_log) =
+        let yt_log =
             db.items().finish_reader_item(&yt_id, Some("Backfilled note")).await.unwrap().unwrap();
         assert_eq!(yt_log.notes.as_deref(), Some("Backfilled note"));
         assert!(!db.audio_queue().is_entry_in_audio_queue(&pod_id).await.unwrap());
@@ -3117,23 +3096,6 @@ mod tests {
         assert_eq!(
             remaining_pod_queues, 0,
             "promoting a Started log to Consumed must detach linked siblings from Want and Audio Up Next"
-        );
-
-        // 5. `count_by_status(ItemStatus::Archived)` ignores preserved-history `inbox_state = 'none'`
-        //    entries that still belong to a feed collection!
-        let _ = db.items().unfinish_reader_item(&yt_id).await.unwrap();
-        assert!(db.items().dismiss(&pod_id).await.unwrap());
-        assert_eq!(db.items().count_by_status(ItemStatus::Archived).await.unwrap(), 1);
-        sqlx::query("UPDATE entry_state SET inbox_state = 'none' WHERE entry_id IN (?, ?)")
-            .bind(&pod_id)
-            .bind(&yt_id)
-            .execute(db.pool())
-            .await
-            .unwrap();
-        assert_eq!(
-            db.items().count_by_status(ItemStatus::Archived).await.unwrap(),
-            0,
-            "preserved-history inbox_state='none' entries must not be counted as Archived inbox items"
         );
     }
 }

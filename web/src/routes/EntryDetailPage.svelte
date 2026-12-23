@@ -346,16 +346,16 @@
     if (!data || busy) return false;
     busy = true;
     try {
-      await endpoints.catalog.logConsumption({
-        entry_id: data.detail.entry.id,
+      const res = await endpoints.catalog.logEntry(data.detail.entry.id, {
         status: payload.status,
         notes: payload.notes,
+        rank_after: payload.rankAfter,
       });
       toast.show('Logged to Diary');
-      const slug = defaultListSlug;
-      if (payload.status === 'consumed' && payload.rankAfter && slug) {
+      if (payload.status === 'consumed' && payload.rankAfter && res.rank_slug) {
+        const focusId = res.logged.entry.id || data.detail.entry.id;
         router.navigate(
-          `/rank/${encodeURIComponent(slug)}?focus=${encodeURIComponent(data.detail.entry.id)}`,
+          `/rank/${encodeURIComponent(res.rank_slug)}?focus=${encodeURIComponent(focusId)}`,
         );
       } else {
         await loadEntry(false);

@@ -379,7 +379,7 @@ mod tests {
         let (status, refresh_all) =
             send_json(&app, "POST", "/api/v1/refresh-all", Some(&auth), None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(refresh_all["boards_refreshed"], 1);
+        assert_eq!(refresh_all["total"], 1);
 
         // 5. Buffered pagination & live_more lazy page
         let (status, page1) = send_json(
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(undismissed["state"]["dismissed_at"].is_null());
 
-        // 8. Promote across queue / star / finish / tag / list (dedups on same canonical entry)
+        // 8. Promote across queue / star / finish (dedups on same canonical entry)
         let (status, p_queue) = send_json(
             &app,
             "POST",
@@ -478,7 +478,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(p_queue["result"]["created_new"], true);
         let entry_id = p_queue["result"]["entry_id"].as_str().unwrap().to_owned();
         assert_eq!(p_queue["result"]["board_item"]["in_want_to_read"], true);
         assert_eq!(p_queue["result"]["item"]["discussions"][0]["external_id"], "201");
@@ -492,7 +491,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(p_star["result"]["created_new"], false);
         assert_eq!(p_star["result"]["entry_id"], entry_id);
         assert_eq!(p_star["result"]["board_item"]["is_favorite"], true);
 
@@ -506,38 +504,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(p_finish["result"]["board_item"]["is_finished"], true);
-
-        let tag = db.tags().create("systems", None).await.unwrap();
-        let (status, _) = send_json(
-            &app,
-            "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
-            Some(&auth),
-            Some(json!({ "action": "tag", "tag_id": tag.id })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-
-        let list = db
-            .catalog()
-            .create_manual_collection(
-                "Reading Club",
-                None,
-                crate::domain::CollectionRole::List,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        let (status, _) = send_json(
-            &app,
-            "POST",
-            &format!("/api/v1/boards/{board_id}/items/201/promote-view"),
-            Some(&auth),
-            Some(json!({ "action": "list", "collection_id": list.id })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
 
         // Verify GET /api/v1/items/{entry_id} exposes discussions and Feed Inbox excludes promoted item.
         let (status, item_resp) =

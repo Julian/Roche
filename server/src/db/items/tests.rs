@@ -380,17 +380,6 @@ async fn test_default_published_sort_and_archive_batch() {
     // `count_unread` counts Feed Inbox unread items (`inbox_state = 'unread'`), excluding manual `want:read` items
     assert_eq!(items.count_unread().await.unwrap(), 2);
 
-    let unread_only = items
-        .list_filtered(&ItemFilter { is_read: Some(false), ..Default::default() })
-        .await
-        .unwrap();
-    assert!(!unread_only.iter().any(|i| i.id == item_new.id));
-    let read_only = items
-        .list_filtered(&ItemFilter { is_read: Some(true), ..Default::default() })
-        .await
-        .unwrap();
-    assert!(read_only.iter().any(|i| i.id == item_new.id));
-
     assert!(items.update(&item_new.id, None, None, None, ReadAtPatch::MarkUnread).await.unwrap());
     let unread_again = items.get(&item_new.id).await.unwrap().unwrap();
     assert!(unread_again.read_at.is_none());
@@ -437,8 +426,7 @@ async fn test_default_published_sort_and_archive_batch() {
         ArchiveBatchScope::from_request(&["   ".to_string()], Some(&feed.id), true).unwrap();
     let archived = items.archive_batch(&scope).await.unwrap();
     assert_eq!(archived, 2);
-    assert_eq!(items.count_by_status(ItemStatus::Unread).await.unwrap(), 0);
-    assert_eq!(items.count_by_status(ItemStatus::Archived).await.unwrap(), 2);
+    assert_eq!(items.count_unread().await.unwrap(), 0);
     let still_in_wtr = items.get(&huge_item.id).await.unwrap().unwrap();
     assert!(still_in_wtr.in_want_to_read);
 
@@ -1355,7 +1343,6 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
     assert_eq!(dismissed_hidden, 1);
     assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Archived);
     assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 0);
-    assert_eq!(db.items().count_by_status(ItemStatus::Archived).await.unwrap(), 3);
 
     // 7b. Global inbox_only = true ALSO excludes hidden-only items for Dismissed and All,
     //     while specific feed_id = Some(hidden_feed.id) still returns them!

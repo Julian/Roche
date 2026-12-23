@@ -199,7 +199,9 @@ impl SyncRepo<'_> {
                     .await?;
 
                     let is_clean = input_exact && outcome.state == inc_snap;
-                    ctx.record_feed_link_echo(&first_id, &second_id, is_clean);
+                    ctx.echo(|s| {
+                        s.feed_links.record((first_id.clone(), second_id.clone()), is_clean);
+                    });
                     existing_cache.insert(
                         key,
                         Some(ExistingFeedLinkRow {
@@ -231,7 +233,9 @@ impl SyncRepo<'_> {
 
                         let is_clean =
                             input_exact && outcome.incoming_won && outcome.state == inc_snap;
-                        ctx.record_feed_link_echo(&first_id, &second_id, is_clean);
+                        ctx.echo(|s| {
+                            s.feed_links.record((first_id.clone(), second_id.clone()), is_clean);
+                        });
                         existing_cache.insert(
                             key,
                             Some(ExistingFeedLinkRow {
@@ -244,7 +248,7 @@ impl SyncRepo<'_> {
                             }),
                         );
                     } else if existing_sync_seq > ctx.since_seq || !outcome.incoming_won {
-                        ctx.taint_feed_link_echo(&first_id, &second_id);
+                        ctx.echo(|s| s.feed_links.taint((first_id.clone(), second_id.clone())));
                     }
                 }
             }
@@ -392,7 +396,9 @@ impl SyncRepo<'_> {
                     .await?;
 
                     let is_clean = input_exact && outcome.state == inc_snap;
-                    ctx.record_entry_link_echo(&first_id, &second_id, is_clean);
+                    ctx.echo(|s| {
+                        s.entry_links.record((first_id.clone(), second_id.clone()), is_clean);
+                    });
                     existing_cache.insert(
                         key,
                         Some(ExistingEntryLinkRow {
@@ -424,7 +430,9 @@ impl SyncRepo<'_> {
 
                         let is_clean =
                             input_exact && outcome.incoming_won && outcome.state == inc_snap;
-                        ctx.record_entry_link_echo(&first_id, &second_id, is_clean);
+                        ctx.echo(|s| {
+                            s.entry_links.record((first_id.clone(), second_id.clone()), is_clean);
+                        });
                         existing_cache.insert(
                             key,
                             Some(ExistingEntryLinkRow {
@@ -437,7 +445,7 @@ impl SyncRepo<'_> {
                             }),
                         );
                     } else if existing_sync_seq > ctx.since_seq || !outcome.incoming_won {
-                        ctx.taint_entry_link_echo(&first_id, &second_id);
+                        ctx.echo(|s| s.entry_links.taint((first_id.clone(), second_id.clone())));
                     }
                 }
             }

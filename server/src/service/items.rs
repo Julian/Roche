@@ -31,13 +31,6 @@ pub struct ItemDetail {
     pub metadata: Option<serde_json::Value>,
 }
 
-/// Outcome of atomically finishing a reader item (archived + `consumed` diary log).
-#[derive(Debug, Clone)]
-pub struct FinishedReaderItem {
-    pub has_feed: bool,
-    pub logged: ConsumptionLogView,
-}
-
 pub struct ItemService<'a> {
     pub(super) service: &'a RocheService,
 }
@@ -336,7 +329,6 @@ impl ItemService<'_> {
         status: Option<ItemStatus>,
         is_favorite: Option<bool>,
         read_progress: Option<f64>,
-        read_at: ReadAtPatch,
         progress_source: Option<ProgressSource>,
     ) -> Result<ItemDetail, AppError> {
         if let Some(p) = read_progress
@@ -348,7 +340,14 @@ impl ItemService<'_> {
             .service
             .db
             .items()
-            .update_with_source(id, status, is_favorite, read_progress, read_at, progress_source)
+            .update_with_source(
+                id,
+                status,
+                is_favorite,
+                read_progress,
+                ReadAtPatch::Unchanged,
+                progress_source,
+            )
             .await?
         {
             return Err(AppError::not_found("Item not found"));
@@ -362,13 +361,11 @@ impl ItemService<'_> {
         &self,
         id: &str,
         notes: Option<&str>,
-    ) -> Result<FinishedReaderItem, AppError> {
-        let Some((has_feed, logged)) =
-            self.service.db.items().finish_reader_item(id, notes).await?
-        else {
+    ) -> Result<ConsumptionLogView, AppError> {
+        let Some(logged) = self.service.db.items().finish_reader_item(id, notes).await? else {
             return Err(AppError::not_found("Item not found"));
         };
-        Ok(FinishedReaderItem { has_feed, logged })
+        Ok(logged)
     }
 
     /// Atomically unfinishes a reader item with explicit control over whether non-feed items are
@@ -524,11 +521,10 @@ mod tests {
             .await
             .unwrap();
 
-        let outcome =
+        let logged =
             service.items().finish_reader_item(&saved.id, Some("Great read")).await.unwrap();
-        assert!(!outcome.has_feed);
-        assert_eq!(outcome.logged.entry.id, saved.id);
-        assert_eq!(outcome.logged.notes.as_deref(), Some("Great read"));
+        assert_eq!(logged.entry.id, saved.id);
+        assert_eq!(logged.notes.as_deref(), Some("Great read"));
 
         let updated = service.items().get(&saved.id).await.unwrap();
         assert_eq!(updated.item.status, ItemStatus::Archived);
@@ -924,14 +920,7 @@ mod tests {
         // 1. Partial progress on unread article resets to 0.0 when full article is fetched
         service
             .items()
-            .update_with_source(
-                &article_id,
-                None,
-                None,
-                Some(0.65),
-                ReadAtPatch::Unchanged,
-                Some(ProgressSource::Reader),
-            )
+            .update_with_source(&article_id, None, None, Some(0.65), Some(ProgressSource::Reader))
             .await
             .unwrap();
         let after_partial = service

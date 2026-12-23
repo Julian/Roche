@@ -4,12 +4,23 @@ use super::{
     AppError, FeedLinkSuggestionView, RocheService, SimulcastScanOptions, SimulcastScanReport,
     simulcast_scan::{list_feed_link_suggestions, match_entries_for_feed_pair, scan_simulcasts},
 };
-use crate::db::{
-    FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, SplitEntryOutcome,
-};
+use crate::db::{FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, SplitEntryOutcome};
 
 pub struct SimulcastService<'a> {
     pub(super) service: &'a RocheService,
+}
+
+fn require_non_empty_id_pair<'a>(
+    first: &'a str,
+    second: &'a str,
+    label: &str,
+) -> Result<(&'a str, &'a str), AppError> {
+    let a = first.trim();
+    let b = second.trim();
+    if a.is_empty() || b.is_empty() {
+        return Err(AppError::bad_request(format!("{label} IDs must be non-empty")));
+    }
+    Ok((a, b))
 }
 
 impl SimulcastService<'_> {
@@ -18,11 +29,7 @@ impl SimulcastService<'_> {
         entry_id: &str,
         target_entry_id: &str,
     ) -> Result<LinkEntriesOutcome, AppError> {
-        let a = entry_id.trim();
-        let b = target_entry_id.trim();
-        if a.is_empty() || b.is_empty() {
-            return Err(AppError::bad_request("Entry IDs must be non-empty"));
-        }
+        let (a, b) = require_non_empty_id_pair(entry_id, target_entry_id, "Entry")?;
         Ok(self.service.db.simulcast().link_entries(a, b, EntryLinkOrigin::Manual, None).await?)
     }
 
@@ -31,11 +38,7 @@ impl SimulcastService<'_> {
         entry_id: &str,
         target_entry_id: &str,
     ) -> Result<String, AppError> {
-        let a = entry_id.trim();
-        let b = target_entry_id.trim();
-        if a.is_empty() || b.is_empty() {
-            return Err(AppError::bad_request("Entry IDs must be non-empty"));
-        }
+        let (a, b) = require_non_empty_id_pair(entry_id, target_entry_id, "Entry")?;
         Ok(self.service.db.simulcast().unlink_entry_pair(a, b).await?)
     }
 
@@ -47,13 +50,6 @@ impl SimulcastService<'_> {
         Ok(self.service.db.simulcast().split_entry_from_group(trimmed).await?)
     }
 
-    pub async fn list_linked_entries(
-        &self,
-        entry_id: &str,
-    ) -> Result<Vec<LinkedEntrySummary>, AppError> {
-        Ok(self.service.db.simulcast().list_linked_entries(entry_id).await?)
-    }
-
     pub async fn search_link_candidates(
         &self,
         entry_id: &str,
@@ -62,10 +58,6 @@ impl SimulcastService<'_> {
     ) -> Result<Vec<LinkCandidateRow>, AppError> {
         let cap = limit.unwrap_or(20).clamp(1, 50);
         Ok(self.service.db.simulcast().search_link_candidates(entry_id, query, cap).await?)
-    }
-
-    pub async fn list_feed_links(&self) -> Result<Vec<FeedLinkView>, AppError> {
-        Ok(self.service.db.simulcast().list_feed_links().await?)
     }
 
     pub async fn list_feed_link_suggestions(
@@ -87,11 +79,7 @@ impl SimulcastService<'_> {
         second_feed_id: &str,
         static_video_feed_id: Option<&str>,
     ) -> Result<FeedLinkView, AppError> {
-        let first = first_feed_id.trim();
-        let second = second_feed_id.trim();
-        if first.is_empty() || second.is_empty() {
-            return Err(AppError::bad_request("Feed IDs must be non-empty"));
-        }
+        let (first, second) = require_non_empty_id_pair(first_feed_id, second_feed_id, "Feed")?;
         let mut view = self
             .service
             .db
@@ -123,11 +111,7 @@ impl SimulcastService<'_> {
         second_feed_id: &str,
         static_video_feed_id: Option<&str>,
     ) -> Result<FeedLinkView, AppError> {
-        let first = first_feed_id.trim();
-        let second = second_feed_id.trim();
-        if first.is_empty() || second.is_empty() {
-            return Err(AppError::bad_request("Feed IDs must be non-empty"));
-        }
+        let (first, second) = require_non_empty_id_pair(first_feed_id, second_feed_id, "Feed")?;
         Ok(self
             .service
             .db
@@ -141,25 +125,8 @@ impl SimulcastService<'_> {
         first_feed_id: &str,
         second_feed_id: &str,
     ) -> Result<(), AppError> {
-        let first = first_feed_id.trim();
-        let second = second_feed_id.trim();
-        if first.is_empty() || second.is_empty() {
-            return Err(AppError::bad_request("Feed IDs must be non-empty"));
-        }
+        let (first, second) = require_non_empty_id_pair(first_feed_id, second_feed_id, "Feed")?;
         let _ = self.service.db.simulcast().unlink_feeds(first, second).await?;
         Ok(())
-    }
-
-    pub async fn is_feed_marked_static_video_for_group(
-        &self,
-        feed_id: &str,
-        linked_feed_ids: &[String],
-    ) -> Result<bool, AppError> {
-        Ok(self
-            .service
-            .db
-            .simulcast()
-            .is_feed_marked_static_video_for_group(feed_id, linked_feed_ids)
-            .await?)
     }
 }

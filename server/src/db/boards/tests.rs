@@ -8,7 +8,7 @@ use url::Url;
 
 use super::*;
 use crate::db::{
-    CollectionRole, ContentType, Db, InboxState, NewItem, entries_core::resolve_dedup_entry_id,
+    ConsumptionStatus, ContentType, Db, InboxState, NewItem, entries_core::resolve_dedup_entry_id,
 };
 
 fn sample_candidate(
@@ -344,47 +344,6 @@ async fn test_dedup_and_promotion_all_actions_and_discussions_projection() {
     assert!(promo_star.item.is_favorite);
     assert_eq!(promo_star.item.inbox_state, InboxState::None);
 
-    // 5. Promote via Tag
-    let item_204 = db.boards().get_item(&board.id, "204").await.unwrap().unwrap();
-    let promo_tag = db
-        .boards()
-        .promote_item_to_entry(
-            &board,
-            &item_204,
-            &BoardPromoteContent::default(),
-            &BoardPromoteAction::Tag { tag_id: None, tag_name: Some("systems".to_owned()) },
-        )
-        .await
-        .unwrap();
-    assert_eq!(promo_tag.item.tag_names.0, vec!["systems"]);
-
-    // 6. Promote via List
-    let custom_list = db
-        .catalog()
-        .create_manual_collection("Weekend Reads", None, CollectionRole::List, None, None)
-        .await
-        .unwrap();
-    let item_205 = db.boards().get_item(&board.id, "205").await.unwrap().unwrap();
-    let promo_list = db
-        .boards()
-        .promote_item_to_entry(
-            &board,
-            &item_205,
-            &BoardPromoteContent::default(),
-            &BoardPromoteAction::List { list_slug_or_id: custom_list.id.clone() },
-        )
-        .await
-        .unwrap();
-    let in_list: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
-    )
-    .bind(&custom_list.id)
-    .bind(&promo_list.entry_id)
-    .fetch_optional(db.pool())
-    .await
-    .unwrap();
-    assert!(in_list.is_some());
-
     // Board list now reflects inline status badges for all promoted items!
     let views_after =
         db.boards().list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10).await.unwrap();
@@ -476,7 +435,6 @@ async fn test_board_feed_matching_coupled_dismiss_finish_and_live_discussions() 
     let slice =
         db.boards().list_items_view(&board.id, BoardOrderMode::Ranked, false, 0, 10).await.unwrap();
     assert_eq!(slice.items.len(), 2);
-    assert_eq!(slice.total_buffered, 2);
     let b_meta = db.boards().get(&board.id).await.unwrap().unwrap();
     assert_eq!(b_meta.visible_count, 2);
 
@@ -872,7 +830,10 @@ async fn test_promote_never_stores_board_submitter_as_creator_and_preserves_mult
     assert_eq!(after_enrich.entry.creators, vec!["Jane Doe", "John Smith"]);
     assert_eq!(after_enrich.entry.published_at, Some(enriched_pub));
     assert_eq!(after_enrich.entry.release_year, Some(2023));
-    assert!(after_enrich.has_consumed_log, "enrichment must preserve consumption_log");
+    assert!(
+        after_enrich.log_history.iter().any(|l| l.status == ConsumptionStatus::Consumed),
+        "enrichment must preserve consumption_log"
+    );
 
     // 2. Cached multi-author extract stores distinct deduped authors, real title, and real year,
     //    ignoring `item.author` ("pg").

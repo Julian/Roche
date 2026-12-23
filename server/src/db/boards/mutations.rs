@@ -24,7 +24,7 @@ use super::{
 use crate::{
     db::{
         ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
-        DbResult as Result, EntryKind, InboxState, Item, SyncRepo, TagRepo, WriteTx,
+        DbResult as Result, EntryKind, InboxState, Item, SyncRepo, WriteTx,
         entries_core::{self, EntryInsertParams, EntryStateUpsert, resolve_dedup_entry_id},
         items::{
             ItemContentProjection, item_select_query_builder, set_collection_flag_membership_in_tx,
@@ -898,26 +898,6 @@ impl BoardRepo<'_> {
             BoardPromoteAction::Finish { notes } => {
                 Self::apply_promote_finish_in_tx(tx, entry_id, notes.as_deref(), now).await?;
             }
-            BoardPromoteAction::Tag { tag_id, tag_name } => {
-                Self::apply_promote_tag_in_tx(
-                    tx,
-                    entry_id,
-                    tag_id.as_deref(),
-                    tag_name.as_deref(),
-                    now,
-                )
-                .await?;
-            }
-            BoardPromoteAction::List { list_slug_or_id } => {
-                CatalogRepo::add_entry_to_manual_collection_in_tx(
-                    tx,
-                    list_slug_or_id,
-                    entry_id,
-                    None,
-                    now,
-                )
-                .await?;
-            }
         }
         Ok(())
     }
@@ -977,35 +957,5 @@ impl BoardRepo<'_> {
             .await?;
         }
         Ok(())
-    }
-
-    async fn apply_promote_tag_in_tx(
-        tx: &mut WriteTx<'_>,
-        entry_id: &str,
-        tag_id: Option<&str>,
-        tag_name: Option<&str>,
-        now: UtcDateTime,
-    ) -> Result<()> {
-        if let Some(tid) = tag_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let exists: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM collection_specs WHERE collection_id = ? AND collection_role = 'tag' LIMIT 1",
-            )
-            .bind(tid)
-            .fetch_optional(tx.conn())
-            .await?;
-            if exists.is_none() {
-                return Err(DbError::NotFound(format!("Tag '{tid}'")));
-            }
-            TagRepo::attach_in_tx(tx, entry_id, tid, now).await?;
-            Ok(())
-        } else if let Some(name) = tag_name.map(str::trim).filter(|s| !s.is_empty()) {
-            let _ = TagRepo::get_or_create_and_attach_in_tx(tx, entry_id, name, now).await?;
-            Ok(())
-        } else {
-            Err(DbError::InvalidInput(
-                "Either tag_id or tag_name must be provided when promoting with action 'tag'"
-                    .to_owned(),
-            ))
-        }
     }
 }

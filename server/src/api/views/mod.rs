@@ -29,17 +29,14 @@ pub(super) use self::{
         BoardReaderRichPayload, BoardUndismissViewRequest, BoardUndismissViewResponse,
     },
     diary::{
-        DiaryPagePayload, DiaryPageQuery, QueuesPayload, QueuesQuery, QuickLogApiResponse,
-        WantCompleteRequest, WantCompleteResponse,
+        DiaryPagePayload, DiaryPageQuery, QueuesPayload, QuickLogApiResponse, WantCompleteRequest,
+        WantCompleteResponse,
     },
     entries::{
         EntryDetailRichPayload, EntryDetailRichQuery, EntryLogRequest, EntryLogResponse,
         EntryParentListLink, EntryQueueToggleRequest,
     },
-    home::{
-        HomePayload, HomeQuery, InboxPagePayload, RefreshAllResponse, RichSearchPayload,
-        RichSearchQuery,
-    },
+    home::{HomePayload, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
     lists::{
         ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery,
         ResolveAddListEntryRequest, ResolveAddListEntryResponse,
@@ -188,15 +185,12 @@ pub struct AudioQueueResponse {
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub favicon_candidates: HashMap<String, Vec<String>>,
-    pub total_count: usize,
-    pub total_duration_secs: i64,
     pub remaining_duration_secs: i64,
 }
 
 impl AudioQueueResponse {
     #[must_use]
     pub fn from_items(mut items: Vec<Item>, https_only: bool) -> Self {
-        let mut total_duration_secs = 0_i64;
         let mut remaining_duration_secs = 0_i64;
         let mut title_html = HashMap::with_capacity(items.len());
         let mut title_plain = HashMap::with_capacity(items.len());
@@ -208,21 +202,11 @@ impl AudioQueueResponse {
                 .insert(item.id.clone(), resolve_item_favicon_candidates(item, https_only));
             sanitize_item_plain_fields(item, true);
             if let Some(dur) = item.duration.filter(|&d| d > 0) {
-                total_duration_secs = total_duration_secs.saturating_add(dur);
                 remaining_duration_secs = remaining_duration_secs
                     .saturating_add(compute_remaining_duration_secs(Some(dur), item.read_progress));
             }
         }
-        let total_count = items.len();
-        Self {
-            items,
-            title_html,
-            title_plain,
-            favicon_candidates,
-            total_count,
-            total_duration_secs,
-            remaining_duration_secs,
-        }
+        Self { items, title_html, title_plain, favicon_candidates, remaining_duration_secs }
     }
 }
 
@@ -439,9 +423,9 @@ pub(super) async fn resolve_entry_reader_rank_info(
         let entry_id = slug.as_ref().map(|_| consumed_id);
         (slug, entry_id, self_is_consumed)
     };
-    let catalog = service.catalog();
+    let catalog_repo = service.db().catalog();
     let ((rank_slug, rank_entry_id, self_is_consumed), meta_res) =
-        tokio::join!(rank_fut, catalog.get_entry_reader_meta(&item.id));
+        tokio::join!(rank_fut, catalog_repo.get_entry_reader_meta(&item.id));
     let has_default_list = item.entry_kind.default_list_slug().is_some();
     let allow_self_rank = !is_consumed || self_is_consumed;
     match meta_res {

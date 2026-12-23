@@ -523,9 +523,8 @@ pub(super) async fn run_log_entry_cmd(
 ) -> anyhow::Result<()> {
     let catalog = CatalogService::new(db);
     let input = args.to_upsert_input()?;
-    let logged = catalog
-        .log_entry_resolved_or_upsert(None, Some(&input), status, args.notes.as_deref(), None)
-        .await?;
+    let logged =
+        catalog.log_entry_resolved_or_upsert(&input, status, args.notes.as_deref()).await?;
     println!(
         "Logged {} '{}' ({})",
         logged.status.as_str(),

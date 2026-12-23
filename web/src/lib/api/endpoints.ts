@@ -30,7 +30,6 @@ import type {
   ControlTvRequest,
   CreateBoardRequest,
   CreateCollectionRequest,
-  CreateFeedLinkRequest,
   CreateFeedRequest,
   DiaryPagePayload,
   DiaryPageQuery,
@@ -45,6 +44,7 @@ import type {
   Feed,
   FeedBackfillRequest,
   FeedBackfillResponse,
+  FeedLinkMutationRequest,
   FeedLinksResponse,
   FeedLinkView,
   FeedsListResponse,
@@ -55,7 +55,6 @@ import type {
   GeneratorAdvanceResponse,
   GeneratorUpdateRequest,
   HomePayload,
-  HomeQuery,
   InboxPagePayload,
   ItemDetail,
   ItemFilter,
@@ -67,7 +66,6 @@ import type {
   ListDetailQuery,
   ListsOverviewPayload,
   ListsOverviewQuery,
-  LogConsumptionRequest,
   MergeEntryRequest,
   OpmlImportResponse,
   PairTvDeviceRequest,
@@ -102,7 +100,6 @@ import type {
   UpdateBoardRequest,
   UpdateDiaryLogRequest,
   UpdateEntryRequest,
-  UpdateFeedLinkRequest,
   UpdateFeedRequest,
   UpdateItemRequest,
   UpsertEntryInput,
@@ -164,9 +161,8 @@ export const endpoints = {
   },
 
   home: {
-    get(opts?: HomeQuery, signal?: AbortSignal): Promise<HomePayload> {
-      const qs = opts ? buildQuery({ include_unread: opts.include_unread }) : '';
-      return getJson<HomePayload>(`/api/v1/home${qs}`, signal);
+    get(signal?: AbortSignal): Promise<HomePayload> {
+      return getJson<HomePayload>('/api/v1/home', signal);
     },
     searchRich(q: string, limit = 24, signal?: AbortSignal): Promise<RichSearchPayload> {
       const qs = buildQuery({ q, limit });
@@ -277,10 +273,10 @@ export const endpoints = {
     listFeedLinks(signal?: AbortSignal): Promise<FeedLinksResponse> {
       return getJson<FeedLinksResponse>('/api/v1/feed-links', signal);
     },
-    createFeedLink(body: CreateFeedLinkRequest): Promise<FeedLinkView> {
+    createFeedLink(body: FeedLinkMutationRequest): Promise<FeedLinkView> {
       return api.post<FeedLinkView>('/api/v1/feed-links', body);
     },
-    updateFeedLink(body: UpdateFeedLinkRequest): Promise<FeedLinkView> {
+    updateFeedLink(body: FeedLinkMutationRequest): Promise<FeedLinkView> {
       return api.patch<FeedLinkView>('/api/v1/feed-links', body);
     },
     deleteFeedLink(feedAId: string, feedBId: string): Promise<void> {
@@ -573,9 +569,6 @@ export const endpoints = {
         `/api/v1/catalog/diary/page${queryString(params)}`,
         signal,
       );
-    },
-    logConsumption(body: LogConsumptionRequest): Promise<ConsumptionLogView> {
-      return api.post<ConsumptionLogView>('/api/v1/catalog/log', body);
     },
     updateDiaryLog(id: string, body: UpdateDiaryLogRequest): Promise<ConsumptionLogView> {
       return api.patch<ConsumptionLogView>(`/api/v1/catalog/diary/${enc(id)}`, body);

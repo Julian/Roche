@@ -302,7 +302,7 @@
 
   async function loadHomeWidgets(): Promise<void> {
     await widgetsFetch.run(
-      (signal) => endpoints.home.get({ include_unread: false }, signal),
+      (signal) => endpoints.home.get(signal),
       {
         onSuccess: (payload) => {
           homeData = payload;

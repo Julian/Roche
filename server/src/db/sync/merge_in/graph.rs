@@ -162,12 +162,14 @@ impl ConsumptionLogBatchCache {
         current_log_id: &str,
     ) {
         ctx.id_resolver.invalidate_negative_cache();
-        ctx.taint_entry_echo(entry_id);
-        ctx.taint_all_collection_entries_for_entry_echo(entry_id);
+        ctx.echo(|s| {
+            s.entries.taint(entry_id.to_owned());
+            s.taint_collection_entries_for_entry(entry_id);
+        });
         self.tombstones_may_have_cleared = true;
         for auto_id in &self.auto_log_ids {
             if auto_id != current_log_id {
-                ctx.taint_consumption_log_echo(auto_id);
+                ctx.echo(|s| s.consumption_log.taint(auto_id.to_owned()));
             }
             if self.existing_logs.get(auto_id).is_some_and(Option::is_none) {
                 self.existing_logs.remove(auto_id);
@@ -322,7 +324,7 @@ impl SyncRepo<'_> {
         if let Some(ex) = &existing_entry
             && (ex.kind != EntryKind::Collection || ex.merged_into_id.is_some())
         {
-            ctx.taint_entry_echo(&target_id);
+            ctx.echo(|s| s.entries.taint(target_id.clone()));
             return Ok(());
         }
         let is_protected = is_protected_system_collection_id(&target_id);
@@ -339,7 +341,7 @@ impl SyncRepo<'_> {
             )
             .await?
         {
-            ctx.taint_entry_echo(&target_id);
+            ctx.echo(|s| s.entries.taint(target_id.clone()));
             return Ok(());
         }
 
@@ -467,7 +469,7 @@ impl SyncRepo<'_> {
                 entries_core::upsert_entry_identifier_in_tx(tx, &target_id, "slug", &slug).await?;
             }
         }
-        ctx.record_entry_echo(&target_id, is_clean);
+        ctx.echo(|s| s.entries.record(target_id.clone(), is_clean));
         ctx.id_resolver.record(rec.id.trim(), &target_id);
         Ok(())
     }
@@ -618,8 +620,10 @@ impl SyncRepo<'_> {
             }
             Some((Some(_), _, _)) => {}
         }
-        ctx.taint_entry_echo(raw_dup);
-        ctx.taint_entry_echo(&canon_resolved);
+        ctx.echo(|s| {
+            s.entries.taint(raw_dup.to_owned());
+            s.entries.taint(canon_resolved.clone());
+        });
         ctx.id_resolver.record_alias(raw_dup, &canon_resolved);
         if mutated_merge {
             ctx.id_resolver.invalidate_live_cache();
@@ -799,7 +803,7 @@ impl SyncRepo<'_> {
 
         for ((ce, col_id, entry_id), nat_key) in resolved.edges.into_iter().zip(nat_keys) {
             if guards.is_dynamic(&col_id) {
-                ctx.taint_collection_entry_echo(&col_id, &entry_id);
+                ctx.echo(|s| s.collection_entries.taint((col_id.clone(), entry_id.clone())));
                 continue;
             }
             if !guards.can_skip_cycle_check(&col_id, &entry_id) {
@@ -810,7 +814,7 @@ impl SyncRepo<'_> {
                 )
                 .await?
                 {
-                    ctx.taint_collection_entry_echo(&col_id, &entry_id);
+                    ctx.echo(|s| s.collection_entries.taint((col_id.clone(), entry_id.clone())));
                     continue;
                 }
                 guards.mark_verified_shallow(&col_id);
@@ -828,7 +832,7 @@ impl SyncRepo<'_> {
             )
             .await?
             {
-                ctx.taint_collection_entry_echo(&col_id, &entry_id);
+                ctx.echo(|s| s.collection_entries.taint((col_id.clone(), entry_id.clone())));
                 continue;
             }
 
@@ -853,7 +857,9 @@ impl SyncRepo<'_> {
                 && !ce.hlc.trim().is_empty()
                 && inc_snap.hlc == ce.hlc.trim()
                 && safe_added_at == ce.added_at;
-            ctx.record_collection_entry_echo(&col_id, &entry_id, is_clean);
+            ctx.echo(|s| {
+                s.collection_entries.record((col_id.clone(), entry_id.clone()), is_clean);
+            });
             guards.record_inserted_edge(col_id, entry_id);
         }
         Ok(())
@@ -1007,7 +1013,7 @@ impl SyncRepo<'_> {
             let tomb_keys: Vec<&str> =
                 resolved_id.tombstone_keys.iter().map(String::as_str).collect();
             if cache.check_tombstone_in_tx(tx.conn(), &tomb_keys, &log_hlc).await? {
-                ctx.taint_consumption_log_echo(&resolved_id.log_id);
+                ctx.echo(|s| s.consumption_log.taint(resolved_id.log_id.clone()));
                 continue;
             }
             Self::upsert_synced_consumption_log_in_tx(
@@ -1078,9 +1084,9 @@ impl SyncRepo<'_> {
                 let is_clean = input_clean
                     && ex_sync_seq <= ctx.since_seq
                     && compare_hlc(log_hlc, &ex_hlc).is_gt();
-                ctx.record_consumption_log_echo(resolved_log_id, is_clean);
+                ctx.echo(|s| s.consumption_log.record(resolved_log_id.to_owned(), is_clean));
             } else {
-                ctx.taint_consumption_log_echo(resolved_log_id);
+                ctx.echo(|s| s.consumption_log.taint(resolved_log_id.to_owned()));
             }
             return Ok(());
         }
@@ -1099,9 +1105,9 @@ impl SyncRepo<'_> {
         let is_clean =
             input_clean && inserted_new && saved_log_id == resolved_log_id && canon_id == entry_id;
         if saved_log_id != resolved_log_id {
-            ctx.taint_consumption_log_echo(resolved_log_id);
+            ctx.echo(|s| s.consumption_log.taint(resolved_log_id.to_owned()));
         }
-        ctx.record_consumption_log_echo(&saved_log_id, is_clean);
+        ctx.echo(|s| s.consumption_log.record(saved_log_id.clone(), is_clean));
         if inserted_new {
             cache.existing_logs.insert(
                 saved_log_id,
@@ -1228,7 +1234,7 @@ impl SyncRepo<'_> {
             )
             .await?
             {
-                ctx.taint_comparison_echo(&p.comp_id);
+                ctx.echo(|s| s.comparisons.taint(p.comp_id.clone()));
                 continue;
             }
 
@@ -1256,7 +1262,7 @@ impl SyncRepo<'_> {
                 && safe_comp_ts == p.comp.ts
                 && p.comp.created_at == Some(safe_comp_created)
                 && res.rows_affected() == 1;
-            ctx.record_comparison_echo(&p.comp_id, is_clean);
+            ctx.echo(|s| s.comparisons.record(p.comp_id.clone(), is_clean));
         }
         Ok(())
     }
@@ -1328,7 +1334,7 @@ impl SyncRepo<'_> {
                 s.rule_json.as_deref().is_some_and(|r| !r.trim().is_empty()),
             )
         }) {
-            ctx.taint_generator_echo(&col_id);
+            ctx.echo(|s| s.collection_generators.taint(col_id.clone()));
             return Ok(());
         }
 
@@ -1342,7 +1348,7 @@ impl SyncRepo<'_> {
         )
         .await?
         {
-            ctx.taint_generator_echo(&col_id);
+            ctx.echo(|s| s.collection_generators.taint(col_id.clone()));
             return Ok(());
         }
 
@@ -1403,7 +1409,7 @@ impl SyncRepo<'_> {
         );
         Self::persist_generator_target_in_tx(tx, &col_id, local_gen.as_ref(), &target, ctx.now)
             .await?;
-        ctx.record_generator_echo(&col_id, is_clean);
+        ctx.echo(|s| s.collection_generators.record(col_id.clone(), is_clean));
         Ok(())
     }
 
@@ -1602,7 +1608,7 @@ impl SyncRepo<'_> {
                 .bind(&row.collection_id)
                 .execute(tx.conn())
                 .await?;
-                ctx.taint_generator_echo(&row.collection_id);
+                ctx.echo(|s| s.collection_generators.taint(row.collection_id.clone()));
             }
         }
         Ok(())

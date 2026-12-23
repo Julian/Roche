@@ -1582,8 +1582,8 @@ impl CatalogRepo<'_> {
         let notes_pattern = format!("%{}%", crate::db::escape_like_literal(&bounded_q));
 
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(concat!(
-            "SELECT qc.id, COALESCE(cs.slug, qc.id), qc.title, e.id
+        let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+            "SELECT qc.id, qc.title, e.id
              FROM collection_specs cs
              JOIN entries qc ON qc.id = cs.collection_id
              JOIN collection_entries ce ON ce.collection_id = cs.collection_id
@@ -1606,18 +1606,13 @@ impl CatalogRepo<'_> {
         .fetch_all(tx.conn())
         .await?;
 
-        let entry_ids: Vec<String> = rows.iter().map(|(_, _, _, eid)| eid.clone()).collect();
+        let entry_ids: Vec<String> = rows.iter().map(|(_, _, eid)| eid.clone()).collect();
         let entry_map = Self::load_entries_by_ids_in_tx(tx.conn(), &entry_ids).await?;
         tx.commit().await?;
         let mut out = Vec::with_capacity(rows.len());
-        for (queue_id, queue_slug, queue_title, entry_id) in rows {
+        for (queue_id, queue_title, entry_id) in rows {
             if let Some(entry) = entry_map.get(&entry_id) {
-                out.push(WantSearchMatch {
-                    queue_id,
-                    queue_slug,
-                    queue_title,
-                    entry: entry.clone(),
-                });
+                out.push(WantSearchMatch { queue_id, queue_title, entry: entry.clone() });
             }
         }
         Ok(out)

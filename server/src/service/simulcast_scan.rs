@@ -37,22 +37,8 @@ pub struct SimulcastScanOptions {
     pub feed_id: Option<String>,
 }
 
-/// High-confidence auto-discovered feed pair returned in [`SimulcastScanReport`].
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct DiscoveredFeedLinkView {
-    pub feed_a_id: String,
-    pub feed_a_title: String,
-    pub feed_a_type: FeedType,
-    pub feed_b_id: String,
-    pub feed_b_title: String,
-    pub feed_b_type: FeedType,
-    pub reason: FeedMatchReason,
-    pub confidence: f64,
-    pub observed_cross_links: u32,
-}
-
-/// Lower-confidence feed-link suggestion surfaced for one-click user confirmation.
+/// Discovered or suggested cross-feed simulcast pair returned in [`SimulcastScanReport`] and
+/// `GET /api/v1/feed-links`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FeedLinkSuggestionView {
@@ -94,7 +80,7 @@ pub struct SimulcastScanReport {
     pub feeds_scanned: usize,
     pub feed_links_created: usize,
     pub entry_links_created: usize,
-    pub proposed_feed_links: Vec<DiscoveredFeedLinkView>,
+    pub proposed_feed_links: Vec<FeedLinkSuggestionView>,
     pub suggested_feed_links: Vec<FeedLinkSuggestionView>,
     pub proposed_entry_links: Vec<DiscoveredEntryLinkView>,
 }
@@ -269,38 +255,12 @@ async fn load_existing_cross_feed_entry_link_counts(
     db.simulcast().count_existing_cross_feed_entry_links().await
 }
 
-fn resolve_feed_pair_endpoints<'a>(
-    link: &DiscoveredFeedLink,
-    feed_by_id: &HashMap<String, &'a FeedMatchCandidate>,
-) -> Option<(&'a FeedMatchCandidate, &'a FeedMatchCandidate)> {
-    let first = feed_by_id.get(&link.feed_a_id)?;
-    let second = feed_by_id.get(&link.feed_b_id)?;
-    Some((first, second))
-}
-
-fn to_discovered_feed_link_view(
-    link: &DiscoveredFeedLink,
-    feed_by_id: &HashMap<String, &FeedMatchCandidate>,
-) -> Option<DiscoveredFeedLinkView> {
-    let (first, second) = resolve_feed_pair_endpoints(link, feed_by_id)?;
-    Some(DiscoveredFeedLinkView {
-        feed_a_id: first.id.clone(),
-        feed_a_title: first.title.clone(),
-        feed_a_type: first.source_type,
-        feed_b_id: second.id.clone(),
-        feed_b_title: second.title.clone(),
-        feed_b_type: second.source_type,
-        reason: link.reason,
-        confidence: link.confidence,
-        observed_cross_links: link.observed_cross_links,
-    })
-}
-
 fn to_feed_link_suggestion_view(
     link: &DiscoveredFeedLink,
     feed_by_id: &HashMap<String, &FeedMatchCandidate>,
 ) -> Option<FeedLinkSuggestionView> {
-    let (first, second) = resolve_feed_pair_endpoints(link, feed_by_id)?;
+    let first = feed_by_id.get(&link.feed_a_id)?;
+    let second = feed_by_id.get(&link.feed_b_id)?;
     Some(FeedLinkSuggestionView {
         feed_a_id: first.id.clone(),
         feed_a_title: first.title.clone(),
@@ -617,9 +577,9 @@ pub async fn scan_simulcasts(db: &Db, opts: SimulcastScanOptions) -> DbResult<Si
         .filter(|l| matches_target(&l.feed_a_id, &l.feed_b_id))
         .filter_map(|l| to_feed_link_suggestion_view(&l, &feed_by_id))
         .collect();
-    let proposed_feed_links: Vec<DiscoveredFeedLinkView> = auto_feed_links
+    let proposed_feed_links: Vec<FeedLinkSuggestionView> = auto_feed_links
         .iter()
-        .filter_map(|l| to_discovered_feed_link_view(l, &feed_by_id))
+        .filter_map(|l| to_feed_link_suggestion_view(l, &feed_by_id))
         .collect();
 
     let mut feed_links_created = 0usize;

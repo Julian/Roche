@@ -226,17 +226,18 @@ async fn discover_youtube_channel_avatar_unbounded<F: FeedFetcher>(
     };
 
     let raw_html =
-        match super::fetch_youtube_html_with_fallback(fetcher, &channel_url, allow_feed_fallback)
-            .await
-        {
+        match super::fetch_youtube_html(fetcher, &channel_url, None, allow_feed_fallback).await {
             Ok(Some(html)) => html,
             Ok(None) => return FaviconDiscoveryOutcome::default(),
-            Err(err) => {
+            Err((super::YoutubeHtmlFetchError::Upstream(err), _)) => {
                 return FaviconDiscoveryOutcome {
                     icon_url: None,
                     discovered_title: None,
                     error: Some(sanitize_upstream_error(&err)),
                 };
+            }
+            Err((super::YoutubeHtmlFetchError::Timeout, _)) => {
+                return FaviconDiscoveryOutcome::default();
             }
         };
 

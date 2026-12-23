@@ -226,13 +226,10 @@ pub(super) async fn import_opml(
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct AntennaPodImportQuery {
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     dry_run: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     background: bool,
 }
 

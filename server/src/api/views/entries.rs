@@ -93,7 +93,8 @@ pub(in crate::api) async fn entry_detail_rich_get(
     ProblemQuery(q): ProblemQuery<EntryDetailRichQuery>,
 ) -> Result<Json<EntryDetailRichPayload>, ApiError> {
     let catalog = service.catalog();
-    let mut detail = catalog
+    let catalog_repo = catalog.repo();
+    let mut detail = catalog_repo
         .get_entry_detail(&id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("Entry '{id}' not found")))?;
@@ -130,7 +131,7 @@ pub(in crate::api) async fn entry_detail_rich_get(
     ) = tokio::join!(
         load_artist_id_by_lower_name(&service, &relevant_creators),
         catalog.load_entry_ranked_appearances(&detail),
-        catalog.list_collections(true, false),
+        catalog_repo.list_collections(true, false),
         items_repo.reader_openable_ids(&reader_check_ids),
         feeds_repo.is_subscribed_feed(&detail.entry.id),
         catalog.load_tiers_for_entries(&detail.children),
@@ -180,11 +181,11 @@ pub(in crate::api) async fn entry_detail_rich_get(
     let (mut merge_preview, merge_preview_error) = if let Some(raw_target) =
         q.merge_preview.as_deref().map(str::trim).filter(|s| !s.is_empty())
     {
-        match catalog.resolve_entry(raw_target, None, None).await {
+        match catalog_repo.resolve_entry(raw_target, None, None).await.map_err(AppError::from) {
             Ok(target) if target.id == detail.entry.id => {
                 (None, Some("Cannot merge an entry into itself.".to_owned()))
             }
-            Ok(target) => match catalog.get_entry_detail(&target.id).await {
+            Ok(target) => match catalog_repo.get_entry_detail(&target.id).await {
                 Ok(Some(td)) => (Some(td), None),
                 _ => (None, Some(format!("Could not load canonical target '{}'.", target.title))),
             },

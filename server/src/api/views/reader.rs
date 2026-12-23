@@ -124,7 +124,6 @@ pub(in crate::api) struct ItemReaderPayload {
     #[cfg_attr(test, ts(optional = nullable))]
     rank_entry_id: Option<String>,
     entry_release_year: Option<i32>,
-    entry_arxiv_id: Option<String>,
     pdf_media_id: Option<String>,
     video_media_id: Option<String>,
     audio_media_id: Option<String>,
@@ -164,33 +163,7 @@ const fn prose_kind_priority(kind: EntryKind) -> u8 {
 /// Counts visible plain-text characters in HTML without an excerpt cap so long transcripts
 /// accurately outrank shorter show notes during prose selection.
 fn plain_html_char_len(html: Option<&str>) -> usize {
-    let Some(raw) = html.map(str::trim).filter(|s| !s.is_empty()) else {
-        return 0;
-    };
-    let mut count = 0usize;
-    let mut in_tag = false;
-    let mut prev_ws = true;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                prev_ws = true;
-            }
-            _ if in_tag => {}
-            c if c.is_whitespace() => {
-                if !prev_ws {
-                    count += 1;
-                    prev_ws = true;
-                }
-            }
-            _ => {
-                count += 1;
-                prev_ws = false;
-            }
-        }
-    }
-    if prev_ws && count > 0 { count - 1 } else { count }
+    html.map_or(0, |raw| roche_core::html::HtmlSanitizer::plain_text(raw).chars().count())
 }
 
 fn sanitize_opt_href(raw: Option<&str>) -> Option<String> {
@@ -269,6 +242,13 @@ fn select_richer_prose_html(
     self_url: &Url,
     linked_siblings: &[LinkedEntrySummary],
 ) -> (Option<String>, Option<Url>) {
+    if !linked_siblings
+        .iter()
+        .any(|sib| sib.content_html.as_deref().is_some_and(|h| !h.trim().is_empty()))
+    {
+        return (self_html, Some(self_url.clone()));
+    }
+
     let self_len = plain_html_char_len(self_html.as_deref());
     let self_rank = prose_kind_priority(self_kind);
 
@@ -577,7 +557,7 @@ async fn build_item_reader_payload(
             .unwrap_or_default()
     };
     let linked_siblings_fut =
-        async { service.simulcast().list_linked_entries(id).await.unwrap_or_default() };
+        async { service.db().simulcast().list_linked_entries(id).await.unwrap_or_default() };
     let self_in_audio_queue_fut =
         async { service.db().audio_queue().is_entry_in_audio_queue(id).await.unwrap_or(false) };
     let (feed, rank_info, live_discussions, linked_siblings, self_in_audio_queue) = tokio::join!(
@@ -710,6 +690,7 @@ async fn build_item_reader_payload(
         }
         if !other_feed_ids.is_empty() {
             vs.is_static_video = service
+                .db()
                 .simulcast()
                 .is_feed_marked_static_video_for_group(vid_feed_id, &other_feed_ids)
                 .await
@@ -777,7 +758,6 @@ async fn build_item_reader_payload(
         rank_slug: rank_info.rank_slug,
         rank_entry_id: rank_info.rank_entry_id,
         entry_release_year: rank_info.release_year,
-        entry_arxiv_id: rank_info.arxiv_id,
         pdf_media_id,
         video_media_id,
         audio_media_id,
@@ -901,7 +881,7 @@ pub(in crate::api) async fn item_audio_get(
 
     // Fall back to the resolved linked audio sibling when called with a linked YouTube/Article ID.
     let linked_siblings =
-        service.simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default();
+        service.db().simulcast().list_linked_entries(&detail.item.id).await.unwrap_or_default();
     if let Some(audio_src) =
         resolve_audio_source(&detail.item, None, None, None, None, false, &linked_siblings)
         && let Some(sib) = linked_siblings.iter().find(|s| s.entry_id == audio_src.entry_id)
@@ -939,7 +919,6 @@ pub(in crate::api) struct FinishItemRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct FinishItemResponse {
     item: ItemDetail,
-    has_feed: bool,
     rank_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
@@ -951,17 +930,13 @@ pub(in crate::api) async fn item_finish_post(
     ProblemPath(id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<FinishItemRequest>,
 ) -> Result<Json<FinishItemResponse>, ApiError> {
-    let finished = service.items().finish_reader_item(&id, req.notes.as_deref()).await?;
-    let rank_slug = service
-        .catalog()
-        .rank_target_after_consumption(&finished.logged.entry)
-        .await
-        .ok()
-        .flatten();
-    let rank_entry_id = rank_slug.as_ref().map(|_| finished.logged.entry.id.clone());
+    let logged = service.items().finish_reader_item(&id, req.notes.as_deref()).await?;
+    let rank_slug =
+        service.catalog().rank_target_after_consumption(&logged.entry).await.ok().flatten();
+    let rank_entry_id = rank_slug.as_ref().map(|_| logged.entry.id.clone());
     let mut item = service.items().get(&id).await?;
     sanitize_item_detail_for_web(&mut item);
-    Ok(Json(FinishItemResponse { item, has_feed: finished.has_feed, rank_slug, rank_entry_id }))
+    Ok(Json(FinishItemResponse { item, rank_slug, rank_entry_id }))
 }
 
 #[derive(Debug, Deserialize)]
