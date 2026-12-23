@@ -28,8 +28,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,14 +57,15 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.CoverAspectBucket
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.resolveGridColumnCount
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -71,17 +74,170 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 
 private const val DEFAULT_GRID_AUTO_LOAD_PREFETCH_THRESHOLD = 8
+private const val PREFETCH_ROW_MULTIPLIER = 2
 private const val MAX_UNREAD_BADGE_COUNT = 99
+private const val DEFAULT_TILE_WIDTH_DP = 180f
+private const val COMPACT_TILE_THRESHOLD_DP = 120f
+private const val MICRO_TILE_WIDTH_THRESHOLD_DP = 88f
+private const val MICRO_TILE_HEIGHT_THRESHOLD_DP = 64f
+private const val MICRO_SLEEVE_TOP_FRACTION = 0.16f
+private const val MICRO_SLEEVE_BOTTOM_FRACTION = 0.20f
 private val COVER_DURATION_SCRIM = Color(0xD9000000)
 private val COVER_PROGRESS_TRACK = Color(0x66000000)
-private val BOOKPLATE_GRID_H_PADDING = 14.dp
+internal val BOOKPLATE_GRID_H_PADDING = 14.dp
+private val BOOKPLATE_COMPACT_H_PADDING = 10.dp
+private val BOOKPLATE_MICRO_H_PADDING = 6.dp
 internal val BOOKPLATE_GRID_TOP_PADDING = 12.dp
 internal val GALLERY_SECTION_H_PADDING = 10.dp
 internal val GALLERY_GRID_SPACING = 2.5.dp
 internal val BOOKPLATE_GRID_H_SPACING = 12.dp
 internal val BOOKPLATE_GRID_V_SPACING = 14.dp
+private val BOOKPLATE_COMPACT_H_SPACING = 8.dp
+private val BOOKPLATE_COMPACT_V_SPACING = 10.dp
+private val BOOKPLATE_MICRO_H_SPACING = 5.dp
+private val BOOKPLATE_MICRO_V_SPACING = 8.dp
 internal val GALLERY_TILE_SHAPE: Shape = RectangleShape
 internal val PORTRAIT_FOCAL_ALIGNMENT = BiasAlignment(0f, -0.55f)
+
+/**
+ * Post-inset content-pane width in dp provided by [MainScaffoldContentBody], shared between
+ * [ViewModeMenuButton] and [RocheCoverLazyGrid] so stepper defaults always match actual columns.
+ */
+internal val LocalContentPaneWidthDp = compositionLocalOf<Int?> { null }
+
+internal data class GridTileLayoutMetrics(
+    val tileWidthDp: Float = DEFAULT_TILE_WIDTH_DP,
+    val tileHeightDp: Float = DEFAULT_TILE_WIDTH_DP,
+    val horizontalPadding: Dp = BOOKPLATE_GRID_H_PADDING,
+) {
+    val isCompactWidth: Boolean
+        get() = tileWidthDp < COMPACT_TILE_THRESHOLD_DP
+
+    val isMicroWidth: Boolean
+        get() = tileWidthDp < MICRO_TILE_WIDTH_THRESHOLD_DP
+
+    val isMicroHeight: Boolean
+        get() = tileHeightDp < MICRO_TILE_HEIGHT_THRESHOLD_DP
+
+    val isMicro: Boolean
+        get() = isMicroWidth || isMicroHeight
+
+    /**
+     * Extra horizontal inset needed by full-width spanning chrome cards/headers inside
+     * [LazyVerticalGrid] so they remain anchored at [BOOKPLATE_GRID_H_PADDING] even when tile
+     * gutters tighten at dense column counts.
+     */
+    val fullWidthChromeExtraPadding: Dp
+        get() = (BOOKPLATE_GRID_H_PADDING - horizontalPadding).coerceAtLeast(0.dp)
+}
+
+internal val LocalGridTileMetrics = compositionLocalOf { GridTileLayoutMetrics() }
+
+internal data class BookplateCaptionTypography(
+    val titleFontSize: TextUnit,
+    val titleLineHeight: TextUnit,
+    val metaFontSize: TextUnit,
+    val isMicroWidth: Boolean,
+)
+
+@Composable
+internal fun rememberBookplateCaptionTypography(): BookplateCaptionTypography {
+    val metrics = LocalGridTileMetrics.current
+    return remember(metrics.isMicroWidth, metrics.isCompactWidth) {
+        when {
+            metrics.isMicroWidth ->
+                BookplateCaptionTypography(
+                    titleFontSize = 10.5.sp,
+                    titleLineHeight = 13.5.sp,
+                    metaFontSize = 9.5.sp,
+                    isMicroWidth = true,
+                )
+            metrics.isCompactWidth ->
+                BookplateCaptionTypography(
+                    titleFontSize = 12.sp,
+                    titleLineHeight = 15.5.sp,
+                    metaFontSize = 10.sp,
+                    isMicroWidth = false,
+                )
+            else ->
+                BookplateCaptionTypography(
+                    titleFontSize = 13.5.sp,
+                    titleLineHeight = 17.5.sp,
+                    metaFontSize = 11.sp,
+                    isMicroWidth = false,
+                )
+        }
+    }
+}
+
+private data class CoverGridSpacingMetrics(
+    val horizontalPadding: Dp,
+    val horizontalSpacing: Dp,
+    val verticalSpacing: Dp,
+)
+
+private fun spacingMetricsForTileWidth(
+    isCoverWall: Boolean,
+    tileWidthDp: Float,
+): CoverGridSpacingMetrics =
+    when {
+        isCoverWall ->
+            CoverGridSpacingMetrics(
+                horizontalPadding = GALLERY_GRID_SPACING,
+                horizontalSpacing = GALLERY_GRID_SPACING,
+                verticalSpacing = GALLERY_GRID_SPACING,
+            )
+        tileWidthDp < MICRO_TILE_WIDTH_THRESHOLD_DP ->
+            CoverGridSpacingMetrics(
+                horizontalPadding = BOOKPLATE_MICRO_H_PADDING,
+                horizontalSpacing = BOOKPLATE_MICRO_H_SPACING,
+                verticalSpacing = BOOKPLATE_MICRO_V_SPACING,
+            )
+        tileWidthDp < COMPACT_TILE_THRESHOLD_DP ->
+            CoverGridSpacingMetrics(
+                horizontalPadding = BOOKPLATE_COMPACT_H_PADDING,
+                horizontalSpacing = BOOKPLATE_COMPACT_H_SPACING,
+                verticalSpacing = BOOKPLATE_COMPACT_V_SPACING,
+            )
+        else ->
+            CoverGridSpacingMetrics(
+                horizontalPadding = BOOKPLATE_GRID_H_PADDING,
+                horizontalSpacing = BOOKPLATE_GRID_H_SPACING,
+                verticalSpacing = BOOKPLATE_GRID_V_SPACING,
+            )
+    }
+
+private fun computePostGutterTileWidthDp(
+    containerWidthDp: Float,
+    columns: Int,
+    spacing: CoverGridSpacingMetrics,
+): Float {
+    val safeCols = columns.coerceAtLeast(1)
+    val totalInsets =
+        spacing.horizontalPadding.value * 2f + spacing.horizontalSpacing.value * (safeCols - 1)
+    return ((containerWidthDp - totalInsets) / safeCols).coerceAtLeast(1f)
+}
+
+private fun resolveGridSpacingAndTileMetrics(
+    containerWidthDp: Float,
+    columns: Int,
+    aspectBucket: CoverAspectBucket,
+    isCoverWall: Boolean,
+): Pair<CoverGridSpacingMetrics, GridTileLayoutMetrics> {
+    val safeCols = columns.coerceAtLeast(1)
+    val grossTileWidth = containerWidthDp / safeCols
+    val initialSpacing = spacingMetricsForTileWidth(isCoverWall, grossTileWidth)
+    val firstPassWidth = computePostGutterTileWidthDp(containerWidthDp, safeCols, initialSpacing)
+    val finalSpacing = spacingMetricsForTileWidth(isCoverWall, firstPassWidth)
+    val actualTileWidth = computePostGutterTileWidthDp(containerWidthDp, safeCols, finalSpacing)
+    val actualTileHeight = (actualTileWidth / aspectBucket.ratio).coerceAtLeast(1f)
+    return finalSpacing to
+        GridTileLayoutMetrics(
+            tileWidthDp = actualTileWidth,
+            tileHeightDp = actualTileHeight,
+            horizontalPadding = finalSpacing.horizontalPadding,
+        )
+}
 
 internal fun shouldAutoLoadMoreGrid(
     lastVisibleIndex: Int,
@@ -110,13 +266,17 @@ internal fun AutoLoadMoreGridEffect(
         if (hasMore && !isLoadingMore && loadedCount > 0) {
             snapshotFlow {
                 val layout = gridState.layoutInfo
-                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                val visible = layout.visibleItemsInfo
+                val lastVisible = visible.lastOrNull()?.index ?: -1
+                val distinctCols = visible.map { it.column }.distinct().size.coerceAtLeast(1)
+                val dynamicThreshold =
+                    maxOf(prefetchThreshold, distinctCols * PREFETCH_ROW_MULTIPLIER)
                 shouldAutoLoadMoreGrid(
                     lastVisibleIndex = lastVisible,
                     totalItemsCount = layout.totalItemsCount,
                     hasMore = hasMore,
                     isLoadingMore = isLoadingMore,
-                    prefetchThreshold = prefetchThreshold,
+                    prefetchThreshold = dynamicThreshold,
                 )
             }
                 .distinctUntilChanged()
@@ -127,13 +287,13 @@ internal fun AutoLoadMoreGridEffect(
 }
 
 /**
- * Responsive cover grid shared across Catalog Lists, Feeds Directory, and Inbox streams, computing
- * column count, content padding, and hairline vs. bookplate gutters from [viewMode] and
- * [aspectBucket].
+ * Responsive cover grid shared across Catalog Lists, Feeds Directory, Inbox, Queue, Starred, and
+ * Diary, computing column count, content padding, and hairline vs. bookplate gutters from [config]
+ * and [aspectBucket].
  */
 @Composable
 internal fun RocheCoverLazyGrid(
-    viewMode: DisplayViewMode,
+    config: ViewModeConfig,
     aspectBucket: CoverAspectBucket,
     gridState: LazyGridState,
     bottomPadding: Dp,
@@ -142,25 +302,39 @@ internal fun RocheCoverLazyGrid(
     gridTopPadding: Dp = 12.dp,
     content: LazyGridScope.() -> Unit,
 ) {
-    val isGallery = viewMode == DisplayViewMode.GALLERY
-    val hSpacing = if (isGallery) GALLERY_GRID_SPACING else BOOKPLATE_GRID_H_SPACING
-    val vSpacing = if (isGallery) GALLERY_GRID_SPACING else BOOKPLATE_GRID_V_SPACING
+    val isCoverWall = config.isCoverWall
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val availableWidthDp = maxWidth.value.toInt()
         val columns =
             resolveGridColumnCount(
-                availableWidthDp = maxWidth.value.toInt(),
-                mode = viewMode,
+                availableWidthDp = availableWidthDp,
+                config = config,
                 aspectBucket = aspectBucket,
             )
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            state = gridState,
-            contentPadding = coverGridContentPadding(isGallery, bottomPadding, gridTopPadding),
-            horizontalArrangement = Arrangement.spacedBy(hSpacing),
-            verticalArrangement = Arrangement.spacedBy(vSpacing),
-            modifier = Modifier.fillMaxSize().testTag(testTag),
-            content = content,
-        )
+        val (spacing, tileMetrics) =
+            resolveGridSpacingAndTileMetrics(
+                containerWidthDp = maxWidth.value,
+                columns = columns,
+                aspectBucket = aspectBucket,
+                isCoverWall = isCoverWall,
+            )
+        CompositionLocalProvider(LocalGridTileMetrics provides tileMetrics) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = gridState,
+                contentPadding =
+                    coverGridContentPadding(
+                        isCoverWall = isCoverWall,
+                        bottomPadding = bottomPadding,
+                        gridTopPadding = gridTopPadding,
+                        horizontalPadding = spacing.horizontalPadding,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(spacing.horizontalSpacing),
+                verticalArrangement = Arrangement.spacedBy(spacing.verticalSpacing),
+                modifier = Modifier.fillMaxSize().testTag(testTag),
+                content = content,
+            )
+        }
     }
 }
 
@@ -240,9 +414,20 @@ internal fun Modifier.coverTileInteraction(
         }
         .testTag(testTag)
 
+private fun resolveSleeveVerticalPadding(
+    requested: Dp,
+    metrics: GridTileLayoutMetrics,
+    microHeightFraction: Float,
+): Dp =
+    when {
+        metrics.isMicroHeight -> minOf(requested, (metrics.tileHeightDp * microHeightFraction).dp)
+        metrics.isMicro && requested == 8.dp -> 4.dp
+        else -> requested
+    }
+
 /**
- * Archival typographic sleeve rendered inside `GALLERY` tiles when cover artwork is absent or fails
- * to load, ensuring no tile ever collapses into an anonymous blank box.
+ * Archival typographic sleeve rendered inside cover-wall tiles (when labels are hidden) whenever
+ * cover artwork is absent or fails to load, ensuring no tile ever collapses into a blank box.
  */
 @Composable
 internal fun ArchivalTypographicSleeve(
@@ -255,19 +440,26 @@ internal fun ArchivalTypographicSleeve(
     topEndPadding: Dp = 0.dp,
 ) {
     val colors = LocalRocheColors.current
+    val metrics = LocalGridTileMetrics.current
+    val isMicro = metrics.isMicro
+    val horizontalPad = if (isMicro) 4.dp else 8.dp
+    val effectiveTop = resolveSleeveVerticalPadding(topPadding, metrics, MICRO_SLEEVE_TOP_FRACTION)
+    val effectiveBottom =
+        resolveSleeveVerticalPadding(bottomPadding, metrics, MICRO_SLEEVE_BOTTOM_FRACTION)
+    val effectiveTopEnd = if (isMicro) 0.dp else topEndPadding
     Column(
         modifier =
             modifier
                 .fillMaxSize()
                 .padding(
-                    start = 8.dp,
-                    top = topPadding,
-                    end = 8.dp + topEndPadding,
-                    bottom = bottomPadding,
+                    start = horizontalPad,
+                    top = effectiveTop,
+                    end = horizontalPad + effectiveTopEnd,
+                    bottom = effectiveBottom,
                 )
                 .clearAndSetSemantics {}
     ) {
-        if (kicker.isNotBlank()) {
+        if (kicker.isNotBlank() && !isMicro) {
             Text(
                 text = kicker.uppercase(),
                 color = colors.textMuted,
@@ -282,31 +474,36 @@ internal fun ArchivalTypographicSleeve(
             Spacer(modifier = Modifier.height(1.dp))
         }
         Box(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp),
+            modifier =
+                Modifier.weight(1f).fillMaxWidth().padding(top = if (isMicro) 1.dp else 4.dp),
             contentAlignment = Alignment.BottomStart,
         ) {
-            ArchivalSleeveTitleBlock(title = title, creator = creator)
+            ArchivalSleeveTitleBlock(title = title, creator = creator, isMicro = isMicro)
         }
     }
 }
 
 @Composable
-private fun ArchivalSleeveTitleBlock(title: String, creator: String) {
+private fun ArchivalSleeveTitleBlock(
+    title: String,
+    creator: String,
+    isMicro: Boolean,
+) {
     val colors = LocalRocheColors.current
     val formattedTitle = remember(title) { formatInlineMathAnnotated(title) }
     val cleanCreator = remember(creator) { stripInlineMathDelimiters(creator) }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (isMicro) 1.dp else 2.dp)) {
         Text(
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 12.5.sp,
-            lineHeight = 15.5.sp,
+            fontSize = if (isMicro) 9.5.sp else 12.5.sp,
+            lineHeight = if (isMicro) 11.5.sp else 15.5.sp,
             fontWeight = FontWeight.Normal,
-            maxLines = 3,
+            maxLines = if (isMicro) 2 else 3,
             overflow = TextOverflow.Ellipsis,
         )
-        if (cleanCreator.isNotBlank()) {
+        if (cleanCreator.isNotBlank() && !isMicro) {
             Text(
                 text = cleanCreator,
                 color = colors.textMuted,
@@ -320,8 +517,8 @@ private fun ArchivalSleeveTitleBlock(title: String, creator: String) {
 }
 
 /**
- * Quiet editorial monogram/emblem plate for missing artwork in `GRID` mode, where the title and
- * creator are already printed directly beneath the frame.
+ * Quiet editorial monogram/emblem plate for missing artwork when labels are visible directly
+ * beneath the frame.
  */
 @Composable
 internal fun GridMonogramArtworkFallback(
@@ -331,9 +528,11 @@ internal fun GridMonogramArtworkFallback(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
+    val isMicro = LocalGridTileMetrics.current.isMicro
     val monogram = remember(title, kind) { extractEditorialMonogram(title, kind) }
     Column(
-        modifier = modifier.fillMaxSize().padding(10.dp).clearAndSetSemantics {},
+        modifier =
+            modifier.fillMaxSize().padding(if (isMicro) 4.dp else 10.dp).clearAndSetSemantics {},
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -342,10 +541,10 @@ internal fun GridMonogramArtworkFallback(
             color = colors.textMuted,
             fontFamily = headlineFamily,
             fontStyle = FontStyle.Italic,
-            fontSize = 26.sp,
+            fontSize = if (isMicro) 17.sp else 26.sp,
             maxLines = 1,
         )
-        if (kind != null) {
+        if (kind != null && !isMicro) {
             Text(
                 text = kind.displayLabel.uppercase(),
                 color = colors.textMuted,
@@ -444,20 +643,21 @@ internal fun CoverDurationBadge(
     durationText: String,
     modifier: Modifier = Modifier,
 ) {
+    val isMicro = LocalGridTileMetrics.current.isMicro
     Text(
         text = durationText,
         color = Color.White,
         fontFamily = FontFamily.Monospace,
-        fontSize = 9.5.sp,
-        lineHeight = 11.sp,
+        fontSize = if (isMicro) 8.5.sp else 9.5.sp,
+        lineHeight = if (isMicro) 10.sp else 11.sp,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         modifier =
             modifier
-                .padding(4.dp)
+                .padding(if (isMicro) 2.5.dp else 4.dp)
                 .clip(RocheShapes.Pill)
                 .background(COVER_DURATION_SCRIM)
-                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                .padding(horizontal = if (isMicro) 4.dp else 5.dp, vertical = 1.5.dp)
                 .clearAndSetSemantics {},
     )
 }
@@ -487,6 +687,7 @@ internal fun CoverUnreadCountPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val isMicro = LocalGridTileMetrics.current.isMicroWidth
     val label =
         if (unreadCount > MAX_UNREAD_BADGE_COUNT) {
             "$MAX_UNREAD_BADGE_COUNT+"
@@ -497,19 +698,19 @@ internal fun CoverUnreadCountPill(
         contentAlignment = Alignment.Center,
         modifier =
             modifier
-                .padding(5.dp)
-                .widthIn(min = 20.dp)
+                .padding(if (isMicro) 3.dp else 5.dp)
+                .widthIn(min = if (isMicro) 16.dp else 20.dp)
                 .clip(RocheShapes.Pill)
                 .background(colors.accentBlueFilled)
-                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                .padding(horizontal = if (isMicro) 3.5.dp else 5.dp, vertical = 1.dp)
                 .clearAndSetSemantics {},
     ) {
         Text(
             text = label,
             color = Color.White,
             fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = if (isMicro) 8.5.sp else 10.sp,
+            lineHeight = if (isMicro) 10.sp else 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -522,11 +723,12 @@ internal fun CoverStatusDot(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val isMicro = LocalGridTileMetrics.current.isMicroWidth
     Box(
         modifier =
             modifier
-                .padding(5.dp)
-                .size(8.dp)
+                .padding(if (isMicro) 3.dp else 5.dp)
+                .size(if (isMicro) 7.dp else 8.dp)
                 .clip(CircleShape)
                 .background(color)
                 .border(1.dp, colors.background, CircleShape)
@@ -535,11 +737,12 @@ internal fun CoverStatusDot(
 }
 
 internal fun coverGridContentPadding(
-    isGallery: Boolean,
+    isCoverWall: Boolean,
     bottomPadding: Dp,
     gridTopPadding: Dp = BOOKPLATE_GRID_TOP_PADDING,
+    horizontalPadding: Dp = BOOKPLATE_GRID_H_PADDING,
 ): PaddingValues =
-    if (isGallery) {
+    if (isCoverWall) {
         PaddingValues(
             start = GALLERY_GRID_SPACING,
             end = GALLERY_GRID_SPACING,
@@ -548,8 +751,8 @@ internal fun coverGridContentPadding(
         )
     } else {
         PaddingValues(
-            start = BOOKPLATE_GRID_H_PADDING,
-            end = BOOKPLATE_GRID_H_PADDING,
+            start = horizontalPadding,
+            end = horizontalPadding,
             top = gridTopPadding,
             bottom = bottomPadding,
         )

@@ -1,13 +1,15 @@
 <script lang="ts">
   import type { RankedEntryRow, TierLetter } from '../lib/api/types';
-  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import {
     aspectForEntryKind,
     groupRowsByTier,
     isPortraitFocalKind,
+    observeGridColumns,
     type ArtworkAspect,
+    type ObservedGridLayout,
+    type WebTileDensity,
   } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -15,7 +17,11 @@
 
   interface Props {
     rows: RankedEntryRow[];
-    mode: 'grid' | 'gallery';
+    scopeKey?: string | null;
+    showLabels: boolean;
+    columns?: number | null;
+    tileDensity?: WebTileDensity;
+    onGridLayout?: (layout: ObservedGridLayout) => void;
     rankedMode: boolean;
     groupByTier: boolean;
     tierCounts?: Partial<Record<TierLetter, number>>;
@@ -32,7 +38,11 @@
 
   let {
     rows,
-    mode,
+    scopeKey = null,
+    showLabels,
+    columns = null,
+    tileDensity = 'regular',
+    onGridLayout,
     rankedMode,
     groupByTier,
     tierCounts,
@@ -47,6 +57,7 @@
     onRemove,
   }: Props = $props();
 
+  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
   let tierGroups = $derived(groupByTier ? groupRowsByTier(rows) : null);
 
   function buildGalleryAriaLabel(row: RankedEntryRow, plainTitle: string): string {
@@ -64,11 +75,19 @@
   }
 </script>
 
-{#snippet tileList(listRows: RankedEntryRow[], withViewAttr: boolean)}
+{#snippet tileList(listRows: RankedEntryRow[], withViewAttr: boolean, observeCols: boolean)}
   <ul
-    class={`visual-grid-list catalog-visual-grid is-${mode} is-aspect-${aspect}`}
-    data-catalog-view={withViewAttr ? mode : undefined}
-    data-gallery-density={withViewAttr && mode === 'gallery' ? galleryDensity.value : undefined}
+    class={`visual-grid-list catalog-visual-grid ${layoutClass} is-aspect-${aspect}`}
+    class:has-custom-columns={columns !== null}
+    style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+    data-catalog-view={withViewAttr ? 'grid' : undefined}
+    data-grid-labels={withViewAttr ? (showLabels ? 'on' : 'off') : undefined}
+    data-grid-columns={withViewAttr && columns !== null ? columns : undefined}
+    data-tile-density={tileDensity}
+    use:observeGridColumns={{
+      onLayout: observeCols ? onGridLayout : undefined,
+      key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
+    }}
   >
     {#each listRows as row (row.entry.id)}
       {@const isPodcastFeed = isSubscribedPodcast(row.entry, subscribedFeedIds)}
@@ -77,15 +96,15 @@
       {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
       {@const plainTitle = titlePlain[row.entry.id] ?? row.entry.title}
       {@const creatorText = row.entry.creators.join(', ')}
-      {@const isCircularTile = circularPortrait && mode === 'grid' && row.entry.kind === 'artist'}
+      {@const isCircularTile = circularPortrait && showLabels && row.entry.kind === 'artist'}
       {@const itemAspect = aspectForEntryKind(row.entry.kind)}
-      {@const useContain = mode === 'grid' && !isCircularTile && itemAspect !== aspect}
+      {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
       {@const focalTop = isPortraitFocalKind(row.entry.kind)}
       {@const sleeveKicker = row.entry.release_year
         ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
         : entryKindLabel(row.entry.kind)}
 
-      {#if mode === 'grid'}
+      {#if showLabels}
         <li
           class="catalog-tile visual-grid-tile is-grid"
           class:is-circular-artist={isCircularTile}
@@ -99,7 +118,7 @@
           >
             <ArtworkTileFrame
               src={row.entry.thumbnail_url}
-              mode="grid"
+              showLabels={true}
               aspect={isCircularTile ? 'square' : aspect}
               fit={useContain ? 'contain' : 'cover'}
               {focalTop}
@@ -167,7 +186,7 @@
           <div class="visual-gallery-surface catalog-gallery-surface">
             <ArtworkTileFrame
               src={row.entry.thumbnail_url}
-              mode="gallery"
+              showLabels={false}
               {aspect}
               fit="cover"
               {focalTop}
@@ -250,10 +269,11 @@
 {#if tierGroups}
   <div
     class="catalog-tier-sections"
-    data-catalog-view={mode}
-    data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+    data-catalog-view="grid"
+    data-grid-labels={showLabels ? 'on' : 'off'}
+    data-grid-columns={columns ?? undefined}
   >
-    {#each tierGroups as group (group.key)}
+    {#each tierGroups as group, idx (group.key)}
       {@const headingId = `catalog-tier-heading-${group.key}`}
       {@const displayCount =
         group.tier && tierCounts?.[group.tier] !== undefined
@@ -270,12 +290,12 @@
           <span class="tier-divider-count">{displayCount}</span>
           <span class="tier-divider-rule" aria-hidden="true"></span>
         </h3>
-        {@render tileList(group.rows, false)}
+        {@render tileList(group.rows, false, idx === 0)}
       </section>
     {/each}
   </div>
 {:else}
-  {@render tileList(rows, true)}
+  {@render tileList(rows, true, true)}
 {/if}
 
 <style>
@@ -290,6 +310,11 @@
     gap: 0.25rem;
     min-width: 0;
     max-width: 100%;
+  }
+
+  ul.catalog-visual-grid[data-tile-density="micro"] .catalog-title-row {
+    flex-wrap: wrap;
+    gap: 0.15rem;
   }
 
   .catalog-tile.is-circular-artist .catalog-title-row {

@@ -21,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.DiaryEntryItem
@@ -30,11 +29,14 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
-import com.grayvines.roche.model.defaultDiaryViewMode
+import com.grayvines.roche.model.defaultDiaryViewConfig
 import com.grayvines.roche.model.diaryViewScopeKey as modelDiaryViewScopeKey
 import com.grayvines.roche.model.resolveCatalogAspectBucket
 import com.grayvines.roche.model.resolveCatalogDominantKind
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
 import com.grayvines.roche.ui.components.CoverArtworkFrame
@@ -42,11 +44,13 @@ import com.grayvines.roche.ui.components.GALLERY_SECTION_H_PADDING
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GalleryEditorialSectionHeader
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.coverTileInteraction
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -64,10 +68,19 @@ internal data class DiaryViewPresentation(
     val scopeKey: String,
     val dominantKind: EntryKind?,
     val aspectBucket: CoverAspectBucket,
-    val defaultMode: DisplayViewMode,
-    val viewMode: DisplayViewMode,
-    val hasOverride: Boolean,
-)
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
+) {
+    val viewMode: DisplayViewMode
+        get() = config.mode
+
+    val showLabels: Boolean
+        get() = config.showLabels
+
+    val hasOverride: Boolean
+        get() = savedOverride != null
+}
 
 internal fun diaryViewScopeKey(kindFilter: DiaryKindFilter): String =
     when (kindFilter) {
@@ -118,11 +131,11 @@ internal fun resolveDiaryAspectBucket(
 internal fun resolveDiaryViewPresentation(
     entries: List<DiaryEntryItem>,
     kindFilter: DiaryKindFilter,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
     nonSongKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
 ): DiaryViewPresentation {
     val scopeKey = diaryViewScopeKey(kindFilter)
-    val defaultMode = defaultDiaryViewMode()
+    val defaultConfig = defaultDiaryViewConfig()
     val savedOverride = overrides[scopeKey]
     val (dominantKind, aspectBucket) =
         resolveDiaryKindAndAspect(entries, kindFilter, nonSongKindCounts)
@@ -130,9 +143,9 @@ internal fun resolveDiaryViewPresentation(
         scopeKey = scopeKey,
         dominantKind = dominantKind,
         aspectBucket = aspectBucket,
-        defaultMode = defaultMode,
-        viewMode = savedOverride ?: defaultMode,
-        hasOverride = savedOverride != null,
+        defaultConfig = defaultConfig,
+        config = resolveViewModeConfig(defaultConfig, savedOverride),
+        savedOverride = savedOverride,
     )
 }
 
@@ -170,8 +183,7 @@ internal fun DiaryCoverGrid(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val monthGroups = remember(diaryEntries) { groupDiaryEntriesByMonth(diaryEntries) }
-    val isGallery = presentation.viewMode == DisplayViewMode.GALLERY
-    val headerHorizontalPadding = if (isGallery) GALLERY_SECTION_H_PADDING else 0.dp
+    val isCoverWall = presentation.config.isCoverWall
     AutoLoadMoreGridEffect(
         gridState = gridState,
         loadedCount = diaryEntries.size,
@@ -180,17 +192,23 @@ internal fun DiaryCoverGrid(
         onLoadMore = { onAction(MainAction.LoadMoreDiary) },
     )
     RocheCoverLazyGrid(
-        viewMode = presentation.viewMode,
+        config = presentation.config,
         aspectBucket = presentation.aspectBucket,
         gridState = gridState,
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
-        testTag = if (isGallery) "diary_gallery_grid" else "diary_cover_grid",
+        testTag = if (isCoverWall) "diary_gallery_grid" else "diary_cover_grid",
     ) {
         monthGroups.forEachIndexed { groupIdx, monthGroup ->
             item(
                 key = "diary_month_head_${groupIdx}_${monthGroup.monthKey}",
                 span = { GridItemSpan(maxLineSpan) },
             ) {
+                val headerHorizontalPadding =
+                    if (isCoverWall) {
+                        GALLERY_SECTION_H_PADDING
+                    } else {
+                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+                    }
                 GalleryEditorialSectionHeader(
                     label = monthGroup.headerLabel,
                     count = monthGroup.entries.size,
@@ -244,7 +262,7 @@ private fun DiaryCoverTileHost(
             subscribedFeedIds = state.subscribedFeedIds,
             onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
         ) ?: onEdit
-    if (presentation.viewMode == DisplayViewMode.GALLERY) {
+    if (presentation.config.isCoverWall) {
         DiaryGalleryTile(
             diary = diary,
             aspectRatio = presentation.aspectBucket.ratio,
@@ -313,6 +331,9 @@ private fun DiaryBookplateTile(
     }
 }
 
+private fun shouldShowDiaryBookplateBadge(diary: DiaryEntryItem, isMicroWidth: Boolean): Boolean =
+    !isMicroWidth || diary.status == ConsumptionStatus.CONSUMED && diary.tier != null
+
 @Composable
 private fun DiaryBookplateCaptionBlock(
     diary: DiaryEntryItem,
@@ -320,8 +341,15 @@ private fun DiaryBookplateCaptionBlock(
     centered: Boolean,
 ) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val formattedTitle = remember(diary.title) { formatInlineMathAnnotated(diary.title) }
     val metaText = remember(shortDate, diary.creators) { formatDiaryGridMeta(shortDate, diary) }
+    val rowArrangement =
+        if (centered) {
+            Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+        } else {
+            Arrangement.spacedBy(5.dp, Alignment.Start)
+        }
     Column(
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -331,8 +359,8 @@ private fun DiaryBookplateCaptionBlock(
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -341,25 +369,22 @@ private fun DiaryBookplateCaptionBlock(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement =
-                if (centered) {
-                    Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
-                } else {
-                    Arrangement.spacedBy(5.dp, Alignment.Start)
-                },
+            horizontalArrangement = rowArrangement,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (metaText.isNotEmpty()) {
                 Text(
                     text = metaText,
                     color = colors.textMuted,
-                    fontSize = 11.sp,
+                    fontSize = captionType.metaFontSize,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
-            DiaryTrailingBadge(diary = diary)
+            if (shouldShowDiaryBookplateBadge(diary, captionType.isMicroWidth)) {
+                DiaryTrailingBadge(diary = diary)
+            }
         }
     }
 }

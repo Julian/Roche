@@ -48,7 +48,7 @@
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
   import {
-    defaultFeedsViewMode,
+    defaultFeedsViewConfig,
     feedsViewScopeKey,
     type ViewMode,
   } from '../lib/utils/viewMode';
@@ -121,7 +121,9 @@
   // Per-kind view mode state
   const viewMode = createScopedViewMode({
     getScopeKey: () => feedsViewScopeKey(kindFilter),
-    getDefaultMode: () => defaultFeedsViewMode(kindFilter),
+    getDefaultConfig: () => defaultFeedsViewConfig(kindFilter),
+    getAspect: () => 'square',
+    variant: 'feeds',
     onSyncUrl: (nextMode) => syncUrl({ explicitView: nextMode }),
   });
 
@@ -171,13 +173,17 @@
 
     const emittedView = viewMode.emittedParamFor({
       scopeKey: feedsViewScopeKey(kindFilter),
-      defaultMode: defaultFeedsViewMode(kindFilter),
+      defaultConfig: defaultFeedsViewConfig(kindFilter),
       explicitView: opts?.explicitView,
       reset: opts?.resetViewForKind,
       fallbackMode: viewMode.mode,
     });
     if (emittedView) {
       sp.set('view', emittedView);
+    }
+    if (!opts?.resetViewForKind && opts?.explicitView !== 'list') {
+      if (viewMode.emittedLabelsParam) sp.set('labels', viewMode.emittedLabelsParam);
+      if (viewMode.emittedColsParam) sp.set('cols', viewMode.emittedColsParam);
     }
     router.replaceSearch(sp);
   }
@@ -560,7 +566,12 @@
       </div>
       <ViewModeControls
         mode={viewMode.mode}
-        onChange={viewMode.setMode}
+        showLabels={viewMode.showLabels}
+        columns={viewMode.effectiveColumns}
+        maxColumns={viewMode.maxColumns}
+        onModeChange={viewMode.setMode}
+        onShowLabelsChange={viewMode.setShowLabels}
+        onColumnsChange={viewMode.setColumns}
         ariaLabel="Feeds view mode"
       />
     </div>
@@ -776,7 +787,11 @@
     {:else}
       <FeedsVisualGrid
         feeds={filteredFeeds}
-        mode={viewMode.mode}
+        scopeKey={viewMode.scopeKey}
+        showLabels={viewMode.showLabels}
+        columns={viewMode.effectiveCustomColumns}
+        tileDensity={viewMode.tileDensity}
+        onGridLayout={viewMode.recordGridLayout}
         {feedFavicons}
         displayLabel={displayFeedLabel}
         onOpenEdit={openFeedEditModal}

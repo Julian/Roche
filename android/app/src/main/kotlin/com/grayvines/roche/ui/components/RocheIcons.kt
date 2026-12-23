@@ -238,7 +238,7 @@ internal fun GridViewIcon(
     RocheVectorIcon(R.drawable.ic_view_grid, tint = tint, modifier = modifier, size = size)
 }
 
-/** 3×3 dense mosaic tiles icon representing borderless `Gallery` view mode. */
+/** 3×3 dense mosaic tiles icon representing cover-wall `Grid` (labels hidden). */
 @Composable
 internal fun GalleryViewIcon(
     tint: Color,

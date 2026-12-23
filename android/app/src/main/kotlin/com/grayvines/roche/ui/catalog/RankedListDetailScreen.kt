@@ -183,11 +183,11 @@ private fun ListViewModeButton(
     onAction: (MainAction) -> Unit,
 ) {
     ViewModeMenuButton(
-        currentMode = presentation.viewMode,
-        defaultMode = presentation.defaultMode,
-        hasOverride = presentation.hasOverride,
-        onSelectMode = { mode ->
-            onAction(MainAction.SetViewModeOverride(presentation.scopeKey, mode))
+        config = presentation.config,
+        defaultConfig = presentation.defaultConfig,
+        aspectBucket = presentation.aspectBucket,
+        onViewModeChange = { change ->
+            onAction(MainAction.UpdateViewMode(presentation.scopeKey, change))
         },
         testTagPrefix = "lists_view_mode",
     )

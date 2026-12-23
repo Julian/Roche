@@ -1,16 +1,25 @@
 <script lang="ts">
   import type { Feed } from '../lib/api/types';
-  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { formatFeedStatsLabel } from '../lib/utils/feedSort';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
-  import { formatUnreadBadgeCount, hasFeedCoverArt } from '../lib/utils/viewMode';
+  import {
+    formatUnreadBadgeCount,
+    hasFeedCoverArt,
+    observeGridColumns,
+    type ObservedGridLayout,
+    type WebTileDensity,
+  } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
 
   interface Props {
     feeds: Feed[];
-    mode: 'grid' | 'gallery';
+    scopeKey?: string | null;
+    showLabels: boolean;
+    columns?: number | null;
+    tileDensity?: WebTileDensity;
+    onGridLayout?: (layout: ObservedGridLayout) => void;
     feedFavicons?: Record<string, string[]>;
     displayLabel: (feed: Feed) => string;
     onOpenEdit: (feed: Feed, triggerEl: HTMLElement | null) => void;
@@ -18,11 +27,17 @@
 
   let {
     feeds,
-    mode,
+    scopeKey = null,
+    showLabels,
+    columns = null,
+    tileDensity = 'regular',
+    onGridLayout,
     feedFavicons = {},
     displayLabel,
     onOpenEdit,
   }: Props = $props();
+
+  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
   function streamHref(feed: Feed): string {
     return `/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`;
@@ -50,9 +65,17 @@
 </script>
 
 <ul
-  class={`visual-grid-list feeds-visual-grid is-${mode} is-aspect-square`}
-  data-feeds-view={mode}
-  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+  class={`visual-grid-list feeds-visual-grid ${layoutClass} is-aspect-square`}
+  class:has-custom-columns={columns !== null}
+  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+  data-feeds-view="grid"
+  data-grid-labels={showLabels ? 'on' : 'off'}
+  data-grid-columns={columns ?? undefined}
+  data-tile-density={tileDensity}
+  use:observeGridColumns={{
+    onLayout: onGridLayout,
+    key: `${scopeKey ?? ''}:${showLabels}:${columns ?? 'auto'}`,
+  }}
 >
   {#each feeds as feed (feed.id)}
     {@const title = displayLabel(feed)}
@@ -65,13 +88,13 @@
     {@const hasError = feed.is_active && Boolean(feed.last_error)}
     {@const unreadPillText = formatUnreadBadgeCount(feed.unread_count)}
 
-    {#if mode === 'grid'}
+    {#if showLabels}
       <li class="feed-tile visual-grid-tile is-grid" class:is-paused={!feed.is_active} data-feed-id={feed.id}>
         <a class="visual-grid-art-link" {href} tabindex="-1" aria-hidden="true">
           <ArtworkTileFrame
             src={feed.thumbnail_url}
             forceFallback={!useCover}
-            mode="grid"
+            showLabels={true}
             aspect="square"
             focalTop={feed.feed_type === 'youtube'}
             {title}
@@ -135,7 +158,7 @@
           <ArtworkTileFrame
             src={feed.thumbnail_url}
             forceFallback={!useCover}
-            mode="gallery"
+            showLabels={false}
             aspect="square"
             focalTop={feed.feed_type === 'youtube'}
             {title}
@@ -220,7 +243,7 @@
 
 <style>
   @media (min-width: 601px) {
-    ul.feeds-visual-grid.is-grid {
+    ul.feeds-visual-grid.is-grid:not(.has-custom-columns) {
       grid-template-columns: repeat(auto-fill, minmax(9.75rem, 1fr));
     }
   }
@@ -470,6 +493,48 @@
 
     .feed-emblem-title {
       font-size: 0.8rem;
+    }
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-tile-title-row {
+    flex-wrap: wrap;
+    gap: 0.15rem;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate {
+    padding: 0.25rem;
+    justify-content: center;
+    gap: 0.2rem;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate.is-gallery-plate.has-top-overlay {
+    padding-top: 1.15rem;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-kicker,
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-domain {
+    display: none;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-title {
+    font-size: 0.68rem;
+    line-height: 1.15;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate :global(.feed-favicon) {
+    width: 24px;
+    height: 24px;
+  }
+
+  ul.feeds-visual-grid[data-tile-density="micro"] .feed-gallery-surface:focus-within .feed-gallery-top-right {
+    opacity: 0;
+  }
+
+  @media (hover: hover) {
+    ul.feeds-visual-grid[data-tile-density="micro"] .feed-gallery-surface:hover .feed-gallery-top-right {
+      opacity: 0;
     }
   }
 </style>

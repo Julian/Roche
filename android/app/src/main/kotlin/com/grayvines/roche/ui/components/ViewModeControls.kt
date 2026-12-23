@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.components
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,10 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,33 +31,58 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
-import com.grayvines.roche.model.resolveViewModeSelection
+import com.grayvines.roche.model.MAX_GRID_COLUMNS
+import com.grayvines.roche.model.MIN_GRID_COLUMNS
+import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.resolveDefaultGridColumns
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 
 @Composable
 internal fun ViewModeIcon(
-    mode: DisplayViewMode,
+    config: ViewModeConfig,
     tint: Color,
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
 ) {
+    when {
+        config.mode == DisplayViewMode.LIST ->
+            ListViewIcon(tint = tint, modifier = modifier, size = size)
+        config.showLabels -> GridViewIcon(tint = tint, modifier = modifier, size = size)
+        else -> GalleryViewIcon(tint = tint, modifier = modifier, size = size)
+    }
+}
+
+@Composable
+private fun ViewModeOptionIcon(
+    mode: DisplayViewMode,
+    tint: Color,
+    size: Dp = 16.dp,
+) {
     when (mode) {
-        DisplayViewMode.LIST -> ListViewIcon(tint = tint, modifier = modifier, size = size)
-        DisplayViewMode.GRID -> GridViewIcon(tint = tint, modifier = modifier, size = size)
-        DisplayViewMode.GALLERY -> GalleryViewIcon(tint = tint, modifier = modifier, size = size)
+        DisplayViewMode.LIST -> ListViewIcon(tint = tint, size = size)
+        DisplayViewMode.GRID -> GridViewIcon(tint = tint, size = size)
     }
 }
 
@@ -94,25 +125,41 @@ internal fun RocheFilterStripRow(
 }
 
 /**
- * Compact icon button (`48.dp` touch target) displaying the active [DisplayViewMode] icon and
- * opening a crisp [RocheDropdownMenu] with `List`, `Grid`, and `Gallery` radio choices. Selecting
- * [defaultMode] passes `null` to [onSelectMode] so the saved override is cleared rather than
- * pinning the default permanently.
+ * Compact icon button (`48.dp` touch target) displaying the active view mode icon and opening a
+ * crisp [RocheDropdownMenu] with `List` / `Grid` choices plus live per-view `Columns` stepper (`−`
+ * / `+`) and `Show labels` toggle when `Grid` is active.
  */
 @Composable
 internal fun ViewModeMenuButton(
-    currentMode: DisplayViewMode,
-    defaultMode: DisplayViewMode,
-    hasOverride: Boolean,
-    onSelectMode: (DisplayViewMode?) -> Unit,
+    config: ViewModeConfig,
+    defaultConfig: ViewModeConfig,
+    aspectBucket: CoverAspectBucket,
+    onViewModeChange: (ViewModeChange) -> Unit,
     modifier: Modifier = Modifier,
     testTagPrefix: String = "view_mode",
+    expandedOverride: Boolean? = null,
+    onExpandedOverrideChange: ((Boolean) -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    var expanded by rememberSaveable(testTagPrefix) { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val paneWidthDp =
+        LocalContentPaneWidthDp.current
+            ?: with(density) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() }
+    val defaultColumns =
+        resolveDefaultGridColumns(
+            availableWidthDp = paneWidthDp,
+            aspectBucket = aspectBucket,
+            showLabels = config.showLabels,
+        )
+    val effectiveColumns = config.columns ?: defaultColumns
+    var localExpanded by rememberSaveable(testTagPrefix) { mutableStateOf(false) }
+    val expanded = expandedOverride ?: localExpanded
+    val setExpanded: (Boolean) -> Unit = onExpandedOverrideChange ?: { localExpanded = it }
     val shape = RocheShapes.Control
     val bg = if (expanded) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
     val iconTint = if (expanded) colors.accentBlue else colors.textSecondary
+    val buttonDescription =
+        buildViewModeButtonDescription(config = config, effectiveColumns = effectiveColumns)
 
     Box(modifier = modifier) {
         Box(
@@ -120,10 +167,10 @@ internal fun ViewModeMenuButton(
             modifier =
                 Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(shape)
-                    .clickable { expanded = true }
+                    .clickable { setExpanded(true) }
                     .semantics {
                         role = Role.Button
-                        contentDescription = "View mode (${currentMode.label})"
+                        contentDescription = buttonDescription
                     }
                     .testTag("${testTagPrefix}_btn"),
         ) {
@@ -131,34 +178,258 @@ internal fun ViewModeMenuButton(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(32.dp).clip(shape).background(bg).clearAndSetSemantics {},
             ) {
-                ViewModeIcon(mode = currentMode, tint = iconTint, size = 16.dp)
+                ViewModeIcon(config = config, tint = iconTint, size = 16.dp)
             }
         }
         RocheDropdownMenu(
             expanded = expanded,
-            onDismissRequest = { expanded = false },
+            onDismissRequest = { setExpanded(false) },
         ) {
-            DisplayViewMode.entries.forEach { option ->
-                ViewModeDropdownOption(
-                    option = option,
-                    isSelected = option == currentMode,
-                    onClick = {
-                        expanded = false
-                        val outcome =
-                            resolveViewModeSelection(
-                                selectedOption = option,
-                                currentMode = currentMode,
-                                defaultMode = defaultMode,
-                                hasOverride = hasOverride,
-                            )
-                        if (outcome.shouldDispatch) {
-                            onSelectMode(outcome.overrideToPersist)
-                        }
-                    },
-                    modifier = Modifier.testTag("${testTagPrefix}_option_${option.wireValue}"),
-                )
-            }
+            ViewModeDropdownContent(
+                config = config,
+                defaultConfig = defaultConfig,
+                defaultColumns = defaultColumns,
+                effectiveColumns = effectiveColumns,
+                testTagPrefix = testTagPrefix,
+                onDismiss = { setExpanded(false) },
+                onViewModeChange = onViewModeChange,
+            )
         }
+    }
+}
+
+@Composable
+private fun ViewModeDropdownContent(
+    config: ViewModeConfig,
+    defaultConfig: ViewModeConfig,
+    defaultColumns: Int,
+    effectiveColumns: Int,
+    testTagPrefix: String,
+    onDismiss: () -> Unit,
+    onViewModeChange: (ViewModeChange) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DisplayViewMode.entries.forEach { option ->
+        ViewModeDropdownOption(
+            option = option,
+            isSelected = option == config.mode,
+            onClick = {
+                val switchingListToGrid =
+                    config.mode == DisplayViewMode.LIST && option == DisplayViewMode.GRID
+                if (!switchingListToGrid) {
+                    onDismiss()
+                }
+                if (option != config.mode) {
+                    onViewModeChange(
+                        ViewModeChange.SetMode(mode = option, defaultConfig = defaultConfig)
+                    )
+                }
+            },
+            modifier = Modifier.testTag("${testTagPrefix}_option_${option.wireValue}"),
+        )
+    }
+    if (config.mode == DisplayViewMode.GRID) {
+        HorizontalDivider(
+            color = colors.border,
+            thickness = 1.dp,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+        GridColumnsStepperRow(
+            effectiveColumns = effectiveColumns,
+            testTagPrefix = testTagPrefix,
+            onStep = { delta ->
+                onViewModeChange(
+                    ViewModeChange.StepColumns(
+                        delta = delta,
+                        defaultConfig = defaultConfig,
+                        defaultColumns = defaultColumns,
+                    )
+                )
+            },
+        )
+        GridShowLabelsToggleRow(
+            showLabels = config.showLabels,
+            testTagPrefix = testTagPrefix,
+            onToggle = { nextShowLabels ->
+                onViewModeChange(
+                    ViewModeChange.SetShowLabels(
+                        showLabels = nextShowLabels,
+                        defaultConfig = defaultConfig,
+                    )
+                )
+            },
+        )
+    }
+}
+
+private fun buildViewModeButtonDescription(
+    config: ViewModeConfig,
+    effectiveColumns: Int,
+): String =
+    when (config.mode) {
+        DisplayViewMode.LIST -> "View mode (List)"
+        DisplayViewMode.GRID -> formatGridModeButtonDescription(effectiveColumns, config.showLabels)
+    }
+
+private fun formatGridModeButtonDescription(
+    effectiveColumns: Int,
+    showLabels: Boolean,
+): String {
+    val colWord = if (effectiveColumns == 1) "column" else "columns"
+    return if (showLabels) {
+        "View mode (Grid, $effectiveColumns $colWord)"
+    } else {
+        "View mode (Grid, $effectiveColumns $colWord, no labels)"
+    }
+}
+
+private fun formatColumnsPerRowDescription(columns: Int): String =
+    if (columns == 1) "1 column per row" else "$columns columns per row"
+
+@Composable
+private fun GridColumnsStepperRow(
+    effectiveColumns: Int,
+    testTagPrefix: String,
+    onStep: (Int) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Columns",
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        GridColumnsStepperControl(
+            effectiveColumns = effectiveColumns,
+            testTagPrefix = testTagPrefix,
+            onStep = onStep,
+        )
+    }
+}
+
+@Composable
+private fun GridColumnsStepperControl(
+    effectiveColumns: Int,
+    testTagPrefix: String,
+    onStep: (Int) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Control
+    val readoutDescription = formatColumnsPerRowDescription(effectiveColumns)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier =
+            Modifier.clip(shape)
+                .background(colors.background)
+                .border(1.dp, colors.border, shape)
+                .padding(horizontal = 2.dp),
+    ) {
+        GridColumnStepperButton(
+            symbol = "−",
+            contentDescription = "Fewer columns",
+            testTag = "${testTagPrefix}_cols_dec",
+            enabled = effectiveColumns > MIN_GRID_COLUMNS,
+            onClick = { onStep(-1) },
+        )
+        Text(
+            text = effectiveColumns.toString(),
+            color = colors.textPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier =
+                Modifier.widthIn(min = 24.dp)
+                    .semantics {
+                        contentDescription = readoutDescription
+                        liveRegion = LiveRegionMode.Polite
+                    }
+                    .testTag("${testTagPrefix}_cols_value"),
+        )
+        GridColumnStepperButton(
+            symbol = "+",
+            contentDescription = "More columns",
+            testTag = "${testTagPrefix}_cols_inc",
+            enabled = effectiveColumns < MAX_GRID_COLUMNS,
+            onClick = { onStep(1) },
+        )
+    }
+}
+
+@Composable
+private fun GridColumnStepperButton(
+    symbol: String,
+    contentDescription: String,
+    testTag: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val labelColor = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.45f)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    this.contentDescription = contentDescription
+                }
+                .testTag(testTag),
+    ) {
+        Text(
+            text = symbol,
+            color = labelColor,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+@Composable
+private fun GridShowLabelsToggleRow(
+    showLabels: Boolean,
+    testTagPrefix: String,
+    onToggle: (Boolean) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = showLabels,
+                    role = Role.Switch,
+                    onValueChange = onToggle,
+                )
+                .padding(horizontal = 12.dp, vertical = 2.dp)
+                .testTag("${testTagPrefix}_toggle_labels"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Show labels",
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = showLabels, onCheckedChange = null)
     }
 }
 
@@ -173,7 +444,7 @@ private fun ViewModeDropdownOption(
     val primaryColor = if (isSelected) colors.accentBlue else colors.textPrimary
     DropdownMenuItem(
         leadingIcon = {
-            ViewModeIcon(
+            ViewModeOptionIcon(
                 mode = option,
                 tint = if (isSelected) colors.accentBlue else colors.textSecondary,
                 size = 16.dp,

@@ -39,32 +39,47 @@ class ViewModeResolutionTest {
     }
 
     @Test
-    fun `catalog default view modes match Android product spec by dominant kind and artwork coverage`() {
-        assertEquals(DisplayViewMode.GRID, resolveCatalogDefaultViewMode(EntryKind.ALBUM, 0f))
-        assertEquals(DisplayViewMode.GALLERY, resolveCatalogDefaultViewMode(EntryKind.PODCAST, 0f))
-        assertEquals(DisplayViewMode.GRID, resolveCatalogDefaultViewMode(EntryKind.ARTIST, 0f))
-        assertEquals(DisplayViewMode.GRID, resolveCatalogDefaultViewMode(EntryKind.CHANNEL, 0f))
-        assertEquals(DisplayViewMode.GRID, resolveCatalogDefaultViewMode(EntryKind.VIDEO, 0f))
+    fun `catalog default view configs match Android product spec by dominant kind and artwork coverage`() {
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveCatalogDefaultViewConfig(EntryKind.ALBUM, 0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
+            resolveCatalogDefaultViewConfig(EntryKind.PODCAST, 0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveCatalogDefaultViewConfig(EntryKind.ARTIST, 0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveCatalogDefaultViewConfig(EntryKind.CHANNEL, 0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveCatalogDefaultViewConfig(EntryKind.VIDEO, 0f),
+        )
 
         listOf(EntryKind.MOVIE, EntryKind.TV, EntryKind.BOOK, EntryKind.GAME).forEach { kind ->
             assertEquals(
-                DisplayViewMode.GRID,
-                resolveCatalogDefaultViewMode(kind, 0.50f),
+                ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+                resolveCatalogDefaultViewConfig(kind, 0.50f),
                 "$kind @ 50%",
             )
             assertEquals(
-                DisplayViewMode.GRID,
-                resolveCatalogDefaultViewMode(kind, 0.85f),
+                ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+                resolveCatalogDefaultViewConfig(kind, 0.85f),
                 "$kind @ 85%",
             )
             assertEquals(
-                DisplayViewMode.LIST,
-                resolveCatalogDefaultViewMode(kind, 0.49f),
+                ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+                resolveCatalogDefaultViewConfig(kind, 0.49f),
                 "$kind @ 49%",
             )
             assertEquals(
-                DisplayViewMode.LIST,
-                resolveCatalogDefaultViewMode(kind, 0.0f),
+                ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+                resolveCatalogDefaultViewConfig(kind, 0.0f),
                 "$kind @ 0%",
             )
         }
@@ -80,8 +95,8 @@ class ViewModeResolutionTest {
             )
             .forEach { kind ->
                 assertEquals(
-                    DisplayViewMode.LIST,
-                    resolveCatalogDefaultViewMode(kind, 1.0f),
+                    ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+                    resolveCatalogDefaultViewConfig(kind, 1.0f),
                     "$kind",
                 )
             }
@@ -104,7 +119,6 @@ class ViewModeResolutionTest {
                 singleRuleKind = EntryKind.PODCAST,
             ),
         )
-        // Manual list with system-like slug "movies" must still enforce 80% kindCounts rule.
         assertNull(
             resolveCatalogDominantKind(
                 slug = "movies",
@@ -224,8 +238,9 @@ class ViewModeResolutionTest {
                 baselineArtworkCoverage = allCoverage,
             )
         val allPresentation = resolveCatalogListViewPresentation(list, allState, emptyMap())
-        assertEquals(DisplayViewMode.GRID, allPresentation.defaultMode)
+        assertEquals(DisplayViewMode.GRID, allPresentation.defaultConfig.mode)
         assertEquals(DisplayViewMode.GRID, allPresentation.viewMode)
+        assertTrue(allPresentation.showLabels)
         assertFalse(allPresentation.hasOverride)
 
         val tierFilteredCoverage =
@@ -240,7 +255,6 @@ class ViewModeResolutionTest {
             )
         assertEquals(0.5f, tierFilteredCoverage)
 
-        // Appending page 2 with lower artwork coverage must preserve page-1 baseline coverage.
         val page2AppendedCoverage =
             resolveNextBaselineArtworkCoverage(
                 prev = allState.copy(selectedStatus = ListStatusFilter.ENGAGED),
@@ -259,7 +273,6 @@ class ViewModeResolutionTest {
             )
         assertEquals(0.5f, page2AppendedCoverage)
 
-        // Switching ENGAGED (posters) -> STARTED (no poster or empty) preserves baseline coverage.
         val startedNoArtCoverage =
             resolveNextBaselineArtworkCoverage(
                 prev =
@@ -296,15 +309,19 @@ class ViewModeResolutionTest {
                 activeList = list,
                 collectionState = allState,
                 overrides =
-                    mapOf(listViewModeScopeKey(list.collectionId) to DisplayViewMode.GALLERY),
+                    mapOf(
+                        listViewModeScopeKey(list.collectionId) to
+                            ViewModeOverride(showLabels = false, columns = 5)
+                    ),
             )
-        assertEquals(DisplayViewMode.GALLERY, overridden.viewMode)
-        assertEquals(DisplayViewMode.GRID, overridden.defaultMode)
+        assertEquals(DisplayViewMode.GRID, overridden.viewMode)
+        assertFalse(overridden.showLabels)
+        assertEquals(5, overridden.config.columns)
         assertTrue(overridden.hasOverride)
     }
 
     @Test
-    fun `aspect bucket short-circuits on dominant kind, applies 85 percent mixed rule, and maps arXiv square`() {
+    fun `aspect bucket, adaptive width defaults including 590dp, and explicit 1 to 8 column overrides work`() {
         assertEquals(CoverAspectBucket.PORTRAIT, aspectBucketForKind(EntryKind.MOVIE))
         assertEquals(CoverAspectBucket.PORTRAIT, aspectBucketForKind(EntryKind.BOOK))
         assertEquals(CoverAspectBucket.LANDSCAPE, aspectBucketForKind(EntryKind.VIDEO))
@@ -313,7 +330,6 @@ class ViewModeResolutionTest {
         assertEquals(CoverAspectBucket.SQUARE, aspectBucketForKind(EntryKind.PODCAST))
         assertEquals(CoverAspectBucket.SQUARE, aspectBucketForKind(EntryKind.PAPER))
 
-        // 82% Movies + 18% Albums has dominantKind = MOVIE, so aspect must match MOVIE (PORTRAIT).
         assertEquals(
             CoverAspectBucket.PORTRAIT,
             resolveCatalogAspectBucket(
@@ -321,7 +337,6 @@ class ViewModeResolutionTest {
                 dominantKind = EntryKind.MOVIE,
             ),
         )
-        // Mixed (dominantKind = null) with 85% portrait (Movies + Books) uses PORTRAIT.
         assertEquals(
             CoverAspectBucket.PORTRAIT,
             resolveCatalogAspectBucket(
@@ -330,7 +345,6 @@ class ViewModeResolutionTest {
                 dominantKind = null,
             ),
         )
-        // Mixed (dominantKind = null) below 85% falls back to SQUARE.
         assertEquals(
             CoverAspectBucket.SQUARE,
             resolveCatalogAspectBucket(
@@ -361,42 +375,64 @@ class ViewModeResolutionTest {
             resolveInboxAspectBucket(FeedType.RSS, InboxFormatFilter.ALL),
         )
 
-        assertEquals(2, resolveGridColumnCount(390, DisplayViewMode.GRID, CoverAspectBucket.SQUARE))
+        // Responsive defaults across 360dp/390dp phones, 590dp wide phone, and 700dp tablet.
+        val labeled = ViewModeConfig(DisplayViewMode.GRID, showLabels = true)
+        val wall = ViewModeConfig(DisplayViewMode.GRID, showLabels = false)
+        assertEquals(2, resolveGridColumnCount(360, labeled, CoverAspectBucket.LANDSCAPE))
+        assertEquals(2, resolveGridColumnCount(390, labeled, CoverAspectBucket.LANDSCAPE))
+        assertEquals(2, resolveGridColumnCount(390, labeled, CoverAspectBucket.SQUARE))
+        assertEquals(3, resolveGridColumnCount(390, wall, CoverAspectBucket.SQUARE))
+        assertEquals(2, resolveGridColumnCount(390, wall, CoverAspectBucket.LANDSCAPE))
+        assertEquals(3, resolveGridColumnCount(590, labeled, CoverAspectBucket.SQUARE))
+        assertEquals(3, resolveGridColumnCount(590, labeled, CoverAspectBucket.LANDSCAPE))
+        assertEquals(4, resolveGridColumnCount(590, wall, CoverAspectBucket.SQUARE))
+        assertEquals(3, resolveGridColumnCount(590, wall, CoverAspectBucket.LANDSCAPE))
+        assertEquals(4, resolveGridColumnCount(700, labeled, CoverAspectBucket.PORTRAIT))
+
+        // Explicit per-view columns override width defaults and clamp cleanly to 1..8.
         assertEquals(
-            3,
-            resolveGridColumnCount(390, DisplayViewMode.GALLERY, CoverAspectBucket.SQUARE),
+            1,
+            resolveGridColumnCount(590, labeled.copy(columns = 1), CoverAspectBucket.LANDSCAPE),
         )
         assertEquals(
-            2,
-            resolveGridColumnCount(390, DisplayViewMode.GALLERY, CoverAspectBucket.LANDSCAPE),
+            6,
+            resolveGridColumnCount(590, wall.copy(columns = 6), CoverAspectBucket.SQUARE),
         )
         assertEquals(
-            3,
-            resolveGridColumnCount(700, DisplayViewMode.GRID, CoverAspectBucket.PORTRAIT),
+            8,
+            resolveGridColumnCount(590, wall.copy(columns = 8), CoverAspectBucket.SQUARE),
+        )
+        assertEquals(
+            8,
+            resolveGridColumnCount(590, wall.copy(columns = 20), CoverAspectBucket.SQUARE),
+        )
+        assertEquals(
+            1,
+            resolveGridColumnCount(590, labeled.copy(columns = 0), CoverAspectBucket.SQUARE),
         )
     }
 
     @Test
     fun `feeds defaults, scope keys, asset awareness, and meta text work cleanly`() {
         assertEquals(
-            DisplayViewMode.LIST,
-            resolveFeedsViewMode(FeedTypeFilter.ALL.toFeedTypeOrNull(), emptyMap()),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            resolveFeedsDefaultViewConfig(FeedTypeFilter.ALL.toFeedTypeOrNull()),
         )
         assertEquals(
-            DisplayViewMode.LIST,
-            resolveFeedsViewMode(FeedTypeFilter.RSS.toFeedTypeOrNull(), emptyMap()),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            resolveFeedsDefaultViewConfig(FeedTypeFilter.RSS.toFeedTypeOrNull()),
         )
         assertEquals(
-            DisplayViewMode.LIST,
-            resolveFeedsViewMode(FeedTypeFilter.ARXIV.toFeedTypeOrNull(), emptyMap()),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            resolveFeedsDefaultViewConfig(FeedTypeFilter.ARXIV.toFeedTypeOrNull()),
         )
         assertEquals(
-            DisplayViewMode.GALLERY,
-            resolveFeedsViewMode(FeedTypeFilter.PODCAST.toFeedTypeOrNull(), emptyMap()),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
+            resolveFeedsDefaultViewConfig(FeedTypeFilter.PODCAST.toFeedTypeOrNull()),
         )
         assertEquals(
-            DisplayViewMode.GRID,
-            resolveFeedsViewMode(FeedTypeFilter.YOUTUBE.toFeedTypeOrNull(), emptyMap()),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveFeedsDefaultViewConfig(FeedTypeFilter.YOUTUBE.toFeedTypeOrNull()),
         )
 
         assertEquals("feeds:all", feedsViewModeScopeKey(null))
@@ -448,16 +484,16 @@ class ViewModeResolutionTest {
             resolveInboxViewModeScopeKey("feed-yt", InboxFormatFilter.ALL),
         )
         assertEquals(
-            DisplayViewMode.GRID,
-            resolveInboxViewMode(null, null, InboxFormatFilter.VIDEOS, emptyMap()),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveInboxDefaultViewConfig(null, InboxFormatFilter.VIDEOS),
         )
         assertEquals(
-            DisplayViewMode.GRID,
-            resolveInboxViewMode("feed-yt", FeedType.YOUTUBE, InboxFormatFilter.ALL, emptyMap()),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            resolveInboxDefaultViewConfig(FeedType.YOUTUBE, InboxFormatFilter.ALL),
         )
         assertEquals(
-            DisplayViewMode.LIST,
-            resolveInboxViewMode("feed-pod", FeedType.PODCAST, InboxFormatFilter.ALL, emptyMap()),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            resolveInboxDefaultViewConfig(FeedType.PODCAST, InboxFormatFilter.ALL),
         )
 
         val episodeWithBoth =
@@ -593,58 +629,41 @@ class ViewModeResolutionTest {
     }
 
     @Test
-    fun `resolveViewModeSelection clears override on default and skips redundant writes`() {
+    fun `override mutation helpers update mode, labels, and columns and clear back to null on defaults`() {
+        val defaultAlbum = ViewModeConfig(DisplayViewMode.GRID, showLabels = true)
+
+        assertNull(null.withUpdatedMode(DisplayViewMode.GRID, defaultAlbum))
+
+        val hiddenLabels = null.withUpdatedShowLabels(false, defaultAlbum)
+        assertEquals(ViewModeOverride(showLabels = false), hiddenLabels)
+
+        val withCols =
+            hiddenLabels.withUpdatedColumns(
+                columns = 6,
+                defaultConfig = defaultAlbum,
+                defaultColumns = 4,
+            )
+        assertEquals(ViewModeOverride(showLabels = false, columns = 6), withCols)
+
+        // Stepping back to default columns clears only columns, keeping showLabels.
+        val backToAutoCols =
+            withCols.withUpdatedColumns(
+                columns = 4,
+                defaultConfig = defaultAlbum,
+                defaultColumns = 4,
+            )
+        assertEquals(ViewModeOverride(showLabels = false), backToAutoCols)
+
+        // Returning labels to default clears the entire override.
+        assertNull(backToAutoCols.withUpdatedShowLabels(true, defaultAlbum))
+
+        // Switching to List keeps grid column/label prefs intact.
+        val listMode = withCols.withUpdatedMode(DisplayViewMode.LIST, defaultAlbum)
         assertEquals(
-            ViewModeSelectionOutcome(shouldDispatch = false, overrideToPersist = null),
-            resolveViewModeSelection(
-                selectedOption = DisplayViewMode.GRID,
-                currentMode = DisplayViewMode.GRID,
-                defaultMode = DisplayViewMode.GRID,
-                hasOverride = false,
-            ),
+            ViewModeOverride(mode = DisplayViewMode.LIST, showLabels = false, columns = 6),
+            listMode,
         )
-        assertEquals(
-            ViewModeSelectionOutcome(shouldDispatch = true, overrideToPersist = null),
-            resolveViewModeSelection(
-                selectedOption = DisplayViewMode.GRID,
-                currentMode = DisplayViewMode.GALLERY,
-                defaultMode = DisplayViewMode.GRID,
-                hasOverride = true,
-            ),
-        )
-        assertEquals(
-            ViewModeSelectionOutcome(shouldDispatch = true, overrideToPersist = null),
-            resolveViewModeSelection(
-                selectedOption = DisplayViewMode.GRID,
-                currentMode = DisplayViewMode.GRID,
-                defaultMode = DisplayViewMode.GRID,
-                hasOverride = true,
-            ),
-        )
-        assertEquals(
-            ViewModeSelectionOutcome(
-                shouldDispatch = true,
-                overrideToPersist = DisplayViewMode.GALLERY,
-            ),
-            resolveViewModeSelection(
-                selectedOption = DisplayViewMode.GALLERY,
-                currentMode = DisplayViewMode.GRID,
-                defaultMode = DisplayViewMode.GRID,
-                hasOverride = false,
-            ),
-        )
-        assertEquals(
-            ViewModeSelectionOutcome(
-                shouldDispatch = false,
-                overrideToPersist = DisplayViewMode.GALLERY,
-            ),
-            resolveViewModeSelection(
-                selectedOption = DisplayViewMode.GALLERY,
-                currentMode = DisplayViewMode.GALLERY,
-                defaultMode = DisplayViewMode.GRID,
-                hasOverride = true,
-            ),
-        )
+        assertEquals(withCols, listMode.withUpdatedMode(DisplayViewMode.GRID, defaultAlbum))
     }
 
     @Test

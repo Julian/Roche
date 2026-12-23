@@ -27,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,6 +58,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
@@ -100,6 +102,7 @@ private data class QueuePaneModel(
     val visibleEntries: List<RankedCatalogEntry>,
     val kindCounts: List<Pair<EntryKind, Int>>,
     val viewPresentation: WantQueueViewPresentation?,
+    val viewModeMenuExpanded: Boolean,
     val selectedKind: EntryKind?,
     val selectedSort: WantQueueSort,
     val filterQuery: String,
@@ -107,7 +110,8 @@ private data class QueuePaneModel(
     val isAudioPlaying: Boolean,
     val onSelectKind: (EntryKind?) -> Unit,
     val onClearFilters: () -> Unit,
-    val onSelectViewMode: (DisplayViewMode?) -> Unit,
+    val onViewModeMenuExpandedChange: (Boolean) -> Unit,
+    val onSelectViewMode: (ViewModeChange) -> Unit,
     val onAction: (MainAction) -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
 )
@@ -133,6 +137,9 @@ fun QueueTabContent(
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedKindWire by
         rememberSaveable(activeQueue?.collectionId) { mutableStateOf<String?>(null) }
+    var viewModeMenuExpanded by
+        rememberSaveable(activeQueue?.collectionId) { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { viewModeMenuExpanded = false } }
     val pane =
         rememberQueuePaneModel(
             state = state,
@@ -142,6 +149,7 @@ fun QueueTabContent(
             selectedSort = selectedSort,
             filterQuery = filterQuery,
             selectedKindWire = selectedKindWire,
+            viewModeMenuExpanded = viewModeMenuExpanded,
             activeAudioEntryId = activeAudioEntryId,
             isAudioPlaying = isAudioPlaying,
             onSelectKind = { selectedKindWire = it?.wireValue },
@@ -149,6 +157,7 @@ fun QueueTabContent(
                 filterQuery = ""
                 selectedKindWire = null
             },
+            onViewModeMenuExpandedChange = { viewModeMenuExpanded = it },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -179,10 +188,12 @@ private fun rememberQueuePaneModel(
     selectedSort: WantQueueSort,
     filterQuery: String,
     selectedKindWire: String?,
+    viewModeMenuExpanded: Boolean,
     activeAudioEntryId: String?,
     isAudioPlaying: Boolean,
     onSelectKind: (EntryKind?) -> Unit,
     onClearFilters: () -> Unit,
+    onViewModeMenuExpandedChange: (Boolean) -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ): QueuePaneModel {
@@ -226,6 +237,7 @@ private fun rememberQueuePaneModel(
         visibleEntries = visibleEntries,
         kindCounts = kindCounts,
         viewPresentation = viewPresentation,
+        viewModeMenuExpanded = viewModeMenuExpanded,
         selectedKind = effectiveKind,
         selectedSort = selectedSort,
         filterQuery = filterQuery,
@@ -233,9 +245,10 @@ private fun rememberQueuePaneModel(
         isAudioPlaying = isAudioPlaying,
         onSelectKind = onSelectKind,
         onClearFilters = onClearFilters,
-        onSelectViewMode = { nextMode ->
+        onViewModeMenuExpandedChange = onViewModeMenuExpandedChange,
+        onSelectViewMode = { change ->
             viewPresentation?.let { vp ->
-                onAction(MainAction.SetViewModeOverride(vp.scopeKey, nextMode))
+                onAction(MainAction.UpdateViewMode(vp.scopeKey, change))
             }
         },
         onAction = onAction,
@@ -489,6 +502,13 @@ private fun UnifiedQueuePane(
     if (
         activeQueue != null && presentation != null && presentation.viewMode != DisplayViewMode.LIST
     ) {
+        KeepWantQueueMenuInViewEffect(
+            collectionId = activeQueue.collectionId,
+            menuExpanded = pane.viewModeMenuExpanded,
+            hasAudio = pane.state.queueEntries.isNotEmpty(),
+            hasInProgress = inProgress.isNotEmpty(),
+            gridState = gridState,
+        )
         UnifiedQueueCoverGrid(
             params = pane.toGridParams(activeQueue, presentation, isLoadingQueue, inProgressBadges),
             gridState = gridState,
@@ -504,6 +524,26 @@ private fun UnifiedQueuePane(
     }
 }
 
+@Composable
+private fun KeepWantQueueMenuInViewEffect(
+    collectionId: String,
+    menuExpanded: Boolean,
+    hasAudio: Boolean,
+    hasInProgress: Boolean,
+    gridState: LazyGridState,
+) {
+    val wantChromeIndex = listOf(hasAudio, hasInProgress).count { it }
+    LaunchedEffect(collectionId, menuExpanded) {
+        if (
+            menuExpanded &&
+                wantChromeIndex > 0 &&
+                gridState.layoutInfo.visibleItemsInfo.none { it.index == wantChromeIndex }
+        ) {
+            gridState.scrollToItem(wantChromeIndex)
+        }
+    }
+}
+
 private fun QueuePaneModel.toGridParams(
     activeQueue: CatalogListSummary,
     presentation: WantQueueViewPresentation,
@@ -515,6 +555,7 @@ private fun QueuePaneModel.toGridParams(
         queues = queues,
         activeQueue = activeQueue,
         presentation = presentation,
+        viewModeMenuExpanded = viewModeMenuExpanded,
         pickerScrollState = pickerScrollState,
         totalLoadedCount = totalLoadedCount,
         visibleEntries = visibleEntries,
@@ -528,6 +569,7 @@ private fun QueuePaneModel.toGridParams(
         isAudioPlaying = isAudioPlaying,
         onSelectKind = onSelectKind,
         onClearFilters = onClearFilters,
+        onViewModeMenuExpandedChange = onViewModeMenuExpandedChange,
         onSelectViewMode = onSelectViewMode,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
@@ -685,8 +727,10 @@ private fun LazyListScope.unifiedQueueBodyItems(
                 queues = pane.queues,
                 activeCollectionId = pane.activeQueue?.collectionId,
                 viewPresentation = pane.viewPresentation,
+                viewModeMenuExpanded = pane.viewModeMenuExpanded,
                 scrollState = pane.pickerScrollState,
                 onSelect = { pane.onAction(MainAction.SelectWantCollection(it)) },
+                onViewModeMenuExpandedChange = pane.onViewModeMenuExpandedChange,
                 onSelectViewMode = pane.onSelectViewMode,
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -758,8 +802,10 @@ private fun LazyListScope.activeWantQueueItems(
             prioritizeCollectionId =
                 resolvePrioritizeCollectionId(activeQueue, pane.totalLoadedCount, isLoadingQueue),
             viewPresentation = pane.viewPresentation,
+            viewModeMenuExpanded = pane.viewModeMenuExpanded,
             showViewModeButton = pane.queues.size <= 1,
             onAction = pane.onAction,
+            onViewModeMenuExpandedChange = pane.onViewModeMenuExpandedChange,
             onSelectViewMode = pane.onSelectViewMode,
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -893,9 +939,11 @@ internal fun WantQueuePickerRow(
     queues: List<CatalogListSummary>,
     activeCollectionId: String?,
     viewPresentation: WantQueueViewPresentation?,
+    viewModeMenuExpanded: Boolean,
     scrollState: ScrollState,
     onSelect: (String) -> Unit,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onViewModeMenuExpandedChange: (Boolean) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -905,7 +953,14 @@ internal fun WantQueuePickerRow(
             scrollState = scrollState,
             trailingAction =
                 viewPresentation?.let { presentation ->
-                    { WantQueueViewModeButton(presentation, onSelectViewMode) }
+                    {
+                        WantQueueViewModeButton(
+                            presentation = presentation,
+                            expanded = viewModeMenuExpanded,
+                            onExpandedChange = onViewModeMenuExpandedChange,
+                            onSelectViewMode = onSelectViewMode,
+                        )
+                    }
                 },
         ) {
             queues.forEach { queue ->
@@ -1124,9 +1179,11 @@ internal fun WantQueueSectionHeader(
     hasEntries: Boolean,
     prioritizeCollectionId: String?,
     viewPresentation: WantQueueViewPresentation?,
+    viewModeMenuExpanded: Boolean,
     showViewModeButton: Boolean,
     onAction: (MainAction) -> Unit,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onViewModeMenuExpandedChange: (Boolean) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Row(
@@ -1163,7 +1220,12 @@ internal fun WantQueueSectionHeader(
                 WantQueueAddButton(queue = queue, onAction = onAction)
             }
             if (showViewModeButton && viewPresentation != null) {
-                WantQueueViewModeButton(viewPresentation, onSelectViewMode)
+                WantQueueViewModeButton(
+                    presentation = viewPresentation,
+                    expanded = viewModeMenuExpanded,
+                    onExpandedChange = onViewModeMenuExpandedChange,
+                    onSelectViewMode = onSelectViewMode,
+                )
             }
         }
     }

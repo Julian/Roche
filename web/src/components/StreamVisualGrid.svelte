@@ -1,12 +1,20 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
-  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
-  import type { ArtworkAspect } from '../lib/utils/viewMode';
+  import {
+    observeGridColumns,
+    type ArtworkAspect,
+    type ObservedGridLayout,
+    type WebTileDensity,
+  } from '../lib/utils/viewMode';
   import StreamCard from './StreamCard.svelte';
 
   interface Props {
     items: Item[];
-    mode: 'grid' | 'gallery';
+    scopeKey?: string | null;
+    showLabels: boolean;
+    columns?: number | null;
+    tileDensity?: WebTileDensity;
+    onGridLayout?: (layout: ObservedGridLayout) => void;
     aspect: ArtworkAspect;
     singleFeedMode?: boolean;
     activeFeedType?: FeedType | null;
@@ -25,7 +33,11 @@
 
   let {
     items,
-    mode,
+    scopeKey = null,
+    showLabels,
+    columns = null,
+    tileDensity = 'regular',
+    onGridLayout,
     aspect,
     singleFeedMode = false,
     activeFeedType = null,
@@ -41,17 +53,27 @@
     onTriageRemoved,
     onTriageRestored,
   }: Props = $props();
+
+  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 </script>
 
 <ul
-  class={`home-stream-list visual-grid-list stream-visual-grid is-${mode} is-aspect-${aspect}`}
-  data-stream-view={mode}
-  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+  class={`home-stream-list visual-grid-list stream-visual-grid ${layoutClass} is-aspect-${aspect}`}
+  class:has-custom-columns={columns !== null}
+  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+  data-stream-view="grid"
+  data-grid-labels={showLabels ? 'on' : 'off'}
+  data-grid-columns={columns ?? undefined}
+  data-tile-density={tileDensity}
+  use:observeGridColumns={{
+    onLayout: onGridLayout,
+    key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
+  }}
 >
   {#each items as item (item.id)}
     <StreamCard
       {item}
-      {mode}
+      {showLabels}
       {aspect}
       {singleFeedMode}
       titleHtml={titleHtml[item.id]}
@@ -75,21 +97,21 @@
   }
 
   @media (min-width: 601px) {
-    ul.stream-visual-grid.is-grid.is-aspect-landscape {
+    ul.stream-visual-grid.is-grid:not(.has-custom-columns).is-aspect-landscape {
       grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
     }
 
-    ul.stream-visual-grid.is-grid.is-aspect-square {
+    ul.stream-visual-grid.is-grid:not(.has-custom-columns).is-aspect-square {
       grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
     }
 
-    ul.stream-visual-grid.is-grid.is-aspect-portrait {
+    ul.stream-visual-grid.is-grid:not(.has-custom-columns).is-aspect-portrait {
       grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
     }
   }
 
   @media (max-width: 380px) {
-    ul.stream-visual-grid.is-grid.is-aspect-square {
+    ul.stream-visual-grid.is-grid:not(.has-custom-columns).is-aspect-square {
       grid-template-columns: repeat(1, minmax(0, 1fr));
     }
   }

@@ -17,7 +17,7 @@
   import {
     aspectForEntryKind,
     computeArtworkCoverage,
-    defaultListViewMode,
+    defaultListViewConfig,
     listViewScopeKey,
     parseEntryKind,
     resolveCollectionAspect,
@@ -141,9 +141,16 @@
     return computeArtworkCoverage(matchingRows);
   });
 
+  let collectionAspect = $derived(
+    parsedKind
+      ? aspectForEntryKind(parsedKind)
+      : resolveCollectionAspect(dominantKind, data?.kind_counts),
+  );
+
   const viewMode = createScopedViewMode({
     getScopeKey: () => (data ? listViewScopeKey(data.view.collection.id, parsedKind) : null),
-    getDefaultMode: () => defaultListViewMode(effectiveDominantKind, collectionArtworkCoverage),
+    getDefaultConfig: () => defaultListViewConfig(effectiveDominantKind, collectionArtworkCoverage),
+    getAspect: () => collectionAspect,
   });
   let displayedRows = $derived.by(() => {
     if (!data) return [];
@@ -156,13 +163,8 @@
     );
   });
 
-  let collectionAspect = $derived(
-    parsedKind
-      ? aspectForEntryKind(parsedKind)
-      : resolveCollectionAspect(dominantKind, data?.kind_counts),
-  );
   let circularArtistGrid = $derived(
-    effectiveDominantKind === 'artist' && viewMode.mode === 'grid',
+    effectiveDominantKind === 'artist' && viewMode.showLabels,
   );
   let groupByTier = $derived(
     Boolean(
@@ -210,6 +212,8 @@
         : kindChanged
           ? undefined
           : viewMode.emittedViewParam;
+    const preserveGridParams =
+      !kindChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       status: emittedStatus,
@@ -217,6 +221,8 @@
       kind: nextKind || undefined,
       q: nextQ || undefined,
       view: emittedView,
+      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
+      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
     });
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
   }
@@ -384,7 +390,12 @@
         <div class="list-detail-head-actions">
           <ViewModeControls
             mode={viewMode.mode}
-            onChange={viewMode.setMode}
+            showLabels={viewMode.showLabels}
+            columns={viewMode.effectiveColumns}
+            maxColumns={viewMode.maxColumns}
+            onModeChange={viewMode.setMode}
+            onShowLabelsChange={viewMode.setShowLabels}
+            onColumnsChange={viewMode.setColumns}
             ariaLabel="List view mode"
           />
           {#if data.full_total >= 2}
@@ -563,7 +574,11 @@
       {:else}
         <CatalogVisualGrid
           rows={displayedRows}
-          mode={viewMode.mode}
+          scopeKey={viewMode.scopeKey}
+          showLabels={viewMode.showLabels}
+          columns={viewMode.effectiveCustomColumns}
+          tileDensity={viewMode.tileDensity}
+          onGridLayout={viewMode.recordGridLayout}
           {rankedMode}
           {groupByTier}
           tierCounts={tierCountsForDisplay}

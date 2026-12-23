@@ -5,7 +5,6 @@
     EntryKind,
     TierLetter,
   } from '../lib/api/types';
-  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
@@ -17,10 +16,13 @@
     aspectForEntryKind,
     countRowKinds,
     isPortraitFocalKind,
+    observeGridColumns,
     parseEntryKind,
     resolveCollectionAspect,
     resolveDominantListKind,
     type ArtworkAspect,
+    type ObservedGridLayout,
+    type WebTileDensity,
   } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -33,7 +35,11 @@
 
   interface Props {
     monthGroups: DiaryMonthGroup[];
-    mode: 'grid' | 'gallery';
+    scopeKey?: string | null;
+    showLabels: boolean;
+    columns?: number | null;
+    tileDensity?: WebTileDensity;
+    onGridLayout?: (layout: ObservedGridLayout) => void;
     kindParam?: string;
     circularArtist?: boolean;
     pageKindCounts?: ReadonlyArray<readonly [EntryKind, number]>;
@@ -47,7 +53,11 @@
 
   let {
     monthGroups,
-    mode,
+    scopeKey = null,
+    showLabels,
+    columns = null,
+    tileDensity = 'regular',
+    onGridLayout,
     kindParam = '',
     circularArtist = false,
     pageKindCounts,
@@ -58,6 +68,8 @@
     titlePlain = {},
     returnTo,
   }: Props = $props();
+
+  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
   let effectiveDominantKind = $derived.by<EntryKind | null>(() => {
     const explicitKind = parseEntryKind(kindParam);
@@ -73,7 +85,7 @@
   });
 
   let isCircularArtistGrid = $derived(
-    mode === 'grid' && (circularArtist || effectiveDominantKind === 'artist'),
+    showLabels && (circularArtist || effectiveDominantKind === 'artist'),
   );
 
   function onDarkStatusClass(status: ConsumptionStatus): string {
@@ -111,9 +123,10 @@
 
 <div
   class="diary-visual-months"
-  data-diary-view={mode}
+  data-diary-view="grid"
   data-diary-aspect={aspect}
-  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+  data-grid-labels={showLabels ? 'on' : 'off'}
+  data-grid-columns={columns ?? undefined}
 >
   {#each monthGroups as group, idx (`${idx}-${group.label}`)}
     {@const headingId = `diary-month-heading-${idx}`}
@@ -124,7 +137,16 @@
         <span class="tier-divider-rule" aria-hidden="true"></span>
       </h3>
 
-      <ul class={`visual-grid-list diary-visual-grid is-${mode} is-aspect-${aspect}`}>
+      <ul
+        class={`visual-grid-list diary-visual-grid ${layoutClass} is-aspect-${aspect}`}
+        class:has-custom-columns={columns !== null}
+        style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+        data-tile-density={tileDensity}
+        use:observeGridColumns={{
+          onLayout: idx === 0 ? onGridLayout : undefined,
+          key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
+        }}
+      >
         {#each group.entries as log (log.id)}
           {@const tier = diaryTiers[log.entry.id]}
           {@const plainTitle = titlePlain[log.entry.id] ?? log.entry.title}
@@ -136,13 +158,13 @@
           {@const creatorText = log.entry.creators.join(', ')}
           {@const itemAspect = aspectForEntryKind(log.entry.kind)}
           {@const isCircularTile = isCircularArtistGrid && log.entry.kind === 'artist'}
-          {@const useContain = mode === 'grid' && !isCircularTile && itemAspect !== aspect}
+          {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
           {@const focalTop = isPortraitFocalKind(log.entry.kind)}
           {@const sleeveKicker = [dateLabel, entryKindLabel(log.entry.kind)]
             .filter(Boolean)
             .join(' · ')}
 
-          {#if mode === 'grid'}
+          {#if showLabels}
             <li
               class="diary-tile visual-grid-tile is-grid"
               class:is-circular-artist={isCircularTile}
@@ -157,7 +179,7 @@
               >
                 <ArtworkTileFrame
                   src={log.entry.thumbnail_url}
-                  mode="grid"
+                  showLabels={true}
                   aspect={isCircularTile ? 'square' : aspect}
                   fit={useContain ? 'contain' : 'cover'}
                   {focalTop}
@@ -200,7 +222,7 @@
               <div class="visual-gallery-surface diary-gallery-surface">
                 <ArtworkTileFrame
                   src={log.entry.thumbnail_url}
-                  mode="gallery"
+                  showLabels={false}
                   {aspect}
                   fit="cover"
                   {focalTop}

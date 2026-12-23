@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -51,6 +52,7 @@ import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.isEditableManualUserList
+import com.grayvines.roche.ui.components.LocalContentPaneWidthDp
 import com.grayvines.roche.ui.components.LocalHasLiveSyncProgressBanner
 import com.grayvines.roche.ui.components.PlusIcon
 import com.grayvines.roche.ui.components.RocheBottomBar
@@ -235,7 +237,13 @@ private fun MainScaffoldContentBody(
                         modifier = Modifier.padding(top = if (isSyncing) 2.dp else 0.dp),
                     )
                 }
-                Box(modifier = Modifier.fillMaxWidth().weight(1f)) { content() }
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    CompositionLocalProvider(
+                        LocalContentPaneWidthDp provides maxWidth.value.toInt()
+                    ) {
+                        content()
+                    }
+                }
             }
             if (isSyncing) {
                 GlobalSyncActivityBanner(

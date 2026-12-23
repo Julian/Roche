@@ -7,9 +7,9 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isTailscaleCgnatIpv4
 import com.grayvines.roche.model.AppTab
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.normalizeViewModeOverrides
 import com.grayvines.roche.ranking.EpRankingEngine
@@ -33,7 +33,7 @@ data class Settings(
     val smartRewindEnabled: Boolean = true,
     val showCollectionDrawsOnHome: Boolean = true,
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
-    val viewModeOverrides: Map<String, DisplayViewMode> = emptyMap(),
+    val viewModeOverrides: Map<String, ViewModeOverride> = emptyMap(),
     val hasUndecryptableToken: Boolean = false,
 ) {
     override fun toString(): String {

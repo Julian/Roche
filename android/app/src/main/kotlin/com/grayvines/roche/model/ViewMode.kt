@@ -14,8 +14,7 @@ enum class DisplayViewMode(
     val menuSubtitle: String,
 ) {
     LIST(wireValue = "list", label = "List", menuSubtitle = "Rows & details"),
-    GRID(wireValue = "grid", label = "Grid", menuSubtitle = "Artwork & titles"),
-    GALLERY(wireValue = "gallery", label = "Gallery", menuSubtitle = "Pure artwork");
+    GRID(wireValue = "grid", label = "Grid", menuSubtitle = "Covers & artwork");
 
     companion object {
         fun fromWireValueOrNull(raw: String?): DisplayViewMode? {
@@ -23,6 +22,45 @@ enum class DisplayViewMode(
             return entries.firstOrNull { it.wireValue.equals(clean, ignoreCase = true) }
         }
     }
+}
+
+data class ViewModeConfig(
+    val mode: DisplayViewMode,
+    val showLabels: Boolean = true,
+    val columns: Int? = null,
+) {
+    val isCoverWall: Boolean
+        get() = mode == DisplayViewMode.GRID && !showLabels
+}
+
+data class ViewModeOverride(
+    val mode: DisplayViewMode? = null,
+    val showLabels: Boolean? = null,
+    val columns: Int? = null,
+) {
+    val isEmpty: Boolean
+        get() = mode == null && showLabels == null && columns == null
+
+    fun normalized(): ViewModeOverride =
+        copy(columns = columns?.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS))
+}
+
+sealed interface ViewModeChange {
+    data class SetMode(
+        val mode: DisplayViewMode,
+        val defaultConfig: ViewModeConfig,
+    ) : ViewModeChange
+
+    data class SetShowLabels(
+        val showLabels: Boolean,
+        val defaultConfig: ViewModeConfig,
+    ) : ViewModeChange
+
+    data class StepColumns(
+        val delta: Int,
+        val defaultConfig: ViewModeConfig,
+        val defaultColumns: Int,
+    ) : ViewModeChange
 }
 
 enum class CoverAspectBucket(val ratio: Float) {
@@ -34,6 +72,8 @@ enum class CoverAspectBucket(val ratio: Float) {
 internal const val INBOX_VIDEO_VIEW_MODE_SCOPE_KEY = "inbox:kind:video"
 internal const val MAX_VIEW_MODE_OVERRIDES = 200
 internal const val POSTER_GRID_MIN_ARTWORK_COVERAGE = 0.5f
+internal const val MIN_GRID_COLUMNS = 1
+internal const val MAX_GRID_COLUMNS = 8
 
 private const val PORTRAIT_ASPECT_RATIO = 2f / 3f
 private const val SQUARE_ASPECT_RATIO = 1f
@@ -42,19 +82,20 @@ private const val DOMINANT_KIND_NUMERATOR = 4
 private const val DOMINANT_KIND_DENOMINATOR = 5
 private const val DOMINANT_ASPECT_NUMERATOR = 17
 private const val DOMINANT_ASPECT_DENOMINATOR = 20
-private const val TABLET_WIDTH_BREAKPOINT_DP = 600
-private const val WIDE_TABLET_WIDTH_BREAKPOINT_DP = 840
-private const val GRID_COLS_PHONE = 2
-private const val GRID_COLS_TABLET = 3
-private const val GRID_COLS_WIDE = 4
-private const val GALLERY_COLS_SQUARE_PHONE = 3
-private const val GALLERY_COLS_SQUARE_TABLET = 4
-private const val GALLERY_COLS_SQUARE_WIDE = 5
-private const val GALLERY_COLS_LANDSCAPE_PHONE = 2
-private const val GALLERY_COLS_LANDSCAPE_TABLET = 3
-private const val GALLERY_COLS_LANDSCAPE_WIDE = 4
+private const val TARGET_LABELED_TILE_DP = 160
+private const val TARGET_LABELED_LANDSCAPE_DP = 180
+private const val TARGET_WALL_TILE_DP = 120
+private const val TARGET_WALL_LANDSCAPE_DP = 175
+private const val MIN_DEFAULT_LABELED_SQUARE_COLS = 2
+private const val MIN_DEFAULT_WALL_SQUARE_COLS = 3
+private const val MIN_DEFAULT_WALL_LANDSCAPE_COLS = 2
 private const val OVERRIDE_ENTRY_SEPARATOR = "\n"
 private const val OVERRIDE_KV_SEPARATOR = '='
+private const val OVERRIDE_TOKEN_SEPARATOR = ","
+private const val MODE_TOKEN_PREFIX = "m:"
+private const val LABELS_TOKEN_PREFIX = "l:"
+private const val COLUMNS_TOKEN_PREFIX = "c:"
+private const val LEGACY_GALLERY_WIRE = "gallery"
 private const val DEFAULT_DIARY_SCOPE_SUFFIX = "default"
 private val FAVICON_PATH_MARKERS =
     listOf("favicon", "apple-touch-icon", "safari-pinned-tab", "mstile-")
@@ -98,48 +139,54 @@ internal fun sanitizeViewModeScopeKey(rawKey: String): String? {
 }
 
 internal fun normalizeViewModeOverrides(
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
     maxEntries: Int = MAX_VIEW_MODE_OVERRIDES,
-): Map<String, DisplayViewMode> {
+): Map<String, ViewModeOverride> {
     if (overrides.isEmpty() || maxEntries <= 0) return emptyMap()
-    val cleaned = LinkedHashMap<String, DisplayViewMode>(overrides.size.coerceAtMost(maxEntries))
-    overrides.forEach { (rawKey, mode) ->
-        sanitizeViewModeScopeKey(rawKey)?.let { key -> cleaned[key] = mode }
+    val cleaned = LinkedHashMap<String, ViewModeOverride>(overrides.size.coerceAtMost(maxEntries))
+    overrides.forEach { (rawKey, override) ->
+        val key = sanitizeViewModeScopeKey(rawKey)
+        val norm = override.normalized()
+        if (key != null && !norm.isEmpty) {
+            cleaned[key] = norm
+        }
     }
     if (cleaned.size <= maxEntries) return cleaned
     val dropCount = cleaned.size - maxEntries
-    val trimmed = LinkedHashMap<String, DisplayViewMode>(maxEntries)
-    cleaned.entries.drop(dropCount).forEach { (key, mode) -> trimmed[key] = mode }
+    val trimmed = LinkedHashMap<String, ViewModeOverride>(maxEntries)
+    cleaned.entries.drop(dropCount).forEach { (key, override) -> trimmed[key] = override }
     return trimmed
 }
 
-internal fun Map<String, DisplayViewMode>.withViewModeOverride(
+internal fun Map<String, ViewModeOverride>.withViewModeOverride(
     scopeKey: String,
-    mode: DisplayViewMode,
+    override: ViewModeOverride,
     maxEntries: Int = MAX_VIEW_MODE_OVERRIDES,
-): Map<String, DisplayViewMode> {
+): Map<String, ViewModeOverride> {
     val cleanKey =
         sanitizeViewModeScopeKey(scopeKey)
             ?: return normalizeViewModeOverrides(this, maxEntries = maxEntries)
-    val next = LinkedHashMap<String, DisplayViewMode>(size + 1)
+    val norm = override.normalized()
+    if (norm.isEmpty) return withoutViewModeOverride(cleanKey, maxEntries = maxEntries)
+    val next = LinkedHashMap<String, ViewModeOverride>(size + 1)
     forEach { (k, v) ->
         val normalized = sanitizeViewModeScopeKey(k)
         if (normalized != null && normalized != cleanKey) {
             next[normalized] = v
         }
     }
-    next[cleanKey] = mode
+    next[cleanKey] = norm
     return normalizeViewModeOverrides(next, maxEntries = maxEntries)
 }
 
-internal fun Map<String, DisplayViewMode>.withoutViewModeOverride(
+internal fun Map<String, ViewModeOverride>.withoutViewModeOverride(
     scopeKey: String,
     maxEntries: Int = MAX_VIEW_MODE_OVERRIDES,
-): Map<String, DisplayViewMode> {
+): Map<String, ViewModeOverride> {
     val cleanKey =
         sanitizeViewModeScopeKey(scopeKey)
             ?: return normalizeViewModeOverrides(this, maxEntries = maxEntries)
-    val next = LinkedHashMap<String, DisplayViewMode>(size)
+    val next = LinkedHashMap<String, ViewModeOverride>(size)
     forEach { (k, v) ->
         val normalized = sanitizeViewModeScopeKey(k)
         if (normalized != null && normalized != cleanKey) {
@@ -149,31 +196,185 @@ internal fun Map<String, DisplayViewMode>.withoutViewModeOverride(
     return normalizeViewModeOverrides(next, maxEntries = maxEntries)
 }
 
-internal fun encodeViewModeOverrides(overrides: Map<String, DisplayViewMode>): String {
+internal fun encodeViewModeOverrideValue(override: ViewModeOverride): String {
+    val norm = override.normalized()
+    if (norm.isEmpty) return ""
+    return buildList {
+            norm.mode?.let { add("$MODE_TOKEN_PREFIX${it.wireValue}") }
+            norm.showLabels?.let { add("$LABELS_TOKEN_PREFIX${if (it) "1" else "0"}") }
+            norm.columns?.let { add("$COLUMNS_TOKEN_PREFIX$it") }
+        }
+        .joinToString(OVERRIDE_TOKEN_SEPARATOR)
+}
+
+internal fun decodeViewModeOverrideValue(raw: String?): ViewModeOverride? {
+    val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (clean.isEmpty()) return null
+    val legacy = decodeLegacyViewModeValue(clean)
+    if (legacy != null) return legacy
+    return decodeStructuredViewModeValue(clean)
+}
+
+private fun decodeLegacyViewModeValue(clean: String): ViewModeOverride? =
+    when (clean) {
+        DisplayViewMode.LIST.wireValue -> ViewModeOverride(mode = DisplayViewMode.LIST)
+        DisplayViewMode.GRID.wireValue ->
+            ViewModeOverride(mode = DisplayViewMode.GRID, showLabels = true)
+        LEGACY_GALLERY_WIRE -> ViewModeOverride(mode = DisplayViewMode.GRID, showLabels = false)
+        else -> null
+    }
+
+private fun decodeStructuredViewModeValue(clean: String): ViewModeOverride? {
+    var mode: DisplayViewMode? = null
+    var explicitLabels: Boolean? = null
+    var legacyGalleryLabels = false
+    var columns: Int? = null
+    clean.split(OVERRIDE_TOKEN_SEPARATOR).forEach { rawToken ->
+        val token = rawToken.trim()
+        when {
+            token.startsWith(MODE_TOKEN_PREFIX) -> {
+                val value = token.removePrefix(MODE_TOKEN_PREFIX)
+                if (value == LEGACY_GALLERY_WIRE) {
+                    mode = DisplayViewMode.GRID
+                    legacyGalleryLabels = true
+                } else {
+                    DisplayViewMode.fromWireValueOrNull(value)?.let {
+                        mode = it
+                        legacyGalleryLabels = false
+                    }
+                }
+            }
+            token.startsWith(LABELS_TOKEN_PREFIX) -> {
+                parseLabelsToken(token.removePrefix(LABELS_TOKEN_PREFIX))?.let {
+                    explicitLabels = it
+                }
+            }
+            token.startsWith(COLUMNS_TOKEN_PREFIX) -> {
+                token
+                    .removePrefix(COLUMNS_TOKEN_PREFIX)
+                    .toIntOrNull()
+                    ?.takeIf { it in MIN_GRID_COLUMNS..MAX_GRID_COLUMNS }
+                    ?.let { columns = it }
+            }
+        }
+    }
+    val resolvedLabels = explicitLabels ?: if (legacyGalleryLabels) false else null
+    return ViewModeOverride(mode = mode, showLabels = resolvedLabels, columns = columns)
+        .takeUnless { it.isEmpty }
+}
+
+private fun parseLabelsToken(value: String): Boolean? =
+    when (value) {
+        "1",
+        "true" -> true
+        "0",
+        "false" -> false
+        else -> null
+    }
+
+internal fun encodeViewModeOverrides(overrides: Map<String, ViewModeOverride>): String {
     val normalized = normalizeViewModeOverrides(overrides)
     if (normalized.isEmpty()) return ""
-    return normalized.entries.joinToString(OVERRIDE_ENTRY_SEPARATOR) { (scope, mode) ->
-        "$scope$OVERRIDE_KV_SEPARATOR${mode.wireValue}"
+    return normalized.entries.joinToString(OVERRIDE_ENTRY_SEPARATOR) { (scope, override) ->
+        "$scope$OVERRIDE_KV_SEPARATOR${encodeViewModeOverrideValue(override)}"
     }
 }
 
-internal fun decodeViewModeOverrides(raw: String?): Map<String, DisplayViewMode> {
+internal fun decodeViewModeOverrides(raw: String?): Map<String, ViewModeOverride> {
     val text = raw?.trim().orEmpty()
     if (text.isEmpty()) return emptyMap()
-    val decoded = LinkedHashMap<String, DisplayViewMode>()
+    val decoded = LinkedHashMap<String, ViewModeOverride>()
     text.lineSequence().forEach { line ->
         val trimmed = line.trim()
         val sepIndex = trimmed.indexOf(OVERRIDE_KV_SEPARATOR)
         if (sepIndex > 0 && sepIndex < trimmed.lastIndex) {
             val key = sanitizeViewModeScopeKey(trimmed.substring(0, sepIndex))
-            val mode = DisplayViewMode.fromWireValueOrNull(trimmed.substring(sepIndex + 1))
-            if (key != null && mode != null) {
+            val override = decodeViewModeOverrideValue(trimmed.substring(sepIndex + 1))
+            if (key != null && override != null) {
                 decoded.remove(key)
-                decoded[key] = mode
+                decoded[key] = override
             }
         }
     }
     return normalizeViewModeOverrides(decoded)
+}
+
+internal fun resolveViewModeConfig(
+    defaultConfig: ViewModeConfig,
+    override: ViewModeOverride?,
+): ViewModeConfig {
+    val clean = override?.normalized() ?: return defaultConfig
+    return ViewModeConfig(
+        mode = clean.mode ?: defaultConfig.mode,
+        showLabels = clean.showLabels ?: defaultConfig.showLabels,
+        columns = clean.columns ?: defaultConfig.columns,
+    )
+}
+
+internal fun ViewModeOverride.pruneAgainstDefault(
+    defaultConfig: ViewModeConfig,
+    defaultColumns: Int? = null,
+): ViewModeOverride? {
+    val norm = normalized()
+    val pruned =
+        ViewModeOverride(
+            mode = norm.mode?.takeUnless { it == defaultConfig.mode },
+            showLabels = norm.showLabels?.takeUnless { it == defaultConfig.showLabels },
+            columns = norm.columns?.takeIf { defaultColumns == null || it != defaultColumns },
+        )
+    return pruned.takeUnless { it.isEmpty }
+}
+
+internal fun ViewModeOverride?.withUpdatedMode(
+    selectedMode: DisplayViewMode,
+    defaultConfig: ViewModeConfig,
+): ViewModeOverride? {
+    val base = this?.normalized() ?: ViewModeOverride()
+    return base.copy(mode = selectedMode).pruneAgainstDefault(defaultConfig)
+}
+
+internal fun ViewModeOverride?.withUpdatedShowLabels(
+    showLabels: Boolean,
+    defaultConfig: ViewModeConfig,
+): ViewModeOverride? {
+    val base = this?.normalized() ?: ViewModeOverride()
+    return base.copy(showLabels = showLabels).pruneAgainstDefault(defaultConfig)
+}
+
+internal fun ViewModeOverride?.withUpdatedColumns(
+    columns: Int,
+    defaultConfig: ViewModeConfig,
+    defaultColumns: Int,
+): ViewModeOverride? {
+    val clamped = columns.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
+    val base = this?.normalized() ?: ViewModeOverride()
+    return base.copy(columns = clamped).pruneAgainstDefault(defaultConfig, defaultColumns)
+}
+
+internal fun applyViewModeChange(
+    existing: ViewModeOverride?,
+    change: ViewModeChange,
+): ViewModeOverride? =
+    when (change) {
+        is ViewModeChange.SetMode -> existing.withUpdatedMode(change.mode, change.defaultConfig)
+        is ViewModeChange.SetShowLabels ->
+            existing.withUpdatedShowLabels(change.showLabels, change.defaultConfig)
+        is ViewModeChange.StepColumns -> applyColumnStep(existing, change)
+    }
+
+private fun applyColumnStep(
+    existing: ViewModeOverride?,
+    change: ViewModeChange.StepColumns,
+): ViewModeOverride? {
+    val baseColumns =
+        existing?.normalized()?.columns
+            ?: change.defaultColumns.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
+    val nextColumns = (baseColumns + change.delta).coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
+    return existing.withUpdatedColumns(
+        columns = nextColumns,
+        defaultConfig = change.defaultConfig,
+        defaultColumns = change.defaultColumns,
+    )
 }
 
 internal fun resolveDynamicSystemSingleKind(slug: String, title: String): EntryKind? {
@@ -220,24 +421,24 @@ internal fun computeArtworkCoverage(thumbnailUrls: List<String?>): Float {
     return validCount.toFloat() / thumbnailUrls.size.toFloat()
 }
 
-internal fun resolveCatalogDefaultViewMode(
+internal fun resolveCatalogDefaultViewConfig(
     dominantKind: EntryKind?,
     artworkCoverage: Float,
-): DisplayViewMode =
+): ViewModeConfig =
     when (dominantKind) {
         EntryKind.ALBUM,
         EntryKind.ARTIST,
         EntryKind.CHANNEL,
-        EntryKind.VIDEO -> DisplayViewMode.GRID
-        EntryKind.PODCAST -> DisplayViewMode.GALLERY
+        EntryKind.VIDEO -> ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = true)
+        EntryKind.PODCAST -> ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = false)
         EntryKind.MOVIE,
         EntryKind.TV,
         EntryKind.BOOK,
         EntryKind.GAME ->
             if (artworkCoverage >= POSTER_GRID_MIN_ARTWORK_COVERAGE) {
-                DisplayViewMode.GRID
+                ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = true)
             } else {
-                DisplayViewMode.LIST
+                ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
             }
         EntryKind.SONG,
         EntryKind.PODCAST_EPISODE,
@@ -245,18 +446,8 @@ internal fun resolveCatalogDefaultViewMode(
         EntryKind.PAPER,
         EntryKind.PUBLICATION,
         EntryKind.COLLECTION,
-        null -> DisplayViewMode.LIST
+        null -> ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
     }
-
-internal fun resolveCatalogViewMode(
-    collectionId: String,
-    dominantKind: EntryKind?,
-    artworkCoverage: Float,
-    overrides: Map<String, DisplayViewMode>,
-    kind: EntryKind? = null,
-): DisplayViewMode =
-    overrides[listViewModeScopeKey(collectionId, kind)]
-        ?: resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
 
 internal fun resolveStarredDominantKind(
     sqlKinds: List<EntryKind>,
@@ -280,25 +471,26 @@ internal fun resolveStarredDominantKind(
     }
 }
 
-internal fun defaultStarredViewMode(
+internal fun defaultStarredViewConfig(
     dominantKind: EntryKind?,
     artworkCoverage: Float,
     sqlKinds: List<EntryKind> = emptyList(),
-): DisplayViewMode {
+): ViewModeConfig {
     if (dominantKind != null) {
-        return resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
+        return resolveCatalogDefaultViewConfig(dominantKind, artworkCoverage)
     }
-    return resolveSharedNonListVisualMode(sqlKinds, artworkCoverage) ?: DisplayViewMode.LIST
+    return resolveSharedNonListVisualConfig(sqlKinds, artworkCoverage)
+        ?: ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
 }
 
-private fun resolveSharedNonListVisualMode(
+private fun resolveSharedNonListVisualConfig(
     sqlKinds: List<EntryKind>,
     artworkCoverage: Float,
-): DisplayViewMode? {
+): ViewModeConfig? {
     if (sqlKinds.size <= 1) return null
-    val distinctModes =
-        sqlKinds.map { kind -> resolveCatalogDefaultViewMode(kind, artworkCoverage) }.toSet()
-    return distinctModes.singleOrNull()?.takeIf { it != DisplayViewMode.LIST }
+    val distinctConfigs =
+        sqlKinds.map { kind -> resolveCatalogDefaultViewConfig(kind, artworkCoverage) }.toSet()
+    return distinctConfigs.singleOrNull()?.takeIf { it.mode != DisplayViewMode.LIST }
 }
 
 internal fun resolveStarredAspectBucket(
@@ -342,7 +534,7 @@ internal fun resolveWantQueueDominantKind(
     )
 }
 
-internal fun defaultWantQueueViewMode(
+internal fun defaultWantQueueViewConfig(
     collectionId: String,
     slug: String,
     title: String,
@@ -350,8 +542,10 @@ internal fun defaultWantQueueViewMode(
     kindCounts: List<Pair<EntryKind, Int>>,
     artworkCoverage: Float,
     singleRuleKind: EntryKind? = null,
-): DisplayViewMode {
-    if (isWantToReadCollection(collectionId, slug)) return DisplayViewMode.LIST
+): ViewModeConfig {
+    if (isWantToReadCollection(collectionId, slug)) {
+        return ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
+    }
     val dominantKind =
         resolveWantQueueDominantKind(
             collectionId = collectionId,
@@ -361,26 +555,21 @@ internal fun defaultWantQueueViewMode(
             kindCounts = kindCounts,
             singleRuleKind = singleRuleKind,
         )
-    return resolveCatalogDefaultViewMode(dominantKind, artworkCoverage)
+    return resolveCatalogDefaultViewConfig(dominantKind, artworkCoverage)
 }
 
-internal fun defaultDiaryViewMode(): DisplayViewMode = DisplayViewMode.LIST
+internal fun defaultDiaryViewConfig(): ViewModeConfig =
+    ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
 
-internal fun resolveFeedsDefaultViewMode(feedType: FeedType?): DisplayViewMode =
+internal fun resolveFeedsDefaultViewConfig(feedType: FeedType?): ViewModeConfig =
     when (feedType) {
-        FeedType.PODCAST -> DisplayViewMode.GALLERY
-        FeedType.YOUTUBE -> DisplayViewMode.GRID
+        FeedType.PODCAST -> ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = false)
+        FeedType.YOUTUBE -> ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = true)
         null,
         FeedType.RSS,
         FeedType.ARXIV,
-        FeedType.SAVED -> DisplayViewMode.LIST
+        FeedType.SAVED -> ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
     }
-
-internal fun resolveFeedsViewMode(
-    feedType: FeedType?,
-    overrides: Map<String, DisplayViewMode>,
-): DisplayViewMode =
-    overrides[feedsViewModeScopeKey(feedType)] ?: resolveFeedsDefaultViewMode(feedType)
 
 internal fun isLikelySmallFaviconUrl(url: String): Boolean {
     val lower = url.trim().lowercase(Locale.ROOT)
@@ -400,27 +589,17 @@ internal fun resolveFeedFullCoverUrl(feed: FeedItem): String? {
     return feed.thumbnailUrl?.trim()?.takeIf(::hasValidArtworkUrl)
 }
 
-internal fun resolveInboxDefaultViewMode(
+internal fun resolveInboxDefaultViewConfig(
     selectedFeedType: FeedType?,
     activeFormatFilter: InboxFormatFilter,
-): DisplayViewMode =
+): ViewModeConfig =
     when {
-        activeFormatFilter == InboxFormatFilter.VIDEOS -> DisplayViewMode.GRID
-        selectedFeedType == FeedType.YOUTUBE -> DisplayViewMode.GRID
-        else -> DisplayViewMode.LIST
+        activeFormatFilter == InboxFormatFilter.VIDEOS ->
+            ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = true)
+        selectedFeedType == FeedType.YOUTUBE ->
+            ViewModeConfig(mode = DisplayViewMode.GRID, showLabels = true)
+        else -> ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
     }
-
-internal fun resolveInboxViewMode(
-    selectedFeedId: String?,
-    selectedFeedType: FeedType?,
-    activeFormatFilter: InboxFormatFilter,
-    overrides: Map<String, DisplayViewMode>,
-): DisplayViewMode {
-    val scopeKey =
-        resolveInboxViewModeScopeKey(selectedFeedId, activeFormatFilter)
-            ?: return DisplayViewMode.LIST
-    return overrides[scopeKey] ?: resolveInboxDefaultViewMode(selectedFeedType, activeFormatFilter)
-}
 
 internal fun aspectBucketForKind(kind: EntryKind): CoverAspectBucket =
     when (kind) {
@@ -472,38 +651,46 @@ internal fun resolveInboxAspectBucket(
         else -> CoverAspectBucket.LANDSCAPE
     }
 
-internal fun resolveGridColumnCount(
-    availableWidthDp: Int,
-    mode: DisplayViewMode,
-    aspectBucket: CoverAspectBucket,
-): Int =
-    when (mode) {
-        DisplayViewMode.LIST -> 1
-        DisplayViewMode.GRID ->
-            when {
-                availableWidthDp >= WIDE_TABLET_WIDTH_BREAKPOINT_DP -> GRID_COLS_WIDE
-                availableWidthDp >= TABLET_WIDTH_BREAKPOINT_DP -> GRID_COLS_TABLET
-                else -> GRID_COLS_PHONE
-            }
-        DisplayViewMode.GALLERY -> resolveGalleryColumnCount(availableWidthDp, aspectBucket)
-    }
-
-private fun resolveGalleryColumnCount(
+internal fun resolveDefaultGridColumns(
     availableWidthDp: Int,
     aspectBucket: CoverAspectBucket,
-): Int =
-    if (aspectBucket == CoverAspectBucket.LANDSCAPE) {
-        when {
-            availableWidthDp >= WIDE_TABLET_WIDTH_BREAKPOINT_DP -> GALLERY_COLS_LANDSCAPE_WIDE
-            availableWidthDp >= TABLET_WIDTH_BREAKPOINT_DP -> GALLERY_COLS_LANDSCAPE_TABLET
-            else -> GALLERY_COLS_LANDSCAPE_PHONE
+    showLabels: Boolean,
+): Int {
+    val safeWidth = availableWidthDp.coerceAtLeast(0)
+    return if (showLabels) {
+        if (aspectBucket == CoverAspectBucket.LANDSCAPE) {
+            (safeWidth / TARGET_LABELED_LANDSCAPE_DP).coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
+        } else {
+            (safeWidth / TARGET_LABELED_TILE_DP).coerceIn(
+                MIN_DEFAULT_LABELED_SQUARE_COLS,
+                MAX_GRID_COLUMNS,
+            )
         }
     } else {
-        when {
-            availableWidthDp >= WIDE_TABLET_WIDTH_BREAKPOINT_DP -> GALLERY_COLS_SQUARE_WIDE
-            availableWidthDp >= TABLET_WIDTH_BREAKPOINT_DP -> GALLERY_COLS_SQUARE_TABLET
-            else -> GALLERY_COLS_SQUARE_PHONE
+        if (aspectBucket == CoverAspectBucket.LANDSCAPE) {
+            (safeWidth / TARGET_WALL_LANDSCAPE_DP).coerceIn(
+                MIN_DEFAULT_WALL_LANDSCAPE_COLS,
+                MAX_GRID_COLUMNS,
+            )
+        } else {
+            (safeWidth / TARGET_WALL_TILE_DP).coerceIn(
+                MIN_DEFAULT_WALL_SQUARE_COLS,
+                MAX_GRID_COLUMNS,
+            )
         }
+    }
+}
+
+internal fun resolveGridColumnCount(
+    availableWidthDp: Int,
+    config: ViewModeConfig,
+    aspectBucket: CoverAspectBucket,
+): Int =
+    when (config.mode) {
+        DisplayViewMode.LIST -> 1
+        DisplayViewMode.GRID ->
+            config.columns?.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
+                ?: resolveDefaultGridColumns(availableWidthDp, aspectBucket, config.showLabels)
     }
 
 internal fun feedTypeDisplayLabel(feedType: FeedType): String =
@@ -551,24 +738,3 @@ internal fun buildInboxTileContentDescription(
     if (entry.isCachedOffline) add("Offline")
 }
     .joinToString(", ")
-
-internal data class ViewModeSelectionOutcome(
-    val shouldDispatch: Boolean,
-    val overrideToPersist: DisplayViewMode?,
-)
-
-internal fun resolveViewModeSelection(
-    selectedOption: DisplayViewMode,
-    currentMode: DisplayViewMode,
-    defaultMode: DisplayViewMode,
-    hasOverride: Boolean,
-): ViewModeSelectionOutcome =
-    when {
-        selectedOption == defaultMode && !hasOverride && selectedOption == currentMode ->
-            ViewModeSelectionOutcome(shouldDispatch = false, overrideToPersist = null)
-        selectedOption == defaultMode ->
-            ViewModeSelectionOutcome(shouldDispatch = true, overrideToPersist = null)
-        selectedOption == currentMode ->
-            ViewModeSelectionOutcome(shouldDispatch = false, overrideToPersist = selectedOption)
-        else -> ViewModeSelectionOutcome(shouldDispatch = true, overrideToPersist = selectedOption)
-    }

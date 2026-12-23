@@ -35,7 +35,7 @@
     aspectForEntryKind,
     computeArtworkCoverage,
     countRowKinds,
-    defaultWantQueueViewMode,
+    defaultWantQueueViewConfig,
     parseEntryKind,
     registerViewModeShortcut,
     resolveCollectionAspect,
@@ -43,6 +43,7 @@
     wantQueueViewScopeKey,
     type ArtworkAspect,
     type ViewMode,
+    type ViewModeConfig,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import AudioQueueList from '../components/AudioQueueList.svelte';
@@ -91,24 +92,24 @@
   let selectedQueue = $state<string>(initialQuery.get('queue') || 'all');
   let selectedKind = $state<string>(initialQuery.get('kind') || 'all');
 
-  function defaultModeForQueue(q: {
+  function defaultConfigForQueue(q: {
     collection: CollectionSummary;
     rows: RankedEntryRow[];
-  }): ViewMode {
+  }): ViewModeConfig {
     const base = baselineQueueMeta[q.collection.id];
     const baseRows = base?.rows ?? q.rows;
     const baseCoverage = base?.coverage ?? computeArtworkCoverage(baseRows);
-    return defaultWantQueueViewMode(q.collection, baseRows, baseCoverage);
+    return defaultWantQueueViewConfig(q.collection, baseRows, baseCoverage);
   }
 
-  function viewModeForQueue(q: {
+  function viewConfigForQueue(q: {
     collection: CollectionSummary;
     rows: RankedEntryRow[];
-  }): ViewMode {
+  }): ViewModeConfig {
     return viewMode.resolveFor(
       wantQueueViewScopeKey(q.collection.id),
-      defaultModeForQueue(q),
-      selectedQueue === q.collection.id ? viewMode.urlParam : null,
+      defaultConfigForQueue(q),
+      selectedQueue === q.collection.id ? viewMode.urlOverride : null,
     );
   }
 
@@ -141,6 +142,9 @@
   function syncUrl(opts?: {
     resetViewForQueue?: boolean;
     explicitView?: ViewMode | null;
+    fallbackView?: ViewMode;
+    dropLabelsParam?: boolean;
+    dropColsParam?: boolean;
   }): void {
     const sp = new URLSearchParams();
     if (sort !== 'added_desc') sp.set('sort', sort);
@@ -151,15 +155,25 @@
     if (selectedQueue !== 'all' && data) {
       const targetQueue = data.queues.find((q) => q.collection.id === selectedQueue);
       if (targetQueue) {
+        const targetConfig = viewConfigForQueue(targetQueue);
         const emittedView = viewMode.emittedParamFor({
           scopeKey: wantQueueViewScopeKey(targetQueue.collection.id),
-          defaultMode: defaultModeForQueue(targetQueue),
+          defaultConfig: defaultConfigForQueue(targetQueue),
           explicitView: opts?.explicitView,
           reset: opts?.resetViewForQueue,
-          fallbackMode: viewModeForQueue(targetQueue),
+          fallbackMode: opts?.fallbackView ?? targetConfig.mode,
         });
         if (emittedView) {
           sp.set('view', emittedView);
+        }
+        const resolvedMode = opts?.explicitView ?? opts?.fallbackView ?? targetConfig.mode;
+        if (!opts?.resetViewForQueue && resolvedMode === 'grid') {
+          if (!opts?.dropLabelsParam && viewMode.urlOverride?.showLabels !== undefined) {
+            sp.set('labels', viewMode.urlOverride.showLabels ? '1' : '0');
+          }
+          if (!opts?.dropColsParam && viewMode.urlOverride?.columns !== undefined) {
+            sp.set('cols', String(viewMode.urlOverride.columns));
+          }
         }
       }
     }
@@ -171,11 +185,45 @@
     q: { collection: CollectionSummary; rows: RankedEntryRow[] },
     nextMode: ViewMode,
   ): void {
-    viewMode.saveFor(wantQueueViewScopeKey(q.collection.id), defaultModeForQueue(q), nextMode);
+    viewMode.saveModeFor(wantQueueViewScopeKey(q.collection.id), defaultConfigForQueue(q), nextMode);
     if (selectedQueue === q.collection.id) {
       syncUrl({ explicitView: nextMode });
     } else if (router.route.query.has('view')) {
       syncUrl();
+    }
+  }
+
+  function handleQueueShowLabelsChange(
+    q: { collection: CollectionSummary; rows: RankedEntryRow[] },
+    nextShowLabels: boolean,
+  ): void {
+    viewMode.saveShowLabelsFor(
+      wantQueueViewScopeKey(q.collection.id),
+      defaultConfigForQueue(q),
+      nextShowLabels,
+    );
+    const isLegacyGallery = router.route.query.get('view')?.trim().toLowerCase() === 'gallery';
+    if (selectedQueue === q.collection.id && (router.route.query.has('labels') || isLegacyGallery)) {
+      syncUrl({
+        fallbackView: isLegacyGallery ? 'grid' : undefined,
+        dropLabelsParam: true,
+      });
+    }
+  }
+
+  function handleQueueColumnsChange(
+    q: { collection: CollectionSummary; rows: RankedEntryRow[] },
+    nextColumns: number,
+  ): void {
+    viewMode.saveColumnsFor(
+      wantQueueViewScopeKey(q.collection.id),
+      defaultConfigForQueue(q),
+      viewConfigForQueue(q),
+      aspectForQueue(q),
+      nextColumns,
+    );
+    if (selectedQueue === q.collection.id && router.route.query.has('cols')) {
+      syncUrl({ dropColsParam: true });
     }
   }
 
@@ -420,7 +468,7 @@
     const unsubViewShortcut = registerViewModeShortcut({
       getCurrentMode: () => {
         const { targets } = resolveShortcutContext();
-        return targets[0] ? viewModeForQueue(targets[0]) : 'list';
+        return targets[0] ? viewConfigForQueue(targets[0]).mode : 'list';
       },
       onCycle: (nextMode) => {
         const { targets, focusedQueueId } = resolveShortcutContext();
@@ -815,8 +863,27 @@
         {#each visibleQueues as qview (qview.collection.id)}
           {@const qSlug = qview.collection.slug ?? qview.collection.id}
           {@const baseSlug = qSlug.startsWith('want:') ? qSlug.slice(5) : qSlug}
-          {@const queueViewMode = viewModeForQueue(qview)}
+          {@const queueScopeKey = wantQueueViewScopeKey(qview.collection.id)}
+          {@const queueViewConfig = viewConfigForQueue(qview)}
           {@const queueAspect = aspectForQueue(qview)}
+          {@const queueMaxColumns = viewMode.maxColumnsFor(
+            queueScopeKey,
+            queueViewConfig.showLabels,
+          )}
+          {@const queueCustomColumns = viewMode.effectiveCustomColumnsFor(
+            queueScopeKey,
+            queueViewConfig,
+          )}
+          {@const queueEffectiveColumns = viewMode.effectiveColumnsFor(
+            queueScopeKey,
+            queueViewConfig,
+            queueAspect,
+          )}
+          {@const queueTileDensity = viewMode.tileDensityFor(
+            queueScopeKey,
+            queueEffectiveColumns,
+            queueViewConfig.showLabels,
+          )}
           <section class="queue-section" data-want-queue-id={qview.collection.id}>
             <div class="section-head queue-section-head">
               <h3>
@@ -831,8 +898,13 @@
               </h3>
               <div class="queue-section-actions">
                 <ViewModeControls
-                  mode={queueViewMode}
-                  onChange={(next) => handleQueueViewModeChange(qview, next)}
+                  mode={queueViewConfig.mode}
+                  showLabels={queueViewConfig.showLabels}
+                  columns={queueEffectiveColumns}
+                  maxColumns={queueMaxColumns}
+                  onModeChange={(next) => handleQueueViewModeChange(qview, next)}
+                  onShowLabelsChange={(next) => handleQueueShowLabelsChange(qview, next)}
+                  onColumnsChange={(next) => handleQueueColumnsChange(qview, next)}
                   ariaLabel={`${qview.collection.title} view mode`}
                 />
                 {#if qview.totalCount >= 2}
@@ -846,7 +918,7 @@
               </div>
             </div>
 
-            {#if queueViewMode === 'list'}
+            {#if queueViewConfig.mode === 'list'}
               <ol class="queue-list">
                 {#each qview.rows as row, idx (row.entry.id)}
                   <WantQueueRow
@@ -876,7 +948,12 @@
             {:else}
               <WantQueueVisualGrid
                 rows={qview.rows}
-                mode={queueViewMode}
+                scopeKey={queueScopeKey}
+                showLabels={queueViewConfig.showLabels}
+                columns={queueCustomColumns}
+                tileDensity={queueTileDensity}
+                onGridLayout={(layout) =>
+                  viewMode.recordGridLayoutFor(queueScopeKey, queueViewConfig, queueAspect, layout)}
                 aspect={queueAspect}
                 circularArtist={dominantKindForQueue(qview) === 'artist'}
                 {sort}

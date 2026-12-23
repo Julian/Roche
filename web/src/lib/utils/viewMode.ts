@@ -9,12 +9,30 @@ import {
 import { shouldIgnoreGlobalShortcut } from './keyboard';
 import { isUsableArtworkUrl } from './urlSecurity';
 
-export type ViewMode = 'list' | 'grid' | 'gallery';
+export type ViewMode = 'list' | 'grid';
 export type ArtworkAspect = 'square' | 'portrait' | 'landscape';
-export type GalleryDensity = 'compact' | 'standard' | 'large';
+export type WebGridVariant = 'default' | 'feeds' | 'stream';
+export type WebTileDensity = 'regular' | 'compact' | 'micro';
 
+export interface ViewModeConfig {
+  mode: ViewMode;
+  showLabels: boolean;
+  columns: number | null;
+}
+
+export interface ViewModeOverride {
+  mode?: ViewMode;
+  showLabels?: boolean;
+  columns?: number;
+}
+
+export const MIN_GRID_COLUMNS = 1;
+export const MAX_GRID_COLUMNS = 12;
 export const VIEW_MODE_STORAGE_PREFIX = 'roche_view_mode_v1:';
-export const GALLERY_DENSITY_STORAGE_KEY = 'roche_gallery_density_v1';
+
+const MODE_TOKEN_PREFIX = 'm:';
+const LABELS_TOKEN_PREFIX = 'l:';
+const COLUMNS_TOKEN_PREFIX = 'c:';
 
 const ENTRY_KIND_SET: ReadonlySet<EntryKind> = new Set<EntryKind>([
   'article',
@@ -84,29 +102,177 @@ const FLEXIBLE_KIND_ALIASES: Readonly<Record<string, EntryKind>> = {
 
 const TIER_ORDER: ReadonlyArray<TierLetter> = ['S', 'A', 'B', 'C', 'D'];
 
-export function parseViewMode(raw: string | null | undefined): ViewMode | null {
+export function clampGridColumns(raw: number): number {
+  const rounded = Math.round(raw);
+  if (!Number.isFinite(rounded)) return MIN_GRID_COLUMNS;
+  return Math.max(MIN_GRID_COLUMNS, Math.min(MAX_GRID_COLUMNS, rounded));
+}
+
+export function parseGridColumns(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (parsed < MIN_GRID_COLUMNS || parsed > MAX_GRID_COLUMNS) return null;
+  return parsed;
+}
+
+export function parseShowLabelsParam(raw: string | null | undefined): boolean | null {
   if (!raw) return null;
   const norm = raw.trim().toLowerCase();
-  if (norm === 'list' || norm === 'grid' || norm === 'gallery') return norm;
+  if (norm === '1' || norm === 'true' || norm === 'on') return true;
+  if (norm === '0' || norm === 'false' || norm === 'off') return false;
   return null;
 }
 
 export function nextViewMode(current: ViewMode): ViewMode {
-  switch (current) {
-    case 'list':
-      return 'grid';
-    case 'grid':
-      return 'gallery';
-    case 'gallery':
-      return 'list';
-  }
+  return current === 'list' ? 'grid' : 'list';
 }
 
-export function parseGalleryDensity(raw: string | null | undefined): GalleryDensity | null {
-  if (!raw) return null;
-  const norm = raw.trim().toLowerCase();
-  if (norm === 'compact' || norm === 'standard' || norm === 'large') return norm;
-  return null;
+export function normalizeViewOverride(
+  override: ViewModeOverride | null | undefined,
+): ViewModeOverride | null {
+  if (!override) return null;
+  const normalized: ViewModeOverride = {};
+  if (override.mode === 'list' || override.mode === 'grid') {
+    normalized.mode = override.mode;
+  }
+  if (typeof override.showLabels === 'boolean') {
+    normalized.showLabels = override.showLabels;
+  }
+  if (typeof override.columns === 'number' && Number.isFinite(override.columns)) {
+    normalized.columns = clampGridColumns(override.columns);
+  }
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+export function encodeViewOverride(override: ViewModeOverride | null | undefined): string {
+  const norm = normalizeViewOverride(override);
+  if (!norm) return '';
+  const parts: string[] = [];
+  if (norm.mode !== undefined) parts.push(`${MODE_TOKEN_PREFIX}${norm.mode}`);
+  if (norm.showLabels !== undefined) {
+    parts.push(`${LABELS_TOKEN_PREFIX}${norm.showLabels ? '1' : '0'}`);
+  }
+  if (norm.columns !== undefined) parts.push(`${COLUMNS_TOKEN_PREFIX}${norm.columns}`);
+  return parts.join(',');
+}
+
+export function decodeViewOverride(raw: string | null | undefined): ViewModeOverride | null {
+  const clean = raw?.trim().toLowerCase() ?? '';
+  if (!clean) return null;
+  if (clean === 'list') return { mode: 'list' };
+  if (clean === 'grid') return { mode: 'grid', showLabels: true };
+  if (clean === 'gallery') return { mode: 'grid', showLabels: false };
+
+  let mode: ViewMode | undefined;
+  let explicitLabels: boolean | undefined;
+  let legacyGalleryLabels = false;
+  let columns: number | undefined;
+  for (const part of clean.split(',')) {
+    const token = part.trim();
+    if (token.startsWith(MODE_TOKEN_PREFIX)) {
+      const val = token.slice(MODE_TOKEN_PREFIX.length);
+      if (val === 'gallery') {
+        mode = 'grid';
+        legacyGalleryLabels = true;
+      } else if (val === 'list' || val === 'grid') {
+        mode = val;
+        legacyGalleryLabels = false;
+      }
+    } else if (token.startsWith(LABELS_TOKEN_PREFIX)) {
+      const parsed = parseShowLabelsParam(token.slice(LABELS_TOKEN_PREFIX.length));
+      if (parsed !== null) explicitLabels = parsed;
+    } else if (token.startsWith(COLUMNS_TOKEN_PREFIX)) {
+      const parsed = parseGridColumns(token.slice(COLUMNS_TOKEN_PREFIX.length));
+      if (parsed !== null) columns = parsed;
+    }
+  }
+  const showLabels = explicitLabels !== undefined ? explicitLabels : legacyGalleryLabels ? false : undefined;
+  return normalizeViewOverride({ mode, showLabels, columns });
+}
+
+/** Parses URL query parameters (`?view=list|grid|gallery`, optional `?labels=0|1`, `?cols=1..12`). */
+export function parseUrlViewOverride(query: URLSearchParams): ViewModeOverride | null {
+  const rawView = query.get('view')?.trim().toLowerCase() ?? '';
+  const override: ViewModeOverride = {};
+  if (rawView === 'list') {
+    override.mode = 'list';
+  } else if (rawView === 'grid') {
+    override.mode = 'grid';
+  } else if (rawView === 'gallery') {
+    override.mode = 'grid';
+    override.showLabels = false;
+  }
+
+  const parsedLabels = parseShowLabelsParam(query.get('labels'));
+  if (parsedLabels !== null) {
+    override.showLabels = parsedLabels;
+  }
+
+  const parsedCols = parseGridColumns(query.get('cols'));
+  if (parsedCols !== null) {
+    override.columns = parsedCols;
+  }
+
+  return normalizeViewOverride(override);
+}
+
+export function resolveViewConfig(opts: {
+  urlOverride?: ViewModeOverride | null;
+  savedOverride?: ViewModeOverride | null;
+  defaultConfig: ViewModeConfig;
+}): ViewModeConfig {
+  const url = normalizeViewOverride(opts.urlOverride);
+  const saved = normalizeViewOverride(opts.savedOverride);
+  return {
+    mode: url?.mode ?? saved?.mode ?? opts.defaultConfig.mode,
+    showLabels: url?.showLabels ?? saved?.showLabels ?? opts.defaultConfig.showLabels,
+    columns: url?.columns ?? saved?.columns ?? opts.defaultConfig.columns,
+  };
+}
+
+export function pruneViewOverride(
+  override: ViewModeOverride | null | undefined,
+  defaultConfig: ViewModeConfig,
+  defaultColumns: number | null = null,
+): ViewModeOverride | null {
+  const norm = normalizeViewOverride(override);
+  if (!norm) return null;
+  const next: ViewModeOverride = { ...norm };
+  if (next.mode === defaultConfig.mode) delete next.mode;
+  if (next.showLabels === defaultConfig.showLabels) delete next.showLabels;
+  if (defaultColumns !== null && next.columns === defaultColumns) delete next.columns;
+  return normalizeViewOverride(next);
+}
+
+export function updateOverrideMode(
+  current: ViewModeOverride | null | undefined,
+  nextMode: ViewMode,
+  defaultConfig: ViewModeConfig,
+): ViewModeOverride | null {
+  const base = normalizeViewOverride(current) ?? {};
+  return pruneViewOverride({ ...base, mode: nextMode }, defaultConfig);
+}
+
+export function updateOverrideShowLabels(
+  current: ViewModeOverride | null | undefined,
+  nextShowLabels: boolean,
+  defaultConfig: ViewModeConfig,
+): ViewModeOverride | null {
+  const base = normalizeViewOverride(current) ?? {};
+  return pruneViewOverride({ ...base, showLabels: nextShowLabels }, defaultConfig);
+}
+
+export function updateOverrideColumns(
+  current: ViewModeOverride | null | undefined,
+  nextColumns: number,
+  defaultConfig: ViewModeConfig,
+  defaultColumns: number | null,
+): ViewModeOverride | null {
+  const clamped = clampGridColumns(nextColumns);
+  const base = normalizeViewOverride(current) ?? {};
+  return pruneViewOverride({ ...base, columns: clamped }, defaultConfig, defaultColumns);
 }
 
 export function listViewScopeKey(collectionId: string, kind?: EntryKind | null): string {
@@ -145,32 +311,37 @@ function defaultStorage(): Storage | null {
   }
 }
 
-export function readSavedViewMode(
+export function readSavedViewOverride(
   scopeKey: string,
   storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
-): ViewMode | null {
+): ViewModeOverride | null {
   if (!scopeKey || !storage) return null;
   try {
-    return parseViewMode(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`));
+    return decodeViewOverride(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`));
   } catch {
     return null;
   }
 }
 
-export function writeSavedViewMode(
+export function writeSavedViewOverride(
   scopeKey: string,
-  mode: ViewMode,
-  storage: Pick<Storage, 'setItem'> | null = defaultStorage(),
+  override: ViewModeOverride | null,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
 ): void {
   if (!scopeKey || !storage) return;
   try {
-    storage.setItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`, mode);
+    const encoded = encodeViewOverride(override);
+    if (!encoded) {
+      storage.removeItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`);
+    } else {
+      storage.setItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`, encoded);
+    }
   } catch {
     // Ignore storage quota/privacy mode failures
   }
 }
 
-export function clearSavedViewMode(
+export function clearSavedViewOverride(
   scopeKey: string,
   storage: Pick<Storage, 'removeItem'> | null = defaultStorage(),
 ): void {
@@ -182,27 +353,214 @@ export function clearSavedViewMode(
   }
 }
 
-export function readGalleryDensity(
-  storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
-): GalleryDensity {
-  if (!storage) return 'standard';
-  try {
-    return parseGalleryDensity(storage.getItem(GALLERY_DENSITY_STORAGE_KEY)) ?? 'standard';
-  } catch {
-    return 'standard';
-  }
+const DEFAULT_ROOT_FONT_PX = 17;
+const MIN_MAX_GRID_COLUMNS = 2;
+const MIN_LABELED_TILE_PX = 68;
+const MIN_COVER_WALL_TILE_PX = 54;
+const MICRO_TILE_THRESHOLD_PX = 96;
+const COMPACT_TILE_THRESHOLD_PX = 138;
+
+/**
+ * Computes the maximum column count that fits inside `containerWidthPx` without horizontal
+ * overflow or unreadable sub-50px tiles (always at least `2` and at most `MAX_GRID_COLUMNS`).
+ */
+export function resolveMaxWebColumns(
+  containerWidthPx: number | null | undefined,
+  showLabels: boolean,
+): number {
+  const safeWidth =
+    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx > 0
+      ? containerWidthPx
+      : 960;
+  const minTrackPx = showLabels ? MIN_LABELED_TILE_PX : MIN_COVER_WALL_TILE_PX;
+  const fit = Math.floor(safeWidth / minTrackPx);
+  return Math.max(MIN_MAX_GRID_COLUMNS, Math.min(MAX_GRID_COLUMNS, fit));
 }
 
-export function writeGalleryDensity(
-  density: GalleryDensity,
-  storage: Pick<Storage, 'setItem'> | null = defaultStorage(),
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(GALLERY_DENSITY_STORAGE_KEY, density);
-  } catch {
-    // Ignore storage quota/privacy mode failures
+/**
+ * Classifies rendered tile density from container width and column count so CSS can tighten
+ * gutters, caption typography, and overlay chrome at dense column counts.
+ */
+export function resolveWebTileDensity(
+  containerWidthPx: number | null | undefined,
+  columns: number,
+  showLabels: boolean,
+): WebTileDensity {
+  const safeWidth =
+    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx > 0
+      ? containerWidthPx
+      : 960;
+  const safeCols = Math.max(MIN_GRID_COLUMNS, Math.round(columns));
+  const gapPx = showLabels ? 10 : 3;
+  const tileWidthPx = (safeWidth - gapPx * (safeCols - 1)) / safeCols;
+  if (tileWidthPx < MICRO_TILE_THRESHOLD_PX) return 'micro';
+  if (tileWidthPx < COMPACT_TILE_THRESHOLD_PX) return 'compact';
+  return 'regular';
+}
+
+/**
+ * Computes the responsive CSS auto-fill column count for a grid container of `containerWidthPx`
+ * inside a viewport of `viewportWidthPx`, mirroring `primitives.css` and component overrides.
+ */
+export function computeAutoWebColumns(opts: {
+  containerWidthPx: number;
+  viewportWidthPx?: number;
+  rootFontSizePx?: number;
+  aspect: ArtworkAspect;
+  showLabels: boolean;
+  variant?: WebGridVariant;
+}): number {
+  const containerW =
+    Number.isFinite(opts.containerWidthPx) && opts.containerWidthPx > 0
+      ? opts.containerWidthPx
+      : 960;
+  const viewportW =
+    typeof opts.viewportWidthPx === 'number' &&
+    Number.isFinite(opts.viewportWidthPx) &&
+    opts.viewportWidthPx > 0
+      ? opts.viewportWidthPx
+      : containerW;
+  const rootFontPx =
+    typeof opts.rootFontSizePx === 'number' &&
+    Number.isFinite(opts.rootFontSizePx) &&
+    opts.rootFontSizePx > 0
+      ? opts.rootFontSizePx
+      : DEFAULT_ROOT_FONT_PX;
+  const variant = opts.variant ?? 'default';
+
+  if (viewportW <= 360) {
+    if (opts.aspect === 'landscape') return 1;
+    if (opts.showLabels && variant === 'stream' && opts.aspect === 'square') return 1;
+    return 2;
   }
+  if (viewportW <= 380 && opts.showLabels && variant === 'stream' && opts.aspect === 'square') {
+    return 1;
+  }
+  if (viewportW <= 600) {
+    if (opts.showLabels) {
+      return opts.aspect === 'landscape' ? 1 : 2;
+    }
+    return opts.aspect === 'landscape' ? 2 : 3;
+  }
+
+  let minTrackRem: number;
+  let gapPx: number;
+  if (opts.showLabels) {
+    gapPx = 0.95 * rootFontPx;
+    if (variant === 'feeds') {
+      minTrackRem = 9.75;
+    } else if (variant === 'stream') {
+      minTrackRem =
+        opts.aspect === 'landscape' ? 14.5 : opts.aspect === 'portrait' ? 9 : 10.5;
+    } else {
+      minTrackRem =
+        opts.aspect === 'landscape' ? 14 : opts.aspect === 'portrait' ? 8.75 : 9.5;
+    }
+  } else {
+    gapPx = 3;
+    minTrackRem = opts.aspect === 'landscape' ? 14.5 : opts.aspect === 'portrait' ? 10 : 10.5;
+  }
+
+  const minTrackPx = minTrackRem * rootFontPx;
+  const autoCols = Math.floor((containerW + gapPx) / (minTrackPx + gapPx));
+  return clampGridColumns(Math.max(MIN_GRID_COLUMNS, autoCols));
+}
+
+/** Fallback column count estimate when a grid container hasn't been measured yet. */
+export function estimateDefaultWebColumns(
+  viewportWidthPx: number,
+  aspect: ArtworkAspect,
+  showLabels: boolean,
+  variant: WebGridVariant = 'default',
+): number {
+  const safeWidth = Number.isFinite(viewportWidthPx) && viewportWidthPx > 0 ? viewportWidthPx : 960;
+  return computeAutoWebColumns({
+    containerWidthPx: safeWidth,
+    viewportWidthPx: safeWidth,
+    aspect,
+    showLabels,
+    variant,
+  });
+}
+
+export interface ObservedGridLayout {
+  containerWidth: number;
+  renderedColumns: number | null;
+}
+
+export interface ObserveGridColumnsParams {
+  onLayout?: (layout: ObservedGridLayout) => void;
+  key?: string;
+}
+
+function parseResolvedColumnCount(template: string): number | null {
+  const trimmed = template.trim();
+  if (!trimmed || trimmed === 'none' || trimmed.includes('(')) return null;
+  const count = trimmed.split(/\s+/).filter(Boolean).length;
+  return count >= MIN_GRID_COLUMNS ? clampGridColumns(count) : null;
+}
+
+/**
+ * Svelte action observing a `ul.visual-grid-list`'s actual width and computed CSS grid column
+ * tracks so auto-column defaults, max-column caps, and dense tile styling stay aligned live.
+ */
+export function observeGridColumns(
+  node: HTMLElement,
+  params?: ObserveGridColumnsParams,
+): { update: (next?: ObserveGridColumnsParams) => void; destroy: () => void } {
+  let callback = params?.onLayout;
+  let lastWidth = -1;
+  let lastCols: number | null = null;
+  let rafId = 0;
+
+  function measure(): void {
+    if (!callback || typeof window === 'undefined') return;
+    const rectWidth = node.getBoundingClientRect().width;
+    const width = Math.round((rectWidth > 0 ? rectWidth : node.clientWidth) * 10) / 10;
+    if (width <= 0) return;
+    const renderedColumns = parseResolvedColumnCount(
+      window.getComputedStyle(node).gridTemplateColumns,
+    );
+    if (width !== lastWidth || renderedColumns !== lastCols) {
+      lastWidth = width;
+      lastCols = renderedColumns;
+      callback({ containerWidth: width, renderedColumns });
+    }
+  }
+
+  function scheduleMeasure(): void {
+    if (typeof requestAnimationFrame !== 'undefined') {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    } else {
+      measure();
+    }
+  }
+
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(() => measure());
+    observer.observe(node);
+  }
+  scheduleMeasure();
+
+  return {
+    update(next?: ObserveGridColumnsParams): void {
+      callback = next?.onLayout;
+      lastWidth = -1;
+      lastCols = null;
+      scheduleMeasure();
+    },
+    destroy(): void {
+      if (rafId && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(rafId);
+      }
+      observer?.disconnect();
+    },
+  };
 }
 
 export interface KeydownTarget {
@@ -219,7 +577,7 @@ export interface ViewModeShortcutOptions {
 }
 
 /**
- * Attaches the `v` keyboard shortcut to cycle List -> Grid -> Gallery -> List,
+ * Attaches the `v` keyboard shortcut to toggle List <-> Grid,
  * guarding against editable inputs, open modals/popovers, and modifier keys.
  */
 export function registerViewModeShortcut(opts: ViewModeShortcutOptions): () => void {
@@ -240,14 +598,6 @@ export function registerViewModeShortcut(opts: ViewModeShortcutOptions): () => v
   return () => {
     target.removeEventListener('keydown', onKeyDown);
   };
-}
-
-export function resolveViewMode(opts: {
-  urlParam?: string | null;
-  savedMode?: ViewMode | null;
-  defaultMode: ViewMode;
-}): ViewMode {
-  return parseViewMode(opts.urlParam) ?? opts.savedMode ?? opts.defaultMode;
 }
 
 /**
@@ -417,43 +767,47 @@ export function countRowKinds(
   return [...counts.entries()];
 }
 
-/** Default Web view mode for a Catalog List by dominant kind and baseline artwork coverage. */
-export function defaultListViewMode(
+/** Default Web view config for a Catalog List by dominant kind and baseline artwork coverage. */
+export function defaultListViewConfig(
   dominantKind: EntryKind | null,
   artworkCoverage: number,
-): ViewMode {
-  if (!dominantKind) return 'list';
+): ViewModeConfig {
+  if (!dominantKind) return { mode: 'list', showLabels: true, columns: null };
   switch (dominantKind) {
     case 'album':
     case 'podcast':
-      return 'gallery';
+      return { mode: 'grid', showLabels: false, columns: null };
     case 'artist':
     case 'channel':
     case 'video':
-      return 'grid';
+      return { mode: 'grid', showLabels: true, columns: null };
     case 'movie':
     case 'tv':
     case 'book':
     case 'game':
-      return Number.isFinite(artworkCoverage) && artworkCoverage >= 0.5 ? 'grid' : 'list';
+      return {
+        mode: Number.isFinite(artworkCoverage) && artworkCoverage >= 0.5 ? 'grid' : 'list',
+        showLabels: true,
+        columns: null,
+      };
     case 'song':
     case 'podcast_episode':
     case 'article':
     case 'paper':
     case 'publication':
     case 'collection':
-      return 'list';
+      return { mode: 'list', showLabels: true, columns: null };
   }
 }
 
-/** Default Web view mode for a Want Queue section using baseline unfiltered rows & coverage. */
-export function defaultWantQueueViewMode(
+/** Default Web view config for a Want Queue section using baseline unfiltered rows & coverage. */
+export function defaultWantQueueViewConfig(
   collection: Pick<CollectionSummary, 'slug' | 'title' | 'rule_json'>,
   rows: ReadonlyArray<{ entry: { kind: EntryKind } }>,
   baselineCoverage: number,
-): ViewMode {
+): ViewModeConfig {
   if (collection.slug?.trim().toLowerCase() === WANT_TO_READ_SLUG) {
-    return 'list';
+    return { mode: 'list', showLabels: true, columns: null };
   }
   const dominantKind = resolveDominantListKind({
     ruleJson: collection.rule_json,
@@ -462,26 +816,26 @@ export function defaultWantQueueViewMode(
     title: collection.title,
   });
   if (dominantKind === 'article' || dominantKind === 'paper') {
-    return 'list';
+    return { mode: 'list', showLabels: true, columns: null };
   }
-  return defaultListViewMode(dominantKind, baselineCoverage);
+  return defaultListViewConfig(dominantKind, baselineCoverage);
 }
 
-/** Default Web view mode for the Feeds Directory by active `kindFilter`. */
-export function defaultFeedsViewMode(kindFilter: 'all' | FeedType): ViewMode {
+/** Default Web view config for the Feeds Directory by active `kindFilter`. */
+export function defaultFeedsViewConfig(kindFilter: 'all' | FeedType): ViewModeConfig {
   switch (kindFilter) {
     case 'podcast':
-      return 'gallery';
+      return { mode: 'grid', showLabels: false, columns: null };
     case 'youtube':
-      return 'grid';
+      return { mode: 'grid', showLabels: true, columns: null };
     case 'all':
     case 'rss':
     case 'arxiv':
-      return 'list';
+      return { mode: 'list', showLabels: true, columns: null };
   }
 }
 
-/** Whether the Inbox / Feed Stream header should display the 3-mode view switcher. */
+/** Whether the Inbox / Feed Stream header should display the view switcher. */
 export function canSwitchInboxView(opts: {
   activeFeed?: Pick<Feed, 'id' | 'feed_type'> | null;
   kindParam?: string | null;
@@ -489,14 +843,23 @@ export function canSwitchInboxView(opts: {
   return Boolean(opts.activeFeed) || opts.kindParam?.trim().toLowerCase() === 'video';
 }
 
-/** Default Web view mode for the Inbox / Feed Stream. */
-export function defaultInboxViewMode(opts: {
+/** Default Web view config for the Inbox / Feed Stream. */
+export function defaultInboxViewConfig(opts: {
   activeFeed?: Pick<Feed, 'feed_type'> | null;
   kindParam?: string | null;
-}): ViewMode {
-  if (opts.kindParam?.trim().toLowerCase() === 'video') return 'grid';
-  if (opts.activeFeed?.feed_type === 'youtube') return 'grid';
-  return 'list';
+}): ViewModeConfig {
+  if (opts.kindParam?.trim().toLowerCase() === 'video') {
+    return { mode: 'grid', showLabels: true, columns: null };
+  }
+  if (opts.activeFeed?.feed_type === 'youtube') {
+    return { mode: 'grid', showLabels: true, columns: null };
+  }
+  return { mode: 'list', showLabels: true, columns: null };
+}
+
+/** Default Web view config for Diary. */
+export function defaultDiaryViewConfig(): ViewModeConfig {
+  return { mode: 'list', showLabels: true, columns: null };
 }
 
 /** Artwork aspect ratio for a single entry kind. */

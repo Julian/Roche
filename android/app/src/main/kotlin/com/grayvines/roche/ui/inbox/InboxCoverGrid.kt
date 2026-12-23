@@ -31,15 +31,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.buildInboxTileContentDescription
 import com.grayvines.roche.model.isLikelySmallFaviconUrl
 import com.grayvines.roche.model.resolveInboxAspectBucket
@@ -51,6 +50,7 @@ import com.grayvines.roche.ui.components.CoverProgressHairline
 import com.grayvines.roche.ui.components.CoverStatusDot
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
@@ -58,6 +58,7 @@ import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.drawPodcastArtworkCanvas
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -75,13 +76,13 @@ internal fun InboxEntryCoverGrid(
     entries: List<InboxEntry>,
     selectedFeed: FeedItem?,
     selectedTag: String?,
-    viewMode: DisplayViewMode,
+    config: ViewModeConfig,
     gridState: LazyGridState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val isGallery = viewMode == DisplayViewMode.GALLERY
+    val isCoverWall = config.isCoverWall
     val aspectBucket =
         remember(selectedFeed?.feedType, state.activeFormatFilter) {
             resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
@@ -90,16 +91,16 @@ internal fun InboxEntryCoverGrid(
 
     InboxCoverGridScrollEffects(state, entries.size, selectedFeed, selectedTag, gridState, onAction)
     RocheCoverLazyGrid(
-        viewMode = viewMode,
+        config = config,
         aspectBucket = aspectBucket,
         gridState = gridState,
         bottomPadding = SINGLE_FAB_LIST_BOTTOM_PADDING,
-        testTag = if (isGallery) "inbox_gallery_grid" else "inbox_cover_grid",
+        testTag = if (isCoverWall) "inbox_gallery_grid" else "inbox_cover_grid",
     ) {
         items(items = entries, key = { item -> item.id }) { entry ->
             InboxCoverGridTileHost(
                 entry = entry,
-                isGallery = isGallery,
+                isCoverWall = isCoverWall,
                 aspectRatio = aspectBucket.ratio,
                 showChannelName = showChannelName,
                 isPlayingAudio = entry.id == activeAudioEntryId,
@@ -155,7 +156,7 @@ private fun InboxCoverGridScrollEffects(
 @Composable
 private fun InboxCoverGridTileHost(
     entry: InboxEntry,
-    isGallery: Boolean,
+    isCoverWall: Boolean,
     aspectRatio: Float,
     showChannelName: Boolean,
     isPlayingAudio: Boolean,
@@ -171,7 +172,7 @@ private fun InboxCoverGridTileHost(
             onOpenVideo = onOpenVideo,
         )
     val onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) }
-    if (isGallery) {
+    if (isCoverWall) {
         InboxGalleryTile(
             entry = entry,
             aspectRatio = aspectRatio,
@@ -370,10 +371,15 @@ internal fun BoxScope.InboxCoverOverlays(
     showUnreadCornerDot: Boolean,
 ) {
     val colors = LocalRocheColors.current
+    val metrics = LocalGridTileMetrics.current
     val durationBadgeText =
         remember(entry.duration, entry.isVideo, entry.isPlayableAudio) {
             resolveInboxCoverDurationLabel(entry)
         }
+    val showDurationBadge =
+        durationBadgeText != null &&
+            !(metrics.isMicroWidth && entry.isPlayableAudio) &&
+            !(metrics.isMicroHeight && showUnreadCornerDot && entry.isNew)
     if (showUnreadCornerDot && entry.isNew) {
         CoverStatusDot(color = colors.accentBlue, modifier = Modifier.align(Alignment.TopEnd))
     }
@@ -384,7 +390,7 @@ internal fun BoxScope.InboxCoverOverlays(
             modifier = Modifier.align(Alignment.BottomStart),
         )
     }
-    if (durationBadgeText != null) {
+    if (showDurationBadge) {
         CoverDurationBadge(
             durationText = durationBadgeText,
             modifier =
@@ -407,27 +413,39 @@ private fun InboxAudioPlayBadge(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val isMicro = LocalGridTileMetrics.current.isMicro
     val isActuallyPlaying = LocalIsAudioActuallyPlaying.current ?: true
     val showPause = isPlayingAudio && isActuallyPlaying
     val bgColor = if (isPlayingAudio) colors.accentBlueFilled else AUDIO_BADGE_SCRIM
     val borderColor = if (isPlayingAudio) colors.accentBlueFilled else colors.border
+    val sidePadding = if (isMicro) 2.5.dp else 4.dp
+    val bottomPadding =
+        when {
+            isInProgress && isMicro -> 5.dp
+            isInProgress -> 7.dp
+            else -> sidePadding
+        }
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             modifier
                 .padding(
-                    start = 4.dp,
-                    end = 4.dp,
-                    top = 4.dp,
-                    bottom = if (isInProgress) 7.dp else 4.dp,
+                    start = sidePadding,
+                    end = sidePadding,
+                    top = sidePadding,
+                    bottom = bottomPadding,
                 )
-                .size(22.dp)
+                .size(if (isMicro) 18.dp else 22.dp)
                 .clip(CircleShape)
                 .background(bgColor)
                 .border(width = 0.75.dp, color = borderColor, shape = CircleShape)
                 .clearAndSetSemantics {},
     ) {
-        PlayPauseIcon(isPlaying = showPause, tint = Color.White, size = 11.dp)
+        PlayPauseIcon(
+            isPlaying = showPause,
+            tint = Color.White,
+            size = if (isMicro) 9.dp else 11.dp,
+        )
     }
 }
 
@@ -443,6 +461,7 @@ internal fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
 @Composable
 private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val metaLine =
         remember(entry, showChannelName) { buildInboxGridMetaText(entry, showChannelName) }
 
@@ -459,7 +478,7 @@ private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
             Text(
                 text = metaLine,
                 color = colors.textMuted,
-                fontSize = 11.sp,
+                fontSize = captionType.metaFontSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -472,7 +491,7 @@ private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
                     text = "↓",
                     color = colors.accentVerdigris,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.5.sp,
+                    fontSize = captionType.metaFontSize,
                 )
             }
         }
@@ -482,6 +501,7 @@ private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
 @Composable
 private fun InboxGridTitleRow(entry: InboxEntry) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val titleColor =
         when {
             entry.isNew -> colors.textPrimary
@@ -496,7 +516,7 @@ private fun InboxGridTitleRow(entry: InboxEntry) {
         if (entry.isNew) {
             Box(
                 modifier =
-                    Modifier.padding(top = 6.dp)
+                    Modifier.padding(top = if (captionType.isMicroWidth) 4.dp else 6.dp)
                         .size(5.5.dp)
                         .clip(CircleShape)
                         .background(colors.accentBlue)
@@ -507,8 +527,8 @@ private fun InboxGridTitleRow(entry: InboxEntry) {
             text = formattedTitle,
             color = titleColor,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

@@ -11,7 +11,7 @@
 
   interface Props {
     item: Item;
-    mode: 'grid' | 'gallery';
+    showLabels: boolean;
     aspect: ArtworkAspect;
     singleFeedMode?: boolean;
     titleHtml?: string;
@@ -29,7 +29,7 @@
 
   let {
     item,
-    mode,
+    showLabels,
     aspect,
     singleFeedMode = false,
     titleHtml,
@@ -224,7 +224,7 @@
   {/if}
 {/snippet}
 
-{#if mode === 'grid'}
+{#if showLabels}
   <li
     class="stream-tile visual-grid-tile is-grid"
     class:is-selected={selected}
@@ -242,7 +242,7 @@
     >
       <ArtworkTileFrame
         src={ctrl.tileArtworkUrl}
-        mode="grid"
+        showLabels={true}
         {aspect}
         title={ctrl.plainTitle}
       >
@@ -326,7 +326,7 @@
     <div class="visual-gallery-surface stream-gallery-surface">
       <ArtworkTileFrame
         src={ctrl.tileArtworkUrl}
-        mode="gallery"
+        showLabels={false}
         {aspect}
         hasBottomOverlay={Boolean(ctrl.durationText)}
         title={ctrl.plainTitle}
@@ -421,6 +421,18 @@
 
   .stream-title-link {
     font-size: 0.94rem;
+  }
+
+  :global(ul.visual-grid-list.is-grid[data-tile-density="compact"]) .stream-title-link {
+    font-size: 0.82rem;
+  }
+
+  :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-title-link {
+    font-size: 0.74rem;
+  }
+
+  :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-meta-info {
+    font-size: 0.65rem;
   }
 
   .stream-tile.is-finished .stream-title-link {

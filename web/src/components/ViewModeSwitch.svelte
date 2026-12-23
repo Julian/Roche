@@ -13,7 +13,6 @@
   const OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: IconName }> = [
     { value: 'list', label: 'List', icon: 'list_view' },
     { value: 'grid', label: 'Grid', icon: 'grid_view' },
-    { value: 'gallery', label: 'Gallery', icon: 'gallery_view' },
   ];
 </script>
 

@@ -47,6 +47,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -254,8 +255,8 @@ private fun DiaryHeaderSection(
         hasSongLogs = diary.hasSongLogs,
         onSelectKindFilter = { onAction(MainAction.SetDiaryKindFilter(it)) },
         viewPresentation = viewPresentation,
-        onSelectViewMode = { nextMode ->
-            onAction(MainAction.SetViewModeOverride(viewPresentation.scopeKey, nextMode))
+        onSelectViewMode = { change ->
+            onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, change))
         },
     )
 }
@@ -337,15 +338,15 @@ private fun DiaryStatusFilterStrip(
     hasSongLogs: Boolean,
     onSelectKindFilter: (DiaryKindFilter) -> Unit,
     viewPresentation: DiaryViewPresentation,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     RocheFilterStripRow(
         trailingAction = {
             ViewModeMenuButton(
-                currentMode = viewPresentation.viewMode,
-                defaultMode = viewPresentation.defaultMode,
-                hasOverride = viewPresentation.hasOverride,
-                onSelectMode = onSelectViewMode,
+                config = viewPresentation.config,
+                defaultConfig = viewPresentation.defaultConfig,
+                aspectBucket = viewPresentation.aspectBucket,
+                onViewModeChange = onSelectViewMode,
                 testTagPrefix = "diary_view_mode",
             )
         }
@@ -843,6 +844,8 @@ internal fun DiaryTrailingBadge(diary: DiaryEntryItem) {
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

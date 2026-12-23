@@ -71,14 +71,19 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
-import com.grayvines.roche.model.resolveInboxDefaultViewMode
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
+import com.grayvines.roche.model.resolveInboxAspectBucket
+import com.grayvines.roche.model.resolveInboxDefaultViewConfig
 import com.grayvines.roche.model.resolveInboxViewModeScopeKey
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.reader.extractInboxSnippet
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
@@ -143,9 +148,10 @@ internal fun resolveInboxRowLayout(
 
 private data class InboxViewModePresentation(
     val scopeKey: String?,
-    val defaultMode: DisplayViewMode,
-    val currentMode: DisplayViewMode,
-    val hasOverride: Boolean,
+    val aspectBucket: CoverAspectBucket,
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
 )
 
 @Composable
@@ -201,7 +207,7 @@ fun InboxTabContent(
             entries = entries,
             selectedFeedId = selectedFeedId,
             selectedTag = selectedTag,
-            viewMode = viewModePresentation.currentMode,
+            viewConfig = viewModePresentation.config,
             onAction = onAction,
             listState = listState,
             gridState = gridState,
@@ -224,22 +230,27 @@ private fun rememberInboxViewModePresentation(
         state.settings.viewModeOverrides,
     ) {
         val scopeKey = resolveInboxViewModeScopeKey(selectedFeedId, state.activeFormatFilter)
+        val aspectBucket =
+            resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
         if (scopeKey == null) {
+            val listDefault = ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
             InboxViewModePresentation(
                 scopeKey = null,
-                defaultMode = DisplayViewMode.LIST,
-                currentMode = DisplayViewMode.LIST,
-                hasOverride = false,
+                aspectBucket = aspectBucket,
+                defaultConfig = listDefault,
+                config = listDefault,
+                savedOverride = null,
             )
         } else {
-            val defaultMode =
-                resolveInboxDefaultViewMode(selectedFeed?.feedType, state.activeFormatFilter)
+            val defaultConfig =
+                resolveInboxDefaultViewConfig(selectedFeed?.feedType, state.activeFormatFilter)
             val savedOverride = state.settings.viewModeOverrides[scopeKey]
             InboxViewModePresentation(
                 scopeKey = scopeKey,
-                defaultMode = defaultMode,
-                currentMode = savedOverride ?: defaultMode,
-                hasOverride = savedOverride != null,
+                aspectBucket = aspectBucket,
+                defaultConfig = defaultConfig,
+                config = resolveViewModeConfig(defaultConfig, savedOverride),
+                savedOverride = savedOverride,
             )
         }
     }
@@ -255,19 +266,19 @@ internal fun InboxEntryListBody(
     entries: List<InboxEntry> = state.visibleEntries,
     selectedFeedId: String? = state.selectedFeedId,
     selectedTag: String? = state.selectedTag,
-    viewMode: DisplayViewMode = DisplayViewMode.LIST,
+    viewConfig: ViewModeConfig = ViewModeConfig(mode = DisplayViewMode.LIST),
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     when {
         entries.isEmpty() -> InboxEmptyOrLoadingPane(state, selectedFeed, selectedTag, onAction)
-        viewMode != DisplayViewMode.LIST ->
+        viewConfig.mode != DisplayViewMode.LIST ->
             InboxEntryCoverGrid(
                 state = state,
                 entries = entries,
                 selectedFeed = selectedFeed,
                 selectedTag = selectedTag,
-                viewMode = viewMode,
+                config = viewConfig,
                 gridState = gridState,
                 activeAudioEntryId = activeAudioEntryId,
                 onAction = onAction,
@@ -1250,11 +1261,11 @@ private fun InboxFilterStrip(
         viewModePresentation.scopeKey?.let { key ->
             {
                 ViewModeMenuButton(
-                    currentMode = viewModePresentation.currentMode,
-                    defaultMode = viewModePresentation.defaultMode,
-                    hasOverride = viewModePresentation.hasOverride,
-                    onSelectMode = { mode ->
-                        onAction(MainAction.SetViewModeOverride(scopeKey = key, mode = mode))
+                    config = viewModePresentation.config,
+                    defaultConfig = viewModePresentation.defaultConfig,
+                    aspectBucket = viewModePresentation.aspectBucket,
+                    onViewModeChange = { change ->
+                        onAction(MainAction.UpdateViewMode(scopeKey = key, change = change))
                     },
                     testTagPrefix = "inbox_view_mode",
                 )

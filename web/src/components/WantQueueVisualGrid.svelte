@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { galleryDensity } from '../lib/stores/galleryDensity.svelte';
   import { entryKindLabel } from '../lib/utils/format';
   import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
@@ -9,7 +8,10 @@
   import {
     aspectForEntryKind,
     isPortraitFocalKind,
+    observeGridColumns,
     type ArtworkAspect,
+    type ObservedGridLayout,
+    type WebTileDensity,
   } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -19,7 +21,11 @@
 
   interface Props {
     rows: RankedEntryRow[];
-    mode: 'grid' | 'gallery';
+    scopeKey?: string | null;
+    showLabels: boolean;
+    columns?: number | null;
+    tileDensity?: WebTileDensity;
+    onGridLayout?: (layout: ObservedGridLayout) => void;
     aspect: ArtworkAspect;
     circularArtist?: boolean;
     sort: QueueSortOption;
@@ -41,7 +47,11 @@
 
   let {
     rows,
-    mode,
+    scopeKey = null,
+    showLabels,
+    columns = null,
+    tileDensity = 'regular',
+    onGridLayout,
     aspect,
     circularArtist = false,
     sort,
@@ -60,6 +70,8 @@
     onComplete,
     onRemove,
   }: Props = $props();
+
+  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
   function buildGalleryAriaLabel(opts: {
     plainTitle: string;
@@ -92,9 +104,17 @@
 </script>
 
 <ul
-  class={`visual-grid-list want-visual-grid is-${mode} is-aspect-${aspect}`}
-  data-queue-view={mode}
-  data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
+  class={`visual-grid-list want-visual-grid ${layoutClass} is-aspect-${aspect}`}
+  class:has-custom-columns={columns !== null}
+  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+  data-queue-view="grid"
+  data-grid-labels={showLabels ? 'on' : 'off'}
+  data-grid-columns={columns ?? undefined}
+  data-tile-density={tileDensity}
+  use:observeGridColumns={{
+    onLayout: onGridLayout,
+    key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
+  }}
 >
   {#each rows as row, idx (row.entry.id)}
     {@const isReader = readerItemIds.has(row.entry.id)}
@@ -121,8 +141,8 @@
       (row.entry.release_year ? String(row.entry.release_year) : '') ||
       meta.queuedTime}
     {@const itemAspect = aspectForEntryKind(row.entry.kind)}
-    {@const isCircularTile = circularArtist && mode === 'grid' && row.entry.kind === 'artist'}
-    {@const useContain = mode === 'grid' && !isCircularTile && itemAspect !== aspect}
+    {@const isCircularTile = circularArtist && showLabels && row.entry.kind === 'artist'}
+    {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
     {@const focalTop = isPortraitFocalKind(row.entry.kind)}
     {@const hasGalleryTopOverlay = showPriorityRank || (!finishedTarget && Boolean(inProgressBadge))}
     {@const sleeveKicker = row.entry.release_year
@@ -130,7 +150,7 @@
       : entryKindLabel(row.entry.kind)}
     {@const detailsActionHref = meta.opensExternally || meta.isPodcastFeed ? meta.detailsHref : null}
 
-    {#if mode === 'grid'}
+    {#if showLabels}
       <li
         class="want-tile visual-grid-tile is-grid"
         class:is-finished={Boolean(finishedTarget)}
@@ -148,7 +168,7 @@
         >
           <ArtworkTileFrame
             src={row.entry.thumbnail_url}
-            mode="grid"
+            showLabels={true}
             aspect={isCircularTile ? 'square' : aspect}
             fit={useContain ? 'contain' : 'cover'}
             {focalTop}
@@ -234,7 +254,7 @@
         <div class="visual-gallery-surface want-gallery-surface">
           <ArtworkTileFrame
             src={row.entry.thumbnail_url}
-            mode="gallery"
+            showLabels={false}
             {aspect}
             fit="cover"
             {focalTop}

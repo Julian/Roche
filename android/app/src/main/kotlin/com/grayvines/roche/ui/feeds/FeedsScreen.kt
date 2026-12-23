@@ -55,12 +55,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.TagItem
+import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.feedsViewModeScopeKey
-import com.grayvines.roche.model.resolveFeedsDefaultViewMode
+import com.grayvines.roche.model.resolveFeedsDefaultViewConfig
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -147,26 +152,26 @@ private fun rememberFeedsListDerived(
 
 private data class FeedsViewModePresentation(
     val scopeKey: String,
-    val defaultMode: DisplayViewMode,
-    val currentMode: DisplayViewMode,
-    val hasOverride: Boolean,
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
 )
 
 @Composable
 private fun rememberFeedsViewModePresentation(
     effectiveTypeFilter: FeedTypeFilter,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
 ): FeedsViewModePresentation =
     remember(effectiveTypeFilter, overrides) {
         val feedType = effectiveTypeFilter.toFeedTypeOrNull()
         val scopeKey = feedsViewModeScopeKey(feedType)
-        val defaultMode = resolveFeedsDefaultViewMode(feedType)
+        val defaultConfig = resolveFeedsDefaultViewConfig(feedType)
         val savedOverride = overrides[scopeKey]
         FeedsViewModePresentation(
             scopeKey = scopeKey,
-            defaultMode = defaultMode,
-            currentMode = savedOverride ?: defaultMode,
-            hasOverride = savedOverride != null,
+            defaultConfig = defaultConfig,
+            config = resolveViewModeConfig(defaultConfig, savedOverride),
+            savedOverride = savedOverride,
         )
     }
 
@@ -215,8 +220,8 @@ fun FeedsAndTagsTabContent(
         searchQuery = searchQuery,
         scrollState = scrollState,
         gridState = activeGridState,
-        onSelectViewMode = { nextMode ->
-            onAction(MainAction.SetViewModeOverride(viewModePresentation.scopeKey, nextMode))
+        onSelectViewMode = { change ->
+            onAction(MainAction.UpdateViewMode(viewModePresentation.scopeKey, change))
         },
         onSelectStatusFilter = { statusFilter = it },
         onSelectTypeFilter = { typeFilter = it },
@@ -247,7 +252,7 @@ private fun FeedsTabScaffold(
     searchQuery: String,
     scrollState: ScrollState,
     gridState: LazyGridState,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
     onSelectStatusFilter: (FeedStatusFilter) -> Unit,
     onSelectTypeFilter: (FeedTypeFilter) -> Unit,
     onSelectSortOrder: (FeedSortOrder) -> Unit,
@@ -300,7 +305,7 @@ private fun FeedsTabScaffold(
         FeedsTabBodyContent(
             state = state,
             derived = derived,
-            viewMode = viewModePresentation.currentMode,
+            viewConfig = viewModePresentation.config,
             showArchived = showArchived,
             searchQuery = searchQuery,
             scrollState = scrollState,
@@ -316,7 +321,7 @@ private fun FeedsTabScaffold(
 private fun FeedsTabBodyContent(
     state: FeedsUiState,
     derived: FeedsListDerived,
-    viewMode: DisplayViewMode,
+    viewConfig: ViewModeConfig,
     showArchived: Boolean,
     searchQuery: String,
     scrollState: ScrollState,
@@ -328,7 +333,7 @@ private fun FeedsTabBodyContent(
     when {
         state.isInitialLoading && derived.visibleFeeds.isEmpty() ->
             RocheTabLoadingState(label = "Loading feeds…", testTag = "feeds_loading_state")
-        derived.visibleFeeds.isEmpty() || viewMode == DisplayViewMode.LIST ->
+        derived.visibleFeeds.isEmpty() || viewConfig.mode == DisplayViewMode.LIST ->
             SubscribedFeedsCardList(
                 feeds = derived.visibleFeeds,
                 refreshingFeedIds = state.refreshingFeedIds,
@@ -347,7 +352,7 @@ private fun FeedsTabBodyContent(
             SubscribedFeedsCoverGrid(
                 feeds = derived.visibleFeeds,
                 refreshingFeedIds = state.refreshingFeedIds,
-                viewMode = viewMode,
+                config = viewConfig,
                 gridState = gridState,
                 onAction = onAction,
             )
@@ -362,7 +367,7 @@ private fun FeedsTabHeaderBlock(
     viewModePresentation: FeedsViewModePresentation,
     sortOrder: FeedSortOrder,
     hasActiveDrawer: Boolean,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
     onSelectStatusFilter: (FeedStatusFilter) -> Unit,
     onSelectTypeFilter: (FeedTypeFilter) -> Unit,
     onSelectSortOrder: (FeedSortOrder) -> Unit,
@@ -493,7 +498,7 @@ private fun FeedsFilterControlBar(
     availableTypes: List<FeedTypeFilter>,
     selectedType: FeedTypeFilter,
     viewModePresentation: FeedsViewModePresentation,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
     onSelectStatus: (FeedStatusFilter) -> Unit,
     onSelectType: (FeedTypeFilter) -> Unit,
 ) {
@@ -502,10 +507,10 @@ private fun FeedsFilterControlBar(
         bottomPadding = 2.dp,
         trailingAction = {
             ViewModeMenuButton(
-                currentMode = viewModePresentation.currentMode,
-                defaultMode = viewModePresentation.defaultMode,
-                hasOverride = viewModePresentation.hasOverride,
-                onSelectMode = onSelectViewMode,
+                config = viewModePresentation.config,
+                defaultConfig = viewModePresentation.defaultConfig,
+                aspectBucket = CoverAspectBucket.SQUARE,
+                onViewModeChange = onSelectViewMode,
                 testTagPrefix = "feeds_view_mode",
             )
         },

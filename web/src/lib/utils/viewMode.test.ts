@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import type { EntryKind, FeedType, TierLetter } from '../api/types';
 import {
-  GALLERY_DENSITY_STORAGE_KEY,
+  MAX_GRID_COLUMNS,
+  MIN_GRID_COLUMNS,
   VIEW_MODE_STORAGE_PREFIX,
   aspectForEntryKind,
   aspectForInboxStream,
   canSwitchInboxView,
-  clearSavedViewMode,
+  clampGridColumns,
+  clearSavedViewOverride,
   computeArtworkCoverage,
+  computeAutoWebColumns,
   countRowKinds,
-  defaultFeedsViewMode,
-  defaultInboxViewMode,
-  defaultListViewMode,
-  defaultWantQueueViewMode,
+  decodeViewOverride,
+  defaultDiaryViewConfig,
+  defaultFeedsViewConfig,
+  defaultInboxViewConfig,
+  defaultListViewConfig,
+  defaultWantQueueViewConfig,
   diaryViewScopeKey,
+  encodeViewOverride,
+  estimateDefaultWebColumns,
   feedsViewScopeKey,
   formatUnreadBadgeCount,
   groupRowsByTier,
@@ -24,20 +31,26 @@ import {
   listViewScopeKey,
   nextViewMode,
   parseEntryKind,
-  parseGalleryDensity,
+  parseGridColumns,
+  parseShowLabelsParam,
   parseSingleKindFromRuleJson,
-  parseViewMode,
-  readGalleryDensity,
-  readSavedViewMode,
+  parseUrlViewOverride,
+  pruneViewOverride,
+  readSavedViewOverride,
   registerViewModeShortcut,
   resolveCollectionAspect,
   resolveDominantListKind,
   resolveEmittedViewParam,
-  resolveViewMode,
+  resolveMaxWebColumns,
+  resolveViewConfig,
+  resolveWebTileDensity,
+  updateOverrideColumns,
+  updateOverrideMode,
+  updateOverrideShowLabels,
   wantQueueViewScopeKey,
-  writeGalleryDensity,
-  writeSavedViewMode,
+  writeSavedViewOverride,
   type ViewMode,
+  type ViewModeConfig,
 } from './viewMode';
 
 function createMemoryStorage(): Storage {
@@ -64,16 +77,70 @@ function createMemoryStorage(): Storage {
   };
 }
 
-describe('viewMode URL parsing & localStorage persistence', () => {
-  it('parses valid view mode tokens case-insensitively and rejects invalid ones', () => {
-    expect(parseViewMode('list')).toBe('list');
-    expect(parseViewMode('GRID')).toBe('grid');
-    expect(parseViewMode('  Gallery  ')).toBe('gallery');
-    expect(parseViewMode('')).toBeNull();
-    expect(parseViewMode('previews')).toBeNull();
-    expect(parseViewMode('compact')).toBeNull();
-    expect(parseViewMode(null)).toBeNull();
-    expect(parseViewMode(undefined)).toBeNull();
+describe('viewMode URL parsing, structured codec & localStorage persistence', () => {
+  it('parses column counts and showLabels flags within bounds', () => {
+    expect(clampGridColumns(0)).toBe(MIN_GRID_COLUMNS);
+    expect(clampGridColumns(5.6)).toBe(6);
+    expect(clampGridColumns(99)).toBe(MAX_GRID_COLUMNS);
+
+    expect(parseGridColumns('1')).toBe(1);
+    expect(parseGridColumns(' 8 ')).toBe(8);
+    expect(parseGridColumns('12')).toBe(12);
+    expect(parseGridColumns('0')).toBeNull();
+    expect(parseGridColumns('13')).toBeNull();
+    expect(parseGridColumns('-2')).toBeNull();
+    expect(parseGridColumns('abc')).toBeNull();
+
+    expect(parseShowLabelsParam('1')).toBe(true);
+    expect(parseShowLabelsParam('true')).toBe(true);
+    expect(parseShowLabelsParam('ON')).toBe(true);
+    expect(parseShowLabelsParam('0')).toBe(false);
+    expect(parseShowLabelsParam('false')).toBe(false);
+    expect(parseShowLabelsParam('off')).toBe(false);
+    expect(parseShowLabelsParam('maybe')).toBeNull();
+  });
+
+  it('encodes and decodes structured overrides and legacy list/grid/gallery strings', () => {
+    expect(decodeViewOverride('list')).toEqual({ mode: 'list' });
+    expect(decodeViewOverride('grid')).toEqual({ mode: 'grid', showLabels: true });
+    expect(decodeViewOverride('GALLERY')).toEqual({ mode: 'grid', showLabels: false });
+    expect(decodeViewOverride('bogus')).toBeNull();
+    expect(decodeViewOverride('')).toBeNull();
+
+    const encoded = encodeViewOverride({ mode: 'grid', showLabels: false, columns: 6 });
+    expect(encoded).toBe('m:grid,l:0,c:6');
+    expect(decodeViewOverride(encoded)).toEqual({ mode: 'grid', showLabels: false, columns: 6 });
+
+    expect(decodeViewOverride('l:1,c:4')).toEqual({ showLabels: true, columns: 4 });
+    expect(decodeViewOverride('m:gallery,c:5')).toEqual({
+      mode: 'grid',
+      showLabels: false,
+      columns: 5,
+    });
+    // Token-order independence for legacy m:gallery combined with explicit l:1 or later mode token
+    expect(decodeViewOverride('l:1,m:gallery')).toEqual({ mode: 'grid', showLabels: true });
+    expect(decodeViewOverride('m:gallery,l:1')).toEqual({ mode: 'grid', showLabels: true });
+    expect(decodeViewOverride('m:gallery,m:list')).toEqual({ mode: 'list' });
+    expect(encodeViewOverride({})).toBe('');
+  });
+
+  it('parses URL overrides including backward-compatible ?view=gallery and optional labels/cols', () => {
+    expect(parseUrlViewOverride(new URLSearchParams(''))).toBeNull();
+    expect(parseUrlViewOverride(new URLSearchParams('view=list'))).toEqual({ mode: 'list' });
+    expect(parseUrlViewOverride(new URLSearchParams('view=grid'))).toEqual({ mode: 'grid' });
+    expect(parseUrlViewOverride(new URLSearchParams('view=gallery'))).toEqual({
+      mode: 'grid',
+      showLabels: false,
+    });
+    expect(parseUrlViewOverride(new URLSearchParams('view=grid&labels=0&cols=5'))).toEqual({
+      mode: 'grid',
+      showLabels: false,
+      columns: 5,
+    });
+    expect(parseUrlViewOverride(new URLSearchParams('view=gallery&labels=1'))).toEqual({
+      mode: 'grid',
+      showLabels: true,
+    });
   });
 
   it('builds consistent scope keys for lists, feeds, and inbox streams', () => {
@@ -90,23 +157,32 @@ describe('viewMode URL parsing & localStorage persistence', () => {
     expect(inboxViewScopeKey({})).toBeNull();
   });
 
-  it('persists, reads, and clears view mode overrides in storage', () => {
+  it('persists, reads, migrates legacy values, and clears overrides in storage', () => {
     const storage = createMemoryStorage();
     const key = listViewScopeKey('albums-id');
 
-    expect(readSavedViewMode(key, storage)).toBeNull();
+    expect(readSavedViewOverride(key, storage)).toBeNull();
 
-    writeSavedViewMode(key, 'grid', storage);
-    expect(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`)).toBe('grid');
-    expect(readSavedViewMode(key, storage)).toBe('grid');
+    writeSavedViewOverride(key, { showLabels: true, columns: 5 }, storage);
+    expect(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`)).toBe('l:1,c:5');
+    expect(readSavedViewOverride(key, storage)).toEqual({ showLabels: true, columns: 5 });
+
+    // Legacy stored values continue to decode cleanly
+    storage.setItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`, 'gallery');
+    expect(readSavedViewOverride(key, storage)).toEqual({ mode: 'grid', showLabels: false });
 
     // Corrupted values fall back safely to null
     storage.setItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`, 'bogus');
-    expect(readSavedViewMode(key, storage)).toBeNull();
+    expect(readSavedViewOverride(key, storage)).toBeNull();
 
-    writeSavedViewMode(key, 'list', storage);
-    clearSavedViewMode(key, storage);
-    expect(readSavedViewMode(key, storage)).toBeNull();
+    writeSavedViewOverride(key, { mode: 'list' }, storage);
+    clearSavedViewOverride(key, storage);
+    expect(readSavedViewOverride(key, storage)).toBeNull();
+
+    // Writing null/empty removes the key
+    writeSavedViewOverride(key, { columns: 4 }, storage);
+    writeSavedViewOverride(key, null, storage);
+    expect(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`)).toBeNull();
   });
 
   it('handles throwing storage gracefully', () => {
@@ -128,35 +204,144 @@ describe('viewMode URL parsing & localStorage persistence', () => {
         throw new Error('blocked');
       },
     };
-    expect(readSavedViewMode('list:1', broken)).toBeNull();
-    expect(() => writeSavedViewMode('list:1', 'gallery', broken)).not.toThrow();
-    expect(() => clearSavedViewMode('list:1', broken)).not.toThrow();
+    expect(readSavedViewOverride('list:1', broken)).toBeNull();
+    expect(() => writeSavedViewOverride('list:1', { mode: 'grid' }, broken)).not.toThrow();
+    expect(() => clearSavedViewOverride('list:1', broken)).not.toThrow();
   });
 
-  it('resolves priority: URL param > localStorage override > computed default', () => {
-    expect(resolveViewMode({ urlParam: 'list', savedMode: 'grid', defaultMode: 'gallery' })).toBe('list');
-    expect(resolveViewMode({ urlParam: 'invalid', savedMode: 'grid', defaultMode: 'gallery' })).toBe('grid');
-    expect(resolveViewMode({ urlParam: null, savedMode: 'grid', defaultMode: 'gallery' })).toBe('grid');
-    expect(resolveViewMode({ urlParam: null, savedMode: null, defaultMode: 'gallery' })).toBe('gallery');
+  it('resolves priority per field: URL override > localStorage override > computed default', () => {
+    const defaultCfg: ViewModeConfig = { mode: 'grid', showLabels: false, columns: null };
+    expect(
+      resolveViewConfig({
+        urlOverride: { mode: 'list' },
+        savedOverride: { showLabels: true, columns: 6 },
+        defaultConfig: defaultCfg,
+      }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: 6 });
+
+    expect(
+      resolveViewConfig({
+        urlOverride: null,
+        savedOverride: { showLabels: true, columns: 4 },
+        defaultConfig: defaultCfg,
+      }),
+    ).toEqual({ mode: 'grid', showLabels: true, columns: 4 });
+
+    expect(
+      resolveViewConfig({
+        urlOverride: null,
+        savedOverride: null,
+        defaultConfig: defaultCfg,
+      }),
+    ).toEqual(defaultCfg);
+  });
+
+  it('updates override fields and prunes legacy and default values cleanly to null', () => {
+    const albumDefault: ViewModeConfig = { mode: 'grid', showLabels: false, columns: null };
+    const diaryDefault: ViewModeConfig = { mode: 'list', showLabels: true, columns: null };
+    const withLabels = updateOverrideShowLabels(null, true, albumDefault);
+    expect(withLabels).toEqual({ showLabels: true });
+
+    const withCols = updateOverrideColumns(withLabels, 5, albumDefault, 4);
+    expect(withCols).toEqual({ showLabels: true, columns: 5 });
+
+    // Returning columns to auto default clears only columns
+    const backToAutoCols = updateOverrideColumns(withCols, 4, albumDefault, 4);
+    expect(backToAutoCols).toEqual({ showLabels: true });
+
+    // Returning labels to default clears the entire override
+    expect(updateOverrideShowLabels(backToAutoCols, false, albumDefault)).toBeNull();
+
+    // Switching mode preserves grid prefs while setting/clearing mode
+    const switchedToList = updateOverrideMode(withCols, 'list', albumDefault);
+    expect(switchedToList).toEqual({ mode: 'list', showLabels: true, columns: 5 });
+    expect(updateOverrideMode(switchedToList, 'grid', albumDefault)).toEqual({
+      showLabels: true,
+      columns: 5,
+    });
+
+    // Legacy 'grid'/'gallery' decoded overrides prune redundant fields cleanly back to null
+    const legacyGrid = decodeViewOverride('grid');
+    expect(legacyGrid).toEqual({ mode: 'grid', showLabels: true });
+    expect(updateOverrideMode(legacyGrid, 'list', diaryDefault)).toBeNull();
+    expect(updateOverrideShowLabels(legacyGrid, false, albumDefault)).toBeNull();
+    const legacyGallery = decodeViewOverride('gallery');
+    expect(updateOverrideColumns(legacyGallery, 4, albumDefault, 4)).toBeNull();
+    expect(pruneViewOverride({ mode: 'grid', showLabels: false, columns: 4 }, albumDefault, 4)).toBeNull();
   });
 
   it('emits ?view= when non-default OR when overriding a conflicting localStorage preference', () => {
     expect(
-      resolveEmittedViewParam({ mode: 'gallery', defaultMode: 'gallery', savedMode: null }),
+      resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: null }),
     ).toBeUndefined();
     expect(
-      resolveEmittedViewParam({ mode: 'gallery', defaultMode: 'gallery', savedMode: 'gallery' }),
+      resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: 'grid' }),
     ).toBeUndefined();
     expect(
-      resolveEmittedViewParam({ mode: 'list', defaultMode: 'gallery', savedMode: 'list' }),
+      resolveEmittedViewParam({ mode: 'list', defaultMode: 'grid', savedMode: 'list' }),
     ).toBe('list');
+    // Shared link ?view=grid while localStorage holds 'list' must stay pinned!
     expect(
-      resolveEmittedViewParam({ mode: 'grid', defaultMode: 'gallery', savedMode: null }),
+      resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: 'list' }),
     ).toBe('grid');
-    // Shared link ?view=gallery while localStorage holds 'list' must stay pinned!
+  });
+
+  it('computes responsive auto columns, max-column caps, and tile density cleanly', () => {
+    expect(estimateDefaultWebColumns(350, 'landscape', true)).toBe(1);
+    expect(estimateDefaultWebColumns(390, 'square', true)).toBe(2);
+    expect(estimateDefaultWebColumns(390, 'square', false)).toBe(3);
+    expect(estimateDefaultWebColumns(590, 'square', false)).toBe(3);
+    expect(estimateDefaultWebColumns(1280, 'square', true)).toBeGreaterThanOrEqual(6);
+    expect(estimateDefaultWebColumns(1280, 'landscape', false)).toBeGreaterThanOrEqual(4);
+
+    // Container-width-derived auto columns match CSS auto-fill rules across variants & root font size
     expect(
-      resolveEmittedViewParam({ mode: 'gallery', defaultMode: 'gallery', savedMode: 'list' }),
-    ).toBe('gallery');
+      computeAutoWebColumns({
+        containerWidthPx: 860,
+        viewportWidthPx: 1280,
+        rootFontSizePx: 17,
+        aspect: 'square',
+        showLabels: false,
+      }),
+    ).toBe(4);
+    expect(
+      computeAutoWebColumns({
+        containerWidthPx: 860,
+        viewportWidthPx: 1280,
+        rootFontSizePx: 20,
+        aspect: 'square',
+        showLabels: false,
+      }),
+    ).toBe(4);
+    expect(
+      computeAutoWebColumns({
+        containerWidthPx: 920,
+        viewportWidthPx: 1280,
+        rootFontSizePx: 17,
+        aspect: 'square',
+        showLabels: false,
+      }),
+    ).toBe(5);
+    expect(
+      computeAutoWebColumns({
+        containerWidthPx: 370,
+        viewportWidthPx: 375,
+        aspect: 'square',
+        showLabels: true,
+        variant: 'stream',
+      }),
+    ).toBe(1);
+
+    // Max column cap prevents sub-54px overflow on mobile while allowing 8 on 590px and 12 on desktop
+    expect(resolveMaxWebColumns(350, true)).toBe(5);
+    expect(resolveMaxWebColumns(350, false)).toBe(6);
+    expect(resolveMaxWebColumns(580, true)).toBe(8);
+    expect(resolveMaxWebColumns(960, true)).toBe(MAX_GRID_COLUMNS);
+
+    // Tile density classification
+    expect(resolveWebTileDensity(860, 4, true)).toBe('regular');
+    expect(resolveWebTileDensity(860, 7, true)).toBe('compact');
+    expect(resolveWebTileDensity(350, 5, true)).toBe('micro');
   });
 
   it('caps compact unread badge counts at 99+', () => {
@@ -206,7 +391,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
   });
 
   it('resolves dominant list kind in exact priority order and enforces 80% threshold', () => {
-    // 1. Single-kind rule_json wins even when empty or mismatched
     expect(
       resolveDominantListKind({
         ruleJson: '{"kind":"album"}',
@@ -215,7 +399,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
       }),
     ).toBe('album');
 
-    // 2. >= 80% threshold on kindCounts (4/5 = 80%)
     expect(
       resolveDominantListKind({
         kindCounts: [
@@ -226,7 +409,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
       }),
     ).toBe('movie');
 
-    // Below 80% (79/100 = 79%) -> Mixed (null), does NOT fall back to slug/title
     expect(
       resolveDominantListKind({
         kindCounts: [
@@ -238,7 +420,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
       }),
     ).toBeNull();
 
-    // Exact 80/100 -> dominant
     expect(
       resolveDominantListKind({
         kindCounts: [
@@ -248,7 +429,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
       }),
     ).toBe('book');
 
-    // 3. Empty list falls back to slug/title
     expect(
       resolveDominantListKind({
         kindCounts: [],
@@ -257,7 +437,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
       }),
     ).toBe('podcast');
 
-    // 4. Empty list with generic title -> Mixed (null)
     expect(
       resolveDominantListKind({
         kindCounts: [],
@@ -268,7 +447,7 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
   });
 });
 
-describe('artwork coverage & Catalog List default view modes', () => {
+describe('artwork coverage & Catalog List default view configs', () => {
   it('computes artwork coverage accurately', () => {
     expect(computeArtworkCoverage([])).toBe(0);
     expect(
@@ -286,24 +465,52 @@ describe('artwork coverage & Catalog List default view modes', () => {
     ).toBeCloseTo(1 / 3);
   });
 
-  it('maps every EntryKind to the exact Web default view mode', () => {
-    // Always gallery
-    expect(defaultListViewMode('album', 0)).toBe('gallery');
-    expect(defaultListViewMode('podcast', 0)).toBe('gallery');
+  it('maps every EntryKind to the exact Web default view config', () => {
+    // Cover wall (grid, labels off)
+    expect(defaultListViewConfig('album', 0)).toEqual({
+      mode: 'grid',
+      showLabels: false,
+      columns: null,
+    });
+    expect(defaultListViewConfig('podcast', 0)).toEqual({
+      mode: 'grid',
+      showLabels: false,
+      columns: null,
+    });
 
-    // Always grid
-    expect(defaultListViewMode('artist', 0)).toBe('grid');
-    expect(defaultListViewMode('channel', 0)).toBe('grid');
-    expect(defaultListViewMode('video', 0)).toBe('grid');
+    // Labeled grid
+    expect(defaultListViewConfig('artist', 0)).toEqual({
+      mode: 'grid',
+      showLabels: true,
+      columns: null,
+    });
+    expect(defaultListViewConfig('channel', 0)).toEqual({
+      mode: 'grid',
+      showLabels: true,
+      columns: null,
+    });
+    expect(defaultListViewConfig('video', 0)).toEqual({
+      mode: 'grid',
+      showLabels: true,
+      columns: null,
+    });
 
-    // Artwork-coverage >= 50% guard for movie/tv/book/game (including NaN & negative coverage)
+    // Artwork-coverage >= 50% guard for movie/tv/book/game
     for (const kind of ['movie', 'tv', 'book', 'game'] as const) {
-      expect(defaultListViewMode(kind, Number.NaN)).toBe('list');
-      expect(defaultListViewMode(kind, -0.5)).toBe('list');
-      expect(defaultListViewMode(kind, 0)).toBe('list');
-      expect(defaultListViewMode(kind, 0.49)).toBe('list');
-      expect(defaultListViewMode(kind, 0.5)).toBe('grid');
-      expect(defaultListViewMode(kind, 1)).toBe('grid');
+      expect(defaultListViewConfig(kind, Number.NaN).mode).toBe('list');
+      expect(defaultListViewConfig(kind, -0.5).mode).toBe('list');
+      expect(defaultListViewConfig(kind, 0).mode).toBe('list');
+      expect(defaultListViewConfig(kind, 0.49).mode).toBe('list');
+      expect(defaultListViewConfig(kind, 0.5)).toEqual({
+        mode: 'grid',
+        showLabels: true,
+        columns: null,
+      });
+      expect(defaultListViewConfig(kind, 1)).toEqual({
+        mode: 'grid',
+        showLabels: true,
+        columns: null,
+      });
     }
 
     // Always list
@@ -316,22 +523,26 @@ describe('artwork coverage & Catalog List default view modes', () => {
       'collection',
       null,
     ] as ReadonlyArray<EntryKind | null>) {
-      expect(defaultListViewMode(kind, 1)).toBe('list');
+      expect(defaultListViewConfig(kind, 1)).toEqual({
+        mode: 'list',
+        showLabels: true,
+        columns: null,
+      });
     }
   });
 });
 
-describe('Feeds Directory & Inbox Stream default view modes', () => {
+describe('Feeds Directory & Inbox Stream default view configs', () => {
   it('resolves exact Feeds directory defaults by kindFilter', () => {
-    const cases: Array<['all' | FeedType, 'list' | 'grid' | 'gallery']> = [
-      ['all', 'list'],
-      ['rss', 'list'],
-      ['arxiv', 'list'],
-      ['podcast', 'gallery'],
-      ['youtube', 'grid'],
+    const cases: Array<['all' | FeedType, ViewModeConfig]> = [
+      ['all', { mode: 'list', showLabels: true, columns: null }],
+      ['rss', { mode: 'list', showLabels: true, columns: null }],
+      ['arxiv', { mode: 'list', showLabels: true, columns: null }],
+      ['podcast', { mode: 'grid', showLabels: false, columns: null }],
+      ['youtube', { mode: 'grid', showLabels: true, columns: null }],
     ];
     for (const [filter, expected] of cases) {
-      expect(defaultFeedsViewMode(filter)).toBe(expected);
+      expect(defaultFeedsViewConfig(filter)).toEqual(expected);
     }
   });
 
@@ -351,12 +562,21 @@ describe('Feeds Directory & Inbox Stream default view modes', () => {
     expect(canSwitchInboxView({ activeFeed: null, kindParam: 'video' })).toBe(true);
     expect(canSwitchInboxView({ activeFeed: { id: 'f1', feed_type: 'rss' }, kindParam: '' })).toBe(true);
 
-    expect(defaultInboxViewMode({ activeFeed: null, kindParam: '' })).toBe('list');
-    expect(defaultInboxViewMode({ activeFeed: null, kindParam: 'video' })).toBe('grid');
-    expect(defaultInboxViewMode({ activeFeed: { feed_type: 'youtube' }, kindParam: '' })).toBe('grid');
-    expect(defaultInboxViewMode({ activeFeed: { feed_type: 'rss' }, kindParam: '' })).toBe('list');
-    expect(defaultInboxViewMode({ activeFeed: { feed_type: 'podcast' }, kindParam: '' })).toBe('list');
-    expect(defaultInboxViewMode({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' })).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: null, kindParam: '' }).mode).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: null, kindParam: 'video' })).toEqual({
+      mode: 'grid',
+      showLabels: true,
+      columns: null,
+    });
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'youtube' }, kindParam: '' })).toEqual({
+      mode: 'grid',
+      showLabels: true,
+      columns: null,
+    });
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'rss' }, kindParam: '' }).mode).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'podcast' }, kindParam: '' }).mode).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' }).mode).toBe('list');
+    expect(defaultDiaryViewConfig()).toEqual({ mode: 'list', showLabels: true, columns: null });
   });
 });
 
@@ -388,7 +608,6 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
     expect(resolveCollectionAspect('video', [])).toBe('landscape');
     expect(resolveCollectionAspect('album', [])).toBe('square');
 
-    // Mixed: 17 portrait (movie+book) out of 20 = 85% -> portrait
     expect(
       resolveCollectionAspect(null, [
         ['movie', 10],
@@ -397,7 +616,6 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
       ]),
     ).toBe('portrait');
 
-    // Mixed: 16 portrait out of 20 = 80% < 85% -> square
     expect(
       resolveCollectionAspect(null, [
         ['movie', 10],
@@ -406,7 +624,6 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
       ]),
     ).toBe('square');
 
-    // Mixed: 85% landscape (video+article) -> landscape
     expect(
       resolveCollectionAspect(null, [
         ['video', 12],
@@ -415,7 +632,6 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
       ]),
     ).toBe('landscape');
 
-    // Empty mixed -> square
     expect(resolveCollectionAspect(null, [])).toBe('square');
   });
 
@@ -450,7 +666,7 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
       { id: '3', tier: 'B' },
       { id: '4', tier: null, is_unranked: true },
       { id: '5', tier: 'D' },
-      { id: '6', tier: 'A', is_unranked: true }, // is_unranked forces into Unranked
+      { id: '6', tier: 'A', is_unranked: true },
     ];
     const groups = groupRowsByTier(rows);
     expect(groups.map((g) => [g.key, g.tier, g.rows.map((r) => r.id)])).toEqual([
@@ -462,7 +678,7 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
   });
 });
 
-describe('nextViewMode cycling and v keyboard shortcut helper', () => {
+describe('nextViewMode toggling and v keyboard shortcut helper', () => {
   function createFakeEventTarget() {
     const listeners = new Map<string, Set<(event: Event) => void>>();
     return {
@@ -518,10 +734,9 @@ describe('nextViewMode cycling and v keyboard shortcut helper', () => {
     };
   }
 
-  it('cycles List -> Grid -> Gallery -> List cleanly', () => {
+  it('toggles List <-> Grid cleanly', () => {
     expect(nextViewMode('list')).toBe('grid');
-    expect(nextViewMode('grid')).toBe('gallery');
-    expect(nextViewMode('gallery')).toBe('list');
+    expect(nextViewMode('grid')).toBe('list');
   });
 
   it('registers v shortcut, guards inputs/modals/modifiers/disabled, and unsubscribes cleanly', () => {
@@ -542,19 +757,14 @@ describe('nextViewMode cycling and v keyboard shortcut helper', () => {
       target: bus,
     });
 
-    // Basic cycle: list -> grid -> gallery -> list
     const e1 = makeKeyEvent();
     bus.dispatch('keydown', e1);
     expect(e1.defaultPrevented).toBe(true);
     expect(current).toBe('grid');
 
     bus.dispatch('keydown', makeKeyEvent());
-    expect(current).toBe('gallery');
-
-    bus.dispatch('keydown', makeKeyEvent());
     expect(current).toBe('list');
 
-    // Ignored cases: wrong key, CapsLock 'V', shift, repeat, modifiers, editable target, dialog, modalOpen, disabled
     const ignoredEvents = [
       makeKeyEvent({ key: 'g' }),
       makeKeyEvent({ key: 'V', shiftKey: false }),
@@ -574,7 +784,7 @@ describe('nextViewMode cycling and v keyboard shortcut helper', () => {
       bus.dispatch('keydown', ev);
       expect(ev.defaultPrevented).toBe(false);
     }
-    expect(calls).toEqual(['grid', 'gallery', 'list']);
+    expect(calls).toEqual(['grid', 'list']);
 
     modalOpen = true;
     const modalEv = makeKeyEvent();
@@ -592,53 +802,7 @@ describe('nextViewMode cycling and v keyboard shortcut helper', () => {
     const afterUnsub = makeKeyEvent();
     bus.dispatch('keydown', afterUnsub);
     expect(afterUnsub.defaultPrevented).toBe(false);
-    expect(calls).toEqual(['grid', 'gallery', 'list']);
-  });
-});
-
-describe('GalleryDensity persistence and defaults', () => {
-  it('parses valid density tokens and falls back to standard on missing or invalid storage', () => {
-    expect(parseGalleryDensity('compact')).toBe('compact');
-    expect(parseGalleryDensity('  STANDARD  ')).toBe('standard');
-    expect(parseGalleryDensity('LARGE')).toBe('large');
-    expect(parseGalleryDensity('tiny')).toBeNull();
-    expect(parseGalleryDensity('')).toBeNull();
-    expect(parseGalleryDensity(null)).toBeNull();
-
-    const storage = createMemoryStorage();
-    expect(readGalleryDensity(storage)).toBe('standard');
-    expect(readGalleryDensity(null)).toBe('standard');
-
-    writeGalleryDensity('compact', storage);
-    expect(storage.getItem(GALLERY_DENSITY_STORAGE_KEY)).toBe('compact');
-    expect(readGalleryDensity(storage)).toBe('compact');
-
-    writeGalleryDensity('large', storage);
-    expect(readGalleryDensity(storage)).toBe('large');
-
-    storage.setItem(GALLERY_DENSITY_STORAGE_KEY, 'corrupted');
-    expect(readGalleryDensity(storage)).toBe('standard');
-
-    const broken: Storage = {
-      length: 0,
-      clear() {
-        throw new Error('blocked');
-      },
-      getItem() {
-        throw new Error('blocked');
-      },
-      key() {
-        return null;
-      },
-      removeItem() {
-        throw new Error('blocked');
-      },
-      setItem() {
-        throw new Error('blocked');
-      },
-    };
-    expect(readGalleryDensity(broken)).toBe('standard');
-    expect(() => writeGalleryDensity('compact', broken)).not.toThrow();
+    expect(calls).toEqual(['grid', 'list']);
   });
 });
 
@@ -670,49 +834,47 @@ describe('Want Queue & Diary view mode scope keys and defaults', () => {
     ]);
   });
 
-  it('computes exact default Want Queue view modes across slugs, dominant kinds, and coverage', () => {
-    // want:read always stays list even if rows contain visual items
+  it('computes exact default Want Queue view configs across slugs, dominant kinds, and coverage', () => {
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:read', title: 'Want to Read', rule_json: null },
         [{ entry: { kind: 'album' } }],
         1,
       ),
-    ).toBe('list');
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
 
-    // Albums & podcasts default to gallery regardless of coverage
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:listen', title: 'Want to Listen', rule_json: null },
         [{ entry: { kind: 'album' } }],
         0,
       ),
-    ).toBe('gallery');
+    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
+
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:podcast', title: 'Podcasts', rule_json: null },
         [{ entry: { kind: 'podcast' } }],
         0,
       ),
-    ).toBe('gallery');
+    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
 
-    // Videos, artists, channels default to grid
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:videos', title: 'Watch Later', rule_json: null },
         [{ entry: { kind: 'video' } }],
         0,
       ),
-    ).toBe('grid');
+    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: null, title: 'Artists to Explore', rule_json: null },
         [{ entry: { kind: 'artist' } }],
         0,
       ),
-    ).toBe('grid');
+    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
 
-    // Books, movies, tv, games require >= 50% baseline coverage for grid, else list
     for (const [slug, title, kind] of [
       ['want:book', 'Want to Read (Books)', 'book'],
       ['want:watch', 'Want to Watch', 'movie'],
@@ -720,22 +882,21 @@ describe('Want Queue & Diary view mode scope keys and defaults', () => {
       ['want:play', 'Games Backlog', 'game'],
     ] as const) {
       expect(
-        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0),
+        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0).mode,
       ).toBe('list');
       expect(
-        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.49),
+        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.49).mode,
       ).toBe('list');
       expect(
-        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.5),
-      ).toBe('grid');
+        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.5),
+      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
       expect(
-        defaultWantQueueViewMode({ slug, title, rule_json: null }, [{ entry: { kind } }], 1),
-      ).toBe('grid');
+        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 1),
+      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
     }
 
-    // Mixed queue (< 80% single kind) defaults to list
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:mixed', title: 'Backlog', rule_json: null },
         [
           { entry: { kind: 'book' } },
@@ -743,27 +904,25 @@ describe('Want Queue & Diary view mode scope keys and defaults', () => {
           { entry: { kind: 'album' } },
         ],
         1,
-      ),
+      ).mode,
     ).toBe('list');
 
-    // Articles/papers default to list
     expect(
-      defaultWantQueueViewMode(
+      defaultWantQueueViewConfig(
         { slug: 'want:papers', title: 'Papers', rule_json: null },
         [{ entry: { kind: 'paper' } }],
         1,
-      ),
+      ).mode,
     ).toBe('list');
 
-    // Empty queues infer kind from slug/title
     expect(
-      defaultWantQueueViewMode({ slug: 'want:listen', title: 'Listen', rule_json: null }, [], 0),
-    ).toBe('gallery');
+      defaultWantQueueViewConfig({ slug: 'want:listen', title: 'Listen', rule_json: null }, [], 0),
+    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
     expect(
-      defaultWantQueueViewMode({ slug: 'want:videos', title: 'Videos', rule_json: null }, [], 0),
-    ).toBe('grid');
+      defaultWantQueueViewConfig({ slug: 'want:videos', title: 'Videos', rule_json: null }, [], 0),
+    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
     expect(
-      defaultWantQueueViewMode({ slug: 'want:book', title: 'Books', rule_json: null }, [], 0),
+      defaultWantQueueViewConfig({ slug: 'want:book', title: 'Books', rule_json: null }, [], 0).mode,
     ).toBe('list');
   });
 });
