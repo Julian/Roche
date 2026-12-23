@@ -21,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
@@ -31,12 +30,15 @@ import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.model.buildInboxTileContentDescription
-import com.grayvines.roche.model.defaultStarredViewMode
+import com.grayvines.roche.model.defaultStarredViewConfig
 import com.grayvines.roche.model.hasValidArtworkUrl
 import com.grayvines.roche.model.resolveStarredAspectBucket
 import com.grayvines.roche.model.resolveStarredDominantKind
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.model.starredViewScopeKey
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.effectiveTier
@@ -53,6 +55,7 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.coverTileInteraction
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -78,10 +81,19 @@ internal data class StarredViewPresentation(
     val scopeKey: String,
     val dominantKind: EntryKind?,
     val aspectBucket: CoverAspectBucket,
-    val defaultMode: DisplayViewMode,
-    val viewMode: DisplayViewMode,
-    val hasOverride: Boolean,
-)
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
+) {
+    val viewMode: DisplayViewMode
+        get() = config.mode
+
+    val showLabels: Boolean
+        get() = config.showLabels
+
+    val hasOverride: Boolean
+        get() = savedOverride != null
+}
 
 internal fun resolveStarredRowKind(row: StarredDisplayRow): EntryKind =
     when (row) {
@@ -116,7 +128,7 @@ internal fun computeStarredRowsArtworkCoverage(rows: List<StarredDisplayRow>): F
 internal fun resolveStarredViewPresentation(
     activeChip: StarredFilterChipSpec,
     visibleRows: List<StarredDisplayRow>,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
     collectionKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     baselineArtworkCoverage: Float? = null,
 ): StarredViewPresentation {
@@ -147,15 +159,15 @@ internal fun resolveStarredViewPresentation(
             dominantKind = dominantKind,
         )
     val artworkCoverage = baselineArtworkCoverage ?: computeStarredRowsArtworkCoverage(visibleRows)
-    val defaultMode = defaultStarredViewMode(dominantKind, artworkCoverage, sqlKinds)
+    val defaultConfig = defaultStarredViewConfig(dominantKind, artworkCoverage, sqlKinds)
     val savedOverride = overrides[scopeKey]
     return StarredViewPresentation(
         scopeKey = scopeKey,
         dominantKind = dominantKind,
         aspectBucket = aspectBucket,
-        defaultMode = defaultMode,
-        viewMode = savedOverride ?: defaultMode,
-        hasOverride = savedOverride != null,
+        defaultConfig = defaultConfig,
+        config = resolveViewModeConfig(defaultConfig, savedOverride),
+        savedOverride = savedOverride,
     )
 }
 
@@ -198,7 +210,7 @@ internal fun StarredCoverGrid(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val isGallery = presentation.viewMode == DisplayViewMode.GALLERY
+    val isCoverWall = presentation.config.isCoverWall
     AutoLoadMoreGridEffect(
         gridState = gridState,
         loadedCount = state.starredCollection.entries.size,
@@ -207,11 +219,11 @@ internal fun StarredCoverGrid(
         onLoadMore = { onAction(MainAction.LoadMoreStarredCollection) },
     )
     RocheCoverLazyGrid(
-        viewMode = presentation.viewMode,
+        config = presentation.config,
         aspectBucket = presentation.aspectBucket,
         gridState = gridState,
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
-        testTag = if (isGallery) "starred_gallery_grid" else "starred_cover_grid",
+        testTag = if (isCoverWall) "starred_gallery_grid" else "starred_cover_grid",
     ) {
         items(items = rows, key = { row -> row.stableKey }) { row ->
             StarredCoverGridTileHost(
@@ -280,7 +292,7 @@ private fun StarredReaderTileHost(
             onOpenVideo = onOpenVideo,
         )
     val onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) }
-    if (presentation.viewMode == DisplayViewMode.GALLERY) {
+    if (presentation.config.isCoverWall) {
         StarredReaderGalleryTile(
             entry = entry,
             aspectRatio = presentation.aspectBucket.ratio,
@@ -314,7 +326,7 @@ private fun StarredCatalogTileHost(
     val onOpen =
         resolveStarredCatalogOpenAction(item, state, onAction, onOpenExternalUrl)
             ?: onOpenContextSheet
-    if (presentation.viewMode == DisplayViewMode.GALLERY) {
+    if (presentation.config.isCoverWall) {
         StarredCatalogGalleryTile(
             item = item,
             aspectRatio = presentation.aspectBucket.ratio,
@@ -487,6 +499,7 @@ private fun StarredReaderGalleryTile(
 @Composable
 private fun StarredReaderCaptionBlock(entry: InboxEntry) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
     val metaLine = remember(entry) { buildInboxGridMetaText(entry, showChannelName = true) }
     Column(
@@ -497,8 +510,8 @@ private fun StarredReaderCaptionBlock(entry: InboxEntry) {
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -511,7 +524,7 @@ private fun StarredReaderCaptionBlock(entry: InboxEntry) {
             Text(
                 text = metaLine,
                 color = colors.textMuted,
-                fontSize = 11.sp,
+                fontSize = captionType.metaFontSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -522,7 +535,7 @@ private fun StarredReaderCaptionBlock(entry: InboxEntry) {
                     text = "↓",
                     color = colors.accentVerdigris,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.5.sp,
+                    fontSize = captionType.metaFontSize,
                 )
             }
         }
@@ -580,6 +593,7 @@ private fun StarredCatalogBookplateTile(
 @Composable
 private fun StarredCatalogCaptionBlock(item: RankedCatalogEntry, centered: Boolean) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val formattedTitle = remember(item.entry.title) { formatInlineMathAnnotated(item.entry.title) }
     val subtitle = item.entry.subtitleLine.ifBlank { item.entry.kind.displayLabel }
     val effectiveTier = item.effectiveTier
@@ -592,8 +606,8 @@ private fun StarredCatalogCaptionBlock(item: RankedCatalogEntry, centered: Boole
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -613,7 +627,7 @@ private fun StarredCatalogCaptionBlock(item: RankedCatalogEntry, centered: Boole
             Text(
                 text = subtitle,
                 color = colors.textMuted,
-                fontSize = 11.sp,
+                fontSize = captionType.metaFontSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),

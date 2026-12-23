@@ -34,7 +34,7 @@ import com.grayvines.roche.ui.queue.buildStarredReaderTileContentDescription
 import com.grayvines.roche.ui.queue.buildWantQueueTileContentDescription
 import com.grayvines.roche.ui.queue.computeStarredPageOneBaseline
 import com.grayvines.roche.ui.queue.computeStarredRowsArtworkCoverage
-import com.grayvines.roche.ui.queue.defaultWantQueueViewMode as wantQueueModeForSummary
+import com.grayvines.roche.ui.queue.defaultWantQueueViewConfig as wantQueueConfigForSummary
 import com.grayvines.roche.ui.queue.hasStarredRowValidArtwork
 import com.grayvines.roche.ui.queue.resolveStarredViewPresentation
 import com.grayvines.roche.ui.queue.resolveWantQueueTileDuration
@@ -104,14 +104,38 @@ class Phase3ViewModeTest {
             )
         )
 
-        assertEquals(DisplayViewMode.LIST, defaultStarredViewMode(null, 1.0f))
-        assertEquals(DisplayViewMode.GRID, defaultStarredViewMode(EntryKind.ALBUM, 0.0f))
-        assertEquals(DisplayViewMode.GALLERY, defaultStarredViewMode(EntryKind.PODCAST, 0.0f))
-        assertEquals(DisplayViewMode.GRID, defaultStarredViewMode(EntryKind.ARTIST, 0.0f))
-        assertEquals(DisplayViewMode.GRID, defaultStarredViewMode(EntryKind.VIDEO, 0.0f))
-        assertEquals(DisplayViewMode.GRID, defaultStarredViewMode(EntryKind.MOVIE, 0.50f))
-        assertEquals(DisplayViewMode.LIST, defaultStarredViewMode(EntryKind.MOVIE, 0.49f))
-        assertEquals(DisplayViewMode.LIST, defaultStarredViewMode(EntryKind.PODCAST_EPISODE, 1.0f))
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            defaultStarredViewConfig(null, 1.0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            defaultStarredViewConfig(EntryKind.ALBUM, 0.0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
+            defaultStarredViewConfig(EntryKind.PODCAST, 0.0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            defaultStarredViewConfig(EntryKind.ARTIST, 0.0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            defaultStarredViewConfig(EntryKind.VIDEO, 0.0f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            defaultStarredViewConfig(EntryKind.MOVIE, 0.50f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            defaultStarredViewConfig(EntryKind.MOVIE, 0.49f),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            defaultStarredViewConfig(EntryKind.PODCAST_EPISODE, 1.0f),
+        )
     }
 
     @Test
@@ -160,12 +184,13 @@ class Phase3ViewModeTest {
             )
         val allPres = resolveStarredViewPresentation(allChip, mixedRows, emptyMap())
         assertEquals("starred:all", allPres.scopeKey)
-        assertEquals(DisplayViewMode.LIST, allPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, allPres.defaultConfig.mode)
         assertEquals(DisplayViewMode.LIST, allPres.viewMode)
         assertFalse(allPres.hasOverride)
 
         val albumsPres = resolveStarredViewPresentation(albumsChip, emptyList(), emptyMap())
-        assertEquals(DisplayViewMode.GRID, albumsPres.defaultMode)
+        assertEquals(DisplayViewMode.GRID, albumsPres.defaultConfig.mode)
+        assertTrue(albumsPres.defaultConfig.showLabels)
         assertEquals(CoverAspectBucket.SQUARE, albumsPres.aspectBucket)
 
         val podcastShowRows =
@@ -176,7 +201,8 @@ class Phase3ViewModeTest {
             )
         val podcastsShowPres =
             resolveStarredViewPresentation(podcastsChip, podcastShowRows, emptyMap())
-        assertEquals(DisplayViewMode.GALLERY, podcastsShowPres.defaultMode)
+        assertEquals(DisplayViewMode.GRID, podcastsShowPres.defaultConfig.mode)
+        assertFalse(podcastsShowPres.defaultConfig.showLabels)
 
         val podcastEpisodeRows =
             listOf(
@@ -191,7 +217,7 @@ class Phase3ViewModeTest {
             )
         val podcastsEpPres =
             resolveStarredViewPresentation(podcastsChip, podcastEpisodeRows, emptyMap())
-        assertEquals(DisplayViewMode.LIST, podcastsEpPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, podcastsEpPres.defaultConfig.mode)
 
         val movieHalfArtwork =
             listOf(
@@ -209,7 +235,9 @@ class Phase3ViewModeTest {
             )
         assertEquals(
             DisplayViewMode.GRID,
-            resolveStarredViewPresentation(moviesChip, movieHalfArtwork, emptyMap()).defaultMode,
+            resolveStarredViewPresentation(moviesChip, movieHalfArtwork, emptyMap())
+                .defaultConfig
+                .mode,
         )
         val movieLowArtwork =
             movieHalfArtwork +
@@ -217,17 +245,26 @@ class Phase3ViewModeTest {
                     sampleRankedEntry("m3", EntryKind.MOVIE, "Mirror", thumbnailUrl = null)
                 )
         val movieLowPres = resolveStarredViewPresentation(moviesChip, movieLowArtwork, emptyMap())
-        assertEquals(DisplayViewMode.LIST, movieLowPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, movieLowPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.PORTRAIT, movieLowPres.aspectBucket)
 
         val overridden =
             resolveStarredViewPresentation(
                 allChip,
                 mixedRows,
-                mapOf("starred:all" to DisplayViewMode.GALLERY),
+                mapOf(
+                    "starred:all" to
+                        ViewModeOverride(
+                            mode = DisplayViewMode.GRID,
+                            showLabels = false,
+                            columns = 5,
+                        )
+                ),
             )
-        assertEquals(DisplayViewMode.GALLERY, overridden.viewMode)
-        assertEquals(DisplayViewMode.LIST, overridden.defaultMode)
+        assertEquals(DisplayViewMode.GRID, overridden.viewMode)
+        assertFalse(overridden.showLabels)
+        assertEquals(5, overridden.config.columns)
+        assertEquals(DisplayViewMode.LIST, overridden.defaultConfig.mode)
         assertTrue(overridden.hasOverride)
     }
 
@@ -242,8 +279,8 @@ class Phase3ViewModeTest {
                 title = "Want to Read",
             )
         assertEquals(
-            DisplayViewMode.LIST,
-            wantQueueModeForSummary(wantToRead, listOf(EntryKind.BOOK to 10), 1.0f),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            wantQueueConfigForSummary(wantToRead, listOf(EntryKind.BOOK to 10), 1.0f),
         )
         val wantReadSlug =
             sampleWantQueue(
@@ -252,8 +289,8 @@ class Phase3ViewModeTest {
                 title = "Want to Read",
             )
         assertEquals(
-            DisplayViewMode.LIST,
-            wantQueueModeForSummary(wantReadSlug, listOf(EntryKind.ALBUM to 5), 1.0f),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            wantQueueConfigForSummary(wantReadSlug, listOf(EntryKind.ALBUM to 5), 1.0f),
         )
 
         val wantAlbums =
@@ -263,8 +300,8 @@ class Phase3ViewModeTest {
                 title = "Want Albums",
             )
         assertEquals(
-            DisplayViewMode.GRID,
-            wantQueueModeForSummary(wantAlbums, emptyList(), 0.0f),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            wantQueueConfigForSummary(wantAlbums, emptyList(), 0.0f),
         )
 
         val wantPodcasts =
@@ -274,12 +311,12 @@ class Phase3ViewModeTest {
                 title = "Want Podcasts",
             )
         assertEquals(
-            DisplayViewMode.GALLERY,
-            wantQueueModeForSummary(wantPodcasts, emptyList(), 0.0f),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
+            wantQueueConfigForSummary(wantPodcasts, emptyList(), 0.0f),
         )
         assertEquals(
-            DisplayViewMode.GALLERY,
-            wantQueueModeForSummary(wantPodcasts, listOf(EntryKind.PODCAST to 3), 0.0f),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
+            wantQueueConfigForSummary(wantPodcasts, listOf(EntryKind.PODCAST to 3), 0.0f),
         )
 
         val wantMovies =
@@ -289,12 +326,12 @@ class Phase3ViewModeTest {
                 title = "Want to Watch",
             )
         assertEquals(
-            DisplayViewMode.GRID,
-            wantQueueModeForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.50f),
+            ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
+            wantQueueConfigForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.50f),
         )
         assertEquals(
-            DisplayViewMode.LIST,
-            wantQueueModeForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.49f),
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            wantQueueConfigForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.49f),
         )
 
         val mixedQueue =
@@ -304,8 +341,8 @@ class Phase3ViewModeTest {
                 title = "Weekend Queue",
             )
         assertEquals(
-            DisplayViewMode.LIST,
-            wantQueueModeForSummary(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            wantQueueConfigForSummary(
                 mixedQueue,
                 listOf(EntryKind.MOVIE to 2, EntryKind.ALBUM to 2),
                 1.0f,
@@ -331,8 +368,9 @@ class Phase3ViewModeTest {
                 )
             )
         assertEquals("queue:col-want-podcasts", defaultPres.scopeKey)
-        assertEquals(DisplayViewMode.GALLERY, defaultPres.defaultMode)
-        assertEquals(DisplayViewMode.GALLERY, defaultPres.viewMode)
+        assertEquals(DisplayViewMode.GRID, defaultPres.defaultConfig.mode)
+        assertFalse(defaultPres.defaultConfig.showLabels)
+        assertEquals(DisplayViewMode.GRID, defaultPres.viewMode)
         assertFalse(defaultPres.hasOverride)
 
         val overriddenPres =
@@ -341,7 +379,11 @@ class Phase3ViewModeTest {
                     queue = wantPodcasts,
                     kindCounts = listOf(EntryKind.PODCAST to 2),
                     unfilteredArtworkCoverage = 1.0f,
-                    overrides = mapOf("queue:col-want-podcasts" to DisplayViewMode.LIST),
+                    overrides =
+                        mapOf(
+                            "queue:col-want-podcasts" to
+                                ViewModeOverride(mode = DisplayViewMode.LIST)
+                        ),
                 )
             )
         assertEquals(DisplayViewMode.LIST, overriddenPres.viewMode)
@@ -381,7 +423,10 @@ class Phase3ViewModeTest {
         assertEquals("diary:all", diaryFilterScopeKey(DiaryKindFilter.All))
         assertEquals("diary:movie", diaryFilterScopeKey(DiaryKindFilter.Only(EntryKind.MOVIE)))
         assertEquals("diary:default", diaryViewScopeKey("   "))
-        assertEquals(DisplayViewMode.LIST, defaultDiaryViewMode())
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            defaultDiaryViewConfig(),
+        )
 
         val entries =
             listOf(
@@ -449,19 +494,28 @@ class Phase3ViewModeTest {
 
         val defaultPres =
             resolveDiaryViewPresentation(entries, DiaryKindFilter.DefaultNonSong, emptyMap())
-        assertEquals(DisplayViewMode.LIST, defaultPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, defaultPres.defaultConfig.mode)
         assertEquals(DisplayViewMode.LIST, defaultPres.viewMode)
         assertFalse(defaultPres.hasOverride)
 
-        val galleryPres =
+        val wallPres =
             resolveDiaryViewPresentation(
                 entries,
                 DiaryKindFilter.Only(EntryKind.MOVIE),
-                mapOf("diary:movie" to DisplayViewMode.GALLERY),
+                mapOf(
+                    "diary:movie" to
+                        ViewModeOverride(
+                            mode = DisplayViewMode.GRID,
+                            showLabels = false,
+                            columns = 4,
+                        )
+                ),
             )
-        assertEquals(DisplayViewMode.GALLERY, galleryPres.viewMode)
-        assertEquals(CoverAspectBucket.PORTRAIT, galleryPres.aspectBucket)
-        assertTrue(galleryPres.hasOverride)
+        assertEquals(DisplayViewMode.GRID, wallPres.viewMode)
+        assertFalse(wallPres.showLabels)
+        assertEquals(4, wallPres.config.columns)
+        assertEquals(CoverAspectBucket.PORTRAIT, wallPres.aspectBucket)
+        assertTrue(wallPres.hasOverride)
         assertEquals("Oct 18 · Movie", buildDiarySleeveKicker("Oct 18", EntryKind.MOVIE))
     }
 
@@ -573,7 +627,7 @@ class Phase3ViewModeTest {
 
         // Loading VIDEOS tab before entries arrive still defaults to GRID + LANDSCAPE.
         val emptyVideosPres = resolveStarredViewPresentation(videosChip, emptyList(), emptyMap())
-        assertEquals(DisplayViewMode.GRID, emptyVideosPres.defaultMode)
+        assertEquals(DisplayViewMode.GRID, emptyVideosPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.LANDSCAPE, emptyVideosPres.aspectBucket)
 
         // Mixed VIDEO + CHANNEL (50/50 -> no single 80% dominant kind) still defaults to GRID.
@@ -592,7 +646,7 @@ class Phase3ViewModeTest {
                 collectionKindCounts = listOf(EntryKind.VIDEO to 1, EntryKind.CHANNEL to 1),
             )
         assertNull(mixedVideosPres.dominantKind)
-        assertEquals(DisplayViewMode.GRID, mixedVideosPres.defaultMode)
+        assertEquals(DisplayViewMode.GRID, mixedVideosPres.defaultConfig.mode)
 
         // ReaderRow with cached thumbnailMediaId counts as valid artwork even without thumbnailUrl.
         val cachedReaderRow =
@@ -621,7 +675,7 @@ class Phase3ViewModeTest {
                 overrides = emptyMap(),
                 baselineArtworkCoverage = 0.75f,
             )
-        assertEquals(DisplayViewMode.GRID, paginatedPres.defaultMode)
+        assertEquals(DisplayViewMode.GRID, paginatedPres.defaultConfig.mode)
         assertEquals(DisplayViewMode.GRID, paginatedPres.viewMode)
     }
 
@@ -644,7 +698,7 @@ class Phase3ViewModeTest {
                     selectedKind = null,
                 )
             )
-        assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.SQUARE, unfilteredPres.aspectBucket)
 
         val movieFilteredPres =
@@ -653,11 +707,14 @@ class Phase3ViewModeTest {
                     queue = mixedQueue,
                     kindCounts = mixedCounts,
                     unfilteredArtworkCoverage = 1.0f,
-                    overrides = mapOf("queue:col-want-mixed" to DisplayViewMode.GRID),
+                    overrides =
+                        mapOf(
+                            "queue:col-want-mixed" to ViewModeOverride(mode = DisplayViewMode.GRID)
+                        ),
                     selectedKind = EntryKind.MOVIE,
                 )
             )
-        assertEquals(DisplayViewMode.LIST, movieFilteredPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, movieFilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.PORTRAIT, movieFilteredPres.aspectBucket)
 
         val videoFilteredPres =
@@ -666,11 +723,14 @@ class Phase3ViewModeTest {
                     queue = mixedQueue,
                     kindCounts = mixedCounts,
                     unfilteredArtworkCoverage = 1.0f,
-                    overrides = mapOf("queue:col-want-mixed" to DisplayViewMode.GRID),
+                    overrides =
+                        mapOf(
+                            "queue:col-want-mixed" to ViewModeOverride(mode = DisplayViewMode.GRID)
+                        ),
                     selectedKind = EntryKind.VIDEO,
                 )
             )
-        assertEquals(DisplayViewMode.LIST, videoFilteredPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, videoFilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.LANDSCAPE, videoFilteredPres.aspectBucket)
     }
 

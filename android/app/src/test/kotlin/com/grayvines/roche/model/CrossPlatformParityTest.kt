@@ -70,13 +70,16 @@ class CrossPlatformParityTest {
                 resolveCatalogListViewPresentation(
                     activeList = mixedList,
                     collectionState = unfilteredState,
-                    overrides = mapOf("list:col-mix:podcast" to DisplayViewMode.LIST),
+                    overrides =
+                        mapOf(
+                            "list:col-mix:podcast" to ViewModeOverride(mode = DisplayViewMode.LIST)
+                        ),
                 )
             assertEquals("list:col-mix", unfilteredPres.scopeKey)
-            assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultMode)
+            assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultConfig.mode)
             assertFalse(unfilteredPres.hasOverride)
 
-            // Filtering by PODCAST defaults to GALLERY and uses its own override scope.
+            // Filtering by PODCAST defaults to GRID (labels off) and uses its own override scope.
             val podcastFiltered =
                 unfilteredState.copy(
                     selectedKind = EntryKind.PODCAST,
@@ -86,16 +89,18 @@ class CrossPlatformParityTest {
                 resolveCatalogListViewPresentation(mixedList, podcastFiltered, emptyMap())
             assertEquals("list:col-mix:podcast", podDefault.scopeKey)
             assertEquals(EntryKind.PODCAST, podDefault.dominantKind)
-            assertEquals(DisplayViewMode.GALLERY, podDefault.defaultMode)
+            assertEquals(DisplayViewMode.GRID, podDefault.defaultConfig.mode)
+            assertFalse(podDefault.defaultConfig.showLabels)
             assertEquals(CoverAspectBucket.SQUARE, podDefault.aspectBucket)
 
             val podOverridden =
                 resolveCatalogListViewPresentation(
                     mixedList,
                     podcastFiltered,
-                    mapOf("list:col-mix:podcast" to DisplayViewMode.GRID),
+                    mapOf("list:col-mix:podcast" to ViewModeOverride(showLabels = true)),
                 )
             assertEquals(DisplayViewMode.GRID, podOverridden.viewMode)
+            assertTrue(podOverridden.showLabels)
             assertTrue(podOverridden.hasOverride)
 
             // Filtering by ARTIST sets dominantKind = ARTIST for circular framing in GRID.
@@ -103,7 +108,8 @@ class CrossPlatformParityTest {
             val artistPres =
                 resolveCatalogListViewPresentation(mixedList, artistFiltered, emptyMap())
             assertEquals(EntryKind.ARTIST, artistPres.dominantKind)
-            assertEquals(DisplayViewMode.GRID, artistPres.defaultMode)
+            assertEquals(DisplayViewMode.GRID, artistPres.defaultConfig.mode)
+            assertTrue(artistPres.defaultConfig.showLabels)
 
             // Per-(collectionId, kindFilter) baseline does NOT leak unfiltered 1.0f into MOVIE.
             val cache = mutableMapOf<Pair<String, EntryKind?>, Float>()
@@ -142,7 +148,7 @@ class CrossPlatformParityTest {
                     ),
                     emptyMap(),
                 )
-            assertEquals(DisplayViewMode.LIST, movieLowPres.defaultMode)
+            assertEquals(DisplayViewMode.LIST, movieLowPres.defaultConfig.mode)
             assertEquals(CoverAspectBucket.PORTRAIT, movieLowPres.aspectBucket)
 
             // Enriching MOVIE page-1 updates baseline live to 0.5f -> GRID; empty clears cache.
@@ -446,7 +452,7 @@ class CrossPlatformParityTest {
                     overrides = emptyMap(),
                 )
             )
-        assertEquals(DisplayViewMode.LIST, wantReadPres.defaultMode)
+        assertEquals(DisplayViewMode.LIST, wantReadPres.defaultConfig.mode)
         assertEquals(EntryKind.ARTICLE, wantReadPres.dominantKind)
         assertEquals(CoverAspectBucket.LANDSCAPE, wantReadPres.aspectBucket)
     }

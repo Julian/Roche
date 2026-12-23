@@ -13,6 +13,7 @@ import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.applyViewModeChange
 import com.grayvines.roche.model.withViewModeOverride
 import com.grayvines.roche.model.withoutViewModeOverride
 import com.grayvines.roche.ui.shell.MainAction
@@ -76,22 +77,27 @@ internal class SettingsFeatureModel(
                 is MainAction.SetSwipeToArchive -> current.copy(swipeToArchive = action.enabled)
                 is MainAction.SetShowCollectionDrawsOnHome ->
                     current.copy(showCollectionDrawsOnHome = action.enabled)
-                is MainAction.SetViewModeOverride -> applyViewModeOverride(current, action)
+                is MainAction.UpdateViewMode -> applyViewModeUpdate(current, action)
             }
         }
     }
 
-    private fun applyViewModeOverride(
+    private fun applyViewModeUpdate(
         current: Settings,
-        action: MainAction.SetViewModeOverride,
+        action: MainAction.UpdateViewMode,
     ): Settings {
+        val nextOverride =
+            applyViewModeChange(
+                existing = current.viewModeOverrides[action.scopeKey],
+                change = action.change,
+            )
         val nextOverrides =
-            if (action.mode == null) {
+            if (nextOverride == null || nextOverride.isEmpty) {
                 current.viewModeOverrides.withoutViewModeOverride(action.scopeKey)
             } else {
                 current.viewModeOverrides.withViewModeOverride(
                     scopeKey = action.scopeKey,
-                    mode = action.mode,
+                    override = nextOverride,
                 )
             }
         return current.copy(viewModeOverrides = nextOverrides)

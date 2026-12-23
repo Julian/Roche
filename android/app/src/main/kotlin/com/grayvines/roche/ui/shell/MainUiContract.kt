@@ -14,7 +14,6 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.ConsumptionStatus
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
@@ -27,6 +26,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.SleepTimerMode
@@ -465,9 +465,9 @@ sealed interface MainAction {
 
     data class SetShowCollectionDrawsOnHome(val enabled: Boolean) : DisplayPreferenceAction
 
-    data class SetViewModeOverride(
+    data class UpdateViewMode(
         val scopeKey: String,
-        val mode: DisplayViewMode?,
+        val change: ViewModeChange,
     ) : DisplayPreferenceAction
 
     data class SetBottomNavSlot(val slotIndex: Int, val tab: AppTab) : SettingsServerAction

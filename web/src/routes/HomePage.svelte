@@ -45,7 +45,7 @@
   import {
     aspectForInboxStream,
     canSwitchInboxView,
-    defaultInboxViewMode,
+    defaultInboxViewConfig,
     inboxViewScopeKey,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
@@ -121,12 +121,14 @@
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
   let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam }));
+  let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
   const viewMode = createScopedViewMode({
     getScopeKey: () => inboxViewScopeKey({ feedId: activeFeed?.id ?? null, kindParam }),
-    getDefaultMode: () => defaultInboxViewMode({ activeFeed, kindParam }),
+    getDefaultConfig: () => defaultInboxViewConfig({ activeFeed, kindParam }),
+    getAspect: () => streamAspect,
+    variant: 'stream',
     isEnabled: () => canSwitchView,
   });
-  let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
 
   let feedThumbnailById = $derived.by(() => {
     const map: Record<string, string | null> = {};
@@ -283,6 +285,8 @@
         : !scopeChanged && canSwitchView
           ? viewMode.emittedViewParam
           : undefined;
+    const preserveGridParams =
+      !scopeChanged && canSwitchView && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
       kind: nextKind || undefined,
@@ -290,6 +294,8 @@
       tag: nextTag || undefined,
       q: nextQ || undefined,
       view: nextView || undefined,
+      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
+      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
     });
     return `/${qs}`;
   }
@@ -1047,7 +1053,12 @@
         {#if canSwitchView}
           <ViewModeControls
             mode={viewMode.mode}
-            onChange={viewMode.setMode}
+            showLabels={viewMode.showLabels}
+            columns={viewMode.effectiveColumns}
+            maxColumns={viewMode.maxColumns}
+            onModeChange={viewMode.setMode}
+            onShowLabelsChange={viewMode.setShowLabels}
+            onColumnsChange={viewMode.setColumns}
             ariaLabel="Stream view mode"
           />
         {/if}
@@ -1216,7 +1227,11 @@
       {:else}
         <StreamVisualGrid
           items={visibleStreamItems}
-          mode={viewMode.mode}
+          scopeKey={viewMode.scopeKey}
+          showLabels={viewMode.showLabels}
+          columns={viewMode.effectiveCustomColumns}
+          tileDensity={viewMode.tileDensity}
+          onGridLayout={viewMode.recordGridLayout}
           aspect={streamAspect}
           singleFeedMode={Boolean(activeFeed)}
           activeFeedType={activeFeed?.feed_type ?? null}

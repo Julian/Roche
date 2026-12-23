@@ -8,7 +8,7 @@
   interface Props {
     src?: string | null;
     forceFallback?: boolean;
-    mode: 'grid' | 'gallery';
+    showLabels?: boolean;
     aspect: ArtworkAspect;
     fit?: 'cover' | 'contain';
     focalTop?: boolean;
@@ -27,7 +27,7 @@
   let {
     src = null,
     forceFallback = false,
-    mode,
+    showLabels = true,
     aspect,
     fit = 'cover',
     focalTop = false,
@@ -43,6 +43,8 @@
     class: className = '',
   }: Props = $props();
 
+  let frameMode = $derived<'grid' | 'gallery'>(showLabels ? 'grid' : 'gallery');
+
   let failedSrc = $state<string | null>(null);
   let safeSrc = $derived(!forceFallback ? safeUsableArtworkUrl(src) : null);
   let hasImage = $derived(Boolean(safeSrc && failedSrc !== safeSrc));
@@ -55,8 +57,8 @@
 </script>
 
 <div
-  class={`art-frame art-aspect-${aspect} art-mode-${mode} ${className}`.trim()}
-  class:is-circular={circular && mode === 'grid'}
+  class={`art-frame art-aspect-${aspect} art-mode-${frameMode} ${className}`.trim()}
+  class:is-circular={circular && showLabels}
   class:is-fallback={!hasImage}
 >
   {#if hasImage && safeSrc}
@@ -81,7 +83,7 @@
     {/key}
   {:else if fallback}
     {@render fallback()}
-  {:else if mode === 'gallery'}
+  {:else if !showLabels}
     <div
       class="art-sleeve"
       class:has-top-overlay={hasTopOverlay}

@@ -22,8 +22,13 @@
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
+    aspectForEntryKind,
     countRowKinds,
+    defaultDiaryViewConfig,
     diaryViewScopeKey,
+    parseEntryKind,
+    resolveCollectionAspect,
+    resolveDominantListKind,
     type ViewMode,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
@@ -58,9 +63,18 @@
   let normalizedKindParam = $derived(kindParam.trim().toLowerCase());
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
 
+  let diaryAspect = $derived.by(() => {
+    const explicitKind = parseEntryKind(normalizedKindParam);
+    if (explicitKind) return aspectForEntryKind(explicitKind);
+    const kindCounts = data ? countRowKinds(data.entries) : [];
+    const dominantKind = resolveDominantListKind({ kindCounts });
+    return dominantKind ? aspectForEntryKind(dominantKind) : resolveCollectionAspect(null, kindCounts);
+  });
+
   const viewMode = createScopedViewMode({
     getScopeKey: () => diaryViewScopeKey(normalizedKindParam),
-    getDefaultMode: () => 'list',
+    getDefaultConfig: () => defaultDiaryViewConfig(),
+    getAspect: () => diaryAspect,
   });
 
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
@@ -123,12 +137,16 @@
         : kindChanged
           ? undefined
           : viewMode.emittedViewParam;
+    const preserveGridParams =
+      !kindChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       year: nextYear || undefined,
       status: nextStatus && nextStatus !== 'consumed' ? nextStatus : undefined,
       kind: nextKind || undefined,
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       view: emittedView,
+      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
+      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
     });
     return `/diary${qs}`;
   }
@@ -208,7 +226,12 @@
 
       <ViewModeControls
         mode={viewMode.mode}
-        onChange={viewMode.setMode}
+        showLabels={viewMode.showLabels}
+        columns={viewMode.effectiveColumns}
+        maxColumns={viewMode.maxColumns}
+        onModeChange={viewMode.setMode}
+        onShowLabelsChange={viewMode.setShowLabels}
+        onColumnsChange={viewMode.setColumns}
         ariaLabel="Diary view mode"
       />
     </div>
@@ -381,9 +404,13 @@
       {:else}
         <DiaryVisualGrid
           {monthGroups}
-          mode={viewMode.mode}
+          scopeKey={viewMode.scopeKey}
+          showLabels={viewMode.showLabels}
+          columns={viewMode.effectiveCustomColumns}
+          tileDensity={viewMode.tileDensity}
+          onGridLayout={viewMode.recordGridLayout}
           kindParam={normalizedKindParam}
-          circularArtist={normalizedKindParam === 'artist' && viewMode.mode === 'grid'}
+          circularArtist={normalizedKindParam === 'artist' && viewMode.showLabels}
           pageKindCounts={countRowKinds(data.entries)}
           diaryTiers={data.diary_tiers}
           artistLinks={data.artist_links}

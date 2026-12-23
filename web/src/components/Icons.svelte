@@ -27,7 +27,6 @@
     | 'previews_view'
     | 'list_view'
     | 'grid_view'
-    | 'gallery_view'
     | 'more_dots'
     | 'cast'
     | 'tv'
@@ -177,18 +176,6 @@
     <rect x="9.25" y="2" width="4.75" height="4.75" rx="0.7" />
     <rect x="2" y="9.25" width="4.75" height="4.75" rx="0.7" />
     <rect x="9.25" y="9.25" width="4.75" height="4.75" rx="0.7" />
-  </svg>
-{:else if name === 'gallery_view'}
-  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-    <rect x="1.75" y="1.75" width="3.5" height="3.5" rx="0.45" />
-    <rect x="6.25" y="1.75" width="3.5" height="3.5" rx="0.45" />
-    <rect x="10.75" y="1.75" width="3.5" height="3.5" rx="0.45" />
-    <rect x="1.75" y="6.25" width="3.5" height="3.5" rx="0.45" />
-    <rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.45" />
-    <rect x="10.75" y="6.25" width="3.5" height="3.5" rx="0.45" />
-    <rect x="1.75" y="10.75" width="3.5" height="3.5" rx="0.45" />
-    <rect x="6.25" y="10.75" width="3.5" height="3.5" rx="0.45" />
-    <rect x="10.75" y="10.75" width="3.5" height="3.5" rx="0.45" />
   </svg>
 {:else if name === 'more_dots'}
   <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">

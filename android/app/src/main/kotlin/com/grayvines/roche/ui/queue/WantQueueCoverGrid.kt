@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
@@ -51,17 +52,23 @@ import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
-import com.grayvines.roche.model.defaultWantQueueViewMode as modelDefaultWantQueueViewMode
+import com.grayvines.roche.model.defaultWantQueueViewConfig as modelDefaultWantQueueViewConfig
 import com.grayvines.roche.model.resolveCatalogAspectBucket
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.model.resolveWantQueueDominantKind
 import com.grayvines.roche.model.wantQueueViewScopeKey
 import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
 import com.grayvines.roche.ui.components.CoverArtworkFrame
 import com.grayvines.roche.ui.components.CoverDurationBadge
 import com.grayvines.roche.ui.components.CoverProgressHairline
+import com.grayvines.roche.ui.components.CoverStatusDot
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheMetaPill
@@ -70,6 +77,7 @@ import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -86,7 +94,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 
-private val WANT_GALLERY_CHROME_H_PADDING = 11.5.dp
 private val WANT_GALLERY_FIRST_TOP_PADDING = 9.5.dp
 private val WANT_GALLERY_SECTION_BOTTOM_PADDING = 12.dp
 private val WANT_GALLERY_CHROME_BOTTOM_PADDING = 6.dp
@@ -96,16 +103,26 @@ internal data class WantQueueViewPresentation(
     val scopeKey: String,
     val dominantKind: EntryKind?,
     val aspectBucket: CoverAspectBucket,
-    val defaultMode: DisplayViewMode,
-    val viewMode: DisplayViewMode,
-    val hasOverride: Boolean,
-)
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
+) {
+    val viewMode: DisplayViewMode
+        get() = config.mode
+
+    val showLabels: Boolean
+        get() = config.showLabels
+
+    val hasOverride: Boolean
+        get() = savedOverride != null
+}
 
 internal data class WantQueueGridParams(
     val state: QueueUiState,
     val queues: List<CatalogListSummary>,
     val activeQueue: CatalogListSummary,
     val presentation: WantQueueViewPresentation,
+    val viewModeMenuExpanded: Boolean,
     val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
@@ -119,18 +136,19 @@ internal data class WantQueueGridParams(
     val isAudioPlaying: Boolean,
     val onSelectKind: (EntryKind?) -> Unit,
     val onClearFilters: () -> Unit,
-    val onSelectViewMode: (DisplayViewMode?) -> Unit,
+    val onViewModeMenuExpandedChange: (Boolean) -> Unit,
+    val onSelectViewMode: (ViewModeChange) -> Unit,
     val onAction: (MainAction) -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
 )
 
-internal fun defaultWantQueueViewMode(
+internal fun defaultWantQueueViewConfig(
     queue: CatalogListSummary?,
     kindCounts: List<Pair<EntryKind, Int>>,
     artworkCoverage: Float,
-): DisplayViewMode {
-    if (queue == null) return DisplayViewMode.LIST
-    return modelDefaultWantQueueViewMode(
+): ViewModeConfig {
+    if (queue == null) return ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
+    return modelDefaultWantQueueViewConfig(
         collectionId = queue.collectionId,
         slug = queue.slug,
         title = queue.title,
@@ -145,7 +163,7 @@ internal fun resolveWantQueueViewPresentation(
     queue: CatalogListSummary?,
     kindCounts: List<Pair<EntryKind, Int>>,
     unfilteredArtworkCoverage: Float,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
     selectedKind: EntryKind? = null,
 ): WantQueueViewPresentation? {
     if (queue == null) return null
@@ -166,15 +184,15 @@ internal fun resolveWantQueueViewPresentation(
         } else {
             resolveCatalogAspectBucket(kindCounts, dominantKind)
         }
-    val defaultMode = defaultWantQueueViewMode(queue, kindCounts, unfilteredArtworkCoverage)
+    val defaultConfig = defaultWantQueueViewConfig(queue, kindCounts, unfilteredArtworkCoverage)
     val savedOverride = overrides[scopeKey]
     return WantQueueViewPresentation(
         scopeKey = scopeKey,
         dominantKind = framingDominantKind,
         aspectBucket = aspectBucket,
-        defaultMode = defaultMode,
-        viewMode = savedOverride ?: defaultMode,
-        hasOverride = savedOverride != null,
+        defaultConfig = defaultConfig,
+        config = resolveViewModeConfig(defaultConfig, savedOverride),
+        savedOverride = savedOverride,
     )
 }
 
@@ -235,14 +253,18 @@ internal fun buildWantQueueTileContentDescription(
 @Composable
 internal fun WantQueueViewModeButton(
     presentation: WantQueueViewPresentation,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     ViewModeMenuButton(
-        currentMode = presentation.viewMode,
-        defaultMode = presentation.defaultMode,
-        hasOverride = presentation.hasOverride,
-        onSelectMode = onSelectViewMode,
+        config = presentation.config,
+        defaultConfig = presentation.defaultConfig,
+        aspectBucket = presentation.aspectBucket,
+        onViewModeChange = onSelectViewMode,
         testTagPrefix = "queue_view_mode",
+        expandedOverride = expanded,
+        onExpandedOverrideChange = onExpandedChange,
     )
 }
 
@@ -263,13 +285,13 @@ internal fun UnifiedQueueCoverGrid(
             },
         )
     }
-    val isGallery = params.presentation.viewMode == DisplayViewMode.GALLERY
+    val isCoverWall = params.presentation.config.isCoverWall
     RocheCoverLazyGrid(
-        viewMode = params.presentation.viewMode,
+        config = params.presentation.config,
         aspectBucket = params.presentation.aspectBucket,
         gridState = gridState,
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
-        testTag = if (isGallery) "want_queue_gallery_grid" else "want_queue_cover_grid",
+        testTag = if (isCoverWall) "want_queue_gallery_grid" else "want_queue_cover_grid",
     ) {
         wantQueueGridSections(
             params = params,
@@ -282,35 +304,33 @@ private fun LazyGridScope.wantQueueGridSections(
     params: WantQueueGridParams,
     onRequestClearAudio: () -> Unit,
 ) {
-    val isGallery = params.presentation.viewMode == DisplayViewMode.GALLERY
-    val hPad = if (isGallery) WANT_GALLERY_CHROME_H_PADDING else 0.dp
+    val isCoverWall = params.presentation.config.isCoverWall
     val hasAudio = params.state.queueEntries.isNotEmpty()
     val hasInProgress = params.state.inProgressItems.isNotEmpty()
     if (hasAudio) {
-        wantQueueAudioGridItem(params, hPad, isGallery, onRequestClearAudio)
+        wantQueueAudioGridItem(params, isCoverWall, onRequestClearAudio)
     }
     if (hasInProgress) {
-        wantQueueInProgressGridItem(params, hPad, isGallery, isFirst = !hasAudio)
+        wantQueueInProgressGridItem(params, isCoverWall, isFirst = !hasAudio)
     }
     val chromeTop =
-        if (isGallery && !hasAudio && !hasInProgress) WANT_GALLERY_FIRST_TOP_PADDING else 0.dp
+        if (isCoverWall && !hasAudio && !hasInProgress) WANT_GALLERY_FIRST_TOP_PADDING else 0.dp
     item(
         key = "queue_grid_want_chrome_${params.activeQueue.collectionId}",
         span = { GridItemSpan(maxLineSpan) },
     ) {
         WantQueueGridChromeBlock(
             params = params,
-            horizontalPadding = hPad,
+            horizontalPadding = LocalGridTileMetrics.current.fullWidthChromeExtraPadding,
             topPadding = chromeTop,
-            extraBottomPadding = if (isGallery) WANT_GALLERY_CHROME_BOTTOM_PADDING else 0.dp,
+            extraBottomPadding = if (isCoverWall) WANT_GALLERY_CHROME_BOTTOM_PADDING else 0.dp,
         )
     }
-    wantQueueGridBodyItems(params = params, chromeHorizontalPad = hPad)
+    wantQueueGridBodyItems(params = params)
 }
 
 private fun LazyGridScope.wantQueueAudioGridItem(
     params: WantQueueGridParams,
-    horizontalPadding: Dp,
     isGallery: Boolean,
     onRequestClear: () -> Unit,
 ) {
@@ -319,7 +339,7 @@ private fun LazyGridScope.wantQueueAudioGridItem(
             entries = params.state.queueEntries,
             activeAudioEntryId = params.activeAudioEntryId,
             isAudioPlaying = params.isAudioPlaying,
-            horizontalPadding = horizontalPadding,
+            horizontalPadding = LocalGridTileMetrics.current.fullWidthChromeExtraPadding,
             topPadding = if (isGallery) WANT_GALLERY_FIRST_TOP_PADDING else 0.dp,
             extraBottomPadding = if (isGallery) WANT_GALLERY_SECTION_BOTTOM_PADDING else 0.dp,
             onAction = params.onAction,
@@ -330,7 +350,6 @@ private fun LazyGridScope.wantQueueAudioGridItem(
 
 private fun LazyGridScope.wantQueueInProgressGridItem(
     params: WantQueueGridParams,
-    horizontalPadding: Dp,
     isGallery: Boolean,
     isFirst: Boolean,
 ) {
@@ -339,7 +358,7 @@ private fun LazyGridScope.wantQueueInProgressGridItem(
             inProgress = params.state.inProgressItems,
             state = params.state,
             activeAudioEntryId = params.activeAudioEntryId,
-            horizontalPadding = horizontalPadding,
+            horizontalPadding = LocalGridTileMetrics.current.fullWidthChromeExtraPadding,
             topPadding = if (isGallery && isFirst) WANT_GALLERY_FIRST_TOP_PADDING else 0.dp,
             extraBottomPadding = if (isGallery) WANT_GALLERY_SECTION_BOTTOM_PADDING else 0.dp,
             onAction = params.onAction,
@@ -348,10 +367,7 @@ private fun LazyGridScope.wantQueueInProgressGridItem(
     }
 }
 
-private fun LazyGridScope.wantQueueGridBodyItems(
-    params: WantQueueGridParams,
-    chromeHorizontalPad: Dp,
-) {
+private fun LazyGridScope.wantQueueGridBodyItems(params: WantQueueGridParams) {
     when {
         params.totalLoadedCount == 0 ->
             if (!params.isLoadingQueue) {
@@ -359,6 +375,8 @@ private fun LazyGridScope.wantQueueGridBodyItems(
                     key = "want_grid_empty_${params.activeQueue.collectionId}",
                     span = { GridItemSpan(maxLineSpan) },
                 ) {
+                    val chromeHorizontalPad =
+                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
                     Box(modifier = Modifier.padding(horizontal = chromeHorizontalPad)) {
                         WantQueueEmptySection(params.activeQueue, params.onAction)
                     }
@@ -369,6 +387,7 @@ private fun LazyGridScope.wantQueueGridBodyItems(
                 key = "want_grid_filtered_empty_${params.activeQueue.collectionId}",
                 span = { GridItemSpan(maxLineSpan) },
             ) {
+                val chromeHorizontalPad = LocalGridTileMetrics.current.fullWidthChromeExtraPadding
                 Box(modifier = Modifier.padding(horizontal = chromeHorizontalPad)) {
                     WantQueueFilteredEmptySection(
                         filterQuery = params.filterQuery,
@@ -559,8 +578,10 @@ private fun WantQueueGridChromeBlock(
                 queues = params.queues,
                 activeCollectionId = params.activeQueue.collectionId,
                 viewPresentation = params.presentation,
+                viewModeMenuExpanded = params.viewModeMenuExpanded,
                 scrollState = params.pickerScrollState,
                 onSelect = { params.onAction(MainAction.SelectWantCollection(it)) },
+                onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
                 onSelectViewMode = params.onSelectViewMode,
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -575,8 +596,10 @@ private fun WantQueueGridChromeBlock(
                     params.isLoadingQueue,
                 ),
             viewPresentation = params.presentation,
+            viewModeMenuExpanded = params.viewModeMenuExpanded,
             showViewModeButton = params.queues.size <= 1,
             onAction = params.onAction,
+            onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
             onSelectViewMode = params.onSelectViewMode,
         )
         if (params.kindCounts.size >= MIN_KIND_FILTER_TABS) {
@@ -674,7 +697,7 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
             duration = duration,
             progressFraction = matchedEntry?.takeIf { it.isInProgress }?.readProgress?.toFloat(),
         )
-    if (params.presentation.viewMode == DisplayViewMode.GALLERY) {
+    if (params.presentation.config.isCoverWall) {
         WantQueueGalleryTile(
             spec = spec,
             aspectRatio = params.presentation.aspectBucket.ratio,
@@ -752,6 +775,7 @@ private fun WantQueueBookplateTile(
 @Composable
 private fun WantQueueBookplateCaptionBlock(spec: WantTileSpec, centered: Boolean) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val formattedTitle =
         remember(spec.item.entry.title) { formatInlineMathAnnotated(spec.item.entry.title) }
     Column(
@@ -763,20 +787,30 @@ private fun WantQueueBookplateCaptionBlock(spec: WantTileSpec, centered: Boolean
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
         )
-        WantQueueBookplateMetaRow(spec = spec, centered = centered)
+        WantQueueBookplateMetaRow(
+            spec = spec,
+            centered = centered,
+            metaFontSize = captionType.metaFontSize,
+            isMicroWidth = captionType.isMicroWidth,
+        )
     }
 }
 
 @Composable
-private fun WantQueueBookplateMetaRow(spec: WantTileSpec, centered: Boolean) {
+private fun WantQueueBookplateMetaRow(
+    spec: WantTileSpec,
+    centered: Boolean,
+    metaFontSize: TextUnit,
+    isMicroWidth: Boolean,
+) {
     val colors = LocalRocheColors.current
     val subtitle = spec.item.entry.subtitleLine.ifBlank { spec.item.entry.kind.displayLabel }
     Row(
@@ -789,23 +823,23 @@ private fun WantQueueBookplateMetaRow(spec: WantTileSpec, centered: Boolean) {
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (spec.showRankNumber) {
+        if (spec.showRankNumber && !isMicroWidth) {
             Text(
                 text = "#${spec.item.rank}",
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.5.sp,
+                fontSize = metaFontSize,
                 maxLines = 1,
                 softWrap = false,
             )
         }
-        if (spec.inProgressBadge != null) {
+        if (spec.inProgressBadge != null && !isMicroWidth) {
             RocheMetaPill(text = spec.inProgressBadge, textColor = colors.accentBlue)
         }
         Text(
             text = subtitle,
             color = colors.textMuted,
-            fontSize = 11.sp,
+            fontSize = metaFontSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -882,28 +916,36 @@ private fun BoxScope.WantQueueCoverOverlays(
     duration: String?,
     progressFraction: Float?,
 ) {
+    val colors = LocalRocheColors.current
+    val metrics = LocalGridTileMetrics.current
+    val hasTopOverlay = rankBadge != null || inProgressBadge != null
+    val showDuration = duration != null && !(metrics.isMicroHeight && hasTopOverlay)
     if (rankBadge != null) {
         CoverDurationBadge(durationText = rankBadge, modifier = Modifier.align(Alignment.TopStart))
     }
     if (inProgressBadge != null) {
-        Text(
-            text = inProgressBadge,
-            color = Color.White,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            modifier =
-                Modifier.align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RocheShapes.Pill)
-                    .background(WANT_PROGRESS_SCRIM)
-                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    .clearAndSetSemantics {},
-        )
+        if (metrics.isMicroWidth) {
+            CoverStatusDot(color = colors.accentBlue, modifier = Modifier.align(Alignment.TopEnd))
+        } else {
+            Text(
+                text = inProgressBadge,
+                color = Color.White,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier =
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .clip(RocheShapes.Pill)
+                        .background(WANT_PROGRESS_SCRIM)
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        .clearAndSetSemantics {},
+            )
+        }
     }
-    if (duration != null) {
+    if (showDuration) {
         CoverDurationBadge(
             durationText = duration,
             modifier =

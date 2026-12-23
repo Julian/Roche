@@ -126,7 +126,7 @@
     >
       <ArtworkTileFrame
         src={child.thumbnail_url}
-        mode="grid"
+        showLabels={true}
         aspect={sectionAspect}
         fit={useContain ? 'contain' : 'cover'}
         focalTop={isPortraitFocalKind(child.kind)}
@@ -265,7 +265,7 @@
                 <ArtworkTileFrame
                   class="disco-external-frame"
                   src={album.thumbnail_url}
-                  mode="grid"
+                  showLabels={true}
                   aspect="square"
                   title={cleanAlbumTitle}
                 />

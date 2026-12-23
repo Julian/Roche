@@ -23,8 +23,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -34,12 +34,15 @@ import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.model.listViewModeScopeKey
 import com.grayvines.roche.model.resolveCatalogAspectBucket
-import com.grayvines.roche.model.resolveCatalogDefaultViewMode
+import com.grayvines.roche.model.resolveCatalogDefaultViewConfig
 import com.grayvines.roche.model.resolveCatalogDominantKind
+import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
 import com.grayvines.roche.ui.components.CoverArtworkFrame
@@ -47,6 +50,7 @@ import com.grayvines.roche.ui.components.GALLERY_SECTION_H_PADDING
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GalleryEditorialSectionHeader
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
@@ -54,6 +58,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.coverTileInteraction
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.usesPortraitFocalAlignment
@@ -84,10 +89,19 @@ internal data class CatalogListViewPresentation(
     val scopeKey: String,
     val dominantKind: EntryKind?,
     val aspectBucket: CoverAspectBucket,
-    val defaultMode: DisplayViewMode,
-    val viewMode: DisplayViewMode,
-    val hasOverride: Boolean,
-)
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
+) {
+    val viewMode: DisplayViewMode
+        get() = config.mode
+
+    val showLabels: Boolean
+        get() = config.showLabels
+
+    val hasOverride: Boolean
+        get() = savedOverride != null
+}
 
 internal data class GalleryTierSection(
     val tier: Char?,
@@ -108,7 +122,7 @@ internal fun resolveEffectiveKindCounts(
 internal fun resolveCatalogListViewPresentation(
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
 ): CatalogListViewPresentation {
     val selectedKind = collectionState.selectedKind
     val kindCounts = resolveEffectiveKindCounts(collectionState)
@@ -132,16 +146,16 @@ internal fun resolveCatalogListViewPresentation(
             } else {
                 0f
             }
-    val defaultMode = resolveCatalogDefaultViewMode(effectiveDominantKind, artworkCoverage)
+    val defaultConfig = resolveCatalogDefaultViewConfig(effectiveDominantKind, artworkCoverage)
     val scopeKey = listViewModeScopeKey(activeList.collectionId, selectedKind)
     val savedOverride = overrides[scopeKey]
     return CatalogListViewPresentation(
         scopeKey = scopeKey,
         dominantKind = effectiveDominantKind,
         aspectBucket = aspectBucket,
-        defaultMode = defaultMode,
-        viewMode = savedOverride ?: defaultMode,
-        hasOverride = savedOverride != null,
+        defaultConfig = defaultConfig,
+        config = resolveViewModeConfig(defaultConfig, savedOverride),
+        savedOverride = savedOverride,
     )
 }
 
@@ -182,7 +196,7 @@ internal fun buildCatalogTileContentDescription(
 internal fun rememberCatalogListViewPresentation(
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    overrides: Map<String, DisplayViewMode>,
+    overrides: Map<String, ViewModeOverride>,
 ): CatalogListViewPresentation? =
     remember(activeList, activeCollection, overrides) {
         activeList?.let { list ->
@@ -209,7 +223,7 @@ internal fun RankedDetailCoverGrid(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val rankedEntries = collectionState.entries
-    val isGallery = presentation.viewMode == DisplayViewMode.GALLERY
+    val isCoverWall = presentation.config.isCoverWall
     val showQualityMeta = !activeList.isPriorityScoped
     val showTierSections =
         showQualityMeta &&
@@ -239,13 +253,13 @@ internal fun RankedDetailCoverGrid(
             onOpenExternalUrl = onOpenExternalUrl,
         )
     RocheCoverLazyGrid(
-        viewMode = presentation.viewMode,
+        config = presentation.config,
         aspectBucket = presentation.aspectBucket,
         gridState = gridState,
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
-        testTag = if (isGallery) "ranked_gallery_grid" else "ranked_cover_grid",
+        testTag = if (isCoverWall) "ranked_gallery_grid" else "ranked_cover_grid",
     ) {
-        rankedGridDrawHeader(activeDraw, isGallery, onAction, onOpenCollectionDraw)
+        rankedGridDrawHeader(activeDraw, isCoverWall, onAction, onOpenCollectionDraw)
         rankedGridEntriesBlock(env = itemEnv, tierSections = tierSections)
         if (collectionState.isLoadingMore) {
             item(key = "lists_grid_loading_more", span = { GridItemSpan(maxLineSpan) }) {
@@ -266,7 +280,12 @@ private fun LazyGridScope.rankedGridDrawHeader(
         key = "active_draw_${activeDraw.collectionId}_${activeDraw.entryId}",
         span = { GridItemSpan(maxLineSpan) },
     ) {
-        val horizontalPad = if (isGallery) GALLERY_SECTION_H_PADDING else 0.dp
+        val horizontalPad =
+            if (isGallery) {
+                GALLERY_SECTION_H_PADDING
+            } else {
+                LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+            }
         val verticalPad = if (isGallery) GALLERY_DRAW_V_PADDING else 0.dp
         Column(modifier = Modifier.padding(horizontal = horizontalPad, vertical = verticalPad)) {
             ActiveCollectionDrawListCard(
@@ -282,8 +301,7 @@ private fun LazyGridScope.rankedGridEntriesBlock(
     env: RankedGridItemEnv,
     tierSections: List<GalleryTierSection>,
 ) {
-    val isGallery = env.presentation.viewMode == DisplayViewMode.GALLERY
-    val headerHorizontalPadding = if (isGallery) GALLERY_SECTION_H_PADDING else 0.dp
+    val isCoverWall = env.presentation.config.isCoverWall
     if (tierSections.isNotEmpty()) {
         tierSections.forEachIndexed { sectionIndex, section ->
             val sectionKey = section.tier?.toString() ?: "unranked"
@@ -292,6 +310,12 @@ private fun LazyGridScope.rankedGridEntriesBlock(
                 key = "gallery_tier_header_$sectionKey",
                 span = { GridItemSpan(maxLineSpan) },
             ) {
+                val headerHorizontalPadding =
+                    if (isCoverWall) {
+                        GALLERY_SECTION_H_PADDING
+                    } else {
+                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+                    }
                 GalleryEditorialSectionHeader(
                     label = "Unranked",
                     count = sectionCount,
@@ -364,7 +388,7 @@ private fun RankedCoverGridTileHost(
             onOpenExternalUrl = onOpenExternalUrl,
         )
     val onTap = actions.onOpen ?: actions.onOpenContextSheet
-    if (presentation.viewMode == DisplayViewMode.GALLERY) {
+    if (presentation.config.isCoverWall) {
         RankedGalleryTile(
             item = item,
             aspectRatio = presentation.aspectBucket.ratio,
@@ -447,6 +471,7 @@ private fun RankedBookplateCaptionBlock(
     centered: Boolean,
 ) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     val formattedTitle = remember(item.entry.title) { formatInlineMathAnnotated(item.entry.title) }
     Column(
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
@@ -457,15 +482,21 @@ private fun RankedBookplateCaptionBlock(
             text = formattedTitle,
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
         )
-        RankedBookplateMetaRow(item, showQualityMeta, centered = centered)
+        RankedBookplateMetaRow(
+            item = item,
+            showQualityMeta = showQualityMeta,
+            centered = centered,
+            metaFontSize = captionType.metaFontSize,
+            isMicroWidth = captionType.isMicroWidth,
+        )
     }
 }
 
@@ -474,6 +505,8 @@ private fun RankedBookplateMetaRow(
     item: RankedCatalogEntry,
     showQualityMeta: Boolean,
     centered: Boolean,
+    metaFontSize: TextUnit,
+    isMicroWidth: Boolean,
 ) {
     val colors = LocalRocheColors.current
     val subtitle = item.entry.subtitleLine.ifBlank { item.entry.kind.displayLabel }
@@ -488,12 +521,12 @@ private fun RankedBookplateMetaRow(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showQualityMeta && !item.isUnranked) {
+        if (showQualityMeta && !item.isUnranked && !isMicroWidth) {
             Text(
                 text = "#${item.rank}",
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.5.sp,
+                fontSize = metaFontSize,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -501,7 +534,7 @@ private fun RankedBookplateMetaRow(
         Text(
             text = subtitle,
             color = colors.textMuted,
-            fontSize = 11.sp,
+            fontSize = metaFontSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),

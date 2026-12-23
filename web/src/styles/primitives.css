@@ -935,26 +935,7 @@ li.board-row:focus-within .inbox-controls-subtle {
   color: var(--ink);
 }
 
-/* Shared Visual Grid & Gallery Primitives (Catalog, Feeds, Stream, Queue, Diary) */
-[data-gallery-density="compact"] {
-  --gallery-min-square: 8rem;
-  --gallery-min-portrait: 7.75rem;
-  --gallery-min-landscape: 11.5rem;
-}
-
-[data-gallery-density="standard"] {
-  --gallery-min-square: 10.5rem;
-  --gallery-min-portrait: 10rem;
-  --gallery-min-landscape: 14.5rem;
-}
-
-[data-gallery-density="large"] {
-  --gallery-min-square: 14rem;
-  --gallery-min-portrait: 13.5rem;
-  --gallery-min-landscape: 18.5rem;
-}
-
-/* Shared Segmented Switch Controls (ViewModeSwitch, GalleryDensitySwitch, ListsPage, ReaderPdfToolbar) */
+/* Shared Segmented Switch Controls (ViewModeSwitch, ViewModeControls, ListsPage, ReaderPdfToolbar) */
 .segmented-switch {
   display: inline-flex;
   align-items: stretch;
@@ -1043,15 +1024,15 @@ ul.visual-grid-list.is-grid {
   gap: 1.05rem 0.95rem;
 }
 
-ul.visual-grid-list.is-grid.is-aspect-square {
+ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-square {
   grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
 }
 
-ul.visual-grid-list.is-grid.is-aspect-portrait {
+ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-portrait {
   grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
 }
 
-ul.visual-grid-list.is-grid.is-aspect-landscape {
+ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-landscape {
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
 }
 
@@ -1059,16 +1040,16 @@ ul.visual-grid-list.is-gallery {
   gap: 3px;
 }
 
-ul.visual-grid-list.is-gallery.is-aspect-square {
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-square, 10.5rem), 100%), 1fr));
+ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-square {
+  grid-template-columns: repeat(auto-fill, minmax(min(10.5rem, 100%), 1fr));
 }
 
-ul.visual-grid-list.is-gallery.is-aspect-portrait {
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-portrait, 10rem), 100%), 1fr));
+ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-portrait {
+  grid-template-columns: repeat(auto-fill, minmax(min(10rem, 100%), 1fr));
 }
 
-ul.visual-grid-list.is-gallery.is-aspect-landscape {
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-landscape, 14.5rem), 100%), 1fr));
+ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-landscape {
+  grid-template-columns: repeat(auto-fill, minmax(min(14.5rem, 100%), 1fr));
 }
 
 .visual-grid-meta {
@@ -1113,34 +1094,121 @@ ul.visual-grid-list.is-gallery.is-aspect-landscape {
     gap: 0.85rem 0.72rem;
   }
 
-  ul.visual-grid-list.is-grid.is-aspect-square,
-  ul.visual-grid-list.is-grid.is-aspect-portrait {
+  ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-square,
+  ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-portrait {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  ul.visual-grid-list.is-grid.is-aspect-landscape {
+  ul.visual-grid-list.is-grid:not(.has-custom-columns).is-aspect-landscape {
     grid-template-columns: repeat(1, minmax(0, 1fr));
   }
 
-  ul.visual-grid-list.is-gallery.is-aspect-square,
-  ul.visual-grid-list.is-gallery.is-aspect-portrait {
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-square,
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-portrait {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  ul.visual-grid-list.is-gallery.is-aspect-landscape {
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-landscape {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 360px) {
-  ul.visual-grid-list.is-gallery.is-aspect-square,
-  ul.visual-grid-list.is-gallery.is-aspect-portrait {
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-square,
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-portrait {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  ul.visual-grid-list.is-gallery.is-aspect-landscape {
+  ul.visual-grid-list.is-gallery:not(.has-custom-columns).is-aspect-landscape {
     grid-template-columns: repeat(1, minmax(0, 1fr));
   }
+}
+
+ul.visual-grid-list.has-custom-columns {
+  grid-template-columns: repeat(var(--grid-columns), minmax(0, 1fr));
+}
+
+/* Dense tile typography & chrome scaling for high column counts */
+ul.visual-grid-list.is-grid[data-tile-density="compact"] {
+  gap: 0.75rem 0.55rem;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="compact"] .visual-grid-title {
+  font-size: 0.82rem;
+  line-height: 1.24;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="compact"] .visual-grid-meta {
+  font-size: 0.7rem;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="micro"] {
+  gap: 0.55rem 0.35rem;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile {
+  gap: 0.25rem;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-title {
+  font-size: 0.74rem;
+  line-height: 1.18;
+  min-height: 0;
+  padding-block: 0;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-meta {
+  font-size: 0.65rem;
+  gap: 0.1rem 0.22rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-overlay-pill {
+  font-size: 0.6rem;
+  padding: 0.06rem 0.22rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve {
+  padding: 0.3rem;
+  gap: 0.12rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve.has-top-overlay {
+  padding-top: 1.15rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve.has-bottom-overlay {
+  padding-bottom: 1.15rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve-kicker,
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve-sub {
+  display: none;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve-title {
+  font-size: 0.68rem;
+  line-height: 1.15;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .art-monogram {
+  font-size: 1.15rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .visual-gallery-scrim {
+  padding: 0.65rem 0.32rem 0.3rem;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .visual-scrim-title {
+  font-size: 0.72rem;
+  line-height: 1.15;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .visual-scrim-meta {
+  display: none;
 }
 
 .tier-divider-head,
@@ -1187,6 +1255,7 @@ h3.tier-divider-head {
   flex-direction: column;
   gap: 0.42rem;
   min-width: 0;
+  max-width: 100%;
 }
 
 .visual-grid-tile:hover .art-mode-grid {
@@ -1199,6 +1268,23 @@ h3.tier-divider-head {
   flex-direction: column;
   gap: 0.14rem;
   min-width: 0;
+  max-width: 100%;
+}
+
+.visual-grid-tile .badge,
+.visual-grid-tile .stream-meta-part {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.visual-grid-tile .btn {
+  max-width: 100%;
+}
+
+ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-small {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .visual-grid-tile.is-circular-artist .visual-grid-caption {

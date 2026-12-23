@@ -32,6 +32,9 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeOverride
+import com.grayvines.roche.model.applyViewModeChange
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.diary.DiaryUiState
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
@@ -200,15 +203,15 @@ class ViewModesUiTest {
                     slices = slices,
                     onAction = { action ->
                         dispatched.add(action)
-                        if (action is MainAction.SetViewModeOverride) {
+                        if (action is MainAction.UpdateViewMode) {
                             listsFlow.update { cur ->
                                 cur.copy(
                                     settings =
                                         cur.settings.copy(
                                             viewModeOverrides =
-                                                cur.settings.viewModeOverrides.withUpdatedOverride(
+                                                cur.settings.viewModeOverrides.withAppliedChange(
                                                     action.scopeKey,
-                                                    action.mode,
+                                                    action.change,
                                                 )
                                         )
                                 )
@@ -227,21 +230,30 @@ class ViewModesUiTest {
         assertPureSquareGalleryTile(galleryTile)
         assertSingleTalkBackTileNode(galleryTile, expectedSubstring = "Hardcore History")
 
+        // Open menu -> toggle Show labels ON and adjust columns with + / -.
         composeRule.onNodeWithTag("lists_view_mode_btn").performClick()
-        composeRule.onNodeWithTag("lists_view_mode_option_grid").performClick()
+        composeRule.onNodeWithTag("lists_view_mode_toggle_labels").performClick()
         assertEquals(
-            MainAction.SetViewModeOverride("list:col-podcasts", DisplayViewMode.GRID),
-            dispatched.last(),
+            ViewModeOverride(showLabels = true),
+            listsFlow.value.settings.viewModeOverrides["list:col-podcasts"],
         )
         composeRule.onNodeWithTag("ranked_cover_grid").assertExists()
         assertSquareTileHasCaptionBelow(composeRule.onNodeWithTag("ranked_entry_tile_pod-1"))
 
-        composeRule.onNodeWithTag("lists_view_mode_btn").performClick()
-        composeRule.onNodeWithTag("lists_view_mode_option_gallery").performClick()
+        // Menu stays open while adjusting columns; stepping + then - updates columns live.
+        composeRule.onNodeWithTag("lists_view_mode_cols_inc").performClick()
+        val incOverride = listsFlow.value.settings.viewModeOverrides["list:col-podcasts"]
+        assertTrue("Expected incremented columns override", incOverride?.columns != null)
+        composeRule.onNodeWithTag("lists_view_mode_cols_dec").performClick()
         assertEquals(
-            MainAction.SetViewModeOverride("list:col-podcasts", null),
-            dispatched.last(),
+            ViewModeOverride(showLabels = true),
+            listsFlow.value.settings.viewModeOverrides["list:col-podcasts"],
         )
+
+        // Turning Show labels back OFF restores default and clears the override to null.
+        composeRule.onNodeWithTag("lists_view_mode_toggle_labels").performClick()
+        assertNull(listsFlow.value.settings.viewModeOverrides["list:col-podcasts"])
+        assertTrue(dispatched.last() is MainAction.UpdateViewMode)
         composeRule.onNodeWithTag("ranked_gallery_grid").assertExists()
     }
 
@@ -380,16 +392,16 @@ class ViewModesUiTest {
                     onAction = { action ->
                         dispatched.add(action)
                         when (action) {
-                            is MainAction.SetViewModeOverride ->
+                            is MainAction.UpdateViewMode ->
                                 starredFlow.update { cur ->
                                     cur.copy(
                                         settings =
                                             cur.settings.copy(
                                                 viewModeOverrides =
                                                     cur.settings.viewModeOverrides
-                                                        .withUpdatedOverride(
+                                                        .withAppliedChange(
                                                             action.scopeKey,
-                                                            action.mode,
+                                                            action.change,
                                                         )
                                             )
                                     )
@@ -419,13 +431,12 @@ class ViewModesUiTest {
         composeRule.onNodeWithTag("starred_cover_grid").assertDoesNotExist()
         composeRule.onNodeWithTag("starred_view_mode_btn").assertExists()
 
-        // Switch to GRID -> renders both catalog and inbox tiles cleanly with single TalkBack
-        // nodes.
+        // Switch to GRID -> menu stays open so Show labels / Columns are immediately accessible.
         composeRule.onNodeWithTag("starred_view_mode_btn").performClick()
         composeRule.onNodeWithTag("starred_view_mode_option_grid").performClick()
         assertEquals(
-            MainAction.SetViewModeOverride("starred:all", DisplayViewMode.GRID),
-            dispatched.last(),
+            ViewModeOverride(mode = DisplayViewMode.GRID),
+            starredFlow.value.settings.viewModeOverrides["starred:all"],
         )
         composeRule.onNodeWithTag("starred_cover_grid").assertExists()
         val catTile = composeRule.onNodeWithTag("starred_catalog_tile_star-alb-1")
@@ -434,17 +445,17 @@ class ViewModesUiTest {
         val readerTile = composeRule.onNodeWithTag("starred_entry_tile_star-art-1")
         assertSingleTalkBackTileNode(readerTile, expectedSubstring = "Notes on Distributed Systems")
 
-        // Switch to GALLERY -> pure square covers for BOTH catalog and reader rows.
-        composeRule.onNodeWithTag("starred_view_mode_btn").performClick()
-        composeRule.onNodeWithTag("starred_view_mode_option_gallery").performClick()
+        // Menu stayed open on List -> Grid: toggle Show labels OFF directly.
+        composeRule.onNodeWithTag("starred_view_mode_toggle_labels").performClick()
         composeRule.onNodeWithTag("starred_gallery_grid").assertExists()
         assertPureSquareGalleryTile(composeRule.onNodeWithTag("starred_catalog_tile_star-alb-1"))
         assertPureSquareGalleryTile(composeRule.onNodeWithTag("starred_entry_tile_star-art-1"))
 
-        // Returning to default LIST clears the override to null.
-        composeRule.onNodeWithTag("starred_view_mode_btn").performClick()
+        // Turn Show labels back ON, then return to default LIST clearing the override to null.
+        composeRule.onNodeWithTag("starred_view_mode_toggle_labels").performClick()
         composeRule.onNodeWithTag("starred_view_mode_option_list").performClick()
-        assertEquals(MainAction.SetViewModeOverride("starred:all", null), dispatched.last())
+        assertNull(starredFlow.value.settings.viewModeOverrides["starred:all"])
+        assertTrue(dispatched.last() is MainAction.UpdateViewMode)
         composeRule.onNodeWithTag("starred_list").assertExists()
 
         // Selecting a visual chip (Albums) defaults straight to GRID without any override.
@@ -585,16 +596,16 @@ class ViewModesUiTest {
                                     )
                                 }
                             }
-                            is MainAction.SetViewModeOverride -> {
+                            is MainAction.UpdateViewMode -> {
                                 queueFlow.update { cur ->
                                     cur.copy(
                                         settings =
                                             cur.settings.copy(
                                                 viewModeOverrides =
                                                     cur.settings.viewModeOverrides
-                                                        .withUpdatedOverride(
+                                                        .withAppliedChange(
                                                             action.scopeKey,
-                                                            action.mode,
+                                                            action.change,
                                                         )
                                             )
                                     )
@@ -622,8 +633,8 @@ class ViewModesUiTest {
         composeRule.onNodeWithTag("queue_view_mode_btn").performClick()
         composeRule.onNodeWithTag("queue_view_mode_option_list").performClick()
         assertEquals(
-            MainAction.SetViewModeOverride("queue:col-want-albums", DisplayViewMode.LIST),
-            dispatched.last(),
+            ViewModeOverride(mode = DisplayViewMode.LIST),
+            queueFlow.value.settings.viewModeOverrides["queue:col-want-albums"],
         )
         composeRule.onNodeWithTag("queue_list").assertExists()
         composeRule
@@ -631,11 +642,12 @@ class ViewModesUiTest {
             .performScrollToNode(hasTestTag("queue_view_mode_btn"))
         composeRule.onNodeWithTag("queue_view_mode_btn").performClick()
         composeRule.onNodeWithTag("queue_view_mode_option_grid").performClick()
-        assertEquals(
-            MainAction.SetViewModeOverride("queue:col-want-albums", null),
-            dispatched.last(),
-        )
+        assertNull(queueFlow.value.settings.viewModeOverrides["queue:col-want-albums"])
+        assertTrue(dispatched.last() is MainAction.UpdateViewMode)
         composeRule.onNodeWithTag("want_queue_cover_grid").assertExists()
+        // Menu stays open across List -> Grid branch swap on Queue; tapping Grid again closes it.
+        composeRule.onNodeWithTag("queue_view_mode_cols_value").assertExists()
+        composeRule.onNodeWithTag("queue_view_mode_option_grid").performClick()
 
         composeRule
             .onNodeWithTag("want_queue_cover_grid")
@@ -826,15 +838,15 @@ class ViewModesUiTest {
                     slices = slices,
                     onAction = { action ->
                         dispatched.add(action)
-                        if (action is MainAction.SetViewModeOverride) {
+                        if (action is MainAction.UpdateViewMode) {
                             diaryFlow.update { cur ->
                                 cur.copy(
                                     settings =
                                         cur.settings.copy(
                                             viewModeOverrides =
-                                                cur.settings.viewModeOverrides.withUpdatedOverride(
+                                                cur.settings.viewModeOverrides.withAppliedChange(
                                                     action.scopeKey,
-                                                    action.mode,
+                                                    action.change,
                                                 )
                                         )
                                 )
@@ -853,14 +865,16 @@ class ViewModesUiTest {
         composeRule.onNodeWithTag("diary_gallery_grid").assertDoesNotExist()
         composeRule.onNodeWithTag("diary_view_mode_btn").assertExists()
 
-        // Switch to Month-grouped GRID.
+        // Switch to Month-grouped GRID (menu stays open so Show labels is immediately available).
         composeRule.onNodeWithTag("diary_view_mode_btn").performClick()
         composeRule.onNodeWithTag("diary_view_mode_option_grid").performClick()
         assertEquals(
-            MainAction.SetViewModeOverride("diary:default", DisplayViewMode.GRID),
-            dispatched.last(),
+            ViewModeOverride(mode = DisplayViewMode.GRID),
+            diaryFlow.value.settings.viewModeOverrides["diary:default"],
         )
         composeRule.onNodeWithTag("diary_cover_grid").assertExists()
+        // Dismiss open menu briefly to scroll and inspect month headers + tiles.
+        composeRule.onNodeWithTag("diary_view_mode_option_grid").performClick()
         assertUnifiedSectionHeadingNode(
             heading = composeRule.onNodeWithTag("diary_month_header_2026-10"),
             expectedLabel = "October 2026",
@@ -881,19 +895,20 @@ class ViewModesUiTest {
         assertSingleTalkBackTileNode(gridTile, expectedSubstring = "In a Silent Way")
         assertSingleTalkBackTileNode(gridTile, expectedSubstring = "Oct 18")
 
-        // Switch to Month-grouped GALLERY (pure artwork, zero caption below).
+        // Toggle Show labels OFF (pure cover wall, zero caption below).
         composeRule.onNodeWithTag("diary_view_mode_btn").performClick()
-        composeRule.onNodeWithTag("diary_view_mode_option_gallery").performClick()
+        composeRule.onNodeWithTag("diary_view_mode_toggle_labels").performClick()
         composeRule.onNodeWithTag("diary_gallery_grid").assertExists()
         composeRule.onNodeWithTag("diary_month_header_2026-10").assertExists()
         val galleryTile = composeRule.onNodeWithTag("diary_tile_d1")
         assertPureSquareGalleryTile(galleryTile)
         assertSingleTalkBackTileNode(galleryTile, expectedSubstring = "In a Silent Way")
 
-        // Returning to default LIST clears override to null.
-        composeRule.onNodeWithTag("diary_view_mode_btn").performClick()
+        // Turn Show labels back ON and return to default LIST clearing override to null.
+        composeRule.onNodeWithTag("diary_view_mode_toggle_labels").performClick()
         composeRule.onNodeWithTag("diary_view_mode_option_list").performClick()
-        assertEquals(MainAction.SetViewModeOverride("diary:default", null), dispatched.last())
+        assertNull(diaryFlow.value.settings.viewModeOverrides["diary:default"])
+        assertTrue(dispatched.last() is MainAction.UpdateViewMode)
         composeRule.onNodeWithTag("diary_row_d1").assertExists()
     }
 
@@ -960,11 +975,13 @@ class ViewModesUiTest {
         )
     }
 
-    private fun Map<String, DisplayViewMode>.withUpdatedOverride(
+    private fun Map<String, ViewModeOverride>.withAppliedChange(
         scopeKey: String,
-        mode: DisplayViewMode?,
-    ): Map<String, DisplayViewMode> =
-        if (mode == null) this - scopeKey else this + (scopeKey to mode)
+        change: ViewModeChange,
+    ): Map<String, ViewModeOverride> {
+        val next = applyViewModeChange(this[scopeKey], change)
+        return if (next == null || next.isEmpty) this - scopeKey else this + (scopeKey to next)
+    }
 
     private fun sampleRanked(
         id: String,

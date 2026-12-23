@@ -9,6 +9,9 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.INBOX_VIDEO_VIEW_MODE_SCOPE_KEY
 import com.grayvines.roche.model.MAX_VIEW_MODE_OVERRIDES
+import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.decodeViewModeOverrides
 import com.grayvines.roche.model.encodeViewModeOverrides
 import com.grayvines.roche.model.withViewModeOverride
@@ -66,7 +69,7 @@ class ViewModeSettingsPersistenceTest {
     }
 
     @Test
-    fun `override codec preserves duplicate recency, rejects invalid keys, promotes LRU, and removes overrides`() {
+    fun `override codec supports legacy gallery tokens, structured columns and labels, LRU, and removals`() {
         val decoded =
             decodeViewModeOverrides(
                 listOf(
@@ -77,29 +80,59 @@ class ViewModeSettingsPersistenceTest {
                         "=list",
                         "list:col-albums=gallery",
                         "inbox:feed:f1=LIST",
+                        "list:col-books=l:0,c:6",
+                        "list:col-badcols=c:99",
                     )
                     .joinToString("\n")
             )
         assertEquals(
-            listOf("feeds:podcast", "list:col-albums", "inbox:feed:f1"),
+            listOf("feeds:podcast", "list:col-albums", "inbox:feed:f1", "list:col-books"),
             decoded.keys.toList(),
         )
-        assertEquals(DisplayViewMode.GALLERY, decoded["list:col-albums"])
+        assertEquals(
+            ViewModeOverride(mode = DisplayViewMode.GRID, showLabels = true),
+            decoded["feeds:podcast"],
+        )
+        assertEquals(
+            ViewModeOverride(mode = DisplayViewMode.GRID, showLabels = false),
+            decoded["list:col-albums"],
+        )
+        assertEquals(ViewModeOverride(mode = DisplayViewMode.LIST), decoded["inbox:feed:f1"])
+        assertEquals(ViewModeOverride(showLabels = false, columns = 6), decoded["list:col-books"])
 
         // Invalid key still respects maxEntries cap.
-        val oversized = (0..5).associate { idx -> "list:c$idx" to DisplayViewMode.GRID }
+        val oversized =
+            (0..5).associate { idx ->
+                "list:c$idx" to ViewModeOverride(mode = DisplayViewMode.GRID)
+            }
         val rejected =
-            oversized.withViewModeOverride("bad=key", DisplayViewMode.LIST, maxEntries = 3)
+            oversized.withViewModeOverride(
+                "bad=key",
+                ViewModeOverride(mode = DisplayViewMode.LIST),
+                maxEntries = 3,
+            )
         assertEquals(3, rejected.size)
         assertEquals(listOf("list:c3", "list:c4", "list:c5"), rejected.keys.toList())
 
         // LRU promotion: updating oldest key keeps it alive on cap eviction.
-        var overrides = emptyMap<String, DisplayViewMode>()
+        var overrides = emptyMap<String, ViewModeOverride>()
         for (i in 0 until MAX_VIEW_MODE_OVERRIDES) {
-            overrides = overrides.withViewModeOverride("list:col-$i", DisplayViewMode.GRID)
+            overrides =
+                overrides.withViewModeOverride(
+                    "list:col-$i",
+                    ViewModeOverride(mode = DisplayViewMode.GRID),
+                )
         }
-        overrides = overrides.withViewModeOverride("list:col-0", DisplayViewMode.GALLERY)
-        overrides = overrides.withViewModeOverride("list:col-new", DisplayViewMode.LIST)
+        overrides =
+            overrides.withViewModeOverride(
+                "list:col-0",
+                ViewModeOverride(showLabels = false, columns = 5),
+            )
+        overrides =
+            overrides.withViewModeOverride(
+                "list:col-new",
+                ViewModeOverride(mode = DisplayViewMode.LIST),
+            )
         assertEquals(MAX_VIEW_MODE_OVERRIDES, overrides.size)
         assertTrue("list:col-0" in overrides)
         assertFalse("list:col-1" in overrides)
@@ -114,46 +147,63 @@ class ViewModeSettingsPersistenceTest {
     }
 
     @Test
-    fun `SettingsRepository persists and restores viewModeOverrides across reloads`() = runTest {
-        val prefsFile = File(tempDir, "view_modes_roundtrip.preferences_pb")
-        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val store1 =
-                PreferenceDataStoreFactory.create(scope = scope1, produceFile = { prefsFile })
-            val repo1 = SettingsRepository(dataStore = store1)
-            assertTrue(repo1.settings.first().viewModeOverrides.isEmpty())
+    fun `SettingsRepository persists and restores structured viewModeOverrides across reloads`() =
+        runTest {
+            val prefsFile = File(tempDir, "view_modes_roundtrip.preferences_pb")
+            val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store1 =
+                    PreferenceDataStoreFactory.create(scope = scope1, produceFile = { prefsFile })
+                val repo1 = SettingsRepository(dataStore = store1)
+                assertTrue(repo1.settings.first().viewModeOverrides.isEmpty())
 
-            repo1.update { current ->
-                current.copy(
-                    viewModeOverrides =
-                        current.viewModeOverrides
-                            .withViewModeOverride("list:albums", DisplayViewMode.GALLERY)
-                            .withViewModeOverride("feeds:all", DisplayViewMode.GRID)
-                            .withViewModeOverride(
-                                INBOX_VIDEO_VIEW_MODE_SCOPE_KEY,
-                                DisplayViewMode.LIST,
-                            )
-                )
+                repo1.update { current ->
+                    current.copy(
+                        viewModeOverrides =
+                            current.viewModeOverrides
+                                .withViewModeOverride(
+                                    "list:albums",
+                                    ViewModeOverride(showLabels = false, columns = 5),
+                                )
+                                .withViewModeOverride(
+                                    "feeds:all",
+                                    ViewModeOverride(mode = DisplayViewMode.GRID, columns = 4),
+                                )
+                                .withViewModeOverride(
+                                    INBOX_VIDEO_VIEW_MODE_SCOPE_KEY,
+                                    ViewModeOverride(mode = DisplayViewMode.LIST),
+                                )
+                    )
+                }
+            } finally {
+                scope1.coroutineContext[Job]?.cancelAndJoin()
             }
-        } finally {
-            scope1.coroutineContext[Job]?.cancelAndJoin()
-        }
 
-        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val store2 =
-                PreferenceDataStoreFactory.create(scope = scope2, produceFile = { prefsFile })
-            val restored = SettingsRepository(dataStore = store2).settings.first().viewModeOverrides
-            assertEquals(DisplayViewMode.GALLERY, restored["list:albums"])
-            assertEquals(DisplayViewMode.GRID, restored["feeds:all"])
-            assertEquals(DisplayViewMode.LIST, restored[INBOX_VIDEO_VIEW_MODE_SCOPE_KEY])
-        } finally {
-            scope2.coroutineContext[Job]?.cancelAndJoin()
+            val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store2 =
+                    PreferenceDataStoreFactory.create(scope = scope2, produceFile = { prefsFile })
+                val restored =
+                    SettingsRepository(dataStore = store2).settings.first().viewModeOverrides
+                assertEquals(
+                    ViewModeOverride(showLabels = false, columns = 5),
+                    restored["list:albums"],
+                )
+                assertEquals(
+                    ViewModeOverride(mode = DisplayViewMode.GRID, columns = 4),
+                    restored["feeds:all"],
+                )
+                assertEquals(
+                    ViewModeOverride(mode = DisplayViewMode.LIST),
+                    restored[INBOX_VIDEO_VIEW_MODE_SCOPE_KEY],
+                )
+            } finally {
+                scope2.coroutineContext[Job]?.cancelAndJoin()
+            }
         }
-    }
 
     @Test
-    fun `MainViewModel SetViewModeOverride persists overrides and clears them when mode is null`() =
+    fun `MainViewModel UpdateViewMode persists atomic rapid changes and clears back to default`() =
         runTest {
             val env =
                 TestRocheEnv(tempDir, "view_mode_vm_dispatch.preferences_pb").also {
@@ -170,50 +220,101 @@ class ViewModeSettingsPersistenceTest {
             val feedsJob = collectInBackground(vm.feedsState)
             val inboxJob = collectInBackground(vm.inboxState)
 
-            vm.dispatch(MainAction.SetViewModeOverride("list:col-1", DisplayViewMode.GALLERY))
-            vm.dispatch(MainAction.SetViewModeOverride("feeds:podcast", DisplayViewMode.LIST))
+            val defaultAlbum = ViewModeConfig(DisplayViewMode.GRID, showLabels = true)
+            val defaultPodcast = ViewModeConfig(DisplayViewMode.GRID, showLabels = false)
+            val defaultVideo = ViewModeConfig(DisplayViewMode.GRID, showLabels = true)
+
+            // Rapid sequential taps without awaiting intermediate emissions must not drop writes.
             vm.dispatch(
-                MainAction.SetViewModeOverride(
+                MainAction.UpdateViewMode(
+                    "list:col-1",
+                    ViewModeChange.SetShowLabels(showLabels = false, defaultConfig = defaultAlbum),
+                )
+            )
+            repeat(3) {
+                vm.dispatch(
+                    MainAction.UpdateViewMode(
+                        "list:col-1",
+                        ViewModeChange.StepColumns(
+                            delta = 1,
+                            defaultConfig = defaultAlbum,
+                            defaultColumns = 3,
+                        ),
+                    )
+                )
+            }
+            vm.dispatch(
+                MainAction.UpdateViewMode(
+                    "feeds:podcast",
+                    ViewModeChange.SetMode(
+                        mode = DisplayViewMode.LIST,
+                        defaultConfig = defaultPodcast,
+                    ),
+                )
+            )
+            vm.dispatch(
+                MainAction.UpdateViewMode(
                     INBOX_VIDEO_VIEW_MODE_SCOPE_KEY,
-                    DisplayViewMode.GALLERY,
+                    ViewModeChange.SetShowLabels(showLabels = false, defaultConfig = defaultVideo),
+                )
+            )
+            vm.dispatch(
+                MainAction.UpdateViewMode(
+                    INBOX_VIDEO_VIEW_MODE_SCOPE_KEY,
+                    ViewModeChange.StepColumns(
+                        delta = 1,
+                        defaultConfig = defaultVideo,
+                        defaultColumns = 2,
+                    ),
                 )
             )
 
+            val expectedAlbum = ViewModeOverride(showLabels = false, columns = 6)
+            val expectedPodcast = ViewModeOverride(mode = DisplayViewMode.LIST)
+            val expectedVideo = ViewModeOverride(showLabels = false, columns = 3)
+
             val updatedLists =
                 vm.listsState.first {
-                    it.settings.viewModeOverrides["list:col-1"] == DisplayViewMode.GALLERY
+                    it.settings.viewModeOverrides["list:col-1"] == expectedAlbum
                 }
             val updatedFeeds =
                 vm.feedsState.first {
-                    it.settings.viewModeOverrides["feeds:podcast"] == DisplayViewMode.LIST
+                    it.settings.viewModeOverrides["feeds:podcast"] == expectedPodcast
                 }
             val updatedInbox =
                 vm.inboxState.first {
-                    it.settings.viewModeOverrides[INBOX_VIDEO_VIEW_MODE_SCOPE_KEY] ==
-                        DisplayViewMode.GALLERY
+                    it.settings.viewModeOverrides[INBOX_VIDEO_VIEW_MODE_SCOPE_KEY] == expectedVideo
                 }
+            assertEquals(expectedAlbum, updatedLists.settings.viewModeOverrides["list:col-1"])
+            assertEquals(expectedPodcast, updatedFeeds.settings.viewModeOverrides["feeds:podcast"])
             assertEquals(
-                DisplayViewMode.GALLERY,
-                updatedLists.settings.viewModeOverrides["list:col-1"],
-            )
-            assertEquals(
-                DisplayViewMode.LIST,
-                updatedFeeds.settings.viewModeOverrides["feeds:podcast"],
-            )
-            assertEquals(
-                DisplayViewMode.GALLERY,
+                expectedVideo,
                 updatedInbox.settings.viewModeOverrides[INBOX_VIDEO_VIEW_MODE_SCOPE_KEY],
             )
 
-            // Selecting default dispatches mode = null to remove the saved override.
-            vm.dispatch(MainAction.SetViewModeOverride("list:col-1", null))
+            // Returning labels + columns to defaults clears the saved override completely.
+            vm.dispatch(
+                MainAction.UpdateViewMode(
+                    "list:col-1",
+                    ViewModeChange.SetShowLabels(showLabels = true, defaultConfig = defaultAlbum),
+                )
+            )
+            repeat(3) {
+                vm.dispatch(
+                    MainAction.UpdateViewMode(
+                        "list:col-1",
+                        ViewModeChange.StepColumns(
+                            delta = -1,
+                            defaultConfig = defaultAlbum,
+                            defaultColumns = 3,
+                        ),
+                    )
+                )
+            }
             val clearedLists =
                 vm.listsState.first { "list:col-1" !in it.settings.viewModeOverrides }
             assertFalse("list:col-1" in clearedLists.settings.viewModeOverrides)
-            assertEquals(
-                DisplayViewMode.LIST,
-                clearedLists.settings.viewModeOverrides["feeds:podcast"],
-            )
+            assertEquals(expectedPodcast, clearedLists.settings.viewModeOverrides["feeds:podcast"])
 
             listsJob.cancel()
             feedsJob.cancel()

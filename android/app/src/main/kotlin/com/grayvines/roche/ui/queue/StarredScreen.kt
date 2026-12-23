@@ -34,6 +34,7 @@ import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.DisplayViewMode
+import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -230,8 +231,8 @@ private fun StarredTabScaffold(
                 selectedKey = presentation.activeChip.key,
                 viewPresentation = viewPresentation,
                 onSelectChip = { dispatchStarredChipAction(it, onAction) },
-                onSelectViewMode = { nextMode ->
-                    onAction(MainAction.SetViewModeOverride(viewPresentation.scopeKey, nextMode))
+                onSelectViewMode = { change ->
+                    onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, change))
                 },
             )
         },
@@ -383,15 +384,15 @@ private fun StarredTypeFilterStrip(
     selectedKey: String,
     viewPresentation: StarredViewPresentation,
     onSelectChip: (StarredFilterChipSpec) -> Unit,
-    onSelectViewMode: (DisplayViewMode?) -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     RocheFilterStripRow(
         trailingAction = {
             ViewModeMenuButton(
-                currentMode = viewPresentation.viewMode,
-                defaultMode = viewPresentation.defaultMode,
-                hasOverride = viewPresentation.hasOverride,
-                onSelectMode = onSelectViewMode,
+                config = viewPresentation.config,
+                defaultConfig = viewPresentation.defaultConfig,
+                aspectBucket = viewPresentation.aspectBucket,
+                onViewModeChange = onSelectViewMode,
                 testTagPrefix = "starred_view_mode",
             )
         }

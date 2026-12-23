@@ -8,18 +8,16 @@ import {
 import { describeRocheA11y } from './fixtures/rocheTest';
 import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
 
-describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gallery)', (ctx) => {
+describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Columns & Labels)', (ctx) => {
   let podcastFeedId = '';
   let youtubeFeedId = '';
 
-  test('Catalog Lists, Feeds Directory, and Inbox Video/Feed streams support List · Grid · Gallery with WCAG AA contrast & zero overflow', async ({
+  test('Catalog Lists, Feeds Directory, and Inbox Video/Feed streams support List · Grid + Labels + Columns with WCAG AA contrast & zero overflow', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
     const { baseUrl, serverBin, dataDir } = ctx.server;
 
-    // Seed deterministic podcast feeds (primary + disposable for delete focus test) + unread episode
-    // and a YouTube channel + 2 video items via offline peer sync (zero external network requests).
     const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-view-seeder');
     const nowIso = new Date(Date.now() - 10 * 60_000).toISOString();
     const earlierIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
@@ -162,33 +160,39 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     expect(youtubeFeedId).toBeTruthy();
 
     // -------------------------------------------------------------------------
-    // 1. Catalog List: /lists/albums defaults to Gallery + switches to Grid & List
-    //    + clickable artistLinks + ?view=<default> overriding localStorage
+    // 1. Catalog List: /lists/albums defaults to Grid (labels off) + toggles Labels ON
+    //    (preserving clickable artistLinks & bookplate framing) + switches to List
+    //    + ?view=grid overriding localStorage
     // -------------------------------------------------------------------------
     await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
     const listSwitch = page.locator('[aria-label="List view mode"]');
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    const labelsToggle = page.locator('[data-grid-labels-toggle]');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(labelsToggle).toHaveAttribute('aria-pressed', 'false');
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
-    await expect(page.locator('[data-catalog-view="gallery"]')).toHaveCount(1);
+    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="off"]')).toHaveCount(1);
     await expect(page.locator('.art-sleeve')).toContainText('Kind of Blue');
     await expect(page.locator('.art-sleeve')).toContainText('Miles Davis');
-    await assertNoHorizontalOverflow(page, '/lists/albums (default gallery, light)');
-    await assertAccessible(page, '/lists/albums (default gallery, light)');
+    await assertNoHorizontalOverflow(page, '/lists/albums (default wall, light)');
+    await assertAccessible(page, '/lists/albums (default wall, light)');
 
-    // Keyboard focus reveals gallery dark bottom scrim with AA contrast
+    // Keyboard focus reveals cover-wall dark bottom scrim with AA contrast
     await page.locator('.catalog-gallery-cover-link').first().focus();
     await flushCssTransitions(page);
-    await assertAccessible(page, '/lists/albums (gallery scrim focused, light)');
+    await assertAccessible(page, '/lists/albums (wall scrim focused, light)');
 
-    // Switch to Grid -> verify clickable artist link (Miles Davis) + WCAG 2.2 AA target-size
-    await listSwitch.locator('[data-view-option="grid"]').click();
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
-    expect(new URL(page.url()).searchParams.get('view')).toBe('grid');
-    await expect(page.locator('[data-catalog-view="grid"]')).toHaveCount(1);
+    // Toggle Labels ON -> verify clickable artist link (Miles Davis) + bookplate captions
+    await labelsToggle.click();
+    await expect(labelsToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="on"]')).toHaveCount(1);
     await expect(page.locator('.catalog-title-link')).toContainText('Kind of Blue');
     await expect(page.locator('.catalog-meta-text a', { hasText: 'Miles Davis' })).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/lists/albums (grid, light)');
-    await assertAccessible(page, '/lists/albums (grid, light)');
+    await assertNoHorizontalOverflow(page, '/lists/albums (labeled grid, light)');
+    await assertAccessible(page, '/lists/albums (labeled grid, light)');
+
+    // Toggle Labels back OFF to restore clean default before testing List override
+    await labelsToggle.click();
+    await expect(labelsToggle).toHaveAttribute('aria-pressed', 'false');
 
     // Switch to List -> persists in localStorage across reload
     await listSwitch.locator('[data-view-option="list"]').click();
@@ -202,34 +206,61 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       'list',
     );
 
-    // Explicit ?view=gallery (default) overriding localStorage 'list' MUST survive status filter clicks
+    // Explicit ?view=grid (default) overriding localStorage 'list' MUST survive status filter clicks
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=grid', '/lists/albums');
+    await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
+      'data-view-mode',
+      'grid',
+    );
+    await page.locator('[aria-label="Filter by status"] a', { hasText: 'Started' }).last().click();
+    await expect(page).toHaveURL(/[?&]view=grid/);
+    await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
+      'data-view-mode',
+      'grid',
+    );
+
+    // Legacy ?view=gallery URL while localStorage holds 'list' still renders Grid with labels OFF,
+    // and toggling Labels ON keeps ?view=grid instead of kicking back to List
     await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=gallery', '/lists/albums');
     await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
       'data-view-mode',
-      'gallery',
+      'grid',
     );
-    await page.locator('[aria-label="Filter by status"] a', { hasText: 'Started' }).last().click();
-    await expect(page).toHaveURL(/[?&]view=gallery/);
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'false');
+    await page.locator('[data-grid-labels-toggle]').click();
     await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
       'data-view-mode',
-      'gallery',
+      'grid',
     );
-
-    // Clicking Grid then returning to default Gallery clears localStorage override and removes ?view= from URL
-    await page.locator('[aria-label="List view mode"] [data-view-option="grid"]').click();
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'true');
     expect(new URL(page.url()).searchParams.get('view')).toBe('grid');
-    await page.locator('[aria-label="List view mode"] [data-view-option="gallery"]').click();
+    // Restore Labels OFF before clearing List override
+    await page.locator('[data-grid-labels-toggle]').click();
+
+    // Explicit ?view=grid&labels=1&cols=4 survives status filter clicks
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=grid&labels=1&cols=4', '/lists/albums');
+    await page.locator('[aria-label="Filter by status"] a', { hasText: 'Started' }).last().click();
+    await expect(page).toHaveURL(/[?&]labels=1/);
+    await expect(page).toHaveURL(/[?&]cols=4/);
+
+    // Clicking List clears stale labels/cols params & sets ?view=list; returning to default Grid
+    // clears localStorage override and removes ?view= from URL
+    await page.locator('[aria-label="List view mode"] [data-view-option="list"]').click();
+    expect(new URL(page.url()).searchParams.get('view')).toBe('list');
+    expect(new URL(page.url()).searchParams.get('labels')).toBeNull();
+    expect(new URL(page.url()).searchParams.get('cols')).toBeNull();
+    await page.locator('[aria-label="List view mode"] [data-view-option="grid"]').click();
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
     await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
     await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
       'data-view-mode',
-      'gallery',
+      'grid',
     );
 
     // -------------------------------------------------------------------------
     // 2. Ranked Catalog List: submit comparison on /rank/design-classics so
     //    /lists/design-classics is ranked (defaults to List due to 0% artwork),
-    //    and groups by Tier in Grid & Gallery with semantic <h3> headings
+    //    and groups by Tier in Grid (labels ON & OFF) with semantic <h3> headings
     // -------------------------------------------------------------------------
     await gotoAndAssertOk(page, baseUrl, '/rank/design-classics', '/rank/design-classics');
     await expect(page.locator('.js-rank-card').first()).toBeVisible();
@@ -250,47 +281,49 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
 
     await page.locator('[aria-label="List view mode"] [data-view-option="grid"]').click();
     await expect(page.locator('h3.tier-divider-head').first()).toBeVisible();
-    await expect(page.locator('[data-catalog-view="grid"]')).toHaveCount(1);
+    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="on"]')).toHaveCount(1);
     await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked grid, light)');
     await assertAccessible(page, '/lists/design-classics (ranked grid, light)');
 
-    // Dark mode check for ranked Grid & Gallery
+    // Dark mode check for ranked Grid (labels ON & OFF)
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await flushCssTransitions(page);
     await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked grid, dark)');
     await assertAccessible(page, '/lists/design-classics (ranked grid, dark)');
 
-    await page.locator('[aria-label="List view mode"] [data-view-option="gallery"]').click();
+    await page.locator('[data-grid-labels-toggle]').click();
     await expect(page.locator('h3.tier-divider-head').first()).toBeVisible();
-    await expect(page.locator('[data-catalog-view="gallery"]')).toHaveCount(1);
+    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="off"]')).toHaveCount(1);
     await page.locator('.catalog-gallery-cover-link').first().focus();
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked gallery, dark)');
-    await assertAccessible(page, '/lists/design-classics (ranked gallery, dark)');
+    await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked wall, dark)');
+    await assertAccessible(page, '/lists/design-classics (ranked wall, dark)');
 
-    // Restore default List & light mode
+    // Restore Labels ON, default List, & light mode
+    await page.locator('[data-grid-labels-toggle]').click();
     await page.locator('[aria-label="List view mode"] [data-view-option="list"]').click();
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await flushCssTransitions(page);
 
-    // Subscribed podcasts catalog list (/lists/podcasts?status=all) defaults to Gallery and gates
-    // hidden .catalog-gallery-actions with pointer-events: none until focused
+    // Subscribed podcasts catalog list (/lists/podcasts?status=all) defaults to Grid (labels OFF)
+    // and gates hidden .catalog-gallery-actions with pointer-events: none until focused
     await gotoAndAssertOk(page, baseUrl, '/lists/podcasts?status=all', '/lists/podcasts');
     await expect(page.locator('[aria-label="List view mode"]')).toHaveAttribute(
       'data-view-mode',
-      'gallery',
+      'grid',
     );
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'false');
     const catalogActions = page.locator('.catalog-gallery-actions').first();
     await expect(catalogActions).toHaveCSS('pointer-events', 'none');
     await page.locator('.catalog-gallery-cover-link').first().focus();
     await expect(catalogActions).toHaveCSS('pointer-events', 'auto');
-    await assertAccessible(page, '/lists/podcasts (default gallery, focused)');
+    await assertAccessible(page, '/lists/podcasts (default wall, focused)');
 
     // -------------------------------------------------------------------------
-    // 3. Feeds Directory: All -> List, YouTube -> Grid, Podcast -> Gallery + Edit Modal
-    //    + Pause preserving draft, Cancel resetting draft, Delete restoring focus cleanly
+    // 3. Feeds Directory: All -> List, YouTube -> Grid (labels ON),
+    //    Podcast -> Grid (labels OFF) + Edit Modal + Pause/Resume/Delete focus
     // -------------------------------------------------------------------------
     await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
     const feedsSwitch = page.locator('[aria-label="Feeds view mode"]');
@@ -298,36 +331,39 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(page.locator('ul.feeds-list')).toBeVisible();
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
 
-    // Manually select Gallery on All feeds -> verifies asset-aware emblem+title plate for RSS
-    await feedsSwitch.locator('[data-view-option="gallery"]').click();
-    await expect(page.locator('[data-feeds-view="gallery"]')).toBeVisible();
+    // Manually select Grid + hide labels on All feeds -> verifies asset-aware emblem+title plate for RSS
+    await feedsSwitch.locator('[data-view-option="grid"]').click();
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-feeds-view="grid"][data-grid-labels="off"]')).toBeVisible();
     await expect(page.locator('.feed-emblem-plate.is-gallery-plate').first()).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/feeds (all gallery emblem plates, light)');
-    await assertAccessible(page, '/feeds (all gallery emblem plates, light)');
+    await assertNoHorizontalOverflow(page, '/feeds (all wall emblem plates, light)');
+    await assertAccessible(page, '/feeds (all wall emblem plates, light)');
+    await page.locator('[data-grid-labels-toggle]').click();
     await feedsSwitch.locator('[data-view-option="list"]').click();
 
-    // YouTube kindFilter defaults to Grid
+    // YouTube kindFilter defaults to Grid (labels ON)
     await page.locator('#roche-feeds-kind').selectOption('youtube');
     await expect(feedsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'true');
     expect(new URL(page.url()).searchParams.get('kind')).toBe('youtube');
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
-    await expect(page.locator('[data-feeds-view="grid"]')).toBeVisible();
+    await expect(page.locator('[data-feeds-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(page.locator('.feed-tile-title', { hasText: 'Systems Channel' })).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/feeds?kind=youtube (default grid, light)');
-    await assertAccessible(page, '/feeds?kind=youtube (default grid, light)');
+    await assertNoHorizontalOverflow(page, '/feeds?kind=youtube (default labeled grid, light)');
+    await assertAccessible(page, '/feeds?kind=youtube (default labeled grid, light)');
 
-    // Podcast kindFilter defaults to Gallery with unread pill + shared Edit Modal
+    // Podcast kindFilter defaults to Grid (labels OFF) with unread pill + shared Edit Modal
     await page.locator('#roche-feeds-kind').selectOption('podcast');
-    await expect(feedsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(feedsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'false');
     expect(new URL(page.url()).searchParams.get('kind')).toBe('podcast');
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
-    await expect(page.locator('[data-feeds-view="gallery"]')).toBeVisible();
+    await expect(page.locator('[data-feeds-view="grid"][data-grid-labels="off"]')).toBeVisible();
     await expect(page.locator('.feed-gallery-unread').first()).toHaveText('1');
-    await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (default gallery, light)');
-    await assertAccessible(page, '/feeds?kind=podcast (default gallery, light)');
+    await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (default wall, light)');
+    await assertAccessible(page, '/feeds?kind=podcast (default wall, light)');
 
-    // Open Edit modal on Design Radio -> verify hidden ⋯ button uses pointer-events: none until focused,
-    // Pause preserves unsaved draft & Cancel resets it
+    // Open Edit modal on Design Radio -> verify hidden ⋯ button uses pointer-events: none until focused
     const editTrigger = page.locator('button[aria-label="Edit Design Radio"]');
     await expect(editTrigger).toHaveCSS('pointer-events', 'none');
     await editTrigger.focus();
@@ -349,12 +385,11 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(editDialog.locator('button', { hasText: 'Resume' })).toBeVisible();
     await expect(modalTitleInput).toHaveValue('Unsaved Draft Title');
 
-    // Close modal without saving -> verify Paused badge renders cleanly & draft resets on reopen
     await editDialog.locator('.js-modal-close').click();
     await expect(editDialog).not.toBeVisible();
     await expect(editTrigger).toBeFocused();
     await expect(page.locator('.feed-gallery-paused').first()).toBeVisible();
-    await assertAccessible(page, '/feeds?kind=podcast (paused badge in gallery, light)');
+    await assertAccessible(page, '/feeds?kind=podcast (paused badge in wall, light)');
 
     await editTrigger.focus();
     await editTrigger.click();
@@ -367,7 +402,6 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await editDialog.locator('.js-modal-close').click();
     await expect(editDialog).not.toBeVisible();
 
-    // Delete Disposable Show from Edit Modal -> focus must move cleanly to Feeds heading (not body)
     const disposableEdit = page.locator('button[aria-label="Edit Disposable Show"]');
     await disposableEdit.focus();
     await disposableEdit.click();
@@ -384,12 +418,12 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     const activeTagAfterDelete = await page.evaluate(() => document.activeElement?.tagName ?? '');
     expect(activeTagAfterDelete).toBe('H2');
 
-    // Dark mode check on Feeds Podcast Gallery + Edit Modal
+    // Dark mode check on Feeds Podcast Wall + Edit Modal
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (gallery, dark)');
-    await assertAccessible(page, '/feeds?kind=podcast (gallery, dark)');
+    await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (wall, dark)');
+    await assertAccessible(page, '/feeds?kind=podcast (wall, dark)');
 
     await editTrigger.focus();
     await editTrigger.click();
@@ -405,25 +439,23 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
 
     // -------------------------------------------------------------------------
     // 4. Inbox & Single Feed Streams: Mixed Inbox has no switcher;
-    //    Video filter & YouTube feed default to continuous 16:9 Grid (no day headings!)
-    //    + keyboard j/k navigation + 375px narrow viewport overflow check
+    //    Video filter & YouTube feed default to continuous 16:9 Grid (labels ON)
     // -------------------------------------------------------------------------
     await gotoAndAssertOk(page, baseUrl, '/', '/');
     await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
 
-    // Video filter -> continuous 16:9 Grid with duration badge + progress hairline
     await gotoAndAssertOk(page, baseUrl, '/?kind=video', '/');
     const streamSwitch = page.locator('[aria-label="Stream view mode"]');
     await expect(streamSwitch).toHaveAttribute('data-view-mode', 'grid');
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
-    await expect(page.locator('[data-stream-view="grid"]')).toBeVisible();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(page.locator('.day-heading')).toHaveCount(0);
     await expect(page.locator('.stream-duration-pill').first()).toHaveText('15:42');
     await expect(page.locator('.art-progress-track').first()).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/?kind=video (default grid, light)');
-    await assertAccessible(page, '/?kind=video (default grid, light)');
+    await assertNoHorizontalOverflow(page, '/?kind=video (default labeled grid, light)');
+    await assertAccessible(page, '/?kind=video (default labeled grid, light)');
 
-    // Keyboard j/k/Escape navigation works cleanly in StreamVisualGrid (Grid & Gallery)
+    // Keyboard j/k/Escape navigation works cleanly in StreamVisualGrid
     await page.keyboard.press('j');
     await expect(page.locator('.stream-tile').nth(0)).toHaveClass(/is-selected/);
     await page.keyboard.press('j');
@@ -433,35 +465,34 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await page.keyboard.press('Escape');
     await expect(page.locator('.stream-tile.is-selected')).toHaveCount(0);
 
-    // Switch Video filter to Gallery & verify hidden actions use pointer-events: none until selected/focused
-    await streamSwitch.locator('[data-view-option="gallery"]').click();
-    await expect(page.locator('[data-stream-view="gallery"]')).toBeVisible();
-    expect(new URL(page.url()).searchParams.get('view')).toBe('gallery');
+    // Toggle Labels OFF on Video filter & verify hidden actions use pointer-events: none until selected
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="off"]')).toBeVisible();
     const firstStreamActions = page.locator('.stream-gallery-actions').first();
     await expect(firstStreamActions).toHaveCSS('pointer-events', 'none');
     await page.keyboard.press('j');
     await expect(page.locator('.stream-tile.is-gallery.is-selected')).toHaveCount(1);
     await expect(firstStreamActions).toHaveCSS('pointer-events', 'auto');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/?kind=video (gallery, light)');
-    await assertAccessible(page, '/?kind=video (gallery, light)');
+    await assertNoHorizontalOverflow(page, '/?kind=video (wall, light)');
+    await assertAccessible(page, '/?kind=video (wall, light)');
     await page.keyboard.press('Escape');
     await expect(firstStreamActions).toHaveCSS('pointer-events', 'none');
 
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/?kind=video (gallery, dark)');
-    await assertAccessible(page, '/?kind=video (gallery, dark)');
+    await assertNoHorizontalOverflow(page, '/?kind=video (wall, dark)');
+    await assertAccessible(page, '/?kind=video (wall, dark)');
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await flushCssTransitions(page);
 
-    // Restore default Grid on video filter
-    await streamSwitch.locator('[data-view-option="grid"]').click();
-    expect(new URL(page.url()).searchParams.get('view')).toBeNull();
+    // Restore default Labels ON on video filter
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
 
-    // Single YouTube feed defaults directly to Grid (no List flash)
+    // Single YouTube feed defaults directly to Grid (labels ON)
     await gotoAndAssertOk(
       page,
       baseUrl,
@@ -472,7 +503,7 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       'data-view-mode',
       'grid',
     );
-    await expect(page.locator('[data-stream-view="grid"]')).toBeVisible();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(page.locator('.day-heading')).toHaveCount(0);
 
     // Single Podcast feed defaults to List and switches cleanly to Grid (1:1) with Play & Want queue
@@ -487,7 +518,7 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       'list',
     );
     await page.locator('[aria-label="Stream view mode"] [data-view-option="grid"]').click();
-    await expect(page.locator('[data-stream-view="grid"]')).toBeVisible();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(
       page.locator('button[aria-label="Play Episode 12: Archival Grids"]'),
     ).toBeVisible();
@@ -497,42 +528,57 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid, light)');
     await assertAccessible(page, '/?feed=<podcast> (grid, light)');
 
-    // Explicit 375px narrow-phone check on desktop project to guarantee 1-col square grid has 0 overflow
+    // Explicit 375px narrow-phone check (default AND stepped to max columns in both Labels ON & OFF)
     const origViewport = page.viewportSize();
     if (origViewport && origViewport.width >= 1000) {
       try {
         await page.setViewportSize({ width: 375, height: 667 });
         await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid, 375px)');
         await assertAccessible(page, '/?feed=<podcast> (grid, 375px)');
+
+        const streamInc = page.locator('[data-grid-cols-inc]');
+        while (await streamInc.isEnabled()) {
+          await streamInc.click();
+        }
+        await assertNoHorizontalOverflow(page, '/?feed=<podcast> (max labeled cols, 375px)');
+        await assertAccessible(page, '/?feed=<podcast> (max labeled cols, 375px)');
+
+        await page.locator('[data-grid-labels-toggle]').click();
+        await assertNoHorizontalOverflow(page, '/?feed=<podcast> (max wall cols, 375px)');
+        await assertAccessible(page, '/?feed=<podcast> (max wall cols, 375px)');
+
+        await page.locator('[data-grid-labels-toggle]').click();
+        await page.evaluate(() => {
+          for (const k of Object.keys(localStorage)) {
+            if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
+          }
+        });
       } finally {
         await page.setViewportSize(origViewport);
       }
     }
   });
 
-  test('Artist Discography bookplate tiles, v shortcut, ShortcutsModal, and GalleryDensitySwitch pass WCAG AA & persist', async ({
+  test('Artist Discography bookplate tiles, v shortcut, ShortcutsModal, and per-view Columns stepper + Labels toggle pass WCAG AA & persist', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
     const { baseUrl } = ctx.server;
-    const vpWidth = page.viewportSize()?.width ?? 1280;
 
-    // 1. v keyboard shortcut on /lists/albums (gallery -> list -> grid -> gallery), ignored in search
+    // 1. v keyboard shortcut on /lists/albums toggles grid <-> list cleanly, ignored in search
     await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
     const listSwitch = page.locator('[aria-label="List view mode"]');
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
 
     await page.keyboard.press('v');
     await expect(listSwitch).toHaveAttribute('data-view-mode', 'list');
     await page.keyboard.press('v');
     await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await page.keyboard.press('v');
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
 
     const searchInput = page.locator('#roche-list-search');
     await searchInput.focus();
     await page.keyboard.type('v');
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
     await searchInput.fill('');
     await searchInput.blur();
 
@@ -540,64 +586,114 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await page.keyboard.press('?');
     const shortcutsDialog = page.locator('#roche-shortcuts-dialog');
     await expect(shortcutsDialog).toBeVisible();
-    await expect(shortcutsDialog).toContainText('Cycle List / Grid / Gallery view (visual views)');
+    await expect(shortcutsDialog).toContainText('Toggle List / Grid view (visual views)');
     await page.keyboard.press('v');
     await assertNoHorizontalOverflow(page, 'ShortcutsModal (light)');
     await assertAccessible(page, 'ShortcutsModal (light)');
     await shortcutsDialog.locator('.js-modal-close').click();
     await expect(shortcutsDialog).not.toBeVisible();
-    await expect(listSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(listSwitch).toHaveAttribute('data-view-mode', 'grid');
 
-    // 3. GalleryDensitySwitch: visible on desktop Gallery only, changes tile width, persists across reload & SPA routes
-    const densitySwitch = page.locator('[aria-label="Gallery cover size"]');
-    const catalogGallery = page.locator('[data-catalog-view="gallery"]');
-    if (vpWidth > 600) {
-      await expect(densitySwitch).toBeVisible();
-      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'standard');
-      const firstTile = page.locator('.catalog-tile.is-gallery').first();
-      const standardWidth = (await firstTile.boundingBox())?.width ?? 0;
+    // 3. Per-view Columns stepper (- / +) + Labels toggle: visible on ALL viewports (desktop & mobile),
+    //    changes tile width live, persists per-view across reload, and does NOT leak to other views
+    const colsStepper = page.locator('[aria-label="List grid columns"]');
+    const colsValue = colsStepper.locator('[data-grid-cols-value]');
+    const colsInc = colsStepper.locator('[data-grid-cols-inc]');
+    const colsDec = colsStepper.locator('[data-grid-cols-dec]');
+    const catalogGrid = page.locator('[data-catalog-view="grid"]');
+    await expect(colsStepper).toBeVisible();
+    await expect(colsValue).not.toHaveAttribute('aria-label');
+    await expect(page.locator('[data-grid-labels-toggle]')).toBeVisible();
 
-      await densitySwitch.locator('[data-density-option="compact"]').click();
-      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'compact');
-      await expect(densitySwitch.locator('[data-density-option="compact"]')).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      );
-      const compactWidth = (await firstTile.boundingBox())?.width ?? 0;
-      expect(compactWidth).toBeGreaterThan(0);
-      expect(compactWidth).toBeLessThan(standardWidth);
-      await assertAccessible(page, '/lists/albums (gallery compact density)');
+    const initialCols = Number.parseInt((await colsValue.textContent())?.trim() ?? '0', 10);
+    expect(initialCols).toBeGreaterThanOrEqual(1);
+    const firstTile = page.locator('.catalog-tile').first();
+    const initialWidth = (await firstTile.boundingBox())?.width ?? 0;
 
-      await densitySwitch.locator('[data-density-option="large"]').click();
-      await expect(catalogGallery).toHaveAttribute('data-gallery-density', 'large');
-      const largeWidth = (await firstTile.boundingBox())?.width ?? 0;
-      expect(largeWidth).toBeGreaterThan(standardWidth);
+    // Increment columns -> tile shrinks & data-grid-columns updates
+    await colsInc.click();
+    const bumpedCols = initialCols + 1;
+    await expect(colsValue).toHaveText(String(bumpedCols));
+    await expect(catalogGrid).toHaveAttribute('data-grid-columns', String(bumpedCols));
+    const narrowerWidth = (await firstTile.boundingBox())?.width ?? 0;
+    expect(narrowerWidth).toBeGreaterThan(0);
+    expect(narrowerWidth).toBeLessThan(initialWidth);
+    await assertNoHorizontalOverflow(page, '/lists/albums (custom +1 columns)');
+    await assertAccessible(page, '/lists/albums (custom +1 columns)');
 
-      // Persists across page reload
-      await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
-      await expect(page.locator('[data-catalog-view="gallery"]')).toHaveAttribute(
-        'data-gallery-density',
-        'large',
-      );
+    // Persists across page reload on /lists/albums
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
+    await expect(page.locator('[data-catalog-view="grid"]')).toHaveAttribute(
+      'data-grid-columns',
+      String(bumpedCols),
+    );
+    await expect(page.locator('[data-grid-cols-value]')).toHaveText(String(bumpedCols));
 
-      // Syncs reactively across SPA route transitions without reload
-      await page.locator('#roche-nav a[href="/diary"]').click();
-      await expect(page).toHaveURL(/\/diary/);
-      await page.locator('[aria-label="Diary view mode"] [data-view-option="gallery"]').click();
-      await expect(page.locator('[data-diary-view="gallery"]')).toHaveAttribute(
-        'data-gallery-density',
-        'large',
-      );
+    // Per-view scoping: /diary does NOT inherit /lists/albums custom columns
+    await page.locator('#roche-nav a[href="/diary"]').click();
+    await expect(page).toHaveURL(/\/diary/);
+    await page.locator('[aria-label="Diary view mode"] [data-view-option="grid"]').click();
+    await expect(page.locator('[data-diary-view="grid"]')).not.toHaveAttribute('data-grid-columns');
+    await page.locator('[aria-label="Diary view mode"] [data-view-option="list"]').click();
 
-      // Reset density to standard & diary back to list
-      await page.locator('[aria-label="Gallery cover size"] [data-density-option="standard"]').click();
-      await expect(page.locator('[data-diary-view="gallery"]')).toHaveAttribute(
-        'data-gallery-density',
-        'standard',
-      );
-      await page.locator('[aria-label="Diary view mode"] [data-view-option="list"]').click();
-    } else {
-      await expect(densitySwitch).not.toBeVisible();
+    // Reset /lists/albums back to initial auto column count AFTER full reload -> clears data-grid-columns!
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums', '/lists/albums');
+    await page.locator('[data-grid-cols-dec]').click();
+    await expect(page.locator('[data-grid-cols-value]')).toHaveText(String(initialCols));
+    await expect(page.locator('[data-catalog-view="grid"]')).not.toHaveAttribute(
+      'data-grid-columns',
+    );
+
+    // Narrow 375px viewport stress test:
+    // 1. Stepping 3 -> 4 in Labels OFF, toggling Labels ON (where auto is 2), then stepping -
+    //    must step cleanly 4 -> 3 (never skipping 3!) and 3 -> 2 clears data-grid-columns!
+    // 2. Stepping up to max allowed columns in both Labels OFF & ON has 0 overflow & WCAG AA.
+    const origViewport = page.viewportSize();
+    if (origViewport) {
+      try {
+        await page.setViewportSize({ width: 375, height: 667 });
+        const narrowVal = page.locator('[data-grid-cols-value]');
+        const narrowInc = page.locator('[data-grid-cols-inc]');
+        const narrowDec = page.locator('[data-grid-cols-dec]');
+        await expect(narrowVal).toHaveText('3');
+        await narrowInc.click();
+        await expect(narrowVal).toHaveText('4');
+
+        await page.locator('[data-grid-labels-toggle]').click();
+        await expect(narrowVal).toHaveText('4');
+        await narrowDec.click();
+        await expect(narrowVal).toHaveText('3');
+        await expect(page.locator('[data-catalog-view="grid"]')).toHaveAttribute(
+          'data-grid-columns',
+          '3',
+        );
+        await narrowDec.click();
+        await expect(narrowVal).toHaveText('2');
+        await expect(page.locator('[data-catalog-view="grid"]')).not.toHaveAttribute(
+          'data-grid-columns',
+        );
+
+        while (await narrowInc.isEnabled()) {
+          await narrowInc.click();
+        }
+        await assertNoHorizontalOverflow(page, '/lists/albums (375px max labeled cols)');
+        await assertAccessible(page, '/lists/albums (375px max labeled cols)');
+
+        await page.locator('[data-grid-labels-toggle]').click();
+        while (await narrowInc.isEnabled()) {
+          await narrowInc.click();
+        }
+        await assertNoHorizontalOverflow(page, '/lists/albums (375px max wall cols)');
+        await assertAccessible(page, '/lists/albums (375px max wall cols)');
+
+        await page.evaluate(() => {
+          for (const k of Object.keys(localStorage)) {
+            if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
+          }
+        });
+      } finally {
+        await page.setViewportSize(origViewport);
+      }
     }
 
     // 3b. v shortcut is disabled on mixed Home Inbox (/) where switcher is hidden
@@ -607,7 +703,7 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
 
     // 4. Unified frameless editorial bookplate discography on Artist entry detail page
-    await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=grid', '/lists/albums');
+    await gotoAndAssertOk(page, baseUrl, '/lists/albums?view=grid&labels=1', '/lists/albums');
     const artistLink = page.locator('.catalog-meta-text a', { hasText: 'Miles Davis' }).first();
     await expect(artistLink).toBeVisible();
     await artistLink.click();
@@ -629,8 +725,8 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await flushCssTransitions(page);
 
-    // 5. /lists/starred kind-scoped defaults: ?kind=album (Gallery 1:1), ?kind=podcast (image-only Gallery),
-    //    ?kind=artist (circular Grid), without leaking overrides back to /lists/starred
+    // 5. /lists/starred kind-scoped defaults: ?kind=album (Grid labels OFF), ?kind=podcast (Grid labels OFF),
+    //    ?kind=artist (circular Grid labels ON), without leaking overrides back to /lists/starred
     const starBtnArtist = page.locator('.entry-actions button', { hasText: /\bStar(red)?\b/ });
     await expect(starBtnArtist).toBeVisible();
     if ((await starBtnArtist.getAttribute('aria-pressed')) !== 'true') {
@@ -693,34 +789,36 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
     await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Album/ }).click();
     await expect(page).toHaveURL(/kind=album/);
-    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'false');
     await expect(
       page
         .locator(
-          '[data-catalog-view="gallery"].visual-grid-list, [data-catalog-view="gallery"] .visual-grid-list',
+          '[data-catalog-view="grid"].visual-grid-list, [data-catalog-view="grid"] .visual-grid-list',
         )
         .first(),
     ).toHaveClass(/is-aspect-square/);
     await flushCssTransitions(page);
-    await assertAccessible(page, '/lists/starred?kind=album (default gallery)');
+    await assertAccessible(page, '/lists/starred?kind=album (default wall)');
 
-    // Override /lists/starred?kind=album to grid and verify it does NOT leak to /lists/starred
-    await starredSwitch.locator('[data-view-option="grid"]').click();
-    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+    // Override /lists/starred?kind=album labels ON and verify it does NOT leak to /lists/starred
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'true');
 
-    // /lists/starred?kind=podcast -> image-only Gallery default (zero .catalog-caption underneath)
+    // /lists/starred?kind=podcast -> image-only wall default (zero .catalog-caption underneath)
     await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Podcast Show/ }).click();
     await expect(page).toHaveURL(/kind=podcast/);
-    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'gallery');
-    await expect(page.locator('[data-catalog-view="gallery"]')).toHaveCount(1);
+    await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="off"]')).toHaveCount(1);
     await expect(page.locator('.catalog-caption')).toHaveCount(0);
     await flushCssTransitions(page);
-    await assertAccessible(page, '/lists/starred?kind=podcast (image-only gallery)');
+    await assertAccessible(page, '/lists/starred?kind=podcast (image-only wall)');
 
-    // /lists/starred?kind=artist -> Grid default with circular artist portrait frame
+    // /lists/starred?kind=artist -> labeled Grid default with circular artist portrait frame
     await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Artist/ }).click();
     await expect(page).toHaveURL(/kind=artist/);
     await expect(starredSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-grid-labels-toggle]')).toHaveAttribute('aria-pressed', 'true');
     await expect(
       page.locator('.catalog-tile.is-circular-artist .art-frame.is-circular').first(),
     ).toBeVisible();
@@ -733,27 +831,27 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
   });
 
-  test('QueuePage Want queues support List · Grid · Gallery with Finish/Remove, touch-safe Gallery actions, & zero overflow', async ({
+  test('QueuePage Want queues support List · Grid + Labels + Columns with Finish/Remove, touch-safe cover-wall actions, & zero overflow', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
     const { baseUrl } = ctx.server;
     const stamp = Date.now();
     const tempBookTitle = `Visual Queue Temp Book ${stamp}`;
-    const tempGalleryBookTitle = `Visual Gallery Temp Book ${stamp}`;
+    const tempWallBookTitle = `Visual Wall Temp Book ${stamp}`;
 
     await gotoAndAssertOk(page, baseUrl, '/queue', '/queue');
 
-    // want:book has 0% artwork coverage -> defaults to List (preserving existing tests)
-    const wantSwitch = page.locator('[aria-label="Want to Read (Books) view mode"]');
+    const wantSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'Want to Read (Books)',
+    });
+    const wantSwitch = wantSection.locator('[aria-label="Want to Read (Books) view mode"]');
     await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
     await expect(page.locator('.queue-item-row').first()).toBeVisible();
 
-    // v shortcut cycles the visible Want queue (list -> grid -> gallery -> list) and ignores search input
+    // v shortcut toggles the visible Want queue (list -> grid -> list) and ignores search input
     await page.keyboard.press('v');
     await expect(wantSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await page.keyboard.press('v');
-    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'gallery');
     await page.keyboard.press('v');
     await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
 
@@ -765,8 +863,8 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await queueSearch.blur();
     await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
 
-    // Add disposable books to test Finish -> Rank & Remove inside Grid and Gallery modes
-    for (const title of [tempBookTitle, tempGalleryBookTitle]) {
+    // Add disposable books to test Finish -> Rank & Remove inside labeled and wall Grid modes
+    for (const title of [tempBookTitle, tempWallBookTitle]) {
       await page.locator('#queue-add-title').fill(title);
       await page.locator('#queue-add-kind').selectOption('book');
       await page.locator('#queue-add-action').selectOption('want');
@@ -778,13 +876,15 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       ]);
     }
 
-    // Switch both Want queues to Grid -> check accessibility, zero overflow, Finish -> Rank, Remove
-    const tempQueueSwitch = page.locator('[aria-label="Want: Book view mode"]');
+    const tempQueueSection = page.locator('section.queue-section[data-want-queue-id]', {
+      hasText: 'Want: Book',
+    });
+    const tempQueueSwitch = tempQueueSection.locator('[aria-label="Want: Book view mode"]');
     await wantSwitch.locator('[data-view-option="grid"]').click();
     await tempQueueSwitch.locator('[data-view-option="grid"]').click();
-    await expect(page.locator('[data-queue-view="grid"]').first()).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/queue (want grid, light)');
-    await assertAccessible(page, '/queue (want grid, light)');
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="on"]').first()).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/queue (want labeled grid, light)');
+    await assertAccessible(page, '/queue (want labeled grid, light)');
 
     const tempTile = page.locator('.want-tile.is-grid', { hasText: tempBookTitle });
     await expect(tempTile).toBeVisible();
@@ -801,33 +901,33 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await tempTile.locator('button[data-queue-action="dismiss"]').click();
     await expect(tempTile).toHaveCount(0);
 
-    // Dark mode Grid check
+    // Dark mode labeled Grid check
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/queue (want grid, dark)');
-    await assertAccessible(page, '/queue (want grid, dark)');
+    await assertNoHorizontalOverflow(page, '/queue (want labeled grid, dark)');
+    await assertAccessible(page, '/queue (want labeled grid, dark)');
 
-    // Switch both Want queues to Gallery -> verify touch-safe pointer-events: none until focused
-    await wantSwitch.locator('[data-view-option="gallery"]').click();
-    await tempQueueSwitch.locator('[data-view-option="gallery"]').click();
-    await expect(page.locator('[data-queue-view="gallery"]').first()).toBeVisible();
-    const galleryActions = page.locator('.want-gallery-actions').first();
-    await expect(galleryActions).toHaveCSS('pointer-events', 'none');
-    await assertNoHorizontalOverflow(page, '/queue (want gallery, dark)');
-    await assertAccessible(page, '/queue (want gallery, dark)');
+    // Toggle Labels OFF on both queues -> verify touch-safe pointer-events: none until focused
+    await wantSection.locator('[data-grid-labels-toggle]').click();
+    await tempQueueSection.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]').first()).toBeVisible();
+    const wallActions = page.locator('.want-gallery-actions').first();
+    await expect(wallActions).toHaveCSS('pointer-events', 'none');
+    await assertNoHorizontalOverflow(page, '/queue (want wall, dark)');
+    await assertAccessible(page, '/queue (want wall, dark)');
 
     await page.locator('.want-gallery-cover-link').first().focus();
     await flushCssTransitions(page);
-    await expect(galleryActions).toHaveCSS('pointer-events', 'auto');
-    await assertAccessible(page, '/queue (want gallery focused, dark)');
+    await expect(wallActions).toHaveCSS('pointer-events', 'auto');
+    await assertAccessible(page, '/queue (want wall focused, dark)');
 
-    // Finish -> Rank focus retention + visible finished scrim in Gallery mode
-    const tempGalleryTile = page.locator('.want-tile.is-gallery', {
-      hasText: tempGalleryBookTitle,
+    // Finish -> Rank focus retention + visible finished scrim when Labels are OFF
+    const tempWallTile = page.locator('.want-tile.is-gallery', {
+      hasText: tempWallBookTitle,
     });
-    const galleryFinishBtn = tempGalleryTile.locator('button[data-queue-action="finish"]');
-    await galleryFinishBtn.focus();
+    const wallFinishBtn = tempWallTile.locator('button[data-queue-action="finish"]');
+    await wallFinishBtn.focus();
     await Promise.all([
       page.waitForResponse(
         (r) =>
@@ -837,34 +937,35 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
       ),
       page.keyboard.press('Enter'),
     ]);
-    const galleryRankBtn = tempGalleryTile.locator('button[data-queue-action="rank"]');
-    await expect(galleryRankBtn).toBeVisible();
-    await expect(galleryRankBtn).toBeFocused();
-    await galleryRankBtn.blur();
+    const wallRankBtn = tempWallTile.locator('button[data-queue-action="rank"]');
+    await expect(wallRankBtn).toBeVisible();
+    await expect(wallRankBtn).toBeFocused();
+    await wallRankBtn.blur();
     await flushCssTransitions(page);
-    await expect(tempGalleryTile.locator('.visual-gallery-scrim')).toHaveCSS('opacity', '1');
-    await expect(tempGalleryTile.locator('.visual-gallery-scrim')).toContainText('Finished');
-    await expect(tempGalleryTile.locator('.want-gallery-actions')).toHaveCSS(
+    await expect(tempWallTile.locator('.visual-gallery-scrim')).toHaveCSS('opacity', '1');
+    await expect(tempWallTile.locator('.visual-gallery-scrim')).toContainText('Finished');
+    await expect(tempWallTile.locator('.want-gallery-actions')).toHaveCSS(
       'pointer-events',
       'auto',
     );
-    await assertAccessible(page, '/queue (want gallery finished state, dark)');
-    await tempGalleryTile.locator('button[data-queue-action="dismiss"]').click();
-    await expect(tempGalleryTile).toHaveCount(0);
+    await assertAccessible(page, '/queue (want wall finished state, dark)');
+    await tempWallTile.locator('button[data-queue-action="dismiss"]').click();
+    await expect(tempWallTile).toHaveCount(0);
 
-    // Light mode Gallery check
+    // Light mode wall check
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/queue (want gallery, light)');
-    await assertAccessible(page, '/queue (want gallery, light)');
+    await assertNoHorizontalOverflow(page, '/queue (want wall, light)');
+    await assertAccessible(page, '/queue (want wall, light)');
 
-    // Return Want queue to default List
+    // Restore Labels ON & return Want queue to default List
+    await wantSection.locator('[data-grid-labels-toggle]').click();
     await wantSwitch.locator('[data-view-option="list"]').click();
     await expect(page.locator('.queue-item-row').first()).toBeVisible();
   });
 
-  test('DiaryPage supports Month-grouped Grid & Gallery walls with kind-aware aspect ratios & zero overflow', async ({
+  test('DiaryPage supports Month-grouped Grid with Labels ON & OFF and kind-aware aspect ratios & zero overflow', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
@@ -875,11 +976,9 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
     await expect(page.locator('.diary-entry-row').first()).toBeVisible();
 
-    // v shortcut cycles Diary views and ignores search input
+    // v shortcut toggles Diary views and ignores search input
     await page.keyboard.press('v');
     await expect(diarySwitch).toHaveAttribute('data-view-mode', 'grid');
-    await page.keyboard.press('v');
-    await expect(diarySwitch).toHaveAttribute('data-view-mode', 'gallery');
     await page.keyboard.press('v');
     await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
 
@@ -890,56 +989,57 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await diarySearch.fill('');
     await diarySearch.blur();
 
-    // Switch status to All so Books, Started Album, and Skipped Movie all render across months
     await page.locator('[aria-label="Filter by status"] a', { hasText: 'All' }).click();
     await expect(page).toHaveURL(/status=all/);
     await flushCssTransitions(page);
 
-    // Grid mode: month <h3> headings + bookplate tiles + status/tier badges
+    // Grid mode (labels ON): month <h3> headings + bookplate tiles + status/tier badges
     await diarySwitch.locator('[data-view-option="grid"]').click();
-    const diaryGrid = page.locator('[data-diary-view="grid"]');
+    const diaryGrid = page.locator('[data-diary-view="grid"][data-grid-labels="on"]');
     await expect(diaryGrid).toBeVisible();
     await expect(page.locator('h3.diary-month-head').first()).toBeVisible();
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (grid, light)');
-    await assertAccessible(page, '/diary (grid, light)');
+    await assertNoHorizontalOverflow(page, '/diary (labeled grid, light)');
+    await assertAccessible(page, '/diary (labeled grid, light)');
 
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (grid, dark)');
-    await assertAccessible(page, '/diary (grid, dark)');
+    await assertNoHorizontalOverflow(page, '/diary (labeled grid, dark)');
+    await assertAccessible(page, '/diary (labeled grid, dark)');
 
-    // Gallery mode: month-grouped borderless cover wall + sleeve fallback + dark scrim contrast
-    await diarySwitch.locator('[data-view-option="gallery"]').click();
-    const diaryGallery = page.locator('[data-diary-view="gallery"]');
-    await expect(diaryGallery).toBeVisible();
+    // Toggle Labels OFF: month-grouped borderless cover wall + sleeve fallback + dark scrim contrast
+    await page.locator('[data-grid-labels-toggle]').click();
+    const diaryWall = page.locator('[data-diary-view="grid"][data-grid-labels="off"]');
+    await expect(diaryWall).toBeVisible();
     await expect(page.locator('.diary-month-head').first()).toBeVisible();
     await expect(page.locator('.art-sleeve').first()).toBeVisible();
     await page.locator('.diary-gallery-cover-link').first().focus();
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (gallery, dark)');
-    await assertAccessible(page, '/diary (gallery, dark)');
+    await assertNoHorizontalOverflow(page, '/diary (wall, dark)');
+    await assertAccessible(page, '/diary (wall, dark)');
 
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (gallery, light)');
-    await assertAccessible(page, '/diary (gallery, light)');
+    await assertNoHorizontalOverflow(page, '/diary (wall, light)');
+    await assertAccessible(page, '/diary (wall, light)');
 
-    // Filter Diary to Albums -> resets ?view= to diary:album default (list), then Gallery gives 1:1 square wall
+    // Filter Diary to Albums -> resets ?view= to diary:album default (list), then Grid + Labels OFF gives 1:1 square wall
     await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Album/ }).click();
     await expect(page).toHaveURL(/kind=album/);
     await expect(diarySwitch).toHaveAttribute('data-view-mode', 'list');
-    await diarySwitch.locator('[data-view-option="gallery"]').click();
-    const albumWall = page.locator('[data-diary-view="gallery"]');
+    await diarySwitch.locator('[data-view-option="grid"]').click();
+    await page.locator('[data-grid-labels-toggle]').click();
+    const albumWall = page.locator('[data-diary-view="grid"][data-grid-labels="off"]');
     await expect(albumWall).toHaveAttribute('data-diary-aspect', 'square');
     await expect(page.locator('.art-sleeve')).toContainText('Kind of Blue');
     await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary?status=all&kind=album (1:1 gallery, light)');
-    await assertAccessible(page, '/diary?status=all&kind=album (1:1 gallery, light)');
+    await assertNoHorizontalOverflow(page, '/diary?status=all&kind=album (1:1 wall, light)');
+    await assertAccessible(page, '/diary?status=all&kind=album (1:1 wall, light)');
 
     // Reset back to list
+    await page.locator('[data-grid-labels-toggle]').click();
     await diarySwitch.locator('[data-view-option="list"]').click();
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
   });
@@ -951,8 +1051,6 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     const { baseUrl, serverBin, dataDir } = ctx.server;
     const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-phase3-regression');
 
-    // 1. Seed want:podcasts, want:albums (Gallery default), and want:artists (circular Grid default)
-    //    alongside want:book (List default) via catalog quick-log API
     for (const [title, kind] of [
       ['Architecture FM', 'podcast'],
       ['In a Silent Way', 'album'],
@@ -992,16 +1090,17 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     const albumsSwitch = albumsSection.locator('.view-mode-switch');
     const artistsSwitch = artistsSection.locator('.view-mode-switch');
 
-    // Cross-stack defaults: want:book -> List; want:podcasts & want:albums -> Gallery (zero caption);
-    // want:artists -> Grid with circular artist portrait
+    // Cross-stack defaults: want:book -> List; want:podcasts & want:albums -> Grid (labels OFF);
+    // want:artists -> Grid (labels ON) with circular artist portrait
     await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'gallery');
-    await expect(podcastsSection.locator('[data-queue-view="gallery"]')).toBeVisible();
+    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(podcastsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
     await expect(podcastsSection.locator('.want-caption')).toHaveCount(0);
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
-    await expect(albumsSection.locator('[data-queue-view="gallery"]')).toBeVisible();
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(albumsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
     await expect(albumsSection.locator('.want-caption')).toHaveCount(0);
     await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(artistsSection.locator('[data-queue-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(
       artistsSection.locator('.want-tile.is-circular-artist .art-frame.is-circular').first(),
     ).toBeVisible();
@@ -1009,12 +1108,12 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     await assertAccessible(page, '/queue (multi-queue defaults, light)');
 
     // Focus an item inside want:podcasts and press v TWICE:
-    // ONLY want:podcasts cycles gallery -> list -> grid while sibling queues stay untouched & focus stays inside it
+    // ONLY want:podcasts toggles grid -> list -> grid (preserving labels OFF!) while siblings stay untouched
     await podcastsSection.locator('.want-gallery-cover-link').first().focus();
     await page.keyboard.press('v');
     await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'list');
     await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
     await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
 
     const activeQueueIdAfterFirst = await page.evaluate(
@@ -1027,8 +1126,9 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
 
     await page.keyboard.press('v');
     await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(podcastsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
     await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'gallery');
+    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
     await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
 
     const activeQueueIdAfterSecond = await page.evaluate(
@@ -1037,10 +1137,6 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
         null,
     );
     expect(activeQueueIdAfterSecond).toBe(podcastsQueueId);
-
-    // Restore podcasts queue back to default gallery
-    await page.keyboard.press('v');
-    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'gallery');
 
     // 2. Movie/Book/TV/Game EntryHero renders portrait poster artwork at true 2:3 aspect (height/width ≈ 1.5)
     const posterUrl = `${baseUrl}/__test-poster-ratio.png`;
@@ -1062,7 +1158,6 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     const createdMovie = (await movieRes.json()) as { id: string };
     expect(createdMovie.id).toBeTruthy();
 
-    // Fulfill posterUrl with a 1x1 square PNG so aspect ratio 2:3 comes strictly from CSS `.entry-art.is-poster`
     const png1x1 = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
       'base64',

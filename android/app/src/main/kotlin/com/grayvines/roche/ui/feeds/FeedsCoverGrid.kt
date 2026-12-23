@@ -31,13 +31,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.CoverAspectBucket
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
+import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.buildFeedTileContentDescription
 import com.grayvines.roche.model.resolveFeedFullCoverUrl
 import com.grayvines.roche.ui.components.CoverArtworkFrame
@@ -46,6 +47,7 @@ import com.grayvines.roche.ui.components.CoverUnreadCountPill
 import com.grayvines.roche.ui.components.GALLERY_SECTION_H_PADDING
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GalleryEditorialSectionHeader
+import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -53,6 +55,7 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
+import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -66,43 +69,49 @@ private const val FEED_TILE_LONG_CLICK_LABEL = "More feed actions"
 internal fun SubscribedFeedsCoverGrid(
     feeds: List<FeedItem>,
     refreshingFeedIds: Set<String>,
-    viewMode: DisplayViewMode,
+    config: ViewModeConfig,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
 ) {
     val activeRows = remember(feeds) { feeds.filter { !it.isArchived } }
     val archivedRows = remember(feeds) { feeds.filter { it.isArchived } }
-    val isGallery = viewMode == DisplayViewMode.GALLERY
+    val isCoverWall = config.isCoverWall
 
     RocheCoverLazyGrid(
-        viewMode = viewMode,
+        config = config,
         aspectBucket = CoverAspectBucket.SQUARE,
         gridState = gridState,
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
         gridTopPadding = 14.dp,
-        testTag = if (isGallery) "feeds_gallery_grid" else "feeds_cover_grid",
+        testTag = if (isCoverWall) "feeds_gallery_grid" else "feeds_cover_grid",
     ) {
         feedCoverGridItems(
             feeds = activeRows,
             refreshingFeedIds = refreshingFeedIds,
-            isGallery = isGallery,
+            isCoverWall = isCoverWall,
             isArchivedSection = false,
             onAction = onAction,
         )
         if (archivedRows.isNotEmpty()) {
             item(key = "archived_feeds_grid_header", span = { GridItemSpan(maxLineSpan) }) {
+                val headerHorizontalPadding =
+                    if (isCoverWall) {
+                        GALLERY_SECTION_H_PADDING
+                    } else {
+                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+                    }
                 GalleryEditorialSectionHeader(
                     label = "Paused Feeds",
                     count = archivedRows.size,
                     isFirst = activeRows.isEmpty(),
-                    horizontalPadding = if (isGallery) GALLERY_SECTION_H_PADDING else 0.dp,
+                    horizontalPadding = headerHorizontalPadding,
                     modifier = Modifier.testTag("archived_feeds_section_header"),
                 )
             }
             feedCoverGridItems(
                 feeds = archivedRows,
                 refreshingFeedIds = refreshingFeedIds,
-                isGallery = isGallery,
+                isCoverWall = isCoverWall,
                 isArchivedSection = true,
                 onAction = onAction,
             )
@@ -113,13 +122,13 @@ internal fun SubscribedFeedsCoverGrid(
 private fun LazyGridScope.feedCoverGridItems(
     feeds: List<FeedItem>,
     refreshingFeedIds: Set<String>,
-    isGallery: Boolean,
+    isCoverWall: Boolean,
     isArchivedSection: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
     items(items = feeds, key = { feed -> feed.id }) { feed ->
         val isRefreshing = feed.id in refreshingFeedIds
-        if (isGallery) {
+        if (isCoverWall) {
             FeedGalleryTile(
                 feed = feed,
                 isArchived = isArchivedSection || feed.isArchived,
@@ -195,6 +204,7 @@ private fun FeedBookplateCaptionBlock(
     isArchived: Boolean,
 ) {
     val colors = LocalRocheColors.current
+    val captionType = rememberBookplateCaptionTypography()
     Column(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
@@ -203,18 +213,26 @@ private fun FeedBookplateCaptionBlock(
             text = cleanTitle,
             color = if (isArchived) colors.textSecondary else colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 13.5.sp,
-            lineHeight = 17.5.sp,
+            fontSize = captionType.titleFontSize,
+            lineHeight = captionType.titleLineHeight,
             fontWeight = FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        FeedBookplateMetaLine(feed = feed, isArchived = isArchived)
+        FeedBookplateMetaLine(
+            feed = feed,
+            isArchived = isArchived,
+            metaFontSize = captionType.metaFontSize,
+        )
     }
 }
 
 @Composable
-private fun FeedBookplateMetaLine(feed: FeedItem, isArchived: Boolean) {
+private fun FeedBookplateMetaLine(
+    feed: FeedItem,
+    isArchived: Boolean,
+    metaFontSize: TextUnit,
+) {
     val colors = LocalRocheColors.current
     val metaText = remember(feed, isArchived) { buildFeedGridMetaText(feed, isArchived) }
     Row(
@@ -227,7 +245,7 @@ private fun FeedBookplateMetaLine(feed: FeedItem, isArchived: Boolean) {
                 text = "Error",
                 color = colors.accentIndianRed,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
+                fontSize = metaFontSize,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
@@ -236,7 +254,7 @@ private fun FeedBookplateMetaLine(feed: FeedItem, isArchived: Boolean) {
             text = metaText,
             color = colors.textMuted,
             fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
+            fontSize = metaFontSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -310,13 +328,30 @@ private fun FeedGalleryTile(
     )
 }
 
-/** Warm 1:1 bookplate backing for RSS / arXiv or artwork-less feeds in `GRID` mode. */
+/** Warm 1:1 bookplate backing for RSS / arXiv or artwork-less feeds in labeled grid mode. */
 @Composable
 private fun FeedGridFaviconPlate(feed: FeedItem, cleanTitle: String) {
     val colors = LocalRocheColors.current
+    val metrics = LocalGridTileMetrics.current
+    val platePadding =
+        when {
+            metrics.isMicro -> 4.dp
+            metrics.isCompactWidth -> 8.dp
+            else -> 12.dp
+        }
+    val faviconSize =
+        when {
+            metrics.isMicro -> 24.dp
+            metrics.isCompactWidth -> 32.dp
+            else -> 40.dp
+        }
     Column(
-        modifier = Modifier.fillMaxSize().padding(12.dp).clearAndSetSemantics {},
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        modifier = Modifier.fillMaxSize().padding(platePadding).clearAndSetSemantics {},
+        verticalArrangement =
+            Arrangement.spacedBy(
+                if (metrics.isMicro) 4.dp else 8.dp,
+                Alignment.CenterVertically,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         SiteFaviconBadge(
@@ -324,9 +359,9 @@ private fun FeedGridFaviconPlate(feed: FeedItem, cleanTitle: String) {
             domain = feed.displayDomain,
             title = cleanTitle,
             feedType = feed.feedType,
-            size = 40.dp,
+            size = faviconSize,
         )
-        if (feed.displayDomain.isNotBlank()) {
+        if (!metrics.isMicro && feed.displayDomain.isNotBlank()) {
             Text(
                 text = feed.displayDomain,
                 color = colors.textMuted,
@@ -341,15 +376,27 @@ private fun FeedGridFaviconPlate(feed: FeedItem, cleanTitle: String) {
 }
 
 /**
- * Archival plate rendered inside `GALLERY` tiles for RSS / arXiv or artwork-less feeds so every
+ * Archival plate rendered inside cover-wall tiles for RSS / arXiv or artwork-less feeds so every
  * tile stays identifiable without upscaling tiny site favicons.
  */
 @Composable
 private fun FeedGalleryArchivalPlate(feed: FeedItem, cleanTitle: String) {
     val colors = LocalRocheColors.current
+    val metrics = LocalGridTileMetrics.current
+    val platePadding = if (metrics.isMicro) 4.dp else 8.dp
+    val faviconSize =
+        when {
+            metrics.isMicro -> 22.dp
+            metrics.isCompactWidth -> 28.dp
+            else -> 36.dp
+        }
     Column(
-        modifier = Modifier.fillMaxSize().padding(8.dp).clearAndSetSemantics {},
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        modifier = Modifier.fillMaxSize().padding(platePadding).clearAndSetSemantics {},
+        verticalArrangement =
+            Arrangement.spacedBy(
+                if (metrics.isMicro) 3.dp else 6.dp,
+                Alignment.CenterVertically,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         SiteFaviconBadge(
@@ -357,15 +404,15 @@ private fun FeedGalleryArchivalPlate(feed: FeedItem, cleanTitle: String) {
             domain = feed.displayDomain,
             title = cleanTitle,
             feedType = feed.feedType,
-            size = 36.dp,
+            size = faviconSize,
         )
         Text(
             text = cleanTitle.ifBlank { feed.displayDomain },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
-            fontSize = 11.5.sp,
-            lineHeight = 14.5.sp,
-            maxLines = 2,
+            fontSize = if (metrics.isMicro) 9.5.sp else 11.5.sp,
+            lineHeight = if (metrics.isMicro) 11.5.sp else 14.5.sp,
+            maxLines = if (metrics.isMicro) 1 else 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
@@ -379,6 +426,7 @@ private fun BoxScope.FeedGalleryStatusOverlays(
     isRefreshing: Boolean,
 ) {
     val colors = LocalRocheColors.current
+    val isMicroWidth = LocalGridTileMetrics.current.isMicroWidth
     if (feed.unreadCount > 0) {
         CoverUnreadCountPill(
             unreadCount = feed.unreadCount,
@@ -392,23 +440,30 @@ private fun BoxScope.FeedGalleryStatusOverlays(
         )
     }
     if (showPausedBadge) {
-        Box(
-            modifier =
-                Modifier.align(Alignment.BottomStart)
-                    .padding(5.dp)
-                    .clip(RocheShapes.Pill)
-                    .background(colors.surface.copy(alpha = 0.90f))
-                    .border(0.75.dp, colors.border, RocheShapes.Pill)
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                    .clearAndSetSemantics {}
-        ) {
-            Text(
-                text = "Paused",
-                color = colors.textSecondary,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp,
-                maxLines = 1,
+        if (isMicroWidth) {
+            CoverStatusDot(
+                color = colors.textMuted,
+                modifier = Modifier.align(Alignment.BottomStart),
             )
+        } else {
+            Box(
+                modifier =
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(5.dp)
+                        .clip(RocheShapes.Pill)
+                        .background(colors.surface.copy(alpha = 0.90f))
+                        .border(0.75.dp, colors.border, RocheShapes.Pill)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .clearAndSetSemantics {}
+            ) {
+                Text(
+                    text = "Paused",
+                    color = colors.textSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                )
+            }
         }
     }
     if (isRefreshing) {
@@ -419,19 +474,20 @@ private fun BoxScope.FeedGalleryStatusOverlays(
 @Composable
 private fun FeedRefreshingSpinnerOverlay(modifier: Modifier = Modifier) {
     val colors = LocalRocheColors.current
+    val isMicro = LocalGridTileMetrics.current.isMicro
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             modifier
-                .padding(5.dp)
-                .size(24.dp)
+                .padding(if (isMicro) 3.dp else 5.dp)
+                .size(if (isMicro) 18.dp else 24.dp)
                 .clip(CircleShape)
                 .background(colors.surface.copy(alpha = 0.92f))
                 .border(0.75.dp, colors.border, CircleShape)
                 .clearAndSetSemantics {},
     ) {
         CircularProgressIndicator(
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(if (isMicro) 11.dp else 14.dp),
             strokeWidth = 1.8.dp,
             color = colors.accentBlue,
         )
