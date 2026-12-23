@@ -54,8 +54,6 @@ pub use youtube_html::{
     parse_youtube_watch_metadata,
 };
 
-pub use crate::xml_util::decode_html_entities;
-
 use crate::{
     domain::FeedType,
     identity::{canonicalize_sync_url, canonicalize_url_match_key},

@@ -153,6 +153,13 @@ private fun InboxCoverGridScrollEffects(
     )
 }
 
+internal data class ReaderCoverTileStyle(
+    val showChannelName: Boolean,
+    val showUnreadState: Boolean = true,
+    val alwaysShowStar: Boolean = false,
+    val bookplateContentScale: ContentScale = ContentScale.Crop,
+)
+
 @Composable
 private fun InboxCoverGridTileHost(
     entry: InboxEntry,
@@ -172,21 +179,34 @@ private fun InboxCoverGridTileHost(
             onOpenVideo = onOpenVideo,
         )
     val onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) }
+    val accessibilityLabel =
+        remember(entry, showChannelName, isPlayingAudio) {
+            buildInboxTileContentDescription(
+                entry = entry,
+                includeFeedTitle = showChannelName,
+                isPlayingAudio = isPlayingAudio,
+            )
+        }
+    val testTag = "entry_tile_${entry.id}"
     if (isCoverWall) {
-        InboxGalleryTile(
+        ReaderCoverGalleryTile(
             entry = entry,
             aspectRatio = aspectRatio,
-            showChannelName = showChannelName,
+            testTag = testTag,
+            accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
+            showUnreadCornerDot = true,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
     } else {
-        InboxBookplateGridTile(
+        ReaderCoverBookplateTile(
             entry = entry,
             aspectRatio = aspectRatio,
-            showChannelName = showChannelName,
+            testTag = testTag,
+            accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
+            style = ReaderCoverTileStyle(showChannelName = showChannelName),
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -194,11 +214,13 @@ private fun InboxCoverGridTileHost(
 }
 
 @Composable
-private fun InboxBookplateGridTile(
+internal fun ReaderCoverBookplateTile(
     entry: InboxEntry,
     aspectRatio: Float,
-    showChannelName: Boolean,
+    testTag: String,
+    accessibilityLabel: String,
     isPlayingAudio: Boolean,
+    style: ReaderCoverTileStyle,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -209,16 +231,8 @@ private fun InboxBookplateGridTile(
             thumbnailUrl = primaryThumb,
             fallbackThumbnailUrl = fallbackThumb,
             offlineItemId = entry.id,
-            contentScale = ContentScale.Crop,
+            contentScale = style.bookplateContentScale,
         )
-    val accessibilityLabel =
-        remember(entry, showChannelName, isPlayingAudio) {
-            buildInboxTileContentDescription(
-                entry = entry,
-                includeFeedTitle = showChannelName,
-                isPlayingAudio = isPlayingAudio,
-            )
-        }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -226,7 +240,7 @@ private fun InboxBookplateGridTile(
             Modifier.fillMaxWidth()
                 .clip(RocheShapes.Card)
                 .coverTileInteraction(
-                    testTag = "entry_tile_${entry.id}",
+                    testTag = testTag,
                     accessibilityLabel = accessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
@@ -236,6 +250,7 @@ private fun InboxBookplateGridTile(
             aspectRatio = aspectRatio,
             painter = painter,
             shape = RocheShapes.Card,
+            contentScale = style.bookplateContentScale,
             fallbackContent = { InboxGridArtworkFallback(entry = entry) },
             overlayContent = {
                 InboxCoverOverlays(
@@ -245,16 +260,18 @@ private fun InboxBookplateGridTile(
                 )
             },
         )
-        InboxGridCaptionBlock(entry = entry, showChannelName = showChannelName)
+        ReaderGridCaptionBlock(entry = entry, style = style)
     }
 }
 
 @Composable
-private fun InboxGalleryTile(
+internal fun ReaderCoverGalleryTile(
     entry: InboxEntry,
     aspectRatio: Float,
-    showChannelName: Boolean,
+    testTag: String,
+    accessibilityLabel: String,
     isPlayingAudio: Boolean,
+    showUnreadCornerDot: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -267,16 +284,12 @@ private fun InboxGalleryTile(
             offlineItemId = entry.id,
             contentScale = ContentScale.Crop,
         )
-    val accessibilityLabel =
-        remember(entry, showChannelName, isPlayingAudio) {
-            buildInboxTileContentDescription(entry, showChannelName, isPlayingAudio)
-        }
     val sleeveKicker =
         remember(entry.feedTitle, entry.publishedAt, entry.createdAt) {
             buildInboxSleeveKicker(entry)
         }
     val bottomClearance = if (hasInboxGalleryBottomOverlay(entry)) 30.dp else 8.dp
-    val topEndClearance = if (entry.isNew) 14.dp else 0.dp
+    val topEndClearance = if (showUnreadCornerDot && entry.isNew) 14.dp else 0.dp
 
     CoverArtworkFrame(
         aspectRatio = aspectRatio,
@@ -287,7 +300,7 @@ private fun InboxGalleryTile(
         showBorderWhenFallback = true,
         modifier =
             Modifier.coverTileInteraction(
-                testTag = "entry_tile_${entry.id}",
+                testTag = testTag,
                 accessibilityLabel = accessibilityLabel,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -305,16 +318,16 @@ private fun InboxGalleryTile(
             InboxCoverOverlays(
                 entry = entry,
                 isPlayingAudio = isPlayingAudio,
-                showUnreadCornerDot = true,
+                showUnreadCornerDot = showUnreadCornerDot,
             )
         },
     )
 }
 
-internal fun hasInboxGalleryBottomOverlay(entry: InboxEntry): Boolean =
+private fun hasInboxGalleryBottomOverlay(entry: InboxEntry): Boolean =
     entry.isPlayableAudio || resolveInboxCoverDurationLabel(entry) != null || entry.isInProgress
 
-internal fun buildInboxSleeveKicker(entry: InboxEntry): String {
+private fun buildInboxSleeveKicker(entry: InboxEntry): String {
     val cleanFeed = stripInlineMathDelimiters(entry.feedTitle)
     return if (cleanFeed.isNotBlank()) {
         "$cleanFeed · ${entry.formattedPublishedLabel}"
@@ -340,7 +353,7 @@ internal fun resolveInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, St
 }
 
 @Composable
-internal fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, String?> =
+private fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, String?> =
     remember(
         entry.thumbnailUrl,
         entry.contentHtml,
@@ -353,7 +366,7 @@ internal fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, S
     }
 
 @Composable
-internal fun InboxGridArtworkFallback(entry: InboxEntry) {
+private fun InboxGridArtworkFallback(entry: InboxEntry) {
     val colors = LocalRocheColors.current
     if (entry.isPlayableAudio) {
         Canvas(modifier = Modifier.fillMaxSize().clearAndSetSemantics {}) {
@@ -365,7 +378,7 @@ internal fun InboxGridArtworkFallback(entry: InboxEntry) {
 }
 
 @Composable
-internal fun BoxScope.InboxCoverOverlays(
+private fun BoxScope.InboxCoverOverlays(
     entry: InboxEntry,
     isPlayingAudio: Boolean,
     showUnreadCornerDot: Boolean,
@@ -449,7 +462,7 @@ private fun InboxAudioPlayBadge(
     }
 }
 
-internal fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
+private fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
     val raw = entry.duration?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return when {
         entry.isVideo -> raw
@@ -459,17 +472,19 @@ internal fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
 }
 
 @Composable
-private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
+private fun ReaderGridCaptionBlock(entry: InboxEntry, style: ReaderCoverTileStyle) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
     val metaLine =
-        remember(entry, showChannelName) { buildInboxGridMetaText(entry, showChannelName) }
+        remember(entry, style.showChannelName) {
+            buildInboxGridMetaText(entry, style.showChannelName)
+        }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(3.dp),
         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
     ) {
-        InboxGridTitleRow(entry = entry)
+        ReaderGridTitleRow(entry = entry, showUnreadState = style.showUnreadState)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -483,7 +498,7 @@ private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (entry.isFavorite) {
+            if (style.alwaysShowStar || entry.isFavorite) {
                 StarIcon(tint = colors.accentEcru, isStarred = true, size = 11.dp)
             }
             if (entry.isCachedOffline) {
@@ -499,12 +514,12 @@ private fun InboxGridCaptionBlock(entry: InboxEntry, showChannelName: Boolean) {
 }
 
 @Composable
-private fun InboxGridTitleRow(entry: InboxEntry) {
+private fun ReaderGridTitleRow(entry: InboxEntry, showUnreadState: Boolean) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
     val titleColor =
         when {
-            entry.isNew -> colors.textPrimary
+            !showUnreadState || entry.isNew -> colors.textPrimary
             entry.isDismissed -> colors.textMuted
             else -> colors.textSecondary
         }
@@ -513,7 +528,7 @@ private fun InboxGridTitleRow(entry: InboxEntry) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        if (entry.isNew) {
+        if (showUnreadState && entry.isNew) {
             Box(
                 modifier =
                     Modifier.padding(top = if (captionType.isMicroWidth) 4.dp else 6.dp)

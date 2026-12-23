@@ -393,7 +393,7 @@ internal fun CoverArtworkFrame(
     }
 }
 
-private const val DEFAULT_COVER_LONG_CLICK_LABEL = "More entry actions"
+internal const val DEFAULT_COVER_LONG_CLICK_LABEL = "More entry actions"
 
 @OptIn(ExperimentalFoundationApi::class)
 internal fun Modifier.coverTileInteraction(

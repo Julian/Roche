@@ -9,18 +9,17 @@ use roche_core::{
         PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed,
         YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
         build_youtube_browse_continuation_url, build_youtube_browse_post_body,
-        clean_non_placeholder_title, count_antennapod_queue_changes, decode_html_entities,
-        discover_feed_metadata, export_opml_xml, extract_html_favicon_urls,
-        extract_podcast_metadata_from_value, extract_youtube_html_channel_avatar,
-        extract_youtube_video_duration_secs, format_plain_text_description_html,
-        is_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
-        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
-        merge_antennapod_feed_settings, merge_antennapod_queue_order,
-        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
-        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
-        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_fields,
-        validate_antennapod_db_header,
+        clean_non_placeholder_title, count_antennapod_queue_changes, discover_feed_metadata,
+        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_value,
+        extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
+        format_plain_text_description_html, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
+        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
+        matches_podcast_episode_filter, merge_antennapod_feed_settings,
+        merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
+        parse_feed_xml, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
+        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
     },
 };
 use serde_json::Value;
@@ -66,19 +65,13 @@ impl FfiPodcastEpisodeMetaPatch {
 }
 
 // ---------------------------------------------------------------------------
-// Duration & HTML entity helpers
+// Duration helper
 // ---------------------------------------------------------------------------
 
 #[uniffi::export]
 #[must_use]
 pub fn feed_parse_duration_secs(raw: String) -> Option<i64> {
     parse_duration_secs(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn feed_decode_html_entities(raw: String) -> String {
-    decode_html_entities(&raw)
 }
 
 // ---------------------------------------------------------------------------

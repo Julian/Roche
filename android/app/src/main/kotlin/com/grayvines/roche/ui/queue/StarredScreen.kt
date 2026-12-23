@@ -38,6 +38,7 @@ import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
@@ -207,7 +208,7 @@ fun StarredTabContent(
 @Composable
 private fun StarredTabScaffold(
     presentation: StarredTabPresentation,
-    viewPresentation: StarredViewPresentation,
+    viewPresentation: CoverViewPresentation,
     state: StarredUiState,
     listState: LazyListState,
     gridState: LazyGridState,
@@ -267,7 +268,7 @@ private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
     canRankInStars: Boolean,
-    viewPresentation: StarredViewPresentation,
+    viewPresentation: CoverViewPresentation,
     state: StarredUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
@@ -382,7 +383,7 @@ private fun StarredListHeaderBar(
 private fun StarredTypeFilterStrip(
     chips: List<StarredFilterChipSpec>,
     selectedKey: String,
-    viewPresentation: StarredViewPresentation,
+    viewPresentation: CoverViewPresentation,
     onSelectChip: (StarredFilterChipSpec) -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
 ) {

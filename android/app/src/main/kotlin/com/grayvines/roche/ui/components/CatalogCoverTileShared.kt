@@ -3,8 +3,29 @@ package com.grayvines.roche.ui.components
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
 import com.grayvines.roche.model.CoverAspectBucket
+import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.ViewModeConfig
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
+
+internal data class CoverViewPresentation(
+    val scopeKey: String,
+    val dominantKind: EntryKind?,
+    val aspectBucket: CoverAspectBucket,
+    val defaultConfig: ViewModeConfig,
+    val config: ViewModeConfig,
+    val savedOverride: ViewModeOverride?,
+) {
+    val viewMode: DisplayViewMode
+        get() = config.mode
+
+    val showLabels: Boolean
+        get() = config.showLabels
+
+    val hasOverride: Boolean
+        get() = savedOverride != null
+}
 
 internal data class CatalogBookplateArtworkStyle(
     val isCircularArtist: Boolean,

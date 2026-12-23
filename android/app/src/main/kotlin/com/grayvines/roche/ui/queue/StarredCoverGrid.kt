@@ -1,36 +1,17 @@
 package com.grayvines.roche.ui.queue
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
-import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
-import com.grayvines.roche.model.CoverAspectBucket
-import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.model.buildInboxTileContentDescription
@@ -42,58 +23,28 @@ import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.model.starredViewScopeKey
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.effectiveTier
-import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
-import com.grayvines.roche.ui.components.CoverArtworkFrame
-import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
-import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
-import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
+import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
+import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
+import com.grayvines.roche.ui.components.CatalogCoverTileSpec
+import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
+import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
-import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
-import com.grayvines.roche.ui.components.coverTileInteraction
-import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
-import com.grayvines.roche.ui.components.resolveCatalogBookplateArtworkStyle
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
-import com.grayvines.roche.ui.components.usesPortraitFocalAlignment
-import com.grayvines.roche.ui.inbox.InboxCoverOverlays
-import com.grayvines.roche.ui.inbox.InboxGridArtworkFallback
-import com.grayvines.roche.ui.inbox.buildInboxGridMetaText
-import com.grayvines.roche.ui.inbox.buildInboxSleeveKicker
-import com.grayvines.roche.ui.inbox.hasInboxGalleryBottomOverlay
-import com.grayvines.roche.ui.inbox.rememberInboxCoverThumbnailUrls
+import com.grayvines.roche.ui.inbox.ReaderCoverBookplateTile
+import com.grayvines.roche.ui.inbox.ReaderCoverGalleryTile
+import com.grayvines.roche.ui.inbox.ReaderCoverTileStyle
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.StarredUiState
-import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RocheShapes
-import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 private const val STARRED_COLLECTION_LABEL = "Starred"
-
-internal data class StarredViewPresentation(
-    val scopeKey: String,
-    val dominantKind: EntryKind?,
-    val aspectBucket: CoverAspectBucket,
-    val defaultConfig: ViewModeConfig,
-    val config: ViewModeConfig,
-    val savedOverride: ViewModeOverride?,
-) {
-    val viewMode: DisplayViewMode
-        get() = config.mode
-
-    val showLabels: Boolean
-        get() = config.showLabels
-
-    val hasOverride: Boolean
-        get() = savedOverride != null
-}
 
 internal fun resolveStarredRowKind(row: StarredDisplayRow): EntryKind =
     when (row) {
@@ -105,12 +56,6 @@ private fun resolveReaderPrimaryOrFallbackCoverUrl(entry: InboxEntry): String? {
     val (primary, fallback) = resolveInboxCoverThumbnailUrls(entry)
     return primary ?: fallback
 }
-
-internal fun resolveStarredRowCoverUrl(row: StarredDisplayRow): String? =
-    when (row) {
-        is StarredDisplayRow.ReaderRow -> resolveReaderPrimaryOrFallbackCoverUrl(row.entry)
-        is StarredDisplayRow.CatalogRow -> row.item.entry.thumbnailUrl
-    }
 
 internal fun hasStarredRowValidArtwork(row: StarredDisplayRow): Boolean =
     when (row) {
@@ -131,7 +76,7 @@ internal fun resolveStarredViewPresentation(
     overrides: Map<String, ViewModeOverride>,
     collectionKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     baselineArtworkCoverage: Float? = null,
-): StarredViewPresentation {
+): CoverViewPresentation {
     val scopeKey = starredViewScopeKey(activeChip.key)
     val sqlKinds = activeChip.sqlKinds.toList()
     val filteredCollectionCounts =
@@ -161,7 +106,7 @@ internal fun resolveStarredViewPresentation(
     val artworkCoverage = baselineArtworkCoverage ?: computeStarredRowsArtworkCoverage(visibleRows)
     val defaultConfig = defaultStarredViewConfig(dominantKind, artworkCoverage, sqlKinds)
     val savedOverride = overrides[scopeKey]
-    return StarredViewPresentation(
+    return CoverViewPresentation(
         scopeKey = scopeKey,
         dominantKind = dominantKind,
         aspectBucket = aspectBucket,
@@ -204,7 +149,7 @@ internal fun StarredCoverGrid(
     rows: List<StarredDisplayRow>,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: StarredViewPresentation,
+    presentation: CoverViewPresentation,
     activeAudioEntryId: String?,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
@@ -249,7 +194,7 @@ private fun StarredCoverGridTileHost(
     row: StarredDisplayRow,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: StarredViewPresentation,
+    presentation: CoverViewPresentation,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -278,7 +223,7 @@ private fun StarredCoverGridTileHost(
 @Composable
 private fun StarredReaderTileHost(
     entry: InboxEntry,
-    presentation: StarredViewPresentation,
+    presentation: CoverViewPresentation,
     isPlayingAudio: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -292,19 +237,38 @@ private fun StarredReaderTileHost(
             onOpenVideo = onOpenVideo,
         )
     val onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) }
+    val accessibilityLabel =
+        remember(entry, isPlayingAudio) {
+            buildStarredReaderTileContentDescription(entry, isPlayingAudio)
+        }
+    val testTag = "starred_entry_tile_${entry.id}"
     if (presentation.config.isCoverWall) {
-        StarredReaderGalleryTile(
+        ReaderCoverGalleryTile(
             entry = entry,
             aspectRatio = presentation.aspectBucket.ratio,
+            testTag = testTag,
+            accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
+            showUnreadCornerDot = false,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
     } else {
-        StarredReaderBookplateTile(
+        val needsMatteFit = aspectBucketForKind(entry.entryKind) != presentation.aspectBucket
+        ReaderCoverBookplateTile(
             entry = entry,
-            presentation = presentation,
+            aspectRatio = presentation.aspectBucket.ratio,
+            testTag = testTag,
+            accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
+            style =
+                ReaderCoverTileStyle(
+                    showChannelName = true,
+                    showUnreadState = false,
+                    alwaysShowStar = true,
+                    bookplateContentScale =
+                        if (needsMatteFit) ContentScale.Fit else ContentScale.Crop,
+                ),
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -316,7 +280,7 @@ private fun StarredCatalogTileHost(
     item: RankedCatalogEntry,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: StarredViewPresentation,
+    presentation: CoverViewPresentation,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -326,19 +290,39 @@ private fun StarredCatalogTileHost(
     val onOpen =
         resolveStarredCatalogOpenAction(item, state, onAction, onOpenExternalUrl)
             ?: onOpenContextSheet
+    val entry = item.entry
+    val accessibilityLabel = remember(item) { buildStarredCatalogTileContentDescription(item) }
+    val tileSpec =
+        CatalogCoverTileSpec(
+            testTag = "starred_catalog_tile_${entry.id}",
+            title = entry.title,
+            kind = entry.kind,
+            thumbnailUrl = entry.thumbnailUrl,
+            accessibilityLabel = accessibilityLabel,
+        )
     if (presentation.config.isCoverWall) {
-        StarredCatalogGalleryTile(
-            item = item,
+        val sleeveKicker =
+            remember(entry.kind, entry.releaseYear) {
+                buildCatalogSleeveKicker(entry.kind, entry.releaseYear)
+            }
+        CatalogCoverGalleryTile(
+            spec = tileSpec,
+            sleeve =
+                CatalogGallerySleeveSpec(kicker = sleeveKicker, creator = entry.primaryCreator),
             aspectRatio = presentation.aspectBucket.ratio,
             onClick = onOpen,
             onLongClick = onOpenContextSheet,
         )
     } else {
-        StarredCatalogBookplateTile(
-            item = item,
-            presentation = presentation,
+        val effectiveTier = item.effectiveTier
+        CatalogCoverBookplateTile(
+            spec = tileSpec,
+            subtitle = entry.subtitleLine.ifBlank { entry.kind.displayLabel },
+            dominantKind = presentation.dominantKind,
+            aspectBucket = presentation.aspectBucket,
             onClick = onOpen,
             onLongClick = onOpenContextSheet,
+            trailingMeta = effectiveTier?.let { tier -> { TierBadgePill(tier = tier) } },
         )
     }
 }
@@ -382,304 +366,5 @@ private fun resolveStarredCatalogOpenAction(
         onOpenVideo = onOpenVideo,
         subscribedFeedIds = state.subscribedFeedIds,
         onOpenFeed = { feedId -> onAction(MainAction.FilterByFeed(feedId)) },
-    )
-}
-
-@Composable
-private fun StarredReaderBookplateTile(
-    entry: InboxEntry,
-    presentation: StarredViewPresentation,
-    isPlayingAudio: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
-    val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
-    val needsMatteFit = aspectBucketForKind(entry.entryKind) != presentation.aspectBucket
-    val contentScale = if (needsMatteFit) ContentScale.Fit else ContentScale.Crop
-    val painter =
-        rememberGridCoverPainter(
-            serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = primaryThumb,
-            fallbackThumbnailUrl = fallbackThumb,
-            offlineItemId = entry.id,
-            contentScale = contentScale,
-        )
-    val accessibilityLabel =
-        remember(entry, isPlayingAudio) {
-            buildStarredReaderTileContentDescription(entry, isPlayingAudio)
-        }
-    Column(
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
-                .coverTileInteraction(
-                    testTag = "starred_entry_tile_${entry.id}",
-                    accessibilityLabel = accessibilityLabel,
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                ),
-    ) {
-        CoverArtworkFrame(
-            aspectRatio = presentation.aspectBucket.ratio,
-            painter = painter,
-            shape = RocheShapes.Card,
-            contentScale = contentScale,
-            fallbackContent = { InboxGridArtworkFallback(entry = entry) },
-            overlayContent = {
-                InboxCoverOverlays(
-                    entry = entry,
-                    isPlayingAudio = isPlayingAudio,
-                    showUnreadCornerDot = false,
-                )
-            },
-        )
-        StarredReaderCaptionBlock(entry = entry)
-    }
-}
-
-@Composable
-private fun StarredReaderGalleryTile(
-    entry: InboxEntry,
-    aspectRatio: Float,
-    isPlayingAudio: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
-    val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
-    val painter =
-        rememberGridCoverPainter(
-            serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = primaryThumb,
-            fallbackThumbnailUrl = fallbackThumb,
-            offlineItemId = entry.id,
-            contentScale = ContentScale.Crop,
-        )
-    val accessibilityLabel =
-        remember(entry, isPlayingAudio) {
-            buildStarredReaderTileContentDescription(entry, isPlayingAudio)
-        }
-    val sleeveKicker =
-        remember(entry.feedTitle, entry.publishedAt, entry.createdAt) {
-            buildInboxSleeveKicker(entry)
-        }
-    val bottomClearance = if (hasInboxGalleryBottomOverlay(entry)) 30.dp else 8.dp
-    CoverArtworkFrame(
-        aspectRatio = aspectRatio,
-        painter = painter,
-        shape = GALLERY_TILE_SHAPE,
-        contentScale = ContentScale.Crop,
-        showBorderWhenLoaded = false,
-        showBorderWhenFallback = true,
-        modifier =
-            Modifier.coverTileInteraction(
-                testTag = "starred_entry_tile_${entry.id}",
-                accessibilityLabel = accessibilityLabel,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            ),
-        fallbackContent = {
-            ArchivalTypographicSleeve(
-                kicker = sleeveKicker,
-                title = entry.title,
-                creator = entry.author.orEmpty(),
-                bottomPadding = bottomClearance,
-            )
-        },
-        overlayContent = {
-            InboxCoverOverlays(
-                entry = entry,
-                isPlayingAudio = isPlayingAudio,
-                showUnreadCornerDot = false,
-            )
-        },
-    )
-}
-
-@Composable
-private fun StarredReaderCaptionBlock(entry: InboxEntry) {
-    val colors = LocalRocheColors.current
-    val captionType = rememberBookplateCaptionTypography()
-    val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
-    val metaLine = remember(entry) { buildInboxGridMetaText(entry, showChannelName = true) }
-    Column(
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-    ) {
-        Text(
-            text = formattedTitle,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = captionType.titleFontSize,
-            lineHeight = captionType.titleLineHeight,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = metaLine,
-                color = colors.textMuted,
-                fontSize = captionType.metaFontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            StarIcon(tint = colors.accentEcru, isStarred = true, size = 11.dp)
-            if (entry.isCachedOffline) {
-                Text(
-                    text = "↓",
-                    color = colors.accentVerdigris,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = captionType.metaFontSize,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StarredCatalogBookplateTile(
-    item: RankedCatalogEntry,
-    presentation: StarredViewPresentation,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
-    val entry = item.entry
-    val style =
-        resolveCatalogBookplateArtworkStyle(
-            kind = entry.kind,
-            dominantKind = presentation.dominantKind,
-            aspectBucket = presentation.aspectBucket,
-        )
-    val painter =
-        rememberGridCoverPainter(
-            thumbnailUrl = entry.thumbnailUrl,
-            contentScale = style.contentScale,
-        )
-    val accessibilityLabel = remember(item) { buildStarredCatalogTileContentDescription(item) }
-    Column(
-        horizontalAlignment =
-            if (style.isCircularArtist) Alignment.CenterHorizontally else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
-                .coverTileInteraction(
-                    testTag = "starred_catalog_tile_${entry.id}",
-                    accessibilityLabel = accessibilityLabel,
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                ),
-    ) {
-        CoverArtworkFrame(
-            aspectRatio = presentation.aspectBucket.ratio,
-            painter = painter,
-            shape = if (style.isCircularArtist) CircleShape else RocheShapes.Card,
-            contentScale = style.contentScale,
-            alignment = style.alignment,
-            fallbackContent = {
-                GridMonogramArtworkFallback(title = entry.title, kind = entry.kind)
-            },
-        )
-        StarredCatalogCaptionBlock(item = item, centered = style.isCircularArtist)
-    }
-}
-
-@Composable
-private fun StarredCatalogCaptionBlock(item: RankedCatalogEntry, centered: Boolean) {
-    val colors = LocalRocheColors.current
-    val captionType = rememberBookplateCaptionTypography()
-    val formattedTitle = remember(item.entry.title) { formatInlineMathAnnotated(item.entry.title) }
-    val subtitle = item.entry.subtitleLine.ifBlank { item.entry.kind.displayLabel }
-    val effectiveTier = item.effectiveTier
-    Column(
-        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-    ) {
-        Text(
-            text = formattedTitle,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = captionType.titleFontSize,
-            lineHeight = captionType.titleLineHeight,
-            fontWeight = FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement =
-                if (centered) {
-                    Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
-                } else {
-                    Arrangement.spacedBy(5.dp, Alignment.Start)
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = subtitle,
-                color = colors.textMuted,
-                fontSize = captionType.metaFontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (effectiveTier != null) {
-                TierBadgePill(tier = effectiveTier)
-            }
-        }
-    }
-}
-
-@Composable
-private fun StarredCatalogGalleryTile(
-    item: RankedCatalogEntry,
-    aspectRatio: Float,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
-    val entry = item.entry
-    val alignment =
-        if (usesPortraitFocalAlignment(entry.kind)) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
-    val painter =
-        rememberGridCoverPainter(
-            thumbnailUrl = entry.thumbnailUrl,
-            contentScale = ContentScale.Crop,
-        )
-    val accessibilityLabel = remember(item) { buildStarredCatalogTileContentDescription(item) }
-    val sleeveKicker =
-        remember(entry.kind, entry.releaseYear) {
-            buildCatalogSleeveKicker(entry.kind, entry.releaseYear)
-        }
-    CoverArtworkFrame(
-        aspectRatio = aspectRatio,
-        painter = painter,
-        shape = GALLERY_TILE_SHAPE,
-        contentScale = ContentScale.Crop,
-        alignment = alignment,
-        showBorderWhenLoaded = false,
-        showBorderWhenFallback = true,
-        modifier =
-            Modifier.coverTileInteraction(
-                testTag = "starred_catalog_tile_${entry.id}",
-                accessibilityLabel = accessibilityLabel,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            ),
-        fallbackContent = {
-            ArchivalTypographicSleeve(
-                kicker = sleeveKicker,
-                title = entry.title,
-                creator = entry.primaryCreator,
-            )
-        },
     )
 }
