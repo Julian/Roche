@@ -6,6 +6,7 @@
   import { router } from '../lib/router.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { LOGGABLE_KINDS, parseCsvList } from '../lib/utils/format';
+  import { isQuickLogDraftDirty } from '../lib/utils/unsavedChanges';
 
   export type QuickLogAction = 'consumed' | 'want' | 'started' | 'abandoned';
 
@@ -39,6 +40,8 @@
     disabled?: boolean;
     errorMode?: 'toast' | 'callback';
     onError?: (msg: string | null) => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    onBusyChange?: (busy: boolean) => void;
     onCancel?: () => void;
     onCompleted?: (res: QuickLogResponse) => void;
     onSaved?: (res: QuickLogResponse) => void | Promise<void>;
@@ -67,6 +70,8 @@
     disabled = false,
     errorMode = 'toast',
     onError,
+    onDirtyChange,
+    onBusyChange,
     onCancel,
     onCompleted,
     onSaved,
@@ -76,7 +81,7 @@
   let kind = $state<EntryKind>(untrack(() => defaultKind));
   let action = $state<QuickLogAction>(untrack(() => fixedAction ?? defaultAction));
   let creators = $state('');
-  let releaseYear = $state('');
+  let releaseYear = $state<string | number | null>('');
   let identifier = $state('');
   let notes = $state('');
   let rankAfter = $state(untrack(() => defaultRankAfter));
@@ -91,6 +96,33 @@
     }
   });
 
+  $effect(() => {
+    onDirtyChange?.(
+      isQuickLogDraftDirty({
+        title,
+        creators,
+        releaseYear,
+        identifier,
+        notes,
+      }),
+    );
+  });
+
+  $effect(() => {
+    onBusyChange?.(submitting);
+  });
+
+  export function reset(): void {
+    title = '';
+    kind = defaultKind;
+    action = fixedAction ?? defaultAction;
+    creators = '';
+    releaseYear = '';
+    identifier = '';
+    notes = '';
+    rankAfter = defaultRankAfter;
+  }
+
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     const cleanTitle = title.trim();
@@ -104,7 +136,8 @@
     submitting = true;
     onError?.(null);
     try {
-      const yearNum = releaseYear.trim() ? Number.parseInt(releaseYear.trim(), 10) : null;
+      const yearStr = String(releaseYear ?? '').trim();
+      const yearNum = yearStr ? Number.parseInt(yearStr, 10) : null;
       const payload: QuickLogRequest = {
         title: cleanTitle,
         kind,
@@ -121,11 +154,7 @@
       }
       const res = await endpoints.catalog.quickLog(payload);
 
-      title = '';
-      creators = '';
-      releaseYear = '';
-      identifier = '';
-      notes = '';
+      reset();
       onCompleted?.(res);
 
       if (res.rank_slug) {

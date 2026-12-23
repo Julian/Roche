@@ -19,6 +19,40 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('main#roche-main h2')).toBeVisible();
     await assertAccessible(page, entryHref!);
 
+    // Entry edit drawer protects unsaved edits on Escape, Edit toggle, nav link click, & Cancel
+    await page.locator('button[aria-label="Edit entry metadata"]').click();
+    const entryTitleInput = page.locator('#edit-title');
+    await expect(entryTitleInput).toBeVisible();
+    const origEntryTitle = await entryTitleInput.inputValue();
+    await entryTitleInput.fill(`${origEntryTitle} (Draft)`);
+    await page.keyboard.press('Escape');
+    const confirmDialog = page.locator('#roche-confirm-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText('Discard unsaved changes?');
+    await confirmDialog.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(entryTitleInput).toHaveValue(`${origEntryTitle} (Draft)`);
+    // Clicking the Edit toggle button while dirty also asks before closing
+    await page.locator('button[aria-label="Edit entry metadata"]').click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(entryTitleInput).toHaveValue(`${origEntryTitle} (Draft)`);
+    // Clicking a navigation link while dirty triggers the SPA navigation discard guard
+    const navLink = page.locator('nav.primary-nav a[href="/feeds"]');
+    if (await navLink.isVisible()) {
+      await navLink.click();
+      await expect(confirmDialog).toBeVisible();
+      await confirmDialog.locator('button', { hasText: 'Keep Editing' }).click();
+      await expect(confirmDialog).not.toBeVisible();
+      await expect(page).toHaveURL(new RegExp(entryHref!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      await expect(entryTitleInput).toHaveValue(`${origEntryTitle} (Draft)`);
+    }
+    await page.locator('#entry-edit-drawer button', { hasText: 'Cancel' }).click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.locator('button', { hasText: 'Discard' }).click();
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(page.locator('#entry-edit-drawer')).toBeHidden();
+
     // 2. Real form flow: create a manual list and add a work via the actual template controls
     await gotoAndAssertOk(page, baseUrl, '/lists', '/lists');
     const createToggle = page.locator('button.js-new-list-toggle', {
@@ -136,10 +170,58 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     const qlDialog = page.locator('#roche-quick-log-dialog');
     await expect(qlDialog).toBeVisible();
     await assertAccessible(page, 'Quick Log modal (Media tab)');
+    await page.locator('#qlm-title').fill('Unsaved Quick Log Entry');
     await page.locator('#roche-ql-tab-url').click();
     await expect(page.locator('#qlm-url')).toBeVisible();
     await assertAccessible(page, 'Quick Log modal (Save URL tab)');
+    // Unsaved dot indicator appears on the dirty Media tab while viewing Save URL tab
+    await expect(page.locator('#roche-ql-tab-media')).toContainText('(unsaved draft)');
+    // Switching back preserves typed media draft and backdrop click asks before discarding
+    await page.locator('#roche-ql-tab-media').click();
+    await expect(page.locator('#qlm-title')).toHaveValue('Unsaved Quick Log Entry');
+    await page.mouse.click(8, 8);
+    const qlConfirm = page.locator('#roche-confirm-dialog');
+    await expect(qlConfirm).toBeVisible();
+    await qlConfirm.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(qlConfirm).not.toBeVisible();
+    await expect(qlDialog).toBeVisible();
+    await expect(page.locator('#qlm-title')).toHaveValue('Unsaved Quick Log Entry');
+    // Bottom Cancel button while dirty also prompts
+    await qlDialog.locator('button', { hasText: 'Cancel' }).first().click();
+    await expect(qlConfirm).toBeVisible();
+    await qlConfirm.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(qlDialog).toBeVisible();
     await qlDialog.locator('.js-modal-close').first().click();
+    await expect(qlConfirm).toBeVisible();
+    await qlConfirm.locator('button', { hasText: 'Discard' }).click();
+    await expect(qlConfirm).not.toBeVisible();
+    await expect(qlDialog).not.toBeVisible();
+
+    // Reopening after Discard starts completely clean, and submitting Media with numeric year
+    // while Save URL tab is dirty keeps modal open and switches to the unsaved Save URL tab
+    await page.locator('#roche-quick-log-btn').click();
+    await expect(qlDialog).toBeVisible();
+    await expect(page.locator('#qlm-title')).toHaveValue('');
+    await page.locator('#roche-ql-tab-url').click();
+    await page.locator('#qlm-url').fill('https://example.org/unsaved-article');
+    await page.locator('#roche-ql-tab-media').click();
+    await expect(page.locator('#roche-ql-tab-url')).toContainText('(unsaved draft)');
+    await page.locator('#qlm-title').fill('Logged With Numeric Year');
+    await page.locator('#qlm-year').fill('2024');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/catalog/quick-log'),
+      ),
+      page.locator('#roche-ql-panel-media button[type="submit"]').click(),
+    ]);
+    // Modal stays open and switches to dirty Save URL tab with its draft intact
+    await expect(qlDialog).toBeVisible();
+    await expect(page.locator('#qlm-url')).toBeVisible();
+    await expect(page.locator('#qlm-url')).toHaveValue('https://example.org/unsaved-article');
+    // Clear Save URL draft so modal is clean, then verify clean close dismisses immediately
+    await page.locator('#qlm-url').fill('');
+    await qlDialog.locator('.js-modal-close').first().click();
+    await expect(qlConfirm).not.toBeVisible();
     await expect(qlDialog).not.toBeVisible();
 
     await gotoAndAssertOk(page, baseUrl, '/diary', '/diary');

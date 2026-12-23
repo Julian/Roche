@@ -203,6 +203,7 @@ private fun CustomTagInputRow(
 ) {
     var customTag by rememberSaveable(draftKey) { mutableStateOf("") }
     val normalizedCustomTag = normalizeTagName(customTag)
+    TrackUnsavedChanges(key = "tag_draft_$draftKey", isDirty = normalizedCustomTag.isNotBlank())
     val submitTag: () -> Unit = {
         if (normalizedCustomTag.isNotBlank()) {
             onSubmitCustomTag(normalizedCustomTag)

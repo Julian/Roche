@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -67,10 +68,11 @@ import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -85,7 +87,10 @@ fun CastPickerBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = false,
+        onDismiss = onDismiss,
+    ) { _ ->
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -151,7 +156,10 @@ internal fun CastDevicesPanel(
             onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
             onAction = onAction,
         )
-        SmartTubeSection(smartTubeState = smartTubeState, onAction = onAction)
+        SmartTubeSection(
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+        )
     }
 }
 
@@ -524,7 +532,10 @@ private fun SmartTubeSection(
                 }
             }
         }
-        SmartTubePairFormCard(smartTubeState = smartTubeState, onAction = onAction)
+        SmartTubePairFormCard(
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+        )
     }
     pendingRemoveDevice?.let { target ->
         RemoveSmartTubeConfirmDialog(
@@ -659,7 +670,11 @@ private fun SmartTubePairFormCard(
     val colors = LocalRocheColors.current
     var code by rememberSaveable { mutableStateOf("") }
     var customName by rememberSaveable { mutableStateOf("") }
-    var lastHandledPairCount by rememberSaveable { mutableStateOf(smartTubeState.pairSuccessCount) }
+    var lastHandledPairCount by rememberSaveable {
+        mutableLongStateOf(smartTubeState.pairSuccessCount)
+    }
+    val hasDraft = code.trim().isNotEmpty() || customName.trim().isNotEmpty()
+    TrackUnsavedChanges("smarttube_pair_draft", hasDraft)
     LaunchedEffect(smartTubeState.pairSuccessCount) {
         if (smartTubeState.pairSuccessCount > lastHandledPairCount) {
             lastHandledPairCount = smartTubeState.pairSuccessCount

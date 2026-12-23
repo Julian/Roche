@@ -2,7 +2,11 @@
   import { onMount, untrack } from 'svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { hasOpenAutoPopover, hasOpenModalDialog } from '../lib/utils/popover';
+  import {
+    hasOpenAutoPopover,
+    hasOpenModalDialog,
+    isInteractivePopoverEl,
+  } from '../lib/utils/popover';
 
   let regionEl = $state<HTMLDivElement | null>(null);
   let politeAnnouncement = $state('');
@@ -105,7 +109,7 @@
       if (
         !(target instanceof HTMLElement) ||
         target === regionEl ||
-        target.getAttribute('popover') !== 'auto'
+        !isInteractivePopoverEl(target)
       ) {
         return;
       }

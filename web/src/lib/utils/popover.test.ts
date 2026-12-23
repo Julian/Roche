@@ -5,14 +5,65 @@ import {
   createPopoverHandlers,
   hasOpenAutoPopover,
   hasOpenModalDialog,
+  hasOpenNativeAutoPopover,
   hidePopoverSafely,
+  isInteractivePopoverEl,
   isPopoverHorizontallyStretched,
 } from './popover';
 
 describe('popover utilities', () => {
   it('safely returns false in non-DOM environments for open checks', () => {
     expect(hasOpenAutoPopover()).toBe(false);
+    expect(hasOpenNativeAutoPopover()).toBe(false);
     expect(hasOpenModalDialog()).toBe(false);
+  });
+
+  it('distinguishes interactive popovers from non-interactive manual popovers', () => {
+    const autoEl = {
+      getAttribute: (name: string) => (name === 'popover' ? 'auto' : null),
+      hasAttribute: () => false,
+    } as unknown as HTMLElement;
+    const interactiveManualEl = {
+      getAttribute: (name: string) => (name === 'popover' ? 'manual' : null),
+      hasAttribute: (name: string) => name === 'data-popover-interactive',
+    } as unknown as HTMLElement;
+    const toastManualEl = {
+      getAttribute: (name: string) => (name === 'popover' ? 'manual' : null),
+      hasAttribute: () => false,
+    } as unknown as HTMLElement;
+
+    expect(isInteractivePopoverEl(autoEl)).toBe(true);
+    expect(isInteractivePopoverEl(interactiveManualEl)).toBe(true);
+    expect(isInteractivePopoverEl(toastManualEl)).toBe(false);
+    expect(isInteractivePopoverEl(null)).toBe(false);
+  });
+
+  it('detects native auto popovers separately from interactive manual popovers', () => {
+    const querySelector = vi.fn((sel: string) =>
+      sel.includes('[popover="manual"][data-popover-interactive]:popover-open')
+        ? ({} as Element)
+        : null,
+    );
+    const prevDocument = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      value: { querySelector },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(hasOpenAutoPopover()).toBe(true);
+      expect(hasOpenNativeAutoPopover()).toBe(false);
+      expect(querySelector).toHaveBeenCalledWith(
+        '[popover="auto"]:popover-open, [popover="manual"][data-popover-interactive]:popover-open',
+      );
+      expect(querySelector).toHaveBeenCalledWith('[popover="auto"]:popover-open');
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDocument,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('calls hidePopover only when element matches :popover-open', () => {

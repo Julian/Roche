@@ -45,7 +45,7 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.simulcastTypeLabel
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -68,7 +68,11 @@ internal fun FeedLinksBottomSheet(
     isBusy: Boolean = isScanning,
     onRetryLoad: () -> Unit = {},
 ) {
-    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = false,
+        guardKey = preselectedFeedId ?: Unit,
+        onDismiss = onDismiss,
+    ) { _ ->
         Column(
             modifier =
                 Modifier.fillMaxWidth()

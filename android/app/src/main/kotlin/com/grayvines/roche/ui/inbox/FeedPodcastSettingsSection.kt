@@ -49,6 +49,7 @@ import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalUnsavedChangesTracker
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -56,6 +57,7 @@ import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.components.VolumeBoostStrip
 import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
@@ -326,13 +328,21 @@ internal fun AutoFlushSkipDraftEffect(
     seconds: Int,
     onSecondsChange: (Int) -> Unit,
 ) {
+    val tracker = LocalUnsavedChangesTracker.current
     val latestDraft by rememberUpdatedState(draft)
     val latestSeconds by rememberUpdatedState(seconds)
     val latestOnChange by rememberUpdatedState(onSecondsChange)
+    val parsedDraft = draft.toIntOrNull()?.coerceIn(0, MAX_PODCAST_SKIP_SECONDS) ?: 0
+    TrackUnsavedChanges(
+        key = "podcast_skip_${feedId}_$testTagPrefix",
+        isDirty = parsedDraft != seconds,
+    )
     DisposableEffect(feedId, testTagPrefix) {
         onDispose {
-            val next = latestDraft.toIntOrNull()?.coerceIn(0, MAX_PODCAST_SKIP_SECONDS) ?: 0
-            if (next != latestSeconds) latestOnChange(next)
+            if (tracker?.isDiscarding != true) {
+                val next = latestDraft.toIntOrNull()?.coerceIn(0, MAX_PODCAST_SKIP_SECONDS) ?: 0
+                if (next != latestSeconds) latestOnChange(next)
+            }
         }
     }
 }
@@ -453,29 +463,6 @@ private fun PodcastSkipStepperBar(
 }
 
 @Composable
-internal fun AutoFlushFilterDraftEffect(
-    feedId: String,
-    includeDraft: String,
-    excludeDraft: String,
-    parsedMin: Int?,
-    hasDirty: Boolean,
-    onSaveFilters: (String, String, Int?, String?) -> Unit,
-) {
-    val latestInclude by rememberUpdatedState(includeDraft)
-    val latestExclude by rememberUpdatedState(excludeDraft)
-    val latestParsedMin by rememberUpdatedState(parsedMin)
-    val latestHasDirty by rememberUpdatedState(hasDirty)
-    val latestOnSave by rememberUpdatedState(onSaveFilters)
-    DisposableEffect(feedId) {
-        onDispose {
-            if (latestHasDirty) {
-                latestOnSave(latestInclude.trim(), latestExclude.trim(), latestParsedMin, null)
-            }
-        }
-    }
-}
-
-@Composable
 private fun PodcastEpisodeFiltersCard(
     feedId: String,
     settings: PodcastFeedSettings,
@@ -496,14 +483,7 @@ private fun PodcastEpisodeFiltersCard(
         includeDraft.trim() != settings.includeFilter ||
             excludeDraft.trim() != settings.excludeFilter ||
             parsedMin != settings.minDurationSecs?.takeIf { it > 0 }
-    AutoFlushFilterDraftEffect(
-        feedId,
-        includeDraft,
-        excludeDraft,
-        parsedMin,
-        hasDirty,
-        onSaveFilters,
-    )
+    TrackUnsavedChanges(key = "podcast_filters_$feedId", isDirty = hasDirty)
 
     PodcastFiltersCardShell(
         settings = settings,

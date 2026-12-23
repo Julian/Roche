@@ -234,6 +234,54 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await page.keyboard.press('Escape');
     await expect(page.locator('.board-settings-panel')).toBeHidden();
 
+    // Dirty board settings popover guards against silent outside-click, nav-link click, right-click, Pause, trigger toggle, & Escape discard
+    await page.locator('.board-settings-trigger').click();
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    const boardTitleInput = page.locator('#board-edit-title');
+    await boardTitleInput.fill('Unsaved Board Name');
+    // Right-clicking outside does not dismiss or prompt
+    await page.mouse.click(8, 8, { button: 'right' });
+    const confirmDialog = page.locator('#roche-confirm-dialog');
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    // Clicking an interactive outside nav link is suppressed so no navigation occurs while dirty
+    const feedsNavLink = page.locator('nav.primary-nav a[href="/feeds"]');
+    if (await feedsNavLink.isVisible()) {
+      await feedsNavLink.click();
+    } else {
+      await page.mouse.click(8, 8);
+    }
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText('Discard unsaved changes?');
+    await expect(page).toHaveURL(new RegExp(`/boards/${boardId}`));
+    await confirmDialog.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    await expect(boardTitleInput).toHaveValue('Unsaved Board Name');
+    // Pausing/Resuming while dirty keeps the popover open and preserves the unsaved draft
+    await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/archive')),
+      page.locator('.board-settings-panel button', { hasText: 'Pause' }).click(),
+    ]);
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    await expect(boardTitleInput).toHaveValue('Unsaved Board Name');
+    await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unarchive')),
+      page.locator('.board-settings-panel button', { hasText: 'Resume' }).click(),
+    ]);
+    await expect(boardTitleInput).toHaveValue('Unsaved Board Name');
+    // Clicking the Settings trigger while dirty prompts instead of silently closing
+    await page.locator('.board-settings-trigger').click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(page.locator('.board-settings-panel')).toBeVisible();
+    // Escape while dirty prompts, and Discard closes popover
+    await page.keyboard.press('Escape');
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.locator('button', { hasText: 'Discard' }).click();
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(page.locator('.board-settings-panel')).toBeHidden();
+
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(

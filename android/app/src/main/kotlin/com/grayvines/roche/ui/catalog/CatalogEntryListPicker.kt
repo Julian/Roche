@@ -48,6 +48,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -302,6 +303,7 @@ private fun CatalogContextNewListCreator(
     val colors = LocalRocheColors.current
     var listTitle by rememberSaveable(draftKey) { mutableStateOf("") }
     val trimmed = listTitle.trim()
+    TrackUnsavedChanges(key = "new_list_$draftKey", isDirty = trimmed.isNotEmpty())
     val validationError =
         remember(trimmed, isMove, sourceCollectionId, memberCollectionIds, allLists) {
             validateNewListTargetTitle(

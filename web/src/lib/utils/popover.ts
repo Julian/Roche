@@ -1,8 +1,29 @@
-/** Returns true when a top-layer `popover="auto"` element is currently open. */
-export function hasOpenAutoPopover(): boolean {
+/** Returns true when an element is an interactive popover (`auto` or interactive `manual`). */
+export function isInteractivePopoverEl(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  const mode = el.getAttribute('popover');
+  return mode === 'auto' || (mode === 'manual' && el.hasAttribute('data-popover-interactive'));
+}
+
+/** Returns true when a native `popover="auto"` element is currently open. */
+export function hasOpenNativeAutoPopover(): boolean {
   if (typeof document === 'undefined') return false;
   try {
     return document.querySelector('[popover="auto"]:popover-open') !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Returns true when an interactive top-layer popover is currently open. */
+export function hasOpenAutoPopover(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    return (
+      document.querySelector(
+        '[popover="auto"]:popover-open, [popover="manual"][data-popover-interactive]:popover-open',
+      ) !== null
+    );
   } catch {
     return false;
   }

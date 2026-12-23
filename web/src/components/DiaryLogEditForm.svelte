@@ -4,6 +4,7 @@
   import type { ConsumptionStatus } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
   import { formatIsoDateInput } from '../lib/utils/format';
+  import { registerUnsavedSurface } from '../lib/utils/unsavedChanges';
 
   interface Props {
     logId: string;
@@ -35,10 +36,31 @@
   let saving = $state(false);
   let detailsEl = $state<HTMLDetailsElement | null>(null);
 
+  let dirty = $derived(
+    draftStatus !== status ||
+      draftDate !== formatIsoDateInput(ts) ||
+      draftNotes.trim() !== (notes ?? '').trim(),
+  );
+
   $effect(() => {
     draftStatus = status;
     draftDate = formatIsoDateInput(ts);
     draftNotes = notes ?? '';
+  });
+
+  $effect(() => {
+    if (!dirty) return;
+    return registerUnsavedSurface(
+      () => dirty,
+      () => {
+        draftStatus = status;
+        draftDate = formatIsoDateInput(ts);
+        draftNotes = notes ?? '';
+        if (detailsEl) {
+          detailsEl.open = false;
+        }
+      },
+    );
   });
 
   async function handleSubmit(e: SubmitEvent): Promise<void> {
@@ -85,7 +107,7 @@
 
 <details bind:this={detailsEl} class="log-edit-details">
   <summary>
-    Edit{#if summarySrText}<span class="sr-only"> {summarySrText}</span>{/if}
+    Edit{#if summarySrText}<span class="sr-only"> {summarySrText}</span>{/if}{#if dirty} <span class="log-edit-unsaved">· unsaved</span>{/if}
   </summary>
   <form class="rail-form mt-sm" onsubmit={handleSubmit}>
     {#if grid}
@@ -113,6 +135,11 @@
     font-size: 0.76rem;
     color: var(--ink-faint);
     margin-top: 0.25rem;
+  }
+
+  .log-edit-unsaved {
+    color: var(--accent);
+    font-weight: 600;
   }
 
   @media (pointer: coarse) {

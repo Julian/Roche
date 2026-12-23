@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +32,7 @@ import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
@@ -56,7 +57,11 @@ internal fun CollectionDrawNoteModalSheet(
         rememberSaveable(dialog.collectionId, draw?.entryId, dialog.mode) { mutableStateOf("") }
     val isAbandon = dialog.mode == DrawNoteDialogMode.ABANDON
 
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseDrawNoteDialog) }) {
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = notes.trim().isNotEmpty(),
+        guardKey = "${dialog.collectionId}_${draw?.entryId}_${dialog.mode}",
+        onDismiss = { onAction(MainAction.CloseDrawNoteDialog) },
+    ) { guard ->
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -81,6 +86,7 @@ internal fun CollectionDrawNoteModalSheet(
                 isAbandon = isAbandon,
                 notes = notes,
                 canConfirm = draw != null,
+                onCancel = guard.requestDismiss,
                 onAction = onAction,
             )
             Spacer(modifier = Modifier.height(14.dp))
@@ -132,13 +138,14 @@ private fun DrawNoteSheetFooter(
     isAbandon: Boolean,
     notes: String,
     canConfirm: Boolean,
+    onCancel: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     SheetActionFooter(
         confirmLabel = if (isAbandon) "Skip & Draw Next" else "Finish & Rank",
         confirmEnabled = canConfirm,
         confirmTestTag = "draw_confirm_action_btn",
-        onCancel = { onAction(MainAction.CloseDrawNoteDialog) },
+        onCancel = onCancel,
         onConfirm = {
             val action =
                 if (isAbandon) {
@@ -148,6 +155,107 @@ private fun DrawNoteSheetFooter(
                 }
             onAction(action)
         },
+    )
+}
+
+internal data class QuickLogDirtySnapshot(
+    val title: String,
+    val creators: String,
+    val yearText: String,
+    val notes: String,
+    val addToWant: Boolean = false,
+    val addToListOnly: Boolean = false,
+    val kind: EntryKind = EntryKind.ALBUM,
+    val status: ConsumptionStatus = ConsumptionStatus.CONSUMED,
+    val rankAfterLog: Boolean = true,
+)
+
+internal fun hasQuickLogUnsavedChanges(
+    current: QuickLogDirtySnapshot,
+    initial: QuickLogDirtySnapshot,
+): Boolean {
+    val notesVisible = !current.addToWant && !current.addToListOnly
+    val textEdited =
+        current.title.trim() != initial.title.trim() ||
+            current.creators.trim() != initial.creators.trim() ||
+            current.yearText.trim() != initial.yearText.trim() ||
+            notesVisible && current.notes.trim().isNotEmpty()
+    if (textEdited) return true
+    if (current.title.trim().isEmpty()) return false
+    val optionsEdited =
+        current.addToWant != initial.addToWant ||
+            current.addToListOnly != initial.addToListOnly ||
+            current.kind != initial.kind ||
+            notesVisible &&
+                (current.status != initial.status || current.rankAfterLog != initial.rankAfterLog)
+    return optionsEdited
+}
+
+private class QuickLogFormState(
+    val initial: QuickLogDirtySnapshot,
+    val addToListOnly: MutableState<Boolean>,
+    val addToWant: MutableState<Boolean>,
+    val kind: MutableState<EntryKind>,
+    val status: MutableState<ConsumptionStatus>,
+    val title: MutableState<String>,
+    val creators: MutableState<String>,
+    val yearText: MutableState<String>,
+    val notes: MutableState<String>,
+    val rankAfterLog: MutableState<Boolean>,
+) {
+    fun hasUnsavedChanges(): Boolean =
+        hasQuickLogUnsavedChanges(
+            current =
+                QuickLogDirtySnapshot(
+                    title = title.value,
+                    creators = creators.value,
+                    yearText = yearText.value,
+                    notes = notes.value,
+                    addToWant = addToWant.value,
+                    addToListOnly = addToListOnly.value,
+                    kind = kind.value,
+                    status = status.value,
+                    rankAfterLog = rankAfterLog.value,
+                ),
+            initial = initial,
+        )
+}
+
+@Composable
+private fun rememberQuickLogFormState(
+    formKey: Any,
+    defaultToWant: Boolean,
+    hasTargetList: Boolean,
+    prefillKind: EntryKind?,
+    prefillTitle: String,
+    prefillCreators: String,
+    prefillReleaseYear: Int?,
+): QuickLogFormState {
+    val initial =
+        remember(formKey) {
+            QuickLogDirtySnapshot(
+                title = prefillTitle,
+                creators = prefillCreators,
+                yearText = prefillReleaseYear?.takeIf { it > 0 }?.toString().orEmpty(),
+                notes = "",
+                addToWant = defaultToWant,
+                addToListOnly = hasTargetList && !defaultToWant,
+                kind = prefillKind ?: EntryKind.ALBUM,
+                status = ConsumptionStatus.CONSUMED,
+                rankAfterLog = true,
+            )
+        }
+    return QuickLogFormState(
+        initial = initial,
+        addToListOnly = rememberSaveable(formKey) { mutableStateOf(initial.addToListOnly) },
+        addToWant = rememberSaveable(formKey) { mutableStateOf(initial.addToWant) },
+        kind = rememberSaveable(formKey) { mutableStateOf(initial.kind) },
+        status = rememberSaveable(formKey) { mutableStateOf(initial.status) },
+        title = rememberSaveable(formKey) { mutableStateOf(initial.title) },
+        creators = rememberSaveable(formKey) { mutableStateOf(initial.creators) },
+        yearText = rememberSaveable(formKey) { mutableStateOf(initial.yearText) },
+        notes = rememberSaveable(formKey) { mutableStateOf(initial.notes) },
+        rankAfterLog = rememberSaveable(formKey) { mutableStateOf(initial.rankAfterLog) },
     )
 }
 
@@ -167,19 +275,42 @@ internal fun QuickLogBottomSheet(
     prefillReleaseType: String? = null,
     onAction: (MainAction) -> Unit,
 ) {
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseQuickLogSheet) }) {
-        QuickLogSheetBody(
+    val hasTargetList = !targetCollectionId.isNullOrBlank()
+    val formKey =
+        listOf(
+            defaultToWant,
+            targetCollectionId,
+            existingEntryId,
+            prefillKind,
+            prefillTitle,
+            prefillCreators,
+            prefillReleaseYear,
+        )
+    val form =
+        rememberQuickLogFormState(
+            formKey = formKey,
             defaultToWant = defaultToWant,
-            targetCollectionId = targetCollectionId,
-            targetCollectionTitle = targetCollectionTitle,
+            hasTargetList = hasTargetList,
             prefillKind = prefillKind,
             prefillTitle = prefillTitle,
             prefillCreators = prefillCreators,
             prefillReleaseYear = prefillReleaseYear,
+        )
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = form.hasUnsavedChanges(),
+        guardKey = formKey,
+        onDismiss = { onAction(MainAction.CloseQuickLogSheet) },
+    ) { guard ->
+        QuickLogSheetBody(
+            form = form,
+            hasTargetList = hasTargetList,
+            targetCollectionId = targetCollectionId,
+            targetCollectionTitle = targetCollectionTitle,
             existingEntryId = existingEntryId,
             prefillThumbnailUrl = prefillThumbnailUrl,
             prefillAppleMusicId = prefillAppleMusicId,
             prefillReleaseType = prefillReleaseType,
+            onCancel = guard.requestDismiss,
             onAction = onAction,
         )
     }
@@ -190,39 +321,19 @@ private const val DEFAULT_LIST_LABEL = "List"
 private fun formatAddToListLabel(targetCollectionTitle: String?): String =
     "Add to ${targetCollectionTitle ?: DEFAULT_LIST_LABEL}"
 
-@Suppress("LongMethod")
 @Composable
 private fun QuickLogSheetBody(
-    defaultToWant: Boolean,
+    form: QuickLogFormState,
+    hasTargetList: Boolean,
     targetCollectionId: String?,
     targetCollectionTitle: String?,
-    prefillKind: EntryKind?,
-    prefillTitle: String,
-    prefillCreators: String,
-    prefillReleaseYear: Int?,
     existingEntryId: String?,
     prefillThumbnailUrl: String?,
     prefillAppleMusicId: String?,
     prefillReleaseType: String?,
+    onCancel: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    val hasTargetList = !targetCollectionId.isNullOrBlank()
-    var addToListOnly by
-        rememberSaveable(defaultToWant, hasTargetList) {
-            mutableStateOf(hasTargetList && !defaultToWant)
-        }
-    var addToWant by rememberSaveable(defaultToWant) { mutableStateOf(defaultToWant) }
-    var kind by rememberSaveable(prefillKind) { mutableStateOf(prefillKind ?: EntryKind.ALBUM) }
-    var status by rememberSaveable { mutableStateOf(ConsumptionStatus.CONSUMED) }
-    var title by rememberSaveable(prefillTitle) { mutableStateOf(prefillTitle) }
-    var creators by rememberSaveable(prefillCreators) { mutableStateOf(prefillCreators) }
-    var yearText by
-        rememberSaveable(prefillReleaseYear) {
-            mutableStateOf(prefillReleaseYear?.takeIf { it > 0 }?.toString().orEmpty())
-        }
-    var notes by rememberSaveable { mutableStateOf("") }
-    var rankAfterLog by rememberSaveable { mutableStateOf(true) }
-
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -233,71 +344,96 @@ private fun QuickLogSheetBody(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         QuickLogSelectorsSection(
-            addToListOnly = addToListOnly,
-            addToWant = addToWant,
+            addToListOnly = form.addToListOnly.value,
+            addToWant = form.addToWant.value,
             hasTargetList = hasTargetList,
             targetCollectionTitle = targetCollectionTitle,
-            selectedKind = kind,
-            selectedStatus = status,
+            selectedKind = form.kind.value,
+            selectedStatus = form.status.value,
             onSelectMode = { listOnly, want ->
-                addToListOnly = listOnly
-                addToWant = want
+                form.addToListOnly.value = listOnly
+                form.addToWant.value = want
             },
-            onSelectKind = { kind = it },
-            onSelectStatus = { status = it },
+            onSelectKind = { form.kind.value = it },
+            onSelectStatus = { form.status.value = it },
         )
         QuickLogMetadataFields(
-            selectedKind = kind,
-            title = title,
-            creators = creators,
-            yearText = yearText,
-            onTitleChange = { title = it },
-            onCreatorsChange = { creators = it },
-            onYearChange = { yearText = it.filter(Char::isDigit).take(MAX_YEAR_DIGITS) },
+            selectedKind = form.kind.value,
+            title = form.title.value,
+            creators = form.creators.value,
+            yearText = form.yearText.value,
+            onTitleChange = { form.title.value = it },
+            onCreatorsChange = { form.creators.value = it },
+            onYearChange = { form.yearText.value = it.filter(Char::isDigit).take(MAX_YEAR_DIGITS) },
         )
-        if (!addToWant && !addToListOnly) {
+        if (!form.addToWant.value && !form.addToListOnly.value) {
             QuickLogDiaryOptions(
-                notes,
-                targetCollectionTitle ?: kind.systemListTitle,
-                status,
-                rankAfterLog,
-                { notes = it },
+                form.notes.value,
+                targetCollectionTitle ?: form.kind.value.systemListTitle,
+                form.status.value,
+                form.rankAfterLog.value,
+                { form.notes.value = it },
             ) {
-                rankAfterLog = it
+                form.rankAfterLog.value = it
             }
         }
-        val submitAction =
-            buildQuickLogAction(
-                kind = kind,
-                title = title,
-                creators = creators,
-                yearText = yearText,
-                status = status,
-                notes = notes,
-                addToWant = addToWant,
-                addToListOnly = addToListOnly,
-                rankAfterLog = rankAfterLog,
-                targetCollectionId = targetCollectionId,
-                existingEntryId = existingEntryId,
-                prefillThumbnailUrl = prefillThumbnailUrl,
-                prefillAppleMusicId = prefillAppleMusicId,
-                prefillReleaseType = prefillReleaseType,
-            )
-        val submitLabel =
-            when {
-                addToListOnly -> formatAddToListLabel(targetCollectionTitle)
-                addToWant -> "Add to Queue"
-                else -> "Save Log"
-            }
-        SheetActionFooter(
-            confirmLabel = submitLabel,
-            confirmEnabled = title.isNotBlank(),
-            confirmTestTag = "quick_log_submit_btn",
-            onCancel = { onAction(MainAction.CloseQuickLogSheet) },
-            onConfirm = { onAction(submitAction) },
+        QuickLogSubmitFooter(
+            form = form,
+            targetCollectionId = targetCollectionId,
+            targetCollectionTitle = targetCollectionTitle,
+            existingEntryId = existingEntryId,
+            prefillThumbnailUrl = prefillThumbnailUrl,
+            prefillAppleMusicId = prefillAppleMusicId,
+            prefillReleaseType = prefillReleaseType,
+            onCancel = onCancel,
+            onAction = onAction,
         )
         Spacer(modifier = Modifier.height(14.dp))
     }
+}
+
+@Composable
+private fun QuickLogSubmitFooter(
+    form: QuickLogFormState,
+    targetCollectionId: String?,
+    targetCollectionTitle: String?,
+    existingEntryId: String?,
+    prefillThumbnailUrl: String?,
+    prefillAppleMusicId: String?,
+    prefillReleaseType: String?,
+    onCancel: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val submitAction =
+        buildQuickLogAction(
+            kind = form.kind.value,
+            title = form.title.value,
+            creators = form.creators.value,
+            yearText = form.yearText.value,
+            status = form.status.value,
+            notes = form.notes.value,
+            addToWant = form.addToWant.value,
+            addToListOnly = form.addToListOnly.value,
+            rankAfterLog = form.rankAfterLog.value,
+            targetCollectionId = targetCollectionId,
+            existingEntryId = existingEntryId,
+            prefillThumbnailUrl = prefillThumbnailUrl,
+            prefillAppleMusicId = prefillAppleMusicId,
+            prefillReleaseType = prefillReleaseType,
+        )
+    val submitLabel =
+        when {
+            form.addToListOnly.value -> formatAddToListLabel(targetCollectionTitle)
+            form.addToWant.value -> "Add to Queue"
+            else -> "Save Log"
+        }
+    SheetActionFooter(
+        confirmLabel = submitLabel,
+        confirmEnabled = form.title.value.isNotBlank(),
+        confirmTestTag = "quick_log_submit_btn",
+        onCancel = onCancel,
+        onConfirm = { onAction(submitAction) },
+    )
 }
 
 internal fun buildQuickLogAction(

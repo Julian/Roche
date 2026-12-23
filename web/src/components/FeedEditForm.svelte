@@ -1,36 +1,13 @@
 <script module lang="ts">
-  import type { Feed, FeedType } from '../lib/api/types';
-  import {
-    podcastSettingsDraftFromFeed,
-    type PodcastSettingsDraft,
-  } from '../lib/utils/podcastSettings';
-
-  export interface FeedEditDraft {
-    url: string;
-    title: string;
-    poll_interval: string | number | null;
-    feed_type: FeedType;
-    include_shorts: boolean;
-    fetch_full_content: boolean;
-    show_in_inbox: boolean;
-    podcast: PodcastSettingsDraft;
-  }
-
-  export function createFeedEditDraft(feed: Feed): FeedEditDraft {
-    return {
-      url: feed.url,
-      title: feed.title ?? '',
-      poll_interval: String(feed.poll_interval),
-      feed_type: feed.feed_type,
-      include_shorts: Boolean(feed.include_shorts),
-      fetch_full_content: Boolean(feed.fetch_full_content),
-      show_in_inbox: Boolean(feed.show_in_inbox),
-      podcast: podcastSettingsDraftFromFeed(feed),
-    };
-  }
+  export {
+    createFeedEditDraft,
+    type FeedEditDraft,
+  } from '../lib/utils/unsavedChanges';
 </script>
 
 <script lang="ts">
+  import type { Feed } from '../lib/api/types';
+  import type { FeedEditDraft } from '../lib/utils/unsavedChanges';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import type { FeedBackfillCursor } from '../lib/utils/video';
   import FeedTypeSettingsFields from './FeedTypeSettingsFields.svelte';

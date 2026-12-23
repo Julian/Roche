@@ -4,6 +4,7 @@
   import type { ItemDetail, SaveItemRequest } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
   import { normalizeUrlInput, parseCsvList } from '../lib/utils/format';
+  import { isQuickSaveUrlDraftDirty } from '../lib/utils/unsavedChanges';
   import { isVideoItem } from '../lib/utils/video';
 
   interface Props {
@@ -19,6 +20,8 @@
     submitLabel?: string;
     errorMode?: 'toast' | 'callback';
     onError?: (msg: string | null) => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    onBusyChange?: (busy: boolean) => void;
     onCancel?: () => void;
     onSaved?: (saved: ItemDetail) => void | Promise<void>;
   }
@@ -36,6 +39,8 @@
     submitLabel = 'Save to Queue',
     errorMode = 'toast',
     onError,
+    onDirtyChange,
+    onBusyChange,
     onCancel,
     onSaved,
   }: Props = $props();
@@ -44,6 +49,20 @@
   let title = $state('');
   let tags = $state('');
   let submitting = $state(false);
+
+  $effect(() => {
+    onDirtyChange?.(isQuickSaveUrlDraftDirty({ url, title, tags }));
+  });
+
+  $effect(() => {
+    onBusyChange?.(submitting);
+  });
+
+  export function reset(): void {
+    url = '';
+    title = '';
+    tags = '';
+  }
 
   async function handleSubmit(e: SubmitEvent): Promise<void> {
     e.preventDefault();

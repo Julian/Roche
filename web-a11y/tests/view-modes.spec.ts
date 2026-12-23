@@ -385,7 +385,57 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await expect(editDialog.locator('button', { hasText: 'Resume' })).toBeVisible();
     await expect(modalTitleInput).toHaveValue('Unsaved Draft Title');
 
+    // Dragging pointer from inside the modal out onto the backdrop (e.g. text selection) does not dismiss or prompt
+    const titleBox = await modalTitleInput.boundingBox();
+    expect(titleBox).toBeTruthy();
+    await page.mouse.move(titleBox!.x + titleBox!.width / 2, titleBox!.y + titleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(8, 8);
+    await page.mouse.up();
+    const confirmModal = page.locator('#roche-confirm-dialog');
+    await expect(confirmModal).not.toBeVisible();
+    await expect(editDialog).toBeVisible();
+
+    // Clicking inside the dialog's own edge/border (within bounding box) does not trigger backdrop discard
+    const dialogBox = await editDialog.boundingBox();
+    expect(dialogBox).toBeTruthy();
+    await page.mouse.click(dialogBox!.x + dialogBox!.width - 2, dialogBox!.y + dialogBox!.height / 2);
+    await expect(confirmModal).not.toBeVisible();
+    await expect(editDialog).toBeVisible();
+
+    // Clicking an internal navigation link inside the dirty modal ("Open Stream →") triggers SPA navigation guard
+    await editDialog.locator('a', { hasText: 'Open Stream' }).click();
+    await expect(confirmModal).toBeVisible();
+    await expect(confirmModal).toContainText('Discard unsaved changes?');
+    await confirmModal.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(confirmModal).not.toBeVisible();
+    await expect(page).toHaveURL(/\/feeds/);
+    await expect(editDialog).toBeVisible();
+    await expect(modalTitleInput).toHaveValue('Unsaved Draft Title');
+
+    // Clicking outside the modal backdrop while dirty must NOT silently discard edits
+    await page.mouse.click(8, 8);
+    await expect(confirmModal).toBeVisible();
+    await expect(confirmModal).toContainText('Discard unsaved changes?');
+    // Pressing Escape on the confirm dialog itself cancels confirmation and keeps edit modal open
+    await page.keyboard.press('Escape');
+    await expect(confirmModal).not.toBeVisible();
+    await expect(editDialog).toBeVisible();
+    await expect(modalTitleInput).toHaveValue('Unsaved Draft Title');
+
+    // Pressing Escape while dirty also asks for confirmation and preserves draft on Keep Editing
+    await page.keyboard.press('Escape');
+    await expect(confirmModal).toBeVisible();
+    await confirmModal.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(confirmModal).not.toBeVisible();
+    await expect(editDialog).toBeVisible();
+    await expect(modalTitleInput).toHaveValue('Unsaved Draft Title');
+
+    // Closing with × while dirty prompts, and confirming Discard closes and restores trigger focus
     await editDialog.locator('.js-modal-close').click();
+    await expect(confirmModal).toBeVisible();
+    await confirmModal.locator('button', { hasText: 'Discard' }).click();
+    await expect(confirmModal).not.toBeVisible();
     await expect(editDialog).not.toBeVisible();
     await expect(editTrigger).toBeFocused();
     await expect(page.locator('.feed-gallery-paused').first()).toBeVisible();
@@ -395,10 +445,46 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await editTrigger.click();
     await expect(editDialog).toBeVisible();
     await expect(editDialog.locator('input[id$="-title"]')).toHaveValue('Design Radio');
+    // Dragging out onto backdrop on a clean modal does NOT dismiss it either
+    const cleanTitleBox = await editDialog.locator('input[id$="-title"]').boundingBox();
+    expect(cleanTitleBox).toBeTruthy();
+    await page.mouse.move(
+      cleanTitleBox!.x + cleanTitleBox!.width / 2,
+      cleanTitleBox!.y + cleanTitleBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(8, 8);
+    await page.mouse.up();
+    await expect(editDialog).toBeVisible();
+
     await Promise.all([
       page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unarchive')),
       editDialog.locator('button', { hasText: 'Resume' }).click(),
     ]);
+    // Clean close dismisses immediately with no confirmation dialog
+    await editDialog.locator('.js-modal-close').click();
+    await expect(confirmModal).not.toBeVisible();
+    await expect(editDialog).not.toBeVisible();
+
+    // Switching from List inline <details> draft to Grid modal preserves draft, and Discard resets it
+    await page.locator('[aria-label="Feeds view mode"] [data-view-option="list"]').click();
+    const listFeedRow = page.locator('li.feed-card', { hasText: 'Design Radio' });
+    await listFeedRow.locator('details.feed-edit-details > summary').click();
+    const inlineTitleInput = listFeedRow.locator('input[id$="-title"]');
+    await inlineTitleInput.fill('List Draft Title');
+    await expect(listFeedRow.locator('.feed-draft-unsaved')).toBeVisible();
+    await page.locator('[aria-label="Feeds view mode"] [data-view-option="grid"]').click();
+    await editTrigger.focus();
+    await editTrigger.click();
+    await expect(editDialog).toBeVisible();
+    await expect(editDialog.locator('input[id$="-title"]')).toHaveValue('List Draft Title');
+    await editDialog.locator('.js-modal-close').click();
+    await expect(confirmModal).toBeVisible();
+    await confirmModal.locator('button', { hasText: 'Discard' }).click();
+    await expect(editDialog).not.toBeVisible();
+    await editTrigger.focus();
+    await editTrigger.click();
+    await expect(editDialog.locator('input[id$="-title"]')).toHaveValue('Design Radio');
     await editDialog.locator('.js-modal-close').click();
     await expect(editDialog).not.toBeVisible();
 
@@ -407,7 +493,6 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await disposableEdit.click();
     await expect(editDialog).toBeVisible();
     await editDialog.locator('button[aria-label="Delete Disposable Show"]').click();
-    const confirmModal = page.locator('#roche-confirm-dialog');
     await expect(confirmModal).toBeVisible();
     await Promise.all([
       page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/feeds/')),

@@ -10,18 +10,54 @@
 
   let { onSaved }: Props = $props();
   let errorMsg = $state<string | null>(null);
+  let modalRef = $state<ModalDialog | null>(null);
+  let mediaFormRef = $state<QuickLogForm | null>(null);
+  let urlFormRef = $state<QuickSaveUrlForm | null>(null);
+  let mediaDirty = $state(false);
+  let urlDirty = $state(false);
+  let mediaBusy = $state(false);
+  let urlBusy = $state(false);
+  let dirty = $derived(mediaDirty || urlDirty);
+  let busy = $derived(mediaBusy || urlBusy);
+
+  function handleDiscardClose(): void {
+    mediaFormRef?.reset();
+    urlFormRef?.reset();
+    errorMsg = null;
+    modals.closeQuickLog();
+  }
+
+  function handleMediaCompleted(): void {
+    if (urlDirty) {
+      modals.quickLogTab = 'url';
+      return;
+    }
+    modals.closeQuickLog();
+  }
+
+  function handleUrlSaved(): void {
+    onSaved?.();
+    if (mediaDirty) {
+      modals.quickLogTab = 'media';
+      return;
+    }
+    modals.closeQuickLog();
+  }
 </script>
 
 <ModalDialog
+  bind:this={modalRef}
   open={modals.quickLogOpen}
   id="roche-quick-log-dialog"
   titleId="roche-ql-title"
   title="Quick Log & Capture"
   closeLabel="Close modal"
+  {dirty}
+  {busy}
   onOpen={() => {
     errorMsg = null;
   }}
-  onClose={() => modals.closeQuickLog()}
+  onClose={handleDiscardClose}
 >
   {#snippet headerExtra()}
     <div class="roche-modal-tabs" role="tablist" aria-label="Capture mode">
@@ -47,7 +83,7 @@
           }
         }}
       >
-        Log / Queue Media
+        Log / Queue Media{#if mediaDirty}<span aria-hidden="true"> •</span><span class="sr-only"> (unsaved draft)</span>{/if}
       </button>
       <button
         type="button"
@@ -71,7 +107,7 @@
           }
         }}
       >
-        Save URL
+        Save URL{#if urlDirty}<span aria-hidden="true"> •</span><span class="sr-only"> (unsaved draft)</span>{/if}
       </button>
     </div>
   {/snippet}
@@ -80,47 +116,66 @@
     <div class="notice notice-error" role="alert">{errorMsg}</div>
   {/if}
 
-  {#if modals.quickLogTab === 'media'}
-    <div id="roche-ql-panel-media" role="tabpanel" aria-labelledby="roche-ql-tab-media">
-      <QuickLogForm
-        idPrefix="qlm"
-        layout="modal"
-        rankCheckboxIdSuffix="rank-after"
-        rankLabel="Rank immediately after saving"
-        showIdentifier
-        showNotes
-        notesLabel="Notes (optional)"
-        notesPlaceholder="Thoughts or context…"
-        errorMode="callback"
-        onError={(msg) => {
-          errorMsg = msg;
-        }}
-        onCancel={() => modals.closeQuickLog()}
-        onCompleted={() => modals.closeQuickLog()}
-        onSaved={() => onSaved?.()}
-      />
-    </div>
-  {:else}
-    <div id="roche-ql-panel-url" role="tabpanel" aria-labelledby="roche-ql-tab-url">
-      <QuickSaveUrlForm
-        variant="modal"
-        urlId="qlm-url"
-        titleId="qlm-url-title"
-        tagsId="qlm-url-tags"
-        urlLabel="Article, Paper, or Video URL"
-        titlePlaceholder="Auto-detected if blank"
-        showTitle
-        showTags
-        errorMode="callback"
-        onError={(msg) => {
-          errorMsg = msg;
-        }}
-        onCancel={() => modals.closeQuickLog()}
-        onSaved={() => {
-          modals.closeQuickLog();
-          onSaved?.();
-        }}
-      />
-    </div>
-  {/if}
+  <div
+    id="roche-ql-panel-media"
+    role="tabpanel"
+    aria-labelledby="roche-ql-tab-media"
+    hidden={modals.quickLogTab !== 'media'}
+  >
+    <QuickLogForm
+      bind:this={mediaFormRef}
+      idPrefix="qlm"
+      layout="modal"
+      rankCheckboxIdSuffix="rank-after"
+      rankLabel="Rank immediately after saving"
+      showIdentifier
+      showNotes
+      notesLabel="Notes (optional)"
+      notesPlaceholder="Thoughts or context…"
+      errorMode="callback"
+      onError={(msg) => {
+        errorMsg = msg;
+      }}
+      onDirtyChange={(next) => {
+        mediaDirty = next;
+      }}
+      onBusyChange={(next) => {
+        mediaBusy = next;
+      }}
+      onCancel={() => void modalRef?.requestClose()}
+      onCompleted={handleMediaCompleted}
+      onSaved={() => onSaved?.()}
+    />
+  </div>
+
+  <div
+    id="roche-ql-panel-url"
+    role="tabpanel"
+    aria-labelledby="roche-ql-tab-url"
+    hidden={modals.quickLogTab !== 'url'}
+  >
+    <QuickSaveUrlForm
+      bind:this={urlFormRef}
+      variant="modal"
+      urlId="qlm-url"
+      titleId="qlm-url-title"
+      tagsId="qlm-url-tags"
+      urlLabel="Article, Paper, or Video URL"
+      titlePlaceholder="Auto-detected if blank"
+      showTitle
+      showTags
+      errorMode="callback"
+      onError={(msg) => {
+        errorMsg = msg;
+      }}
+      onDirtyChange={(next) => {
+        urlDirty = next;
+      }}
+      onBusyChange={(next) => {
+        urlBusy = next;
+      }}
+      onCancel={() => void modalRef?.requestClose()}
+      onSaved={handleUrlSaved}
+    />
+  </div>
 </ModalDialog>

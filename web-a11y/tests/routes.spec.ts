@@ -184,7 +184,22 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
     await expect(castDialog.locator('#cast-chromecast-heading')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Cast & TV modal (light)');
     await assertAccessible(page, 'Cast & TV modal (light)');
+
+    // Typing a pairing code marks Cast modal dirty and guards close via × / Escape
+    const castCodeInput = castDialog.locator('#cast-pairing-code');
+    await castCodeInput.fill('123 456');
     await castDialog.locator('.js-modal-close').click();
+    const castConfirm = page.locator('#roche-confirm-dialog');
+    await expect(castConfirm).toBeVisible();
+    await expect(castConfirm).toContainText('Discard unsaved changes?');
+    await castConfirm.locator('button', { hasText: 'Keep Editing' }).click();
+    await expect(castConfirm).not.toBeVisible();
+    await expect(castDialog).toBeVisible();
+    await expect(castCodeInput).toHaveValue('123 456');
+    await page.keyboard.press('Escape');
+    await expect(castConfirm).toBeVisible();
+    await castConfirm.locator('button', { hasText: 'Discard' }).click();
+    await expect(castConfirm).not.toBeVisible();
     await expect(castDialog).not.toBeVisible();
 
     // Dark mode

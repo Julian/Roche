@@ -2,6 +2,7 @@
 
 import { classifyReturnTo, safeDecodeSegment } from './returnTo';
 import { confirmDialog } from './stores/confirm.svelte';
+import { confirmDiscardBeforeNavigate, hasAnyUnsavedChanges } from './utils/unsavedChanges';
 
 export type NavSection =
   | 'home'
@@ -375,7 +376,16 @@ class RouterStore {
         return;
       }
       event.preventDefault();
-      this.navigate(parsed.pathname + parsed.search + parsed.hash);
+      const dest = parsed.pathname + parsed.search + parsed.hash;
+      if (hasAnyUnsavedChanges()) {
+        void confirmDiscardBeforeNavigate().then((ok) => {
+          if (ok) {
+            this.navigate(dest);
+          }
+        });
+        return;
+      }
+      this.navigate(dest);
     });
   }
 

@@ -50,6 +50,7 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionRow
@@ -58,6 +59,27 @@ import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+
+internal fun hasAddBoardUnsavedChanges(
+    selectedSection: HackerNewsSection,
+    customUrl: String,
+    customTitle: String,
+    pollInterval: Int,
+): Boolean =
+    customUrl.trim().isNotEmpty() ||
+        customTitle.trim().isNotEmpty() ||
+        selectedSection != HackerNewsSection.TOP ||
+        pollInterval != DEFAULT_BOARD_POLL_INTERVAL_MINUTES
+
+internal fun hasEditBoardUnsavedChanges(
+    board: BoardSummary,
+    titleDraft: String,
+    orderModeDraft: BoardOrderMode,
+    pollIntervalDraft: Int,
+): Boolean =
+    titleDraft.trim() != board.title.trim() ||
+        pollIntervalDraft != board.pollInterval ||
+        orderModeDraft != board.orderMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,7 +114,16 @@ fun AddBoardBottomSheet(
             }
         }
 
-    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+    val hasUnsavedChanges =
+        hasAddBoardUnsavedChanges(
+            selectedSection = selectedSection,
+            customUrl = customUrl,
+            customTitle = customTitle,
+            pollInterval = pollInterval,
+        )
+
+    RocheFormModalBottomSheet(hasUnsavedChanges = hasUnsavedChanges, onDismiss = onDismiss) { guard
+        ->
         AddBoardSheetForm(
             selectedSection = effectiveSection,
             customUrl = customUrl,
@@ -112,7 +143,7 @@ fun AddBoardBottomSheet(
             },
             onCustomTitleChange = { customTitle = it },
             onSelectPollInterval = { pollInterval = it },
-            onDismiss = onDismiss,
+            onDismiss = guard.requestDismiss,
             onSubmit = {
                 val sectionOrUrl = trimmedUrl.ifEmpty { effectiveSection.sourceKey }
                 onCreateBoard(
@@ -250,6 +281,35 @@ private fun AddBoardUrlInputField(
     )
 }
 
+private class EditBoardDraftState(
+    val title: androidx.compose.runtime.MutableState<String>,
+    val orderMode: androidx.compose.runtime.MutableState<BoardOrderMode>,
+    val pollInterval: androidx.compose.runtime.MutableIntState,
+)
+
+@Composable
+private fun rememberEditBoardDrafts(board: BoardSummary): EditBoardDraftState {
+    var syncedTitle by rememberSaveable(board.id) { mutableStateOf(board.title) }
+    val title = rememberSaveable(board.id) { mutableStateOf(board.title) }
+    var syncedOrderMode by rememberSaveable(board.id) { mutableStateOf(board.orderMode) }
+    val orderMode = rememberSaveable(board.id) { mutableStateOf(board.orderMode) }
+    var syncedPollInterval by rememberSaveable(board.id) { mutableIntStateOf(board.pollInterval) }
+    val pollInterval = rememberSaveable(board.id) { mutableIntStateOf(board.pollInterval) }
+    if (board.title != syncedTitle) {
+        if (title.value.trim() == syncedTitle.trim()) title.value = board.title
+        syncedTitle = board.title
+    }
+    if (board.orderMode != syncedOrderMode) {
+        if (orderMode.value == syncedOrderMode) orderMode.value = board.orderMode
+        syncedOrderMode = board.orderMode
+    }
+    if (board.pollInterval != syncedPollInterval) {
+        if (pollInterval.intValue == syncedPollInterval) pollInterval.intValue = board.pollInterval
+        syncedPollInterval = board.pollInterval
+    }
+    return EditBoardDraftState(title = title, orderMode = orderMode, pollInterval = pollInterval)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditBoardBottomSheet(
@@ -259,11 +319,31 @@ fun EditBoardBottomSheet(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     var confirmDelete by rememberSaveable(board.id) { mutableStateOf(false) }
+    val drafts = rememberEditBoardDrafts(board)
+    val hasUnsavedChanges =
+        hasEditBoardUnsavedChanges(
+            board = board,
+            titleDraft = drafts.title.value,
+            orderModeDraft = drafts.orderMode.value,
+            pollIntervalDraft = drafts.pollInterval.intValue,
+        )
 
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseEditBoardSheet) }) {
+    RocheFormModalBottomSheet(
+        hasUnsavedChanges = hasUnsavedChanges,
+        guardKey = board.id,
+        onDismiss = { onAction(MainAction.CloseEditBoardSheet) },
+    ) { guard ->
         EditBoardSheetBody(
             board = board,
+            titleDraft = drafts.title.value,
+            orderModeDraft = drafts.orderMode.value,
+            pollIntervalDraft = drafts.pollInterval.intValue,
+            hasUnsavedChanges = hasUnsavedChanges,
             isRefreshing = isRefreshing,
+            onTitleChange = { drafts.title.value = it },
+            onOrderModeChange = { drafts.orderMode.value = it },
+            onPollIntervalChange = { drafts.pollInterval.intValue = it },
+            onConfirmDiscardBefore = { action -> guard.confirmDiscardBefore(action = action) },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
             onRequestDelete = { confirmDelete = true },
@@ -285,11 +365,27 @@ fun EditBoardBottomSheet(
 @Composable
 private fun EditBoardSheetBody(
     board: BoardSummary,
+    titleDraft: String,
+    orderModeDraft: BoardOrderMode,
+    pollIntervalDraft: Int,
+    hasUnsavedChanges: Boolean,
     isRefreshing: Boolean,
+    onTitleChange: (String) -> Unit,
+    onOrderModeChange: (BoardOrderMode) -> Unit,
+    onPollIntervalChange: (Int) -> Unit,
+    onConfirmDiscardBefore: (() -> Unit) -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onRequestDelete: () -> Unit,
 ) {
+    val cleanTitle = titleDraft.trim()
+    val canSaveChanges = cleanTitle.isNotEmpty() && hasUnsavedChanges
+    val refreshBoard: () -> Unit = {
+        onConfirmDiscardBefore {
+            onAction(MainAction.CloseEditBoardSheet)
+            onAction(MainAction.RefreshBoard(board.id))
+        }
+    }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -300,64 +396,45 @@ private fun EditBoardSheetBody(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         EditBoardHeaderBlock(board = board)
-        BoardHealthCard(board = board, onAction = onAction)
-        EditBoardConfigSection(board = board, onAction = onAction)
+        BoardHealthCard(board = board, onRetryRefresh = refreshBoard)
+        EditBoardConfigFields(
+            titleDraft = titleDraft,
+            orderModeDraft = orderModeDraft,
+            pollIntervalDraft = pollIntervalDraft,
+            hasChanges = canSaveChanges,
+            onTitleChange = onTitleChange,
+            onOrderModeChange = onOrderModeChange,
+            onPollIntervalChange = onPollIntervalChange,
+            onSaveChanges = {
+                onAction(
+                    MainAction.UpdateBoard(
+                        boardId = board.id,
+                        title = cleanTitle.takeIf { it != board.title.trim() },
+                        pollInterval = pollIntervalDraft.takeIf { it != board.pollInterval },
+                        orderMode = orderModeDraft.takeIf { it != board.orderMode },
+                    )
+                )
+            },
+        )
         EditBoardActionsCard(
             board = board,
             isRefreshing = isRefreshing,
-            onRefresh = {
-                onAction(MainAction.CloseEditBoardSheet)
-                onAction(MainAction.RefreshBoard(board.id))
-            },
+            onRefresh = refreshBoard,
             onOpenBrowser = {
-                onAction(MainAction.CloseEditBoardSheet)
-                onOpenExternalUrl(board.sourceUrl)
+                onConfirmDiscardBefore {
+                    onAction(MainAction.CloseEditBoardSheet)
+                    onOpenExternalUrl(board.sourceUrl)
+                }
             },
             onTogglePause = {
-                onAction(MainAction.UpdateBoard(boardId = board.id, isActive = board.isPaused))
+                onConfirmDiscardBefore {
+                    onAction(MainAction.UpdateBoard(boardId = board.id, isActive = board.isPaused))
+                }
             },
             onRequestDelete = onRequestDelete,
         )
         Spacer(modifier = Modifier.height(16.dp))
     }
-}
-
-@Composable
-private fun EditBoardConfigSection(
-    board: BoardSummary,
-    onAction: (MainAction) -> Unit,
-) {
-    var titleDraft by rememberSaveable(board.id, board.title) { mutableStateOf(board.title) }
-    var orderModeDraft by
-        rememberSaveable(board.id, board.orderMode) { mutableStateOf(board.orderMode) }
-    var pollIntervalDraft by
-        rememberSaveable(board.id, board.pollInterval) { mutableIntStateOf(board.pollInterval) }
-    val cleanTitle = titleDraft.trim()
-    val fieldsChanged =
-        cleanTitle != board.title ||
-            pollIntervalDraft != board.pollInterval ||
-            orderModeDraft != board.orderMode
-    val hasChanges = cleanTitle.isNotEmpty() && fieldsChanged
-
-    EditBoardConfigFields(
-        titleDraft = titleDraft,
-        orderModeDraft = orderModeDraft,
-        pollIntervalDraft = pollIntervalDraft,
-        hasChanges = hasChanges,
-        onTitleChange = { titleDraft = it },
-        onOrderModeChange = { orderModeDraft = it },
-        onPollIntervalChange = { pollIntervalDraft = it },
-        onSaveChanges = {
-            onAction(
-                MainAction.UpdateBoard(
-                    boardId = board.id,
-                    title = cleanTitle.takeIf { it != board.title },
-                    pollInterval = pollIntervalDraft.takeIf { it != board.pollInterval },
-                    orderMode = orderModeDraft.takeIf { it != board.orderMode },
-                )
-            )
-        },
-    )
 }
 
 @Composable
@@ -399,7 +476,7 @@ private fun EditBoardHeaderBlock(board: BoardSummary) {
 @Composable
 private fun BoardHealthCard(
     board: BoardSummary,
-    onAction: (MainAction) -> Unit,
+    onRetryRefresh: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val freshness =
@@ -441,10 +518,7 @@ private fun BoardHealthCard(
                 )
                 HeaderActionButton(
                     label = "Retry Refresh",
-                    onClick = {
-                        onAction(MainAction.CloseEditBoardSheet)
-                        onAction(MainAction.RefreshBoard(board.id))
-                    },
+                    onClick = onRetryRefresh,
                 )
             }
         }

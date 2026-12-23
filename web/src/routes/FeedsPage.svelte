@@ -39,6 +39,7 @@
     shouldRefreshAfterFeedUpdate,
   } from '../lib/utils/inboxUnread';
   import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
+  import { isFeedEditDraftDirty, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     buildPodcastCreatePayload,
@@ -131,6 +132,35 @@
     editingFeedId ? (feeds.find((f) => f.id === editingFeedId) ?? null) : null,
   );
   let editingDraft = $derived(editingFeed ? (editDrafts[editingFeed.id] ?? null) : null);
+  let editingFeedDirty = $derived(
+    editingFeed && editingDraft ? isFeedEditDraftDirty(editingFeed, editingDraft) : false,
+  );
+  let hasAnyDirtyInlineFeedDraft = $derived(
+    feeds.some((f) => {
+      if (f.id === editingFeedId) return false;
+      const draft = editDrafts[f.id];
+      return Boolean(draft && isFeedEditDraftDirty(f, draft));
+    }),
+  );
+
+  $effect(() => {
+    if (!hasAnyDirtyInlineFeedDraft) return;
+    return registerUnsavedSurface(
+      () => hasAnyDirtyInlineFeedDraft,
+      () => {
+        const nextDrafts = { ...editDrafts };
+        for (const f of feeds) {
+          if (f.id === editingFeedId) continue;
+          const draft = nextDrafts[f.id];
+          if (draft && isFeedEditDraftDirty(f, draft)) {
+            nextDrafts[f.id] = createFeedEditDraft(f);
+          }
+        }
+        editDrafts = nextDrafts;
+        openEditIds = new Set();
+      },
+    );
+  });
 
   let activeCount = $derived(feeds.filter((f) => f.is_active).length);
   let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
@@ -190,7 +220,7 @@
 
   function openFeedEditModal(feed: Feed, triggerEl: HTMLElement | null): void {
     editModalTriggerEl = triggerEl;
-    if (!openEditIds.has(feed.id) || !editDrafts[feed.id]) {
+    if (!editDrafts[feed.id]) {
       editDrafts = { ...editDrafts, [feed.id]: createFeedEditDraft(feed) };
     }
     editingFeedId = feed.id;
@@ -199,10 +229,15 @@
   function closeFeedEditModal(opts?: { resetDraft?: boolean }): void {
     const closedId = editingFeedId;
     editingFeedId = null;
-    if (opts?.resetDraft !== false && closedId && !openEditIds.has(closedId)) {
+    if (opts?.resetDraft !== false && closedId) {
       const current = feeds.find((f) => f.id === closedId);
       if (current) {
         editDrafts = { ...editDrafts, [closedId]: createFeedEditDraft(current) };
+      }
+      if (openEditIds.has(closedId)) {
+        const nextOpen = new Set(openEditIds);
+        nextOpen.delete(closedId);
+        openEditIds = nextOpen;
       }
     }
     setTimeout(() => {
@@ -237,7 +272,9 @@
           const existing = editDrafts[f.id];
           if (
             opts?.preserveOpenDrafts &&
-            (openEditIds.has(f.id) || editingFeedId === f.id) &&
+            (openEditIds.has(f.id) ||
+              editingFeedId === f.id ||
+              (existing && isFeedEditDraftDirty(f, existing))) &&
             f.id !== opts.forceRefreshDraftId &&
             existing
           ) {
@@ -754,6 +791,7 @@
             </div>
 
             {#if draft}
+              {@const isDraftDirty = isFeedEditDraftDirty(feed, draft)}
               <details
                 class="feed-edit-details"
                 open={openEditIds.has(feed.id)}
@@ -761,7 +799,9 @@
                   handleEditDetailsToggle(feed.id, (e.currentTarget as HTMLDetailsElement).open)
                 }
               >
-                <summary>Details &amp; Edit</summary>
+                <summary>
+                  Details &amp; Edit{#if isDraftDirty} <span class="feed-draft-unsaved">· unsaved</span>{/if}
+                </summary>
                 <FeedEditForm
                   {feed}
                   bind:draft={
@@ -935,6 +975,8 @@
   titleId="roche-feed-edit-title"
   title={editingFeed ? displayFeedLabel(editingFeed) : 'Edit Feed'}
   closeLabel="Close feed settings"
+  dirty={editingFeedDirty}
+  busy={Boolean(editingFeed && busyIds.has(editingFeed.id))}
   returnFocusEl={editModalTriggerEl}
   fallbackFocusEl={feedsHeadingEl}
   onClose={() => closeFeedEditModal()}
@@ -1085,6 +1127,11 @@
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--ink-soft);
+  }
+
+  .feed-draft-unsaved {
+    color: var(--accent);
+    font-weight: 600;
   }
 
   @media (pointer: coarse) {

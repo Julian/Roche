@@ -61,6 +61,7 @@ import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
+import com.grayvines.roche.ui.components.RocheFormAlertDialog
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -830,13 +831,15 @@ private fun RenameCustomListDialog(
     onDismiss: () -> Unit,
     onRename: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var title by rememberSaveable(currentTitle) { mutableStateOf(currentTitle) }
     val trimmed = title.trim()
-    val canSave = trimmed.isNotEmpty() && trimmed != currentTitle.trim()
-    RocheAlertDialog(
+    val hasUnsavedChanges = trimmed != currentTitle.trim()
+    val canSave = trimmed.isNotEmpty() && hasUnsavedChanges
+    RocheFormAlertDialog(
         title = "Rename List",
-        onDismissRequest = onDismiss,
+        hasUnsavedChanges = hasUnsavedChanges,
+        guardKey = currentTitle,
+        onDismiss = onDismiss,
         text = {
             RocheOutlinedTextField(
                 value = title,
@@ -853,11 +856,6 @@ private fun RenameCustomListDialog(
                 modifier = Modifier.testTag("rename_list_confirm_btn"),
             ) {
                 Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(CANCEL_BUTTON_LABEL, color = colors.textSecondary)
             }
         },
     )
@@ -902,11 +900,13 @@ private fun CreateCustomListDialog(
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var title by rememberSaveable { mutableStateOf("") }
-    RocheAlertDialog(
+    val trimmed = title.trim()
+    val hasUnsavedChanges = trimmed.isNotEmpty()
+    RocheFormAlertDialog(
         title = "Create Custom List",
-        onDismissRequest = onDismiss,
+        hasUnsavedChanges = hasUnsavedChanges,
+        onDismiss = onDismiss,
         text = {
             RocheOutlinedTextField(
                 value = title,
@@ -914,20 +914,16 @@ private fun CreateCustomListDialog(
                 label = { Text("List title") },
                 placeholder = { Text("e.g. Sci-Fi Canon") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("create_list_title_field"),
             )
         },
         confirmButton = {
             TextButton(
-                onClick = { if (title.isNotBlank()) onCreate(title) },
-                enabled = title.isNotBlank(),
+                onClick = { if (trimmed.isNotEmpty()) onCreate(trimmed) },
+                enabled = trimmed.isNotEmpty(),
+                modifier = Modifier.testTag("create_list_confirm_btn"),
             ) {
                 Text("Create")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(CANCEL_BUTTON_LABEL, color = colors.textSecondary)
             }
         },
     )

@@ -15,6 +15,7 @@
   } from '../lib/utils/format';
   import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -35,6 +36,32 @@
   let newListTitle = $state('');
   let newListSummary = $state('');
   let createBusy = $state(false);
+  let newListDirty = $derived(
+    showNewListForm && (newListTitle.trim().length > 0 || newListSummary.trim().length > 0),
+  );
+
+  const newListDiscardGuard = createDiscardGuard({
+    isOpen: () => showNewListForm,
+    isDirty: () => newListDirty,
+    isBusy: () => createBusy,
+    onConfirmDiscard: () => {
+      newListTitle = '';
+      newListSummary = '';
+      showNewListForm = false;
+    },
+  });
+
+  $effect(() => {
+    if (!newListDirty) return;
+    return registerUnsavedSurface(
+      () => newListDirty,
+      () => {
+        newListTitle = '';
+        newListSummary = '';
+        showNewListForm = false;
+      },
+    );
+  });
 
   let searchQ = $state('');
   let searchKind = $state('');
@@ -295,7 +322,11 @@
         class="btn btn-small btn-ghost js-new-list-toggle"
         aria-expanded={showNewListForm}
         onclick={() => {
-          showNewListForm = !showNewListForm;
+          if (showNewListForm) {
+            void newListDiscardGuard.requestClose();
+          } else {
+            showNewListForm = true;
+          }
         }}
       >
         + New List
@@ -332,9 +363,7 @@
           <button
             type="button"
             class="btn btn-small btn-ghost"
-            onclick={() => {
-              showNewListForm = false;
-            }}
+            onclick={() => void newListDiscardGuard.requestClose()}
           >
             Cancel
           </button>
