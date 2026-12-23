@@ -5,28 +5,21 @@ use std::collections::{HashMap, HashSet};
 
 use roche_core::{
     UtcDateTime,
-    domain::{EntryKind, FeedType},
+    domain::EntryKind,
     simulcast::{
         EntryLinkMergeSnapshot, EntryLinkOrigin, FeedLinkMergeSnapshot, FeedLinkOrigin, LinkStatus,
-        MAX_SIMULCAST_GROUP_SIZE, canonical_link_pair, pick_simulcast_primary_entry_id,
-        resolve_merged_entry_link, resolve_merged_feed_link, resolve_merged_link_hlc,
-        simulcast_primary_rank as core_simulcast_primary_rank,
+        MAX_SIMULCAST_GROUP_SIZE, canonical_link_pair, resolve_merged_entry_link,
+        resolve_merged_feed_link, simulcast_primary_rank as core_simulcast_primary_rank,
     },
-    simulcast_match::{
-        DiscoveredFeedLink, FeedMatchCandidate, FeedMatchReason, discover_feed_links,
-    },
+    simulcast_match::{FeedLinkDiscovery, FeedMatchCandidate, discover_feed_links},
 };
+
+use crate::epoch_millis_to_utc;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLinkPair {
     pub first_id: String,
     pub second_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiSimulcastMember {
-    pub entry_id: String,
-    pub kind: EntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -59,11 +52,6 @@ pub struct FfiEntryLinkMergeOutcome {
     pub state: FfiEntryLinkMergeSnapshot,
     pub incoming_won: bool,
     pub changed: bool,
-}
-
-fn epoch_millis_to_utc(ms: i64) -> UtcDateTime {
-    let fallback = if ms < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
-    UtcDateTime::from_unix_millis(ms).unwrap_or(fallback)
 }
 
 fn to_core_feed_link(
@@ -135,24 +123,6 @@ pub const fn simulcast_primary_rank(kind: EntryKind) -> u8 {
 
 #[uniffi::export]
 #[must_use]
-pub fn simulcast_pick_primary_entry_id(members: Vec<FfiSimulcastMember>) -> Option<String> {
-    let pairs: Vec<(String, EntryKind)> =
-        members.into_iter().map(|m| (m.entry_id, m.kind)).collect();
-    pick_simulcast_primary_entry_id(&pairs)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn simulcast_resolve_merged_link_hlc(
-    existing_hlc: Option<String>,
-    incoming_hlc: String,
-    local_dirty: bool,
-) -> bool {
-    resolve_merged_link_hlc(existing_hlc.as_deref(), &incoming_hlc, local_dirty)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn simulcast_resolve_merged_feed_link(
     existing: Option<FfiFeedLinkMergeSnapshot>,
     incoming: FfiFeedLinkMergeSnapshot,
@@ -199,63 +169,19 @@ pub fn simulcast_resolve_merged_entry_link(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFeedMatchCandidate {
-    pub id: String,
-    pub title: String,
-    pub source_type: FeedType,
-    pub feed_url: String,
-    pub site_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiObservedCrossLinkCount {
     pub first_feed_id: String,
     pub second_feed_id: String,
     pub count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiDiscoveredFeedLink {
-    pub feed_a_id: String,
-    pub feed_b_id: String,
-    pub reason: FeedMatchReason,
-    pub confidence: f64,
-    pub observed_cross_links: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiFeedLinkDiscovery {
-    pub auto_links: Vec<FfiDiscoveredFeedLink>,
-    pub suggestions: Vec<FfiDiscoveredFeedLink>,
-}
-
-fn from_core_discovered_feed_link(link: DiscoveredFeedLink) -> FfiDiscoveredFeedLink {
-    FfiDiscoveredFeedLink {
-        feed_a_id: link.feed_a_id,
-        feed_b_id: link.feed_b_id,
-        reason: link.reason,
-        confidence: link.confidence,
-        observed_cross_links: link.observed_cross_links,
-    }
-}
-
 #[uniffi::export]
 #[must_use]
 pub fn simulcast_discover_feed_links(
-    feeds: Vec<FfiFeedMatchCandidate>,
+    feeds: Vec<FeedMatchCandidate>,
     observed_cross_links: Vec<FfiObservedCrossLinkCount>,
     existing_pairs: Vec<FfiLinkPair>,
-) -> FfiFeedLinkDiscovery {
-    let core_feeds: Vec<FeedMatchCandidate> = feeds
-        .into_iter()
-        .map(|f| FeedMatchCandidate {
-            id: f.id,
-            title: f.title,
-            source_type: f.source_type,
-            feed_url: f.feed_url,
-            site_url: f.site_url,
-        })
-        .collect();
+) -> FeedLinkDiscovery {
     let mut observed_map: HashMap<(String, String), usize> = HashMap::new();
     for item in observed_cross_links {
         if let Some(pair) = canonical_link_pair(&item.first_feed_id, &item.second_feed_id) {
@@ -269,20 +195,14 @@ pub fn simulcast_discover_feed_links(
             existing_set.insert(canon);
         }
     }
-    let discovery = discover_feed_links(&core_feeds, &observed_map, &existing_set);
-    FfiFeedLinkDiscovery {
-        auto_links: discovery.auto_links.into_iter().map(from_core_discovered_feed_link).collect(),
-        suggestions: discovery
-            .suggestions
-            .into_iter()
-            .map(from_core_discovered_feed_link)
-            .collect(),
-    }
+    discover_feed_links(&feeds, &observed_map, &existing_set)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use roche_core::{domain::FeedType, simulcast_match::FeedMatchReason};
+
     use super::*;
 
     #[test]
@@ -293,12 +213,6 @@ mod tests {
         assert_eq!(simulcast_canonical_link_pair("a".to_owned(), "a".to_owned()), None);
         assert_eq!(simulcast_primary_rank(EntryKind::PodcastEpisode), 0);
         assert_eq!(simulcast_primary_rank(EntryKind::Video), 3);
-
-        let primary = simulcast_pick_primary_entry_id(vec![
-            FfiSimulcastMember { entry_id: "vid".to_owned(), kind: EntryKind::Video },
-            FfiSimulcastMember { entry_id: "art".to_owned(), kind: EntryKind::Article },
-        ]);
-        assert_eq!(primary.as_deref(), Some("art"));
 
         let now_ms = 1_780_000_000_000_i64;
         let out = simulcast_resolve_merged_entry_link(
@@ -318,14 +232,14 @@ mod tests {
 
         let discovery = simulcast_discover_feed_links(
             vec![
-                FfiFeedMatchCandidate {
+                FeedMatchCandidate {
                     id: "pod-1".to_owned(),
                     title: "aboutlogic".to_owned(),
                     source_type: FeedType::Podcast,
                     feed_url: "https://example.org/pod.xml".to_owned(),
                     site_url: Some("https://www.youtube.com/@aboutlogic".to_owned()),
                 },
-                FfiFeedMatchCandidate {
+                FeedMatchCandidate {
                     id: "yt-1".to_owned(),
                     title: "aboutlogic".to_owned(),
                     source_type: FeedType::Youtube,

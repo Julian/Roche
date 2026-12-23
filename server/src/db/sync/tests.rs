@@ -8,7 +8,7 @@ use roche_core::{hlc::*, hrw::*, identity::*};
 use serde::Deserialize;
 use url::Url;
 
-use super::{merge_out::compute_collection_memberships_digest, *};
+use super::*;
 use crate::db::{
     ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, Db, EntryKind, Feed,
     FeedType, InboxState, ItemStatus, ManualItemInput, NewItem, PollBatch, PollItemCandidate,
@@ -7284,11 +7284,11 @@ async fn test_sync_strips_url_placeholder_feed_titles_and_heals_poisoned_server_
 async fn test_collection_memberships_digest_and_snapshot_anti_entropy() {
     // Cross-stack golden vectors shared with Android PeerSyncAntiEntropyTest
     assert_eq!(
-        compute_collection_memberships_digest(&[]),
+        canonicalize_and_digest_memberships(&[]),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     assert_eq!(
-        compute_collection_memberships_digest(&[
+        canonicalize_and_digest_memberships(&[
             ("col-a".to_owned(), "entry-1".to_owned()),
             ("col-a".to_owned(), "entry-2".to_owned()),
             ("col-b".to_owned(), "entry-3".to_owned()),
@@ -7585,13 +7585,12 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
     .unwrap();
 
     let snap = db.sync().list_collection_memberships_snapshot().await.unwrap();
-    let mut expected_pairs = vec![
+    let expected_pairs = vec![
         ("col-B".to_owned(), album.id.clone()),
         ("col-a".to_owned(), album.id.clone()),
         (WANT_TO_READ_COLLECTION_ID.to_owned(), album.id.clone()),
     ];
-    expected_pairs.sort();
-    assert_eq!(snap.digest, compute_collection_memberships_digest(&expected_pairs));
+    assert_eq!(snap.digest, canonicalize_and_digest_memberships(&expected_pairs));
     let returned_col_ids: Vec<&str> =
         snap.collections.iter().map(|g| g.collection_id.as_str()).collect();
     // ASCII binary order: WANT_TO_READ UUID ('2'...) < "col-B" ('c','o','l','-','B') < "col-a"
@@ -9397,12 +9396,11 @@ async fn test_outbound_sync_and_anti_entropy_exclude_private_feeds_and_pure_item
         .expect("starred list");
     assert_eq!(starred_group.entry_ids, vec!["priv-starred-item".to_owned()]);
 
-    let mut expected_pairs = vec![
+    let expected_pairs = vec![
         (STARRED_COLLECTION_ID.to_owned(), "priv-starred-item".to_owned()),
         (list_id.to_owned(), book_id.to_owned()),
     ];
-    expected_pairs.sort();
-    let expected_digest = compute_collection_memberships_digest(&expected_pairs);
+    let expected_digest = canonicalize_and_digest_memberships(&expected_pairs);
     assert_eq!(snapshot.digest, expected_digest);
     assert_eq!(list_resp.collection_memberships_digest.as_deref(), Some(expected_digest.as_str()));
 }

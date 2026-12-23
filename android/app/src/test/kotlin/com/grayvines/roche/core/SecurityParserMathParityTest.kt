@@ -4,7 +4,7 @@ import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.MAX_PARSED_FEED_ENTRIES
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.feeds.resolveRelativeUrl
-import com.grayvines.roche.reader.preprocessSemanticHtmlFragment
+import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -278,9 +278,11 @@ class SecurityParserMathParityTest {
                 """<ANNOTATION-XML encoding="application/xhtml+xml"><p>upper_injected</p><script>alert(3)</script></ANNOTATION-XML>""" +
                 "</semantics></math></div>"
         val cleanedUpper = sanitizeRocheHtml(upperAnnotation, "https://example.org/paper")
-        val preprocessedUpper =
-            preprocessSemanticHtmlFragment(upperAnnotation, "https://example.org/paper")
-        for (out in listOf(cleanedUpper, preprocessedUpper)) {
+        val parsedUpper =
+            parseHtmlArticleDocument(upperAnnotation, "https://example.org/paper")
+                .blocks
+                .joinToString("\n")
+        for (out in listOf(cleanedUpper, parsedUpper)) {
             val lower = out.lowercase()
             assertFalse("annotation-xml" in lower, "upper annotation-xml survived: $out")
             assertFalse("upper_injected" in lower, "upper annotation content survived: $out")

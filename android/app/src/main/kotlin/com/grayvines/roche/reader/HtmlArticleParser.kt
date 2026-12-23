@@ -6,7 +6,6 @@ import uniffi.roche_core.ParsedArticleDocument as CoreParsedArticleDocument
 import uniffi.roche_core_ffi.htmlApplyMarkBackgroundHex
 import uniffi.roche_core_ffi.htmlParseArticleDocument
 import uniffi.roche_core_ffi.htmlPrepareInlineForCompose
-import uniffi.roche_core_ffi.htmlPreprocessSemanticFragment
 import uniffi.roche_core_ffi.htmlResolveSafeAnchorHref
 import uniffi.roche_core_ffi.htmlSanitize
 import uniffi.roche_core_ffi.htmlStripInlineToPlainText
@@ -59,12 +58,6 @@ internal data class ParsedArticleDocument(
 
 internal fun sanitizeRocheHtml(rawHtml: String, baseUrl: String): String =
     htmlSanitize(rawHtml = rawHtml, baseUrl = baseUrl.trim().takeIf { it.isNotEmpty() })
-
-internal fun preprocessSemanticHtmlFragment(rawHtml: String, baseUrl: String? = null): String =
-    htmlPreprocessSemanticFragment(
-        rawHtml = rawHtml,
-        baseUrl = baseUrl?.trim()?.takeIf { it.isNotEmpty() },
-    )
 
 internal fun extractInboxSnippet(rawSummary: String): String =
     if ('<' !in rawSummary && '&' !in rawSummary) {

@@ -209,24 +209,42 @@ pub(crate) fn validate_public_host(host: &Host<&str>) -> std::result::Result<(),
     Ok(())
 }
 
+fn parse_syncable_item_url_inner(raw_url: &str) -> Option<(&str, Url)> {
+    let trimmed = raw_url.trim();
+    if trimmed.len() > MAX_SYNC_URL_LEN {
+        return None;
+    }
+    let raw_host = extract_strict_http_raw_host(trimmed).ok()?;
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN
+        || !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some((raw_host, parsed))
+}
+
+/// Parses and validates an item URL eligible for peer sync, returning `(parsed_url, is_public)`
+/// where `is_public` indicates whether the URL also passes public-internet SSRF validation.
+#[must_use]
+pub fn parse_syncable_item_url(raw_url: &str) -> Option<(Url, bool)> {
+    let (raw_host, parsed) = parse_syncable_item_url_inner(raw_url)?;
+    let is_strict_ipv4 =
+        !matches!(parsed.host(), Some(Host::Ipv4(_))) || is_strict_decimal_ipv4(raw_host);
+    let is_public = is_strict_ipv4 && validate_public_url(&parsed).is_ok();
+    Some((parsed, is_public))
+}
+
 /// Returns `true` when `raw_url` is eligible for item sync across peers.
 ///
 /// Requires a valid HTTP(S) URL within [`MAX_SYNC_URL_LEN`] bytes with a non-empty host and no
 /// embedded credentials (without requiring a public-internet host).
 #[must_use]
 pub fn is_syncable_item_url(raw_url: &str) -> bool {
-    let trimmed = raw_url.trim();
-    if trimmed.len() > MAX_SYNC_URL_LEN || extract_strict_http_raw_host(trimmed).is_err() {
-        return false;
-    }
-    let Ok(parsed) = Url::parse(trimmed) else {
-        return false;
-    };
-    parsed.as_str().len() <= MAX_SYNC_URL_LEN
-        && matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty())
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
+    parse_syncable_item_url_inner(raw_url).is_some()
 }
 
 /// Returns `true` when `raw_url` is a valid public/global HTTP(S) URL within [`MAX_SYNC_URL_LEN`]
@@ -546,7 +564,7 @@ const fn is_disallowed_server_ipv6(v6: Ipv6Addr) -> bool {
 /// `2002::/16`, and IPv4-mapped disallowed IPv4 targets while permitting global, RFC 1918 LAN,
 /// Tailscale CGNAT, and IPv6 ULA server addresses.
 #[must_use]
-pub const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
+const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_disallowed_server_ipv4(v4),
         IpAddr::V6(v6) => is_disallowed_server_ipv6(v6),
@@ -558,11 +576,61 @@ pub const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
 #[must_use]
 pub fn is_disallowed_server_ip_bytes(bytes: &[u8]) -> bool {
     match bytes {
-        [a, b, c, d] => is_disallowed_server_ipv4(Ipv4Addr::new(*a, *b, *c, *d)),
+        [a, b, c, d] => is_disallowed_server_ip(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d))),
         slice => <[u8; 16]>::try_from(slice)
             .ok()
-            .is_none_or(|v6| is_disallowed_server_ipv6(Ipv6Addr::from(v6))),
+            .is_none_or(|v6| is_disallowed_server_ip(IpAddr::V6(Ipv6Addr::from(v6)))),
     }
+}
+
+/// Trims trailing sentence punctuation and unmatched closing delimiters (`)`, `]`, `}`) from a
+/// plain-text URL slice in strictly linear `O(N)` time while preserving balanced delimiters
+/// inside paths (e.g. Wikipedia URLs like `https://en.wikipedia.org/wiki/Rust_(lang)`).
+#[must_use]
+pub(crate) fn trim_trailing_url_punctuation(raw: &str) -> &str {
+    // Pre-compute excess unmatched closing delimiters in one O(N) pass so stripping trailing
+    // `)` / `]` / `}` runs in O(N) total time (open delimiters are never stripped from the right).
+    let mut excess_paren: isize = 0;
+    let mut excess_bracket: isize = 0;
+    let mut excess_brace: isize = 0;
+    for &b in raw.as_bytes() {
+        match b {
+            b'(' => excess_paren -= 1,
+            b')' => excess_paren += 1,
+            b'[' => excess_bracket -= 1,
+            b']' => excess_bracket += 1,
+            b'{' => excess_brace -= 1,
+            b'}' => excess_brace += 1,
+            _ => {}
+        }
+    }
+
+    let mut end = raw.len();
+    while end > 0 {
+        let ch = raw[..end].chars().next_back().unwrap_or(' ');
+        let should_strip = match ch {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>' | '\u{201D}' | '\u{2019}' => true,
+            ')' if excess_paren > 0 => {
+                excess_paren -= 1;
+                true
+            }
+            ']' if excess_bracket > 0 => {
+                excess_bracket -= 1;
+                true
+            }
+            '}' if excess_brace > 0 => {
+                excess_brace -= 1;
+                true
+            }
+            _ => false,
+        };
+        if should_strip {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    &raw[..end]
 }
 
 /// Decodes `%XX` percent-encoded UTF-8 byte sequences lossily while leaving invalid escapes literal.
@@ -1151,5 +1219,121 @@ mod tests {
 
         assert!(is_disallowed_server_ip_bytes(&[]));
         assert!(is_disallowed_server_ip_bytes(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn test_parse_syncable_item_url_distinguishes_public_private_non_canonical_and_rejected() {
+        // Public HTTP(S) URLs and strict decimal public IPv4 -> Some((_, true)).
+        for public_url in [
+            "https://example.com/post?a=1",
+            "  http://example.org:8080/article  ",
+            "https://93.184.216.34/post",
+            "https://[2606:4700:4700::1111]/post",
+        ] {
+            let (parsed, is_public) =
+                parse_syncable_item_url(public_url).expect("expected syncable public URL");
+            assert!(is_public, "expected public=true for {public_url} (parsed={parsed})");
+        }
+
+        // Private, loopback, Tailnet, disallowed-port, and non-canonical IPv4 literals ->
+        // still syncable as item URLs (matching `is_syncable_item_url`), but `is_public == false`.
+        for non_public_url in [
+            "http://127.0.0.1:8080/article",
+            "http://192.168.1.50/note",
+            "https://roche.tail1234.ts.net/item",
+            "https://roche.local/doc",
+            "https://example.com:9000/custom-port",
+            "https://0x5db8d822/post",
+            "https://0177.0.0.1/post",
+        ] {
+            let (parsed, is_public) =
+                parse_syncable_item_url(non_public_url).expect("expected syncable non-public URL");
+            assert!(!is_public, "expected public=false for {non_public_url} (parsed={parsed})");
+        }
+
+        // Non-HTTP(S), `localpdf://`, embedded credentials, control chars, and > MAX_SYNC_URL_LEN
+        // (both raw and after percent-encoding) -> None.
+        let over_raw = format!("https://example.com/{}", "a".repeat(MAX_SYNC_URL_LEN));
+        // Raw length == MAX_SYNC_URL_LEN, but space encodes to `%20` pushing parsed length over cap.
+        let prefix = "https://example.com/";
+        let over_encoded = format!("{prefix}{} x", "a".repeat(MAX_SYNC_URL_LEN - prefix.len() - 2));
+        assert_eq!(over_encoded.len(), MAX_SYNC_URL_LEN);
+
+        for rejected in [
+            "",
+            "localpdf://doc-1",
+            "LOCALPDF://doc-2",
+            "javascript:alert(1)",
+            "https://user:pass@example.com/secret",
+            "https://example.com/line\nbreak",
+            "https://example.com/tab\there",
+            over_raw.as_str(),
+            over_encoded.as_str(),
+        ] {
+            assert!(
+                parse_syncable_item_url(rejected).is_none(),
+                "expected None for rejected URL: {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_trim_trailing_url_punctuation_handles_delimiters_quotes_and_nesting() {
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/post."),
+            "https://example.com/post"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/post\u{201D}"),
+            "https://example.com/post"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/post\u{2019},"),
+            "https://example.com/post"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/post})]."),
+            "https://example.com/post"
+        );
+        // Balanced delimiters inside path are preserved; extra outer closers are stripped.
+        assert_eq!(
+            trim_trailing_url_punctuation(
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+            ),
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation(
+                "https://en.wikipedia.org/wiki/Rust_(programming_language))."
+            ),
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/a[1]{2}(3)]})"),
+            "https://example.com/a[1]{2}(3)"
+        );
+        assert_eq!(
+            trim_trailing_url_punctuation("https://example.com/a(b(c)))]"),
+            "https://example.com/a(b(c))"
+        );
+    }
+
+    #[test]
+    fn test_resolve_public_url_rejects_internal_and_non_http() {
+        let base = Url::parse("https://example.org/posts/").expect("valid base");
+        assert_eq!(
+            resolve_public_url("/about", Some(&base)).as_ref().map(Url::as_str),
+            Some("https://example.org/about")
+        );
+        assert!(resolve_public_url("https://roche.local/doc", None).is_none());
+        assert!(resolve_public_url("https://ROCHE.LOCAL./doc", None).is_none());
+        assert!(resolve_public_url("https://sub.roche.local/doc", None).is_none());
+        assert!(resolve_public_url("https://sub.roche.local:443/doc", None).is_none());
+        assert!(resolve_public_url("https://roche.local:8443/doc", None).is_none());
+        assert!(resolve_public_url("//roche.local/doc", Some(&base)).is_none());
+        let local_base = Url::parse("https://roche.local/").expect("valid local base");
+        assert!(resolve_public_url("/about", Some(&local_base)).is_none());
+        assert!(resolve_public_url("http://127.0.0.1/doc", None).is_none());
+        assert!(resolve_public_url("javascript:alert(1)", None).is_none());
     }
 }

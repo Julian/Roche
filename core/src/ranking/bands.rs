@@ -186,7 +186,7 @@ fn cmp_indexed_keyed_item(a: &IndexedKeyedItem<'_>, b: &IndexedKeyedItem<'_>) ->
         .then_with(|| a.index.cmp(&b.index))
 }
 
-fn sort_slice_by_mean_with_ties<T>(
+pub(super) fn sort_slice_by_mean_with_ties<T>(
     items: &mut [T],
     mean_of: impl Fn(&T) -> f64,
     mut tie_cmp: impl FnMut(&T, &T) -> Ordering,

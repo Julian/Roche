@@ -14,7 +14,6 @@ import uniffi.roche_core_ffi.rankingRescaleToQuantiles
 import uniffi.roche_core_ffi.rankingRescaleToQuantilesWithUncompared
 import uniffi.roche_core_ffi.rankingSelectClusterPrioritized
 import uniffi.roche_core_ffi.rankingSolveEpComponent
-import uniffi.roche_core_ffi.rankingTierLabel
 import uniffi.roche_core_ffi.rankingValidateOrdering
 
 object EpRankingEngine {
@@ -50,14 +49,8 @@ object EpRankingEngine {
         val uncompared: Int?,
     )
 
-    private val cachedTierLabels: CharArray by lazy {
-        CharArray(N_QUANTILES) { idx -> rankingTierLabel(idx.toUInt())[0] }
-    }
-
-    private val overflowTierLabel: Char by lazy { rankingTierLabel(N_QUANTILES.toUInt())[0] }
-
     fun tierLabel(quantile: Int): Char =
-        if (quantile in 0 until N_QUANTILES) cachedTierLabels[quantile] else overflowTierLabel
+        if (quantile in 0 until N_QUANTILES) TIER_LETTERS[quantile] else 'S'
 
     fun validateOrdering(ordering: List<List<String>>): Result<Unit> =
         try {

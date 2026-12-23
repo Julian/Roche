@@ -20,37 +20,6 @@ pub struct FfiValidatedBoardSource {
     pub deterministic_board_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiParsedHnItem {
-    pub external_id: String,
-    pub title: String,
-    pub url: String,
-    pub discussion_url: String,
-    pub author: Option<String>,
-    pub domain: Option<String>,
-    pub published_at_epoch_secs: Option<i64>,
-    pub score: Option<i64>,
-    pub comment_count: Option<i64>,
-    pub raw_self_text: Option<String>,
-}
-
-impl From<ParsedHnItem> for FfiParsedHnItem {
-    fn from(item: ParsedHnItem) -> Self {
-        Self {
-            external_id: item.external_id,
-            title: item.title,
-            url: item.url.into(),
-            discussion_url: item.discussion_url,
-            author: item.author,
-            domain: item.domain,
-            published_at_epoch_secs: item.published_at.map(roche_core::UtcDateTime::timestamp_secs),
-            score: item.score,
-            comment_count: item.comment_count,
-            raw_self_text: item.raw_self_text,
-        }
-    }
-}
-
 #[uniffi::export]
 #[must_use]
 pub fn board_validate_source_config(
@@ -108,12 +77,9 @@ pub fn board_hn_parse_story_ids(raw_json: String) -> Vec<i64> {
 pub fn board_hn_parse_item_json(
     raw_json: String,
     fallback_id: Option<i64>,
-) -> Option<FfiParsedHnItem> {
+) -> Option<ParsedHnItem> {
     let safe_fallback = fallback_id.and_then(|id| u64::try_from(id).ok()).filter(|&id| id > 0);
-    parse_hn_item_json_with_fallback(&raw_json, safe_fallback)
-        .ok()
-        .flatten()
-        .map(FfiParsedHnItem::from)
+    parse_hn_item_json_with_fallback(&raw_json, safe_fallback).ok().flatten()
 }
 
 #[uniffi::export]

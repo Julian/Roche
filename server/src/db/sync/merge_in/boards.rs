@@ -1061,7 +1061,7 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        let links = roche_core::boards::extract_discussions_from_metadata_json(&meta_str);
+        let links = roche_core::boards::extract_discussions_with_hn_ids(&meta_str, &[]);
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].external_id.as_deref(), Some("100"));
         assert_eq!(links[1].external_id.as_deref(), Some("200"));

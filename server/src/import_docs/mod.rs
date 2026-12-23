@@ -663,7 +663,15 @@ pub fn extract_canonical_html_url_with_base(
     raw_html: &str,
     fallback_base: Option<&Url>,
 ) -> Option<Url> {
-    HtmlSanitizer::extract_canonical_url_with_base(raw_html, fallback_base)
+    HtmlSanitizer::extract_snapshot_with_options(
+        raw_html,
+        fallback_base,
+        roche_core::html::ExtractSnapshotOptions {
+            include_body_html: false,
+            preserve_channel_authors: false,
+        },
+    )
+    .canonical_url
 }
 
 /// Derives a canonical, Android-syncable public HTTPS URL for a PDF from (in priority order):

@@ -12,10 +12,7 @@ use crate::{
     html::{
         HtmlSanitizer,
         code_lang::{extract_language_hint_from_class, normalize_code_class_attr},
-        dom::{
-            DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, parse_html_fragment,
-            serialize_nodes,
-        },
+        dom::{DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, serialize_nodes},
         policy::normalize_prose_id,
         semantic::preprocess_semantic_fragment_nodes,
     },
@@ -399,8 +396,9 @@ fn sanitize_and_harden_reader_html_inner(
 
 /// Sanitizes untrusted article/board HTML with `ammonia` and applies Roche's reader prose
 /// accessibility/privacy hardening without code syntax highlighting.
+#[cfg(test)]
 #[must_use]
-pub fn sanitize_and_harden_reader_html(
+pub(in crate::html) fn sanitize_and_harden_reader_html(
     raw_html: &str,
     article_url: Option<&Url>,
     article_title: Option<&str>,
@@ -438,13 +436,14 @@ pub fn sanitize_and_harden_reader_html_with_highlighter(
 
 /// Applies reader prose accessibility/privacy hardening to already-sanitized HTML without code
 /// syntax highlighting.
+#[cfg(test)]
 #[must_use]
-pub fn harden_reader_prose_html_with_context(
+pub(super) fn harden_reader_prose_html_with_context(
     clean_html: &str,
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    let nodes = parse_html_fragment(clean_html);
+    let nodes = crate::html::dom::parse_html_fragment(clean_html);
     harden_parsed_dom_nodes(nodes, clean_html.len(), article_url, article_title, false, None)
 }
 

@@ -25,16 +25,16 @@ pub const TIER1_MAX_CROSS_LINKS_PER_ENTRY: usize = 3;
 pub const TIER1_MAX_DATE_DIFF_SECS: i64 = 21 * 86_400;
 
 /// Minimum core-title token overlap required for a Tier-1 cross-link outside the 21-day window.
-pub const TIER1_MIN_TITLE_OVERLAP_FALLBACK: f64 = 0.45;
+const TIER1_MIN_TITLE_OVERLAP_FALLBACK: f64 = 0.45;
 
 /// Standard Tier-2 publish-date window (35 days).
-pub const TIER2_MAX_DATE_DIFF_SECS: i64 = 35 * 86_400;
+const TIER2_MAX_DATE_DIFF_SECS: i64 = 35 * 86_400;
 
 /// Extended Tier-2 publish-date window (90 days) when BOTH exact core title AND episode number match.
 pub const TIER2_EXTENDED_DATE_DIFF_SECS: i64 = 90 * 86_400;
 
 /// Minimum confidence score accepted by the Tier-2 structured content matcher.
-pub const TIER2_MIN_CONFIDENCE: f64 = 0.78;
+const TIER2_MIN_CONFIDENCE: f64 = 0.78;
 
 /// Why two subscribed feeds of different [`FeedType`]s were discovered as a simulcast pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,6 +51,7 @@ pub enum FeedMatchReason {
 
 /// Pure metadata snapshot of a subscribed feed for [`discover_feed_links`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedMatchCandidate {
     pub id: String,
     pub title: String,
@@ -61,6 +62,7 @@ pub struct FeedMatchCandidate {
 
 /// Discovered cross-type feed pair (either high-confidence auto-link or user-confirm suggestion).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DiscoveredFeedLink {
     pub feed_a_id: String,
     pub feed_b_id: String,
@@ -71,6 +73,7 @@ pub struct DiscoveredFeedLink {
 
 /// Output of [`discover_feed_links`].
 #[derive(Debug, Default, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FeedLinkDiscovery {
     pub auto_links: Vec<DiscoveredFeedLink>,
     pub suggestions: Vec<DiscoveredFeedLink>,
@@ -90,8 +93,7 @@ pub struct EntryMatchCandidate {
     pub feed_type: FeedType,
 }
 
-/// Scored candidate entry pair returned by [`score_simulcast_entry_pair`] or
-/// [`match_linked_feed_entries`].
+/// Scored candidate entry pair returned by [`match_linked_feed_entries`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScoredEntryMatch {
     pub entry_a_id: String,
@@ -384,7 +386,7 @@ const TWO_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
 /// strictly linear `O(N)` time, leaving non-HTML angle-bracketed identifiers like `<datasette-lite>`
 /// intact so their words tokenize cleanly as `datasette lite`.
 fn clean_known_html_tags(raw: &str) -> String {
-    let decoded = html_escape::decode_html_entities(raw);
+    let decoded = crate::xml_util::decode_html_entities(raw);
     let mut out = String::with_capacity(decoded.len());
     let bytes = decoded.as_bytes();
     let mut idx = 0;
@@ -468,7 +470,7 @@ fn fold_and_clean_text(raw: &str) -> String {
 /// Normalizes a feed or entry title to lowercase Unicode alphanumeric characters only, folding
 /// Latin diacritics while preserving CJK/Hebrew/Arabic/Cyrillic/Greek scripts.
 #[must_use]
-pub fn normalize_alnum_key(raw: &str) -> String {
+fn normalize_alnum_key(raw: &str) -> String {
     let folded = fold_and_clean_text(raw);
     folded.chars().filter(|c| c.is_alphanumeric()).collect()
 }
@@ -592,7 +594,7 @@ fn is_tier1_boilerplate_url(parsed: &Url) -> bool {
 /// Extracts a normalized `YouTube` `@handle` (or `/c/<name>` / `/user/<name>`) from a `YouTube`
 /// URL (for example `https://www.youtube.com/@aboutlogic` -> `Some("aboutlogic")`).
 #[must_use]
-pub fn extract_youtube_handle_key(raw_url: &str) -> Option<String> {
+fn extract_youtube_handle_key(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_host(parsed.host_str()) {
         return None;
@@ -771,7 +773,7 @@ fn feeds_have_identity_corroboration_prepared(
 /// Signals include `YouTube` handle/channel match, exact normalized title, shared non-generic
 /// domain, domain stem matching title, or multi-token title containment.
 #[must_use]
-pub fn feeds_have_identity_corroboration(
+fn feeds_have_identity_corroboration(
     first: &FeedMatchCandidate,
     second: &FeedMatchCandidate,
 ) -> bool {
@@ -971,32 +973,6 @@ pub fn discover_feed_links<S1: BuildHasher, S2: BuildHasher>(
 // Tier 1: Explicit Cross-Link Extraction & Guardrails
 // ---------------------------------------------------------------------------
 
-fn trim_plain_url_trailing_punctuation(raw: &str) -> &str {
-    let mut s = raw.trim();
-    while let Some(last) = s.chars().last() {
-        let should_strip = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>' | '\u{201D}' | '\u{2019}' => true,
-            ')' => {
-                let opens = s.bytes().filter(|&b| b == b'(').count();
-                let closes = s.bytes().filter(|&b| b == b')').count();
-                closes > opens
-            }
-            ']' => {
-                let opens = s.bytes().filter(|&b| b == b'[').count();
-                let closes = s.bytes().filter(|&b| b == b']').count();
-                closes > opens
-            }
-            _ => false,
-        };
-        if should_strip {
-            s = &s[..s.len() - last.len_utf8()];
-        } else {
-            break;
-        }
-    }
-    s
-}
-
 /// Finds the first ASCII case-insensitive occurrence of `needle_lower` (must be pure lowercase
 /// ASCII bytes) in `haystack[start..]`, returning its absolute byte index.
 fn find_ascii_ci(haystack: &[u8], start: usize, needle_lower: &[u8]) -> Option<usize> {
@@ -1040,7 +1016,7 @@ fn scan_plain_http_urls(text: &str, out: &mut Vec<String>) {
         let end_rel = slice
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
             .unwrap_or(slice.len());
-        let candidate = trim_plain_url_trailing_punctuation(&slice[..end_rel]);
+        let candidate = crate::url_guard::trim_trailing_url_punctuation(slice[..end_rel].trim());
         if !candidate.is_empty() {
             out.push(candidate.to_owned());
         }
@@ -1080,7 +1056,7 @@ fn scan_html_attr_urls(html: &str, needle_lower: &[u8], out: &mut Vec<String>) {
                 (&html[val_start..val_start + end_rel], val_start + end_rel)
             }
         };
-        let decoded = html_escape::decode_html_entities(raw_val);
+        let decoded = crate::xml_util::decode_html_entities(raw_val);
         let trimmed = decoded.trim();
         if starts_with_http_scheme_ci(trimmed) {
             out.push(trimmed.to_owned());
@@ -1114,11 +1090,11 @@ pub fn extract_cross_link_urls<S: BuildHasher>(
     if let Some(html) = content_html {
         scan_html_attr_urls(html, b"href=", &mut raw_urls);
         scan_html_attr_urls(html, b"src=", &mut raw_urls);
-        let decoded_html = html_escape::decode_html_entities(html);
+        let decoded_html = crate::xml_util::decode_html_entities(html);
         scan_plain_http_urls(&decoded_html, &mut raw_urls);
     }
     if let Some(sum) = summary {
-        let decoded_sum = html_escape::decode_html_entities(sum);
+        let decoded_sum = crate::xml_util::decode_html_entities(sum);
         scan_plain_http_urls(&decoded_sum, &mut raw_urls);
     }
 
@@ -1796,8 +1772,9 @@ fn score_prepared_entry_pair(
 /// and preview vetoes, publish-window guard, and summary similarity bonus.
 ///
 /// Returns `Some(ScoredEntryMatch)` iff all hard vetoes pass and `confidence >= 0.78`.
+#[cfg(test)]
 #[must_use]
-pub fn score_simulcast_entry_pair(
+fn score_simulcast_entry_pair(
     first: &EntryMatchCandidate,
     second: &EntryMatchCandidate,
 ) -> Option<ScoredEntryMatch> {
@@ -2848,6 +2825,46 @@ mod tests {
         // Minor 2: Linear-time `clean_known_html_tags` on adversarial unmatched `<` sequence.
         let adversarial = format!("{}<p>ok</p>", "<".repeat(5_000));
         assert!(clean_known_html_tags(&adversarial).contains("ok"));
+    }
+
+    #[test]
+    fn extract_cross_link_urls_preserves_semicolonless_query_params_like_copy_reg_para() {
+        let blocked = HashSet::new();
+        let html = concat!(
+            r#"<p><a href="https://example.org/ep1?id=1&copy=2&reg=3&para=4">Href</a></p>"#,
+            r#"<p><a href="https://example.org/ep2?id=1&amp;copy=2&amp;reg=3">Escaped</a></p>"#,
+            r#"<iframe src="https://example.org/embed?a=1&reg=us&copy=1"></iframe>"#,
+            r#"<p>Plain: https://example.org/ep3?foo=1&copy=yes&para=2.</p>"#,
+        );
+        let summary = "Summary link: https://example.org/ep4?x=1&reg=eu&copy=true&amp;ok=1";
+        let links = extract_cross_link_urls(Some(html), Some(summary), None, &blocked);
+
+        assert!(
+            links.iter().any(|u| u == "https://example.org/ep1?copy=2&id=1&para=4&reg=3"),
+            "href query params corrupted: {links:?}"
+        );
+        assert!(
+            links.iter().any(|u| u == "https://example.org/ep2?copy=2&id=1&reg=3"),
+            "escaped href query params failed: {links:?}"
+        );
+        assert!(
+            links.iter().any(|u| u == "https://example.org/embed?a=1&copy=1&reg=us"),
+            "src query params corrupted: {links:?}"
+        );
+        assert!(
+            links.iter().any(|u| u == "https://example.org/ep3?copy=yes&foo=1&para=2"),
+            "plain HTML URL query params corrupted: {links:?}"
+        );
+        assert!(
+            links.iter().any(|u| u == "https://example.org/ep4?copy=true&ok=1&reg=eu&x=1"),
+            "summary plain URL query params corrupted: {links:?}"
+        );
+        for u in &links {
+            assert!(
+                !u.contains('\u{00A9}') && !u.contains('\u{00AE}') && !u.contains('\u{00B6}'),
+                "legacy semicolon-less entity corrupted URL: {u}"
+            );
+        }
     }
 
     #[test]

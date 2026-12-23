@@ -120,6 +120,7 @@ fn extract_yt_initial_data_json(html: &str) -> Option<String> {
 
 /// Single video entry extracted from a `YouTube` channel `/videos` or `/playlist` browse payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct YouTubeBrowseItem {
     pub video_id: String,
     pub watch_url: Url,
@@ -133,6 +134,7 @@ pub struct YouTubeBrowseItem {
 
 /// Parsed page of videos plus optional pagination cursor and `InnerTube` client parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct YouTubeBrowsePage {
     pub items: Vec<YouTubeBrowseItem>,
     pub continuation: Option<String>,

@@ -6,8 +6,10 @@ use roche_core::{
     crdt::{MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS, MAX_SYNC_GENERATORS},
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
     identity::deterministic_feed_id,
+    media_urls::{extract_first_image_url_with_base, resolve_and_validate_thumbnail_url},
     url_guard::{
         MAX_SYNC_URL_LEN, is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone,
+        parse_syncable_item_url,
     },
 };
 use serde::Serialize;
@@ -175,55 +177,6 @@ fn validate_peer_sync_limits(req: &PeerSyncRequest) -> Result<(), AppError> {
         }
     }
     Ok(())
-}
-
-fn extract_strict_http_raw_host_opt(trimmed: &str) -> Option<&str> {
-    if trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F) {
-        return None;
-    }
-    let after_scheme = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
-        &trimmed[8..]
-    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
-        &trimmed[7..]
-    } else {
-        return None;
-    };
-    if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\']) {
-        return None;
-    }
-    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return None;
-    }
-    let raw_host = if authority.starts_with('[') {
-        let close_idx = authority.find(']')?;
-        &authority[..=close_idx]
-    } else {
-        authority.split(':').next().unwrap_or(authority)
-    };
-    (!raw_host.is_empty()).then_some(raw_host)
-}
-
-fn parse_syncable_item_url_once(raw_url: &str) -> Option<(Url, bool)> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_SYNC_URL_LEN {
-        return None;
-    }
-    let raw_host = extract_strict_http_raw_host_opt(trimmed)?;
-    let parsed = Url::parse(trimmed).ok()?;
-    if parsed.as_str().len() > MAX_SYNC_URL_LEN
-        || !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none_or(str::is_empty)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return None;
-    }
-    let is_strict_ipv4 = !matches!(parsed.host(), Some(url::Host::Ipv4(_)))
-        || raw_host.strip_suffix('.').unwrap_or(raw_host).parse::<std::net::Ipv4Addr>().is_ok();
-    let is_public = is_strict_ipv4 && validate_public_url(&parsed).is_ok();
-    Some((parsed, is_public))
 }
 
 fn sanitize_peer_sync_request_entries(
@@ -467,7 +420,7 @@ fn sanitize_sync_entry_urls_parsed(
     let mut server_modified = false;
     let (parsed_url, raw_url_is_public) =
         if let Some(raw_url) = entry.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some((parsed, is_pub)) = parse_syncable_item_url_once(raw_url) {
+            if let Some((parsed, is_pub)) = parse_syncable_item_url(raw_url) {
                 (Some(parsed), is_pub)
             } else {
                 tracing::warn!(
@@ -541,7 +494,7 @@ fn parse_optional_entry_url_once(raw_url: Option<&str>) -> (Option<Url>, bool) {
     let Some(trimmed) = raw_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return (None, false);
     };
-    if let Some((parsed, is_pub)) = parse_syncable_item_url_once(trimmed) {
+    if let Some((parsed, is_pub)) = parse_syncable_item_url(trimmed) {
         return (Some(parsed), is_pub);
     }
     (Url::parse(trimmed).ok(), false)
@@ -633,13 +586,10 @@ fn resolve_sync_entry_summary_and_thumb(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|u| {
-                HtmlSanitizer::resolve_and_validate_thumbnail_url(u, parsed_url)
+                resolve_and_validate_thumbnail_url(u, parsed_url)
                     .or_else(|| parse_public_url(u).ok().map(String::from))
             })
-            .or_else(|| {
-                clean_html
-                    .and_then(|h| HtmlSanitizer::extract_first_image_url_with_base(h, parsed_url))
-            })
+            .or_else(|| clean_html.and_then(|h| extract_first_image_url_with_base(h, parsed_url)))
     };
 
     (clean_summary, clean_thumb)

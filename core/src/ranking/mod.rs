@@ -20,10 +20,8 @@ pub use self::{
     },
     board::{RankBoard, RankBoardRow, RankDropZone},
     cache::{
-        EP_CACHE_BLOB_VERSION, EP_DIGEST_DOMAIN_TAG, EP_OFFLOAD_CUBIC_WORK, EP_OFFLOAD_MIN_MAX_N,
         EpComponentDigest, decode_ep_component_scores, encode_ep_component_scores,
-        ep_component_digest, ep_component_work_estimate, partition_ep_lpt_buckets,
-        should_offload_ep_components,
+        ep_component_digest, partition_ep_lpt_buckets, should_offload_ep_components,
     },
     cluster::{
         ClusterRng, ClusterSelectOptions, SelectedCluster, select_cluster_prioritized,

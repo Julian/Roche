@@ -5,9 +5,9 @@ use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
         CollectionEntryMergeSnapshot, EntryBibliographicSnapshot, GeneratorMergeSnapshot,
-        canonicalize_comparison_ordering, lww_incoming_wins, resolve_incoming_consumption_log_id,
-        resolve_merged_collection_entry, resolve_merged_entry_fields,
-        resolve_winning_generator_state,
+        canonicalize_comparison_ordering, lww_incoming_wins, opt_f64_bits_eq,
+        resolve_incoming_consumption_log_id, resolve_merged_collection_entry,
+        resolve_merged_entry_fields, resolve_winning_generator_state,
     },
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_upper_timestamp, compare_hlc,
@@ -19,7 +19,6 @@ use roche_core::{
         deterministic_auto_consumption_log_id, deterministic_comparison_id,
         deterministic_system_collection_id, is_protected_system_collection_id,
     },
-    simulcast::opt_f64_bits_eq,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 

@@ -31,7 +31,7 @@ use roche_core::{
     },
     hlc::{
         HlcClock, HlcTimestamp, clamp_incoming_timestamp, clamp_incoming_upper_timestamp,
-        compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms, sanitize_hlc_node_id,
+        compare_hlc, max_hlc, resolve_or_synthesize_hlc_ms,
     },
     hrw::{
         DEFAULT_ONLINE_PEER_WEIGHT, FeedPollState, NetworkTier, PeerNode,
@@ -40,10 +40,12 @@ use roche_core::{
     },
     identity::{
         canonicalize_and_digest_memberships as core_canonicalize_and_digest_memberships,
-        canonicalize_sync_url, deterministic_item_id,
+        parse_item_tombstone_natural_key,
     },
     url_guard::MAX_SYNC_URL_LEN,
 };
+
+use crate::epoch_millis_to_utc;
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiPeerNode {
@@ -174,16 +176,9 @@ pub struct FfiItemTombstoneIndex {
     pub tombstoned_urls: Vec<String>,
 }
 
-const ITEM_TOMBSTONE_MANUAL_PREFIX: &str = "manual";
-
 fn epoch_secs_to_utc(secs: i64) -> UtcDateTime {
     let fallback = if secs < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
     UtcDateTime::from_unix_secs(secs).unwrap_or(fallback)
-}
-
-fn epoch_millis_to_utc(ms: i64) -> UtcDateTime {
-    let fallback = if ms < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
-    UtcDateTime::from_unix_millis(ms).unwrap_or(fallback)
 }
 
 const fn ordering_to_i32(ord: Ordering) -> i32 {
@@ -306,12 +301,6 @@ fn to_core_collection_entry(
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_sanitize_node_id(raw: String) -> String {
-    sanitize_hlc_node_id(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn hlc_create(wall_ms: i64, counter: i32, raw_node_id: String) -> HlcTimestamp {
     let clamped_counter = u16::try_from(counter.clamp(0, i32::from(u16::MAX))).unwrap_or(0);
     HlcTimestamp::new(wall_ms, clamped_counter, raw_node_id)
@@ -331,12 +320,6 @@ pub fn hlc_encode(ts: HlcTimestamp) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn hlc_compare_timestamps(a: HlcTimestamp, b: HlcTimestamp) -> i32 {
-    ordering_to_i32(a.cmp(&b))
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn hlc_compare(a: Option<String>, b: Option<String>) -> i32 {
     ordering_to_i32(compare_hlc(a.as_deref().unwrap_or(""), b.as_deref().unwrap_or("")))
 }
@@ -347,25 +330,6 @@ pub fn hlc_max(a: Option<String>, b: Option<String>) -> String {
     let sa = a.as_deref().unwrap_or("");
     let sb = b.as_deref().unwrap_or("");
     max_hlc(sa, sb).to_owned()
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hlc_tick(last: Option<HlcTimestamp>, node_id: String, now_ms: i64) -> HlcTimestamp {
-    let mut clock = HlcClock::from_parts(node_id, last);
-    clock.tick(now_ms)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn hlc_witness(
-    last: Option<HlcTimestamp>,
-    node_id: String,
-    remote: HlcTimestamp,
-    now_ms: i64,
-) -> HlcTimestamp {
-    let mut clock = HlcClock::from_parts(node_id, last);
-    clock.witness(&remote, now_ms)
 }
 
 #[uniffi::export]
@@ -783,16 +747,6 @@ pub fn crdt_resolve_merged_collection_entry(
 #[uniffi::export]
 #[must_use]
 #[allow(clippy::implicit_hasher)]
-pub fn crdt_canonicalize_comparison_ordering(
-    ordering: Vec<Vec<String>>,
-    redirects: HashMap<String, String>,
-) -> Vec<Vec<String>> {
-    canonicalize_comparison_ordering(&ordering, &redirects)
-}
-
-#[uniffi::export]
-#[must_use]
-#[allow(clippy::implicit_hasher)]
 pub fn crdt_canonicalize_comparison_orderings_batch(
     orderings: Vec<Vec<Vec<String>>>,
     redirects: HashMap<String, String>,
@@ -811,19 +765,13 @@ pub fn crdt_build_item_tombstone_index(item_keys: Vec<String>) -> FfiItemTombsto
     let mut tombstoned_urls = Vec::with_capacity(item_keys.len());
 
     for nat_key in item_keys {
-        let Some((feed_part, rest)) = nat_key.split_once('\0') else {
+        let Some(parsed) = parse_item_tombstone_natural_key(&nat_key) else {
             continue;
         };
-        let canon_rest = canonicalize_sync_url(rest);
-        let det_id = (!rest.contains('\0')).then(|| {
-            let canon_feed = (feed_part != ITEM_TOMBSTONE_MANUAL_PREFIX)
-                .then(|| canonicalize_sync_url(feed_part));
-            deterministic_item_id(canon_feed.as_deref(), &canon_rest)
-        });
-        if !rest.is_empty() && seen_urls.insert(canon_rest.clone()) {
-            tombstoned_urls.push(canon_rest);
+        if parsed.has_non_empty_item && seen_urls.insert(parsed.item_url.clone()) {
+            tombstoned_urls.push(parsed.item_url);
         }
-        if let Some(det_id) = det_id {
+        if let Some(det_id) = parsed.deterministic_id {
             det_id_to_natural_key.insert(det_id, nat_key);
         }
     }
@@ -880,6 +828,8 @@ pub fn sync_protocol_limits() -> FfiSyncProtocolLimits {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use roche_core::identity::{canonicalize_sync_url, deterministic_item_id};
+
     use super::*;
 
     fn s(value: &str) -> String {
@@ -889,21 +839,23 @@ mod tests {
     #[test]
     fn ffi_hlc_hrw_and_crdt_roundtrip() {
         let now_ms = 1_750_000_000_000_i64;
-        let t1 = hlc_tick(None, s("android 1!"), now_ms);
+        let enc1 = hlc_witness_batch(None, s("android 1!"), vec![], now_ms);
+        let t1 = hlc_parse(Some(enc1.clone())).unwrap();
         assert_eq!(t1.node_id, "android1");
         assert_eq!(t1.wall_ms, now_ms);
         assert_eq!(t1.counter, 0);
+        assert_eq!(hlc_encode(t1), enc1);
 
-        let t2 = hlc_tick(Some(t1.clone()), s("android 1!"), now_ms);
+        let enc2 = hlc_witness_batch(Some(enc1.clone()), s("android 1!"), vec![], now_ms);
+        let t2 = hlc_parse(Some(enc2.clone())).unwrap();
         assert_eq!(t2.counter, 1);
-        let enc1 = hlc_encode(t1);
-        let enc2 = hlc_encode(t2.clone());
-        assert_eq!(hlc_parse(Some(enc2.clone())), Some(t2.clone()));
         assert_eq!(hlc_compare(Some(enc1.clone()), Some(enc2.clone())), -1);
         assert_eq!(hlc_max(Some(enc1.clone()), Some(enc2.clone())), enc2);
 
-        let remote_future = hlc_create(now_ms + 99_999_999, 7, s("server"));
-        let witnessed = hlc_witness(Some(t2), s("android1"), remote_future, now_ms);
+        let remote_future = hlc_encode(hlc_create(now_ms + 99_999_999, 7, s("server")));
+        let witnessed_enc =
+            hlc_witness_batch(Some(enc2.clone()), s("android1"), vec![remote_future], now_ms);
+        let witnessed = hlc_parse(Some(witnessed_enc)).unwrap();
         assert_eq!(witnessed.wall_ms, now_ms + roche_core::hlc::MAX_CLOCK_DRIFT_MS);
 
         assert_eq!(hrw_normalize_consecutive_failures(None, 5), 0);
@@ -1352,11 +1304,11 @@ mod tests {
         assert!(ce_out.state.position.is_some_and(|p| (p - 3.5).abs() <= f64::EPSILON));
 
         assert_eq!(
-            crdt_canonicalize_comparison_ordering(
-                vec![vec![s(" dup "), s("b")], vec![s("canon")]],
+            crdt_canonicalize_comparison_orderings_batch(
+                vec![vec![vec![s(" dup "), s("b")], vec![s("canon")]]],
                 HashMap::from([(s("dup"), s("canon"))]),
             ),
-            vec![vec![s("canon"), s("b")]]
+            vec![vec![vec![s("canon"), s("b")]]]
         );
         assert!(crdt_is_reserved_sync_ident_scheme(s("feed-url")));
         assert!(crdt_is_editable_ident_scheme(s("DOI")));
@@ -1488,7 +1440,6 @@ mod tests {
         remote_hlcs: &[String],
         now_ms: i64,
     ) -> String {
-        let current = hlc_parse(last.map(str::to_owned));
         let max_allowed = now_ms
             .clamp(0, roche_core::hlc::MAX_HLC_WALL_MS)
             .saturating_add(roche_core::hlc::MAX_CLOCK_DRIFT_MS)
@@ -1508,10 +1459,11 @@ mod tests {
                 }
             }
         }
+        let mut clock = HlcClock::new(node_id, last);
         let next = if let Some(remote) = max_remote {
-            hlc_witness(current, s(node_id), remote, now_ms)
+            clock.witness(&remote, now_ms)
         } else {
-            hlc_tick(current, s(node_id), now_ms)
+            clock.tick(now_ms)
         };
         hlc_encode(next)
     }
@@ -1640,8 +1592,7 @@ mod tests {
         for nat_key in keys {
             let parts: Vec<&str> = nat_key.split('\0').collect();
             if parts.len() == 2 {
-                let canon_feed = (parts[0] != ITEM_TOMBSTONE_MANUAL_PREFIX)
-                    .then(|| canonicalize_sync_url(parts[0]));
+                let canon_feed = (parts[0] != "manual").then(|| canonicalize_sync_url(parts[0]));
                 let canon_item = canonicalize_sync_url(parts[1]);
                 det_id_to_natural_key.insert(
                     deterministic_item_id(canon_feed.as_deref(), &canon_item),
@@ -1752,10 +1703,8 @@ mod tests {
             vec![vec![s(" keep "), s("keep")], vec![s("other")]],
         ];
 
-        let expected: Vec<Vec<Vec<String>>> = orderings
-            .iter()
-            .map(|ord| crdt_canonicalize_comparison_ordering(ord.clone(), redirects.clone()))
-            .collect();
+        let expected: Vec<Vec<Vec<String>>> =
+            orderings.iter().map(|ord| canonicalize_comparison_ordering(ord, &redirects)).collect();
         let actual = crdt_canonicalize_comparison_orderings_batch(orderings.clone(), redirects);
         assert_eq!(actual, expected);
         assert_eq!(actual[0], Vec::<Vec<String>>::new());
@@ -1765,7 +1714,7 @@ mod tests {
 
         let expected_no_redirects: Vec<Vec<Vec<String>>> = orderings
             .iter()
-            .map(|ord| crdt_canonicalize_comparison_ordering(ord.clone(), HashMap::new()))
+            .map(|ord| canonicalize_comparison_ordering(ord, &HashMap::new()))
             .collect();
         let actual_no_redirects =
             crdt_canonicalize_comparison_orderings_batch(orderings, HashMap::new());

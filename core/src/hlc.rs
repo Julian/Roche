@@ -147,7 +147,7 @@ impl fmt::Display for HlcTimestamp {
 }
 
 #[must_use]
-pub fn sanitize_hlc_node_id(raw: &str) -> String {
+fn sanitize_hlc_node_id(raw: &str) -> String {
     let filtered: String =
         raw.trim().chars().filter(|&c| is_valid_hlc_node_char(c)).take(64).collect();
     if filtered.is_empty() { "peer".to_owned() } else { filtered }
@@ -166,13 +166,6 @@ impl HlcClock {
         let clean_node = sanitize_hlc_node_id(&node_id.into());
         let parsed = initial.and_then(HlcTimestamp::parse);
         Self { node_id: clean_node, last: parsed }
-    }
-
-    #[must_use]
-    pub fn from_parts(node_id: impl Into<String>, last: Option<HlcTimestamp>) -> Self {
-        let clean_node = sanitize_hlc_node_id(&node_id.into());
-        let clean_last = last.map(|ts| HlcTimestamp::new(ts.wall_ms, ts.counter, ts.node_id));
-        Self { node_id: clean_node, last: clean_last }
     }
 
     #[must_use]

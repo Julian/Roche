@@ -2,6 +2,7 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripHtmlTags
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
@@ -9,7 +10,6 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.reader.sanitizeRocheHtml
-import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -150,10 +150,7 @@ class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : B
                 selfTextHtml
                     ?.let { stripHtmlTags(it).take(MAX_BOARD_SUMMARY_CHARS) }
                     ?.takeIf { it.isNotBlank() }
-            val publishedAt =
-                parsed.publishedAtEpochSecs?.let { secs ->
-                    formatUtcMillisIso(Instant.ofEpochSecond(secs))
-                }
+            val publishedAt = parsed.publishedAt?.let(::parseIsoInstant)?.let(::formatUtcMillisIso)
             return BoardPollCandidate(
                 externalId = parsed.externalId,
                 rank = rank.coerceAtLeast(1),

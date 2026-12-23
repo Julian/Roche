@@ -19,13 +19,6 @@ pub fn html_sanitize(raw_html: String, base_url: Option<String>) -> String {
 
 #[uniffi::export]
 #[must_use]
-pub fn html_preprocess_semantic_fragment(raw_html: String, base_url: Option<String>) -> String {
-    let parsed = parse_optional_base_url(base_url.as_deref());
-    HtmlSanitizer::preprocess_reader_fragment(&raw_html, parsed.as_ref())
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn html_extract_snapshot(
     raw_html: String,
     page_url: String,
@@ -137,31 +130,6 @@ mod tests {
         ] {
             assert!(!cleaned.contains(forbidden), "unexpected '{forbidden}' in: {cleaned}");
         }
-    }
-
-    #[test]
-    fn test_html_preprocess_semantic_fragment_ffi_strips_containers_without_ammonia_rel() {
-        let raw = concat!(
-            r#"<p class="author-line"><a href="https://example.org/a">Ada</a></p>"#,
-            "<noscript><p>Hidden noscript</p></noscript>",
-            "<template><p>Hidden template</p></template>",
-            r#"<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ">inner</iframe>"#,
-            r#"<p>Solve <img class="latex" src="https://example.org/eq.png" alt="x^2 + 1"></p>"#,
-            r#"<p>Hi <img class="wp-smiley" src="https://example.org/s.png" alt="🙂"></p>"#,
-            r#"<img class="hidden" src="https://example.org/secret.png" alt="hidden">"#,
-        );
-        let out = html_preprocess_semantic_fragment(
-            raw.to_owned(),
-            Some("https://example.org/post".to_owned()),
-        );
-        assert!(out.contains(r#"<p><em><a href="https://example.org/a">Ada</a></em></p>"#));
-        assert!(!out.contains("noopener"));
-        assert!(!out.contains("Hidden noscript"));
-        assert!(!out.contains("Hidden template"));
-        assert!(out.contains(r#"<figure class="video-embed">"#));
-        assert!(out.contains(r#"class="latex""#));
-        assert!(out.contains(r#"class="wp-smiley""#));
-        assert!(!out.contains("secret.png"));
     }
 
     #[test]

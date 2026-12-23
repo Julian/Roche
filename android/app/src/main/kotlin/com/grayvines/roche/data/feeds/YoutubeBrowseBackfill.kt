@@ -2,9 +2,10 @@ package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.core.parseIsoInstant
 import java.time.Instant
+import uniffi.roche_core.YouTubeBrowseItem
 import uniffi.roche_core_ffi.FfiFeedException
-import uniffi.roche_core_ffi.FfiYoutubeBrowseItem
 import uniffi.roche_core_ffi.youtubeBuildBrowseContinuationUrl
 import uniffi.roche_core_ffi.youtubeBuildBrowsePostBody
 import uniffi.roche_core_ffi.youtubeExtractHtmlChannelAvatar
@@ -65,19 +66,14 @@ internal fun parseYoutubeBrowseHtml(
                 html = html,
                 nowEpochSecs = now.epochSecond,
                 isPlaylist = isPlaylist,
-                defaultAuthor = null,
+                defaultAuthor = defaultAuthor,
             )
         } catch (err: FfiFeedException) {
             error(err.message ?: "Missing ytInitialData on YouTube page")
         }
-    val effectiveDefaultAuthor =
-        if (isPlaylist) {
-            null
-        } else {
-            defaultAuthor?.takeIf { it.isNotBlank() } ?: ffiPage.channelTitle
-        }
+    val channelTitleFallback = if (isPlaylist) null else ffiPage.channelTitle
     return YoutubeBrowsePage(
-        videos = ffiPage.items.map { it.toCandidateItem(effectiveDefaultAuthor) },
+        videos = ffiPage.items.map { it.toCandidateItem(channelTitleFallback) },
         continuation = ffiPage.continuation,
         apiKey = ffiPage.apiKey,
         clientVersion = ffiPage.clientVersion ?: DEFAULT_YT_CLIENT_VERSION,
@@ -97,30 +93,27 @@ internal fun parseYoutubeContinuationJson(
                 jsonBody = rawJson,
                 nowEpochSecs = now.epochSecond,
                 isPlaylist = isPlaylist,
-                defaultAuthor = null,
+                defaultAuthor = defaultAuthor,
             )
         } catch (err: FfiFeedException) {
             error(err.message ?: "Invalid YouTube continuation JSON")
         }
-    val effectiveDefaultAuthor = if (isPlaylist) null else defaultAuthor?.takeIf { it.isNotBlank() }
     return YoutubeBrowsePage(
-        videos = ffiPage.items.map { it.toCandidateItem(effectiveDefaultAuthor) },
+        videos = ffiPage.items.map { it.toCandidateItem(fallbackAuthor = null) },
         continuation = ffiPage.continuation,
         apiKey = null,
         clientVersion = null,
     )
 }
 
-private fun FfiYoutubeBrowseItem.toCandidateItem(defaultAuthor: String?): ParsedFeedCandidateItem {
-    val resolvedAuthor = author?.takeIf { it.isNotBlank() } ?: defaultAuthor
-    val publishedAt = publishedAtEpochSecs?.let { secs ->
-        formatUtcMillisIso(Instant.ofEpochSecond(secs))
-    }
+private fun YouTubeBrowseItem.toCandidateItem(fallbackAuthor: String?): ParsedFeedCandidateItem {
+    val resolvedAuthor = author?.takeIf { it.isNotBlank() } ?: fallbackAuthor
+    val publishedAtIso = publishedAt?.let(::parseIsoInstant)?.let(::formatUtcMillisIso)
     return ParsedFeedCandidateItem(
         title = title.ifBlank { watchUrl },
         url = watchUrl,
         author = resolvedAuthor,
-        publishedAt = publishedAt,
+        publishedAt = publishedAtIso,
         summary = "",
         contentHtml = null,
         thumbnailUrl = thumbnailUrl,

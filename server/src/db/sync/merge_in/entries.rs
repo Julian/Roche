@@ -7,8 +7,8 @@ use roche_core::{
         PollTelemetrySnapshot, extract_entry_edited_hlc, extract_entry_edited_hlc_from_value,
         is_editable_ident_scheme, is_pure_inbox_record, is_reserved_sync_ident_scheme,
         lww_incoming_wins, merge_entry_metadata_json, normalize_incoming_entry_state,
-        pick_richer_text, resolve_edit_merge_authority, resolve_merged_entry_fields,
-        resolve_merged_entry_state, resolve_merged_feed_source_title,
+        opt_f64_bits_eq, pick_richer_text, resolve_edit_merge_authority,
+        resolve_merged_entry_fields, resolve_merged_entry_state, resolve_merged_feed_source_title,
         resolve_merged_poll_telemetry, tombstone_beats_record,
     },
     feeds::is_url_placeholder_feed_title,
@@ -3441,14 +3441,6 @@ struct DirectInsertWorkParams<'a> {
     clamped_created: Option<UtcDateTime>,
     clamped_published: Option<UtcDateTime>,
     cached_sync_seq: i64,
-}
-
-const fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
-        _ => false,
-    }
 }
 
 fn is_enclosure_media_id(id: &str) -> bool {

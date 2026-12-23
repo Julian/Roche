@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     UtcDateTime,
-    crdt::should_incoming_win_hlc,
+    crdt::opt_f64_bits_eq,
     domain::EntryKind,
     hlc::{clamp_incoming_timestamp, compare_hlc},
 };
@@ -181,37 +181,6 @@ pub const fn simulcast_primary_rank(kind: EntryKind) -> u8 {
     }
 }
 
-/// Deterministically selects the primary entry ID for a simulcast group as the minimum by
-/// `(simulcast_primary_rank(kind), id_bytes)`.
-///
-/// Blank IDs are ignored; returns `None` when no valid members exist.
-#[must_use]
-pub fn pick_simulcast_primary_entry_id(members: &[(String, EntryKind)]) -> Option<String> {
-    members
-        .iter()
-        .filter_map(|(id, kind)| {
-            let trimmed = id.trim();
-            (!trimmed.is_empty()).then_some((simulcast_primary_rank(*kind), trimmed))
-        })
-        .min_by(|(rank_a, id_a), (rank_b, id_b)| {
-            rank_a.cmp(rank_b).then_with(|| id_a.as_bytes().cmp(id_b.as_bytes()))
-        })
-        .map(|(_, id)| id.to_owned())
-}
-
-/// Returns whether an incoming simulcast link carrying `incoming_hlc` supersedes an existing row
-/// carrying `existing_hlc` and dirty flag `local_dirty`.
-///
-/// Delegates to [`should_incoming_win_hlc`] so Server and Android converge identically.
-#[must_use]
-pub fn resolve_merged_link_hlc(
-    existing_hlc: Option<&str>,
-    incoming_hlc: &str,
-    local_dirty: bool,
-) -> bool {
-    should_incoming_win_hlc(incoming_hlc, existing_hlc, local_dirty)
-}
-
 /// Clamps an optional confidence score into `[0.0, 1.0]`, normalizing `-0.0` to `0.0` and
 /// replacing non-finite values with `None`.
 #[must_use]
@@ -233,16 +202,6 @@ pub fn sanitize_static_video_feed_id(
     raw.map(str::trim)
         .filter(|s| !s.is_empty() && (*s == first_feed_id || *s == second_feed_id))
         .map(str::to_owned)
-}
-
-/// Exact bitwise equality for optional `f64` values (used for CRDT confidence comparisons).
-#[must_use]
-pub const fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
-        _ => false,
-    }
 }
 
 /// Pure CRDT value representation of a `feed_links` row for LWW HLC merging.
@@ -485,22 +444,6 @@ mod tests {
         assert_eq!(simulcast_primary_rank(EntryKind::Paper), 2);
         assert_eq!(simulcast_primary_rank(EntryKind::Video), 3);
         assert_eq!(simulcast_primary_rank(EntryKind::Book), 4);
-
-        let members = vec![
-            ("vid-1".to_owned(), EntryKind::Video),
-            ("art-2".to_owned(), EntryKind::Article),
-            ("pod-9".to_owned(), EntryKind::PodcastEpisode),
-            ("pap-0".to_owned(), EntryKind::Paper),
-        ];
-        assert_eq!(pick_simulcast_primary_entry_id(&members).as_deref(), Some("pod-9"));
-
-        let tied = vec![
-            ("b-id".to_owned(), EntryKind::Video),
-            ("a-id".to_owned(), EntryKind::Video),
-            ("   ".to_owned(), EntryKind::PodcastEpisode),
-        ];
-        assert_eq!(pick_simulcast_primary_entry_id(&tied).as_deref(), Some("a-id"));
-        assert_eq!(pick_simulcast_primary_entry_id(&[]), None);
     }
 
     #[test]
@@ -529,7 +472,7 @@ mod tests {
             origin: FeedLinkOrigin::Manual,
             static_video_feed_id: Some("feed-b".to_owned()),
             updated_at: t2,
-            hlc: hlc2.clone(),
+            hlc: hlc2,
         };
         let out2 =
             resolve_merged_feed_link(Some(&out1.state), &inc2, "feed-a", "feed-b", now, true);
@@ -582,17 +525,12 @@ mod tests {
             origin: EntryLinkOrigin::Manual,
             confidence: None,
             updated_at: t2,
-            hlc: hlc1.clone(),
+            hlc: hlc1,
         };
         let tie_out = resolve_merged_entry_link(Some(&e_out1.state), &e_tie_reject, now, true);
         assert!(tie_out.changed && tie_out.incoming_won);
         assert_eq!(tie_out.state.status, LinkStatus::Rejected);
         assert_eq!(tie_out.state.origin, EntryLinkOrigin::Manual);
-
-        // Clean Android row accepts equal-HLC server echo.
-        assert!(resolve_merged_link_hlc(Some(&hlc2), &hlc2, false));
-        assert!(!resolve_merged_link_hlc(Some(&hlc2), &hlc2, true));
-        assert!(resolve_merged_link_hlc(None, &hlc1, true));
     }
 
     #[test]

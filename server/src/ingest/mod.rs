@@ -1402,7 +1402,12 @@ impl FeedIngester {
                 let thumbnail_url = resolved_item_thumb
                     .or_else(|| {
                         item.content_html.as_deref().or(Some(item.description.as_str())).and_then(
-                            |raw| HtmlSanitizer::extract_first_image_url_with_base(raw, Some(&url)),
+                            |raw| {
+                                roche_core::media_urls::extract_first_image_url_with_base(
+                                    raw,
+                                    Some(&url),
+                                )
+                            },
                         )
                     })
                     .or_else(|| youtube_thumbnail_url(&url));

@@ -44,7 +44,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import uniffi.roche_core_ffi.crdtCanonicalizeComparisonOrdering
 import uniffi.roche_core_ffi.crdtCanonicalizeComparisonOrderingsBatch
 
 class PeerSyncMergeInPerfAndPipelineTest {
@@ -279,7 +278,10 @@ class PeerSyncMergeInPerfAndPipelineTest {
             val rawOrderings = incomingComparisons.map { it.ordering }
             val redirects = mapOf("dup-1" to "canon-1")
             assertEquals(
-                rawOrderings.map { crdtCanonicalizeComparisonOrdering(it, redirects) },
+                listOf(
+                    listOf(listOf("canon-1"), listOf("peer-a")),
+                    listOf(listOf("peer-b", "canon-1")),
+                ),
                 crdtCanonicalizeComparisonOrderingsBatch(rawOrderings, redirects),
             )
 

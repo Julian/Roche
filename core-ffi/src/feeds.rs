@@ -7,7 +7,7 @@ use roche_core::{
         DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
         MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry, ParsedFeedBatch,
         PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed,
-        YouTubeBrowseItem, YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
+        YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
         build_youtube_browse_continuation_url, build_youtube_browse_post_body,
         clean_non_placeholder_title, count_antennapod_queue_changes, decode_html_entities,
         discover_feed_metadata, export_opml_xml, extract_html_favicon_urls,
@@ -62,54 +62,6 @@ impl FfiPodcastEpisodeMetaPatch {
             video_url: self.video_url,
         };
         (meta, self.played_duration_ms)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiYoutubeBrowseItem {
-    pub video_id: String,
-    pub watch_url: String,
-    pub title: String,
-    pub author: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub duration_secs: Option<i64>,
-    pub published_at_epoch_secs: Option<i64>,
-    pub is_short: bool,
-}
-
-impl From<YouTubeBrowseItem> for FfiYoutubeBrowseItem {
-    fn from(item: YouTubeBrowseItem) -> Self {
-        Self {
-            video_id: item.video_id,
-            watch_url: item.watch_url.into(),
-            title: item.title,
-            author: item.author,
-            thumbnail_url: item.thumbnail_url,
-            duration_secs: item.duration_secs,
-            published_at_epoch_secs: item.published_at.map(UtcDateTime::timestamp_secs),
-            is_short: item.is_short,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiYoutubeBrowsePage {
-    pub items: Vec<FfiYoutubeBrowseItem>,
-    pub continuation: Option<String>,
-    pub api_key: Option<String>,
-    pub client_version: Option<String>,
-    pub channel_title: Option<String>,
-}
-
-impl From<YouTubeBrowsePage> for FfiYoutubeBrowsePage {
-    fn from(page: YouTubeBrowsePage) -> Self {
-        Self {
-            items: page.items.into_iter().map(FfiYoutubeBrowseItem::from).collect(),
-            continuation: page.continuation,
-            api_key: page.api_key,
-            client_version: page.client_version,
-            channel_title: page.channel_title,
-        }
     }
 }
 
@@ -306,12 +258,11 @@ pub fn youtube_parse_browse_html(
     now_epoch_secs: i64,
     is_playlist: bool,
     default_author: Option<String>,
-) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
+) -> Result<YouTubeBrowsePage, FfiFeedError> {
     let now = UtcDateTime::from_unix_secs(now_epoch_secs).ok_or_else(|| {
         invalid_input("Invalid UTC epoch timestamp for YouTube browse HTML parse")
     })?;
     parse_youtube_browse_html_with_options(&html, now, is_playlist, default_author.as_deref())
-        .map(FfiYoutubeBrowsePage::from)
         .map_err(invalid_input)
 }
 
@@ -321,7 +272,7 @@ pub fn youtube_parse_browse_continuation(
     now_epoch_secs: i64,
     is_playlist: bool,
     default_author: Option<String>,
-) -> Result<FfiYoutubeBrowsePage, FfiFeedError> {
+) -> Result<YouTubeBrowsePage, FfiFeedError> {
     let now = UtcDateTime::from_unix_secs(now_epoch_secs).ok_or_else(|| {
         invalid_input("Invalid UTC epoch timestamp for YouTube browse continuation parse")
     })?;
@@ -331,7 +282,6 @@ pub fn youtube_parse_browse_continuation(
         is_playlist,
         default_author.as_deref(),
     )
-    .map(FfiYoutubeBrowsePage::from)
     .map_err(invalid_input)
 }
 

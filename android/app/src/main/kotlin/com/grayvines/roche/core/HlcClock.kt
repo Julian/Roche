@@ -1,45 +1,50 @@
 package com.grayvines.roche.core
 
 import java.time.Instant
+import java.util.Arrays
 import uniffi.roche_core.HlcTimestamp as CoreHlcTimestamp
 import uniffi.roche_core_ffi.hlcCompare
-import uniffi.roche_core_ffi.hlcCompareTimestamps
 import uniffi.roche_core_ffi.hlcCreate
 import uniffi.roche_core_ffi.hlcEncode
 import uniffi.roche_core_ffi.hlcMax
 import uniffi.roche_core_ffi.hlcParse
 import uniffi.roche_core_ffi.hlcResolveOrSynthesize
-import uniffi.roche_core_ffi.hlcSanitizeNodeId
-import uniffi.roche_core_ffi.hlcTick
-import uniffi.roche_core_ffi.hlcWitness
+import uniffi.roche_core_ffi.hlcWitnessBatch
 
 internal const val MAX_HLC_WALL_MS = 999_999_999_999_999L
 internal const val MAX_HLC_COUNTER = 0xFFFF
 internal const val MAX_CLOCK_DRIFT_MS = 3_600_000L
 
 internal class HlcClock(
-    rawNodeId: String,
+    private val rawNodeId: String,
     initial: String? = null,
 ) {
-    private val nodeId: String = sanitizeHlcNodeId(rawNodeId)
-    private var last: HlcTimestamp? = HlcTimestamp.parse(initial)
-
-    @Synchronized fun current(): HlcTimestamp? = last
+    private var lastEncoded: String? = HlcTimestamp.parse(initial)?.encode()
 
     @Synchronized
-    fun tick(nowMs: Long = System.currentTimeMillis()): HlcTimestamp {
-        val next = hlcTick(last?.toCore(), nodeId, nowMs).toDomain()
-        last = next
-        return next
-    }
+    fun tick(nowMs: Long = System.currentTimeMillis()): HlcTimestamp =
+        advance(remoteHlcs = emptyList(), nowMs = nowMs)
 
     @Synchronized
     fun witness(
         remote: HlcTimestamp,
         nowMs: Long = System.currentTimeMillis(),
     ): HlcTimestamp {
-        val next = hlcWitness(last?.toCore(), nodeId, remote.toCore(), nowMs).toDomain()
-        last = next
+        val normalizedRemote =
+            HlcTimestamp.create(remote.wallMs, remote.counter, remote.nodeId).encode()
+        return advance(remoteHlcs = listOf(normalizedRemote), nowMs = nowMs)
+    }
+
+    private fun advance(remoteHlcs: List<String>, nowMs: Long): HlcTimestamp {
+        val encoded =
+            hlcWitnessBatch(
+                last = lastEncoded,
+                nodeId = rawNodeId,
+                remoteHlcs = remoteHlcs,
+                nowMs = nowMs,
+            )
+        val next = checkNotNull(HlcTimestamp.parse(encoded)) { "Invalid HLC from core: $encoded" }
+        lastEncoded = encoded
         return next
     }
 }
@@ -55,7 +60,19 @@ data class HlcTimestamp(
     override fun toString(): String = encode()
 
     override fun compareTo(other: HlcTimestamp): Int =
-        hlcCompareTimestamps(toCore(), other.toCore())
+        wallMs.compareTo(other.wallMs).takeIf { it != 0 }
+            ?: counter
+                .coerceIn(0, MAX_HLC_COUNTER)
+                .compareTo(other.counter.coerceIn(0, MAX_HLC_COUNTER))
+                .takeIf { it != 0 }
+            ?: if (nodeId == other.nodeId) {
+                0
+            } else {
+                Arrays.compareUnsigned(
+                    nodeId.toByteArray(Charsets.UTF_8),
+                    other.nodeId.toByteArray(Charsets.UTF_8),
+                )
+            }
 
     companion object {
         fun create(wallMs: Long, counter: Int, rawNodeId: String): HlcTimestamp =
@@ -72,8 +89,6 @@ data class HlcTimestamp(
         fun parse(raw: String?): HlcTimestamp? = hlcParse(raw)?.toDomain()
     }
 }
-
-internal fun sanitizeHlcNodeId(raw: String): String = hlcSanitizeNodeId(raw)
 
 internal fun compareHlc(a: String?, b: String?): Int = hlcCompare(a, b)
 

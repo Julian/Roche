@@ -4,7 +4,6 @@ use url::Url;
 
 use crate::{
     document_meta::strip_prefix_ignore_ascii_case, media_urls::resolve_and_validate_thumbnail_url,
-    url_guard::resolve_public_url,
 };
 
 const MAX_PROSE_ID_LEN: usize = 128;
@@ -239,21 +238,6 @@ pub(super) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
     }
 }
 
-/// Resolves an HTML canonical URL (`<link rel="canonical">` or `<meta property="og:url">`)
-/// against `fallback_base`, enforcing public HTTP(S) safety and rejecting internal `.roche.local`
-/// hosts.
-#[must_use]
-pub(super) fn resolve_public_canonical_url(raw: &str, fallback_base: Option<&Url>) -> Option<Url> {
-    let candidate = resolve_public_url(raw, fallback_base)?;
-    if let Some(host) = candidate.host_str()
-        && (host.eq_ignore_ascii_case("roche.local")
-            || host.to_ascii_lowercase().ends_with(".roche.local"))
-    {
-        return None;
-    }
-    Some(candidate)
-}
-
 /// Returns `true` for HTML5 void elements that never carry a closing tag.
 #[must_use]
 pub(crate) fn is_void_tag(tag: &str) -> bool {
@@ -435,18 +419,6 @@ mod tests {
         assert_eq!(normalize_prose_id("prose-fn:1").as_deref(), Some("prose-fn:1"));
         assert_eq!(normalize_prose_id("has space"), None);
         assert_eq!(normalize_prose_id(""), None);
-    }
-
-    #[test]
-    fn test_resolve_public_canonical_url_rejects_internal_and_non_http() {
-        let base = Url::parse("https://example.org/posts/").expect("valid base");
-        assert_eq!(
-            resolve_public_canonical_url("/about", Some(&base)).as_ref().map(Url::as_str),
-            Some("https://example.org/about")
-        );
-        assert!(resolve_public_canonical_url("https://roche.local/doc", None).is_none());
-        assert!(resolve_public_canonical_url("http://127.0.0.1/doc", None).is_none());
-        assert!(resolve_public_canonical_url("javascript:alert(1)", None).is_none());
     }
 
     #[test]

@@ -24,9 +24,8 @@ pub use antennapod::{
 use anyhow::Result;
 pub use favicon::{
     build_favicon_probe_candidates, extract_html_favicon_urls, is_feed_proxy_host,
-    is_svg_favicon_url, is_valid_favicon_response, origin_root_url,
-    resolve_and_validate_favicon_url, resolve_favicon_candidates, resolve_favicon_homepage_url,
-    upgrade_http_default_port_to_https,
+    is_svg_favicon_url, is_valid_favicon_response, resolve_and_validate_favicon_url,
+    resolve_favicon_candidates, resolve_favicon_homepage_url, upgrade_http_default_port_to_https,
 };
 pub use html_discovery::{
     DiscoveredFeedMetadata, discover_feed_metadata, format_plain_text_description_html,

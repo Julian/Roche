@@ -374,7 +374,7 @@ fn evaluate_poll_schedule<F: PollableFeed>(
 /// Returns `true` when `feed` is active and either normally due or eligible for immediate
 /// single-hop cross-peer rescue by `local_peer_id` at `now`.
 #[must_use]
-pub fn is_feed_due_or_rescue_for_peer<F: PollableFeed>(
+fn is_feed_due_or_rescue_for_peer<F: PollableFeed>(
     local_peer_id: &str,
     feed: &F,
     now: UtcDateTime,

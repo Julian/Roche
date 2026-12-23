@@ -16,8 +16,8 @@ use roche_core::{
         feed_guid_identifier_value, feed_natural_key, item_natural_key, tag_natural_key,
     },
     identity_norm::{
-        choose_deterministic_entry_id_raw, fold_latin_diacritics_lowercase,
-        normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
+        choose_deterministic_entry_id_raw, normalize_identifier_scheme, normalize_identifier_value,
+        strip_album_edition_suffix,
     },
 };
 
@@ -221,12 +221,6 @@ pub fn catalog_release_type_sort_rank(release_type: String) -> u32 {
 
 #[uniffi::export]
 #[must_use]
-pub fn catalog_fold_latin_diacritics_lowercase(raw: String) -> String {
-    fold_latin_diacritics_lowercase(&raw)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn catalog_choose_deterministic_entry_id(
     explicit_id: Option<String>,
     kind: String,
@@ -329,7 +323,6 @@ mod tests {
         );
         assert_eq!(catalog_release_type_sort_rank(s("album")), 0);
         assert_eq!(catalog_release_type_sort_rank(s("single")), 4);
-        assert_eq!(catalog_fold_latin_diacritics_lowercase(s("Élan & Straße")), "elan & strasse");
 
         let entry_id = catalog_choose_deterministic_entry_id(
             None,

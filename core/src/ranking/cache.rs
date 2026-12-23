@@ -3,13 +3,13 @@ use sha2::{Digest, Sha256};
 use super::{EP_SOLVER_VERSION, EpComponent, PRIOR_ALPHA, Score};
 
 /// Domain separator tag hashed into every EP connected-component cache digest.
-pub const EP_DIGEST_DOMAIN_TAG: &[u8] = b"roche-ep-v1";
+const EP_DIGEST_DOMAIN_TAG: &[u8] = b"roche-ep-v1";
 /// Binary wire version byte for persisted EP component score blobs.
-pub const EP_CACHE_BLOB_VERSION: u8 = 1;
+const EP_CACHE_BLOB_VERSION: u8 = 1;
 /// Minimum single-component item count that triggers worker-pool offload.
-pub const EP_OFFLOAD_MIN_MAX_N: usize = 40;
+const EP_OFFLOAD_MIN_MAX_N: usize = 40;
 /// Minimum total cubic work (`sum(n^3 + m)`) that triggers worker-pool offload.
-pub const EP_OFFLOAD_CUBIC_WORK: u64 = 64_000;
+const EP_OFFLOAD_CUBIC_WORK: u64 = 64_000;
 
 /// 32-byte SHA-256 cache digest uniquely identifying an EP connected component and solver version.
 pub type EpComponentDigest = [u8; 32];
@@ -88,7 +88,7 @@ pub fn decode_ep_component_scores(
 /// Estimates EP solve work (`n^3 + m`) for a component with `item_count` nodes and `pair_count`
 /// pairwise edges.
 #[must_use]
-pub const fn ep_component_work_estimate(item_count: usize, pair_count: usize) -> u128 {
+const fn ep_component_work_estimate(item_count: usize, pair_count: usize) -> u128 {
     let n = item_count as u128;
     let m = pair_count as u128;
     n.saturating_mul(n).saturating_mul(n).saturating_add(m)
