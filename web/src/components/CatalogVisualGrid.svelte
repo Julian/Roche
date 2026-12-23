@@ -108,7 +108,7 @@
             />
           </a>
 
-          <div class="catalog-caption">
+          <div class="visual-grid-caption catalog-caption">
             <div class="catalog-title-row">
               <a class="visual-grid-title catalog-title-link" href={primaryHref}>
                 <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
@@ -199,17 +199,17 @@
                   {/if}
                 {/if}
                 {#if creatorText || row.entry.release_year}
-                  <span class="scrim-meta-sub">
+                  <span class="visual-scrim-sub">
                     {#if creatorText}{creatorText}{/if}{#if creatorText && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}
                   </span>
                 {:else}
-                  <span class="scrim-meta-sub">{entryKindLabel(row.entry.kind)}</span>
+                  <span class="visual-scrim-sub">{entryKindLabel(row.entry.kind)}</span>
                 {/if}
               </span>
             </div>
 
             {#if isPodcastFeed || hasReader || showRemove}
-              <div class="catalog-gallery-actions">
+              <div class="visual-gallery-actions catalog-gallery-actions">
                 {#if isPodcastFeed}
                   <a
                     class="art-overlay-btn"
@@ -283,18 +283,6 @@
     min-width: 0;
   }
 
-  .catalog-caption {
-    display: flex;
-    flex-direction: column;
-    gap: 0.14rem;
-    min-width: 0;
-  }
-
-  .catalog-tile.is-circular-artist .catalog-caption {
-    text-align: center;
-    align-items: center;
-  }
-
   .catalog-title-row {
     display: flex;
     align-items: flex-start;
@@ -315,10 +303,6 @@
     line-height: 1;
     flex-shrink: 0;
     margin-top: -0.05rem;
-  }
-
-  .catalog-tile.is-circular-artist .catalog-meta-row {
-    justify-content: center;
   }
 
   .catalog-rank-pill {
@@ -345,41 +329,6 @@
     border-color: var(--ink-soft);
     color: var(--ink);
     text-decoration: none;
-  }
-
-  .scrim-meta-sub {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .catalog-gallery-actions {
-    position: absolute;
-    top: 0.35rem;
-    right: 0.35rem;
-    z-index: 3;
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    max-width: calc(100% - 0.7rem);
-    gap: 0.25rem;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 140ms ease;
-  }
-
-  .catalog-gallery-surface:focus-within .catalog-gallery-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  @media (hover: hover) {
-    .catalog-gallery-surface:hover .catalog-gallery-actions {
-      opacity: 1;
-      pointer-events: auto;
-    }
   }
 
   @media (pointer: coarse) {

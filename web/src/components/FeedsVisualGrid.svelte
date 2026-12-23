@@ -95,7 +95,7 @@
           </ArtworkTileFrame>
         </a>
 
-        <div class="feed-tile-caption">
+        <div class="visual-grid-caption feed-tile-caption">
           <div class="feed-tile-title-row">
             <a class="visual-grid-title feed-tile-title" {href}>{title}</a>
             <button
@@ -313,10 +313,7 @@
 
   /* Grid card caption */
   .feed-tile-caption {
-    display: flex;
-    flex-direction: column;
     gap: 0.18rem;
-    min-width: 0;
   }
 
   .feed-tile-title-row {

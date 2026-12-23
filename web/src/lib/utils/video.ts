@@ -11,9 +11,7 @@ import {
   type FeedBackfillRequest,
   type FeedBackfillResponse,
 } from '../api/types';
-import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './format';
-
-export { isYouTubeChannelId, isYouTubeHandle };
+import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './urlSecurity';
 
 const YOUTUBE_HOSTS = new Set([
   'youtube.com',

@@ -33,7 +33,7 @@
 <script lang="ts">
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import type { FeedBackfillCursor } from '../lib/utils/video';
-  import PodcastFeedSettingsFields from './PodcastFeedSettingsFields.svelte';
+  import FeedTypeSettingsFields from './FeedTypeSettingsFields.svelte';
 
   interface Props {
     feed: Feed;
@@ -189,44 +189,15 @@
     {/if}
   </div>
 
-  {#if feed.feed_type === 'youtube' || draft.feed_type === 'youtube'}
-    <div class="field field-check mb-sm">
-      <input
-        id={`${idPrefix}-shorts`}
-        type="checkbox"
-        bind:checked={draft.include_shorts}
-      />
-      <label for={`${idPrefix}-shorts`}>Include YouTube Shorts</label>
-    </div>
-  {:else if draft.feed_type === 'rss'}
-    <div class="field field-check mb-sm">
-      <input
-        id={`${idPrefix}-full-content`}
-        type="checkbox"
-        bind:checked={draft.fetch_full_content}
-      />
-      <label for={`${idPrefix}-full-content`}>
-        Fetch full articles from original web pages
-      </label>
-    </div>
-  {:else if draft.feed_type === 'podcast'}
-    <PodcastFeedSettingsFields idPrefix={idPrefix} bind:draft={draft.podcast} />
-  {/if}
-
-  <div class="field-check-block mb-sm">
-    <div class="field field-check">
-      <input
-        id={`${idPrefix}-show-in-inbox`}
-        type="checkbox"
-        aria-describedby={`${idPrefix}-show-in-inbox-hint`}
-        bind:checked={draft.show_in_inbox}
-      />
-      <label for={`${idPrefix}-show-in-inbox`}>Show in Inbox</label>
-    </div>
-    <p id={`${idPrefix}-show-in-inbox-hint`} class="field-hint">
-      Show new items in the main Inbox stream. You can still read them directly from this feed.
-    </p>
-  </div>
+  <FeedTypeSettingsFields
+    {idPrefix}
+    feedType={feed.feed_type === 'youtube' ? 'youtube' : draft.feed_type}
+    bind:includeShorts={draft.include_shorts}
+    bind:fetchFullContent={draft.fetch_full_content}
+    bind:showInInbox={draft.show_in_inbox}
+    bind:podcast={draft.podcast}
+    spaced
+  />
 
   <div class="flex-row flex-center">
     <button
@@ -303,19 +274,5 @@
   .feed-backfill-note {
     font-size: 0.8rem;
     color: var(--ink-faint);
-  }
-
-  .field-check-block {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-  }
-
-  .field-hint {
-    margin: 0.15rem 0 0;
-    font-size: 0.78rem;
-    line-height: 1.4;
-    color: var(--ink-soft);
-    overflow-wrap: break-word;
   }
 </style>

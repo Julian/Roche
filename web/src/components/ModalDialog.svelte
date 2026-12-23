@@ -117,7 +117,7 @@
       type="button"
       class="btn btn-small btn-ghost js-modal-close"
       aria-label={closeLabel}
-      onclick={onClose}
+      onclick={() => onClose()}
     >
       ×
     </button>

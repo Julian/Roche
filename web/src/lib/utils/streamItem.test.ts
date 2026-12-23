@@ -1,0 +1,177 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../api/client';
+import type { FeedType, Item } from '../api/types';
+import { player } from '../stores/player.svelte';
+import { toast } from '../stores/toast.svelte';
+import { createStreamItemController } from './streamItem.svelte';
+
+function makeItem(overrides: Partial<Item> = {}): Item {
+  return {
+    id: 'item-1',
+    feed_id: 'feed-1',
+    feed_title: 'Systems Podcast',
+    feed_url: 'https://systems.example/feed.xml',
+    feed_site_url: null,
+    feed_thumbnail_url: 'https://cdn.example/show.jpg',
+    feed_show_in_inbox: true,
+    title: 'Consensus Deep Dive',
+    url: 'https://systems.example/episodes/1',
+    author: 'Alice',
+    summary: 'Summary',
+    content_html: null,
+    content_type: 'article',
+    entry_kind: 'article',
+    status: 'unread',
+    inbox_state: 'unread',
+    is_favorite: false,
+    is_finished: false,
+    in_want_to_read: false,
+    read_progress: 0,
+    read_at: null,
+    interaction_updated_at: null,
+    thumbnail_media_id: null,
+    duration: null,
+    audio_url: null,
+    video_url: null,
+    thumbnail_url: null,
+    published_at: '2026-10-01T00:00:00Z',
+    created_at: '2026-10-01T00:00:00Z',
+    tag_names: [],
+    discussions: [],
+    linked_count: 0,
+    has_linked_audio: false,
+    has_linked_video: false,
+    ...overrides,
+  };
+}
+
+describe('createStreamItemController', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('tracks props fine-grainedly so isFavorite/inQueue do not read returnTo or reset on unrelated prop updates', async () => {
+    vi.spyOn(api, 'patch').mockResolvedValue({});
+    vi.spyOn(api, 'post').mockResolvedValue({});
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    const item = makeItem({ is_favorite: false, in_want_to_read: false });
+    let returnTo = '/queue';
+    let titlePlain: string | undefined;
+    let compact = false;
+
+    const reads = {
+      item: 0,
+      returnTo: 0,
+      titlePlain: 0,
+      compact: 0,
+    };
+
+    const ctrl = createStreamItemController({
+      get item() {
+        reads.item += 1;
+        return item;
+      },
+      get returnTo() {
+        reads.returnTo += 1;
+        return returnTo;
+      },
+      get titlePlain() {
+        reads.titlePlain += 1;
+        return titlePlain;
+      },
+      get compact() {
+        reads.compact += 1;
+        return compact;
+      },
+    });
+
+    // Reading isFavorite & inQueue must ONLY access props.item — never returnTo, titlePlain, or compact.
+    expect(ctrl.isFavorite).toBe(false);
+    expect(ctrl.inQueue).toBe(false);
+    expect(reads.item).toBeGreaterThan(0);
+    expect(reads.returnTo).toBe(0);
+    expect(reads.titlePlain).toBe(0);
+    expect(reads.compact).toBe(0);
+
+    // Optimistic overrides stay intact without parent mutating item (mirrors /queue and / In Progress rows).
+    await ctrl.toggleStar();
+    await ctrl.toggleQueue();
+    expect(ctrl.isFavorite).toBe(true);
+    expect(ctrl.inQueue).toBe(true);
+    expect(reads.returnTo).toBe(0);
+
+    // Mutate unrelated props (e.g. typing in #queue-filter-input updates returnTo).
+    returnTo = '/queue?q=consensus';
+    titlePlain = 'Consensus Deep Dive (Plain)';
+    compact = true;
+
+    expect(ctrl.readerHref).toBe('/reader/item-1?return_to=%2Fqueue%3Fq%3Dconsensus');
+    expect(ctrl.plainTitle).toBe('Consensus Deep Dive (Plain)');
+    expect(ctrl.feedLinkHref).toBe('/?status=all&feed=feed-1');
+    expect(ctrl.isFavorite).toBe(true);
+    expect(ctrl.inQueue).toBe(true);
+    expect(reads.returnTo).toBe(1);
+    expect(reads.compact).toBe(1);
+  });
+
+  it('reverts optimistic star override on API error and clears busy flag', async () => {
+    vi.spyOn(api, 'patch').mockRejectedValueOnce(new ApiError({ status: 500, message: 'Failed' }));
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    const item = makeItem({ is_favorite: false });
+    const ctrl = createStreamItemController({
+      get item() {
+        return item;
+      },
+    });
+
+    await ctrl.toggleStar();
+    expect(ctrl.isFavorite).toBe(false);
+    expect(ctrl.busyStar).toBe(false);
+  });
+
+  it('restricts tileArtworkUrl feed fallback to podcasts while passing feedType to audio playback artwork', () => {
+    const playSpy = vi.spyOn(player, 'playOrToggle').mockImplementation(() => {});
+
+    const item = makeItem({
+      entry_kind: 'article',
+      content_type: 'audio',
+      audio_url: 'https://cdn.example/ep.mp3',
+      thumbnail_url: null,
+      feed_thumbnail_url: 'https://cdn.example/feed-art.jpg',
+      duration: 1800,
+      read_progress: 0.5,
+    });
+    let feedType: FeedType | null = 'youtube';
+
+    const ctrl = createStreamItemController({
+      get item() {
+        return item;
+      },
+      get feedType() {
+        return feedType;
+      },
+    });
+
+    // Non-podcast feedType does not fall back to square feed art on tiles.
+    expect(ctrl.tileArtworkUrl).toBeNull();
+    expect(ctrl.hasInProgress).toBe(true);
+    expect(ctrl.progressPct).toBe(50);
+    expect(ctrl.remainingText).toBe('15m left');
+
+    // Switching feedType to 'podcast' enables both tile fallback and audio player artwork fallback.
+    feedType = 'podcast';
+    expect(ctrl.tileArtworkUrl).toBe('https://cdn.example/feed-art.jpg');
+
+    const triggerEl = {} as HTMLElement;
+    ctrl.handlePlay({ currentTarget: triggerEl } as unknown as MouseEvent);
+    expect(playSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: 'item-1',
+        artworkUrl: 'https://cdn.example/feed-art.jpg',
+        audioUrl: 'https://cdn.example/ep.mp3',
+      }),
+    );
+  });
+});

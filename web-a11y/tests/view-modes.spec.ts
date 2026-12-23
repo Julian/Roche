@@ -6,7 +6,7 @@ import {
   gotoAndAssertOk,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { pairSyncToken } from './fixtures/seed';
+import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gallery)', (ctx) => {
   let podcastFeedId = '';
@@ -32,158 +32,122 @@ describeRocheA11y('Roche Web Accessibility — 3-Mode Views (List · Grid · Gal
     const ytVid1Id = 'a11y-view-youtube-vid-1';
     const ytVid2Id = 'a11y-view-youtube-vid-2';
 
-    const syncRes = await fetch(`${baseUrl}/api/v1/sync/peer`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        peer_id: 'a11y-view-seeder',
-        since_seq: 0,
-        entries: [
-          {
-            id: podId,
-            kind: 'podcast',
-            title: 'Design Radio',
-            url: 'https://designradio.example/feed.xml',
-            created_at: nowIso,
-            updated_at: nowIso,
-            hlc: `${hlcMs}-0001-a11y-view`,
-            collection_spec: { role: 'feed' },
-            feed_source: {
-              feed_url: 'https://designradio.example/feed.xml',
-              source_type: 'podcast',
-              feed_title: 'Design Radio',
-              poll_interval: 60,
-              is_active: true,
-              hlc: `${hlcMs}-0001-a11y-view`,
-            },
+    await pushPeerSync(baseUrl, token, {
+      peer_id: 'a11y-view-seeder',
+      entries: [
+        makeFeedSyncEntry({
+          id: podId,
+          kind: 'podcast',
+          sourceType: 'podcast',
+          title: 'Design Radio',
+          url: 'https://designradio.example/feed.xml',
+          createdAt: nowIso,
+          hlc: `${hlcMs}-0001-a11y-view`,
+        }),
+        makeFeedSyncEntry({
+          id: podDisposableId,
+          kind: 'podcast',
+          sourceType: 'podcast',
+          title: 'Disposable Show',
+          url: 'https://disposable.example/feed.xml',
+          createdAt: earlierIso,
+          hlc: `${hlcMs}-0006-a11y-view`,
+        }),
+        {
+          id: podEpId,
+          kind: 'podcast_episode',
+          title: 'Episode 12: Archival Grids',
+          url: 'https://designradio.example/episodes/12',
+          summary: 'A conversation on warm editorial grids and dense contact sheets.',
+          published_at: nowIso,
+          created_at: nowIso,
+          updated_at: nowIso,
+          hlc: `${hlcMs}-0002-a11y-view`,
+          content: {
+            content_type: 'audio',
+            audio_url: 'https://designradio.example/audio/ep12.mp3',
+            duration: 1860,
           },
-          {
-            id: podDisposableId,
-            kind: 'podcast',
-            title: 'Disposable Show',
-            url: 'https://disposable.example/feed.xml',
-            created_at: earlierIso,
-            updated_at: earlierIso,
-            hlc: `${hlcMs}-0006-a11y-view`,
-            collection_spec: { role: 'feed' },
-            feed_source: {
-              feed_url: 'https://disposable.example/feed.xml',
-              source_type: 'podcast',
-              feed_title: 'Disposable Show',
-              poll_interval: 60,
-              is_active: true,
-              hlc: `${hlcMs}-0006-a11y-view`,
-            },
-          },
-          {
-            id: podEpId,
-            kind: 'podcast_episode',
-            title: 'Episode 12: Archival Grids',
-            url: 'https://designradio.example/episodes/12',
-            summary: 'A conversation on warm editorial grids and dense contact sheets.',
-            published_at: nowIso,
-            created_at: nowIso,
-            updated_at: nowIso,
+          state: {
+            inbox_state: 'unread',
+            progress: 0.0,
+            interaction_updated_at: nowIso,
             hlc: `${hlcMs}-0002-a11y-view`,
-            content: {
-              content_type: 'audio',
-              audio_url: 'https://designradio.example/audio/ep12.mp3',
-              duration: 1860,
-            },
-            state: {
-              inbox_state: 'unread',
-              progress: 0.0,
-              interaction_updated_at: nowIso,
-              hlc: `${hlcMs}-0002-a11y-view`,
-            },
           },
-          {
-            id: ytId,
-            kind: 'channel',
-            title: 'Systems Channel',
-            url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCVIEWMODE000000000001',
-            created_at: nowIso,
-            updated_at: nowIso,
-            hlc: `${hlcMs}-0003-a11y-view`,
-            collection_spec: { role: 'feed' },
-            feed_source: {
-              feed_url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCVIEWMODE000000000001',
-              source_type: 'youtube',
-              feed_title: 'Systems Channel',
-              poll_interval: 60,
-              is_active: true,
-              hlc: `${hlcMs}-0003-a11y-view`,
-            },
+        },
+        makeFeedSyncEntry({
+          id: ytId,
+          kind: 'channel',
+          sourceType: 'youtube',
+          title: 'Systems Channel',
+          url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCVIEWMODE000000000001',
+          createdAt: nowIso,
+          hlc: `${hlcMs}-0003-a11y-view`,
+        }),
+        {
+          id: ytVid1Id,
+          kind: 'video',
+          title: 'Typography & Grid Proportions Explained',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          summary: 'Walkthrough of portrait, square, and landscape cover framing.',
+          published_at: nowIso,
+          created_at: nowIso,
+          updated_at: nowIso,
+          hlc: `${hlcMs}-0004-a11y-view`,
+          content: {
+            content_type: 'video',
+            duration: 942,
           },
-          {
-            id: ytVid1Id,
-            kind: 'video',
-            title: 'Typography & Grid Proportions Explained',
-            url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-            summary: 'Walkthrough of portrait, square, and landscape cover framing.',
-            published_at: nowIso,
-            created_at: nowIso,
-            updated_at: nowIso,
+          state: {
+            inbox_state: 'unread',
+            progress: 0.45,
+            interaction_updated_at: nowIso,
             hlc: `${hlcMs}-0004-a11y-view`,
-            content: {
-              content_type: 'video',
-              duration: 942,
-            },
-            state: {
-              inbox_state: 'unread',
-              progress: 0.45,
-              interaction_updated_at: nowIso,
-              hlc: `${hlcMs}-0004-a11y-view`,
-            },
           },
-          {
-            id: ytVid2Id,
-            kind: 'video',
-            title: 'Designing High-Contrast Scrims',
-            url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
-            summary: 'Ensuring WCAG AA contrast over dark gradients.',
-            published_at: earlierIso,
-            created_at: earlierIso,
-            updated_at: earlierIso,
+        },
+        {
+          id: ytVid2Id,
+          kind: 'video',
+          title: 'Designing High-Contrast Scrims',
+          url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+          summary: 'Ensuring WCAG AA contrast over dark gradients.',
+          published_at: earlierIso,
+          created_at: earlierIso,
+          updated_at: earlierIso,
+          hlc: `${hlcMs}-0005-a11y-view`,
+          content: {
+            content_type: 'video',
+            duration: 515,
+          },
+          state: {
+            inbox_state: 'unread',
+            progress: 0.0,
+            interaction_updated_at: earlierIso,
             hlc: `${hlcMs}-0005-a11y-view`,
-            content: {
-              content_type: 'video',
-              duration: 515,
-            },
-            state: {
-              inbox_state: 'unread',
-              progress: 0.0,
-              interaction_updated_at: earlierIso,
-              hlc: `${hlcMs}-0005-a11y-view`,
-            },
           },
-        ],
-        collection_entries: [
-          {
-            collection_id: podId,
-            entry_id: podEpId,
-            added_at: nowIso,
-            hlc: `${hlcMs}-0010-a11y-view`,
-          },
-          {
-            collection_id: ytId,
-            entry_id: ytVid1Id,
-            added_at: nowIso,
-            hlc: `${hlcMs}-0011-a11y-view`,
-          },
-          {
-            collection_id: ytId,
-            entry_id: ytVid2Id,
-            added_at: earlierIso,
-            hlc: `${hlcMs}-0012-a11y-view`,
-          },
-        ],
-      }),
+        },
+      ],
+      collection_entries: [
+        {
+          collection_id: podId,
+          entry_id: podEpId,
+          added_at: nowIso,
+          hlc: `${hlcMs}-0010-a11y-view`,
+        },
+        {
+          collection_id: ytId,
+          entry_id: ytVid1Id,
+          added_at: nowIso,
+          hlc: `${hlcMs}-0011-a11y-view`,
+        },
+        {
+          collection_id: ytId,
+          entry_id: ytVid2Id,
+          added_at: earlierIso,
+          hlc: `${hlcMs}-0012-a11y-view`,
+        },
+      ],
     });
-    expect(syncRes.status).toBe(200);
 
     const feedsRes = await fetch(`${baseUrl}/api/v1/feeds`, {
       headers: { Authorization: `Bearer ${token}` },

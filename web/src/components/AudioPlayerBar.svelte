@@ -84,7 +84,7 @@
     },
     onBeforeOpen: () => {
       if (!feedPrefs.loaded) {
-        void feedPrefs.ensureLoaded();
+        void feedPrefs.load();
       }
     },
   });
@@ -321,9 +321,7 @@
     {#if drawerOpen && player.track}
       <AudioQueueList
         compact
-        showHeader
         heading="Up Next"
-        titleHtml={audioQueue.titleHtml}
         fallbackFocusEl={drawerTriggerEl}
         onClose={() => drawerPopover.close(true)}
       />

@@ -41,8 +41,6 @@
     discogSummaryCount: string;
     returnPathname: string;
     addingKeys: Record<string, boolean>;
-    failedImages: Record<string, boolean>;
-    onImageFailed: (url: string | null | undefined) => void;
     onAddExternalAlbum: (album: DiscographyAlbum, cardKey: string) => void;
   }
 
@@ -55,8 +53,6 @@
     discogSummaryCount,
     returnPathname,
     addingKeys,
-    failedImages,
-    onImageFailed,
     onAddExternalAlbum,
   }: Props = $props();
 
@@ -130,13 +126,11 @@
     >
       <ArtworkTileFrame
         src={child.thumbnail_url}
-        forceFallback={Boolean(child.thumbnail_url && failedImages[child.thumbnail_url])}
         mode="grid"
         aspect={sectionAspect}
         fit={useContain ? 'contain' : 'cover'}
         focalTop={isPortraitFocalKind(child.kind)}
         title={plainTitle}
-        onError={() => onImageFailed(child.thumbnail_url)}
       />
       <div class="disco-body">
         <div class="disco-title">
@@ -271,11 +265,9 @@
                 <ArtworkTileFrame
                   class="disco-external-frame"
                   src={album.thumbnail_url}
-                  forceFallback={Boolean(album.thumbnail_url && failedImages[album.thumbnail_url])}
                   mode="grid"
                   aspect="square"
                   title={cleanAlbumTitle}
-                  onError={() => onImageFailed(album.thumbnail_url)}
                 />
                 <div class="disco-body">
                   <div class="disco-title">{cleanAlbumTitle}</div>

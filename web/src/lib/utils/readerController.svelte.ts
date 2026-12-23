@@ -271,7 +271,7 @@ export class ReaderController {
                   payload.video_source.feed_id !== payload.feed?.id)),
           );
           if (needsOtherFeedPrefs) {
-            void feedPrefs.ensureLoaded();
+            void feedPrefs.load();
           }
           this.videoCurrentTime = -1;
           this.videoPlaying = false;

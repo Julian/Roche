@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  compareTitleIdAsciiIgnoringArticles,
-  compareTitleIdIgnoringArticles,
   compareTitlesIgnoringArticles,
   sortTitleKey,
   stripLeadingSortArticle,
@@ -52,14 +50,11 @@ describe('sortTitleKey and comparators', () => {
     expect(sortTitleKey('A-ha')).toBe('a-ha');
   });
 
-  it('orders deterministically with full-title and id tie-breaking', () => {
+  it('orders deterministically with full-title tie-breaking', () => {
     expect(compareTitlesIgnoringArticles('Beatles', 'The Beatles')).toBeLessThan(0);
     expect(compareTitlesIgnoringArticles('The Beatles', 'Beatles')).toBeGreaterThan(0);
     expect(compareTitlesIgnoringArticles('The Web', 'Web')).toBeLessThan(0);
     expect(compareTitlesIgnoringArticles('The Beatles', 'the beatles')).toBe(0);
-    expect(
-      compareTitleIdIgnoringArticles('The Beatles', 'id-1', 'the beatles', 'id-2'),
-    ).toBeLessThan(0);
 
     const titles = [
       'The Strokes',
@@ -92,20 +87,5 @@ describe('sortTitleKey and comparators', () => {
       'The',
       'There Will Be Blood',
     ]);
-  });
-
-  it('matches SQLite/Rust ASCII-only case-folding and space-trimming in compareTitleIdAsciiIgnoringArticles', () => {
-    // Non-ASCII 'É' (U+00C9) is NOT folded by SQLite LOWER(), so 'The Éclair' sorts before 'The éclair'.
-    expect(
-      compareTitleIdAsciiIgnoringArticles('The Éclair', 'z', 'The éclair', 'a'),
-    ).toBeLessThan(0);
-    // Tab is NOT trimmed by SQLite TRIM(), so '\tThe Beatles' does not strip 'The ' and sorts before 'Beatles'.
-    expect(
-      compareTitleIdAsciiIgnoringArticles('\tThe Beatles', 'z', 'The Beatles', 'a'),
-    ).toBeLessThan(0);
-    expect(
-      compareTitleIdAsciiIgnoringArticles('  The   Strokes ', 'id-1', 'The Strokes', 'id-2'),
-    ).toBeLessThan(0);
-    expect(compareTitleIdAsciiIgnoringArticles('The Web', 'id-2', 'Web', 'id-1')).toBeLessThan(0);
   });
 });

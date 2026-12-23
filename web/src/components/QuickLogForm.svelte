@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { EntryKind, QuickLogRequest, QuickLogResponse } from '../lib/api/types';
@@ -35,7 +36,6 @@
     creatorsPlaceholder?: string;
     yearPlaceholder?: string;
     submitLabel?: string;
-    submittingLabel?: string;
     disabled?: boolean;
     errorMode?: 'toast' | 'callback';
     onError?: (msg: string | null) => void;
@@ -64,7 +64,6 @@
     creatorsPlaceholder = 'Miles Davis',
     yearPlaceholder = '1959',
     submitLabel = 'Save',
-    submittingLabel = 'Saving…',
     disabled = false,
     errorMode = 'toast',
     onError,
@@ -74,24 +73,14 @@
   }: Props = $props();
 
   let title = $state('');
-  let kind = $state<EntryKind>('album');
-  let action = $state<QuickLogAction>('consumed');
+  let kind = $state<EntryKind>(untrack(() => defaultKind));
+  let action = $state<QuickLogAction>(untrack(() => fixedAction ?? defaultAction));
   let creators = $state('');
   let releaseYear = $state('');
   let identifier = $state('');
   let notes = $state('');
-  let rankAfter = $state(true);
+  let rankAfter = $state(untrack(() => defaultRankAfter));
   let submitting = $state(false);
-  let initializedDefaults = false;
-
-  $effect.pre(() => {
-    if (!initializedDefaults) {
-      initializedDefaults = true;
-      kind = defaultKind;
-      action = fixedAction ?? defaultAction;
-      rankAfter = defaultRankAfter;
-    }
-  });
 
   let effectiveAction = $derived(fixedAction ?? action);
   let canRankAfter = $derived(effectiveAction === 'consumed' || effectiveAction === 'want');
@@ -277,12 +266,12 @@
         Cancel
       </button>
       <button type="submit" class="btn btn-primary" disabled={submitting || disabled}>
-        {submitting ? submittingLabel : submitLabel}
+        {submitting ? 'Saving…' : submitLabel}
       </button>
     </div>
   {:else}
     <button type="submit" class="btn btn-primary btn-small" disabled={submitting || disabled}>
-      {submitting ? submittingLabel : submitLabel}
+      {submitting ? 'Saving…' : submitLabel}
     </button>
   {/if}
 </form>

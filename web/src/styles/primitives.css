@@ -131,7 +131,7 @@
   color: var(--accent-on-fill);
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--accent-fill-hover);
   border-color: var(--accent-fill-hover);
   color: var(--accent-on-fill);
@@ -178,18 +178,6 @@
 
 .btn-icon.is-starred:hover {
   border-color: var(--rule);
-}
-
-.btn-danger {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  color: var(--accent-on-fill);
-}
-
-.btn-danger:hover:not(:disabled) {
-  background: var(--accent-fill-hover);
-  border-color: var(--accent-fill-hover);
-  color: var(--accent-on-fill);
 }
 
 .btn-danger-quiet {
@@ -489,11 +477,6 @@ details.editorial-panel[open] > summary {
 
 .badge-dismissed {
   color: var(--ink-faint);
-}
-
-.badge-queue {
-  color: var(--status-started);
-  border-color: var(--status-started);
 }
 
 .badge-kind {
@@ -971,6 +954,75 @@ li.board-row:focus-within .inbox-controls-subtle {
   --gallery-min-landscape: 18.5rem;
 }
 
+/* Shared Segmented Switch Controls (ViewModeSwitch, GalleryDensitySwitch, ListsPage, ReaderPdfToolbar) */
+.segmented-switch {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--control-border);
+  border-radius: 2px;
+  background: var(--paper);
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-height: 26px;
+  padding: 0.24rem 0.58rem;
+  border: none;
+  border-left: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--serif);
+  font-size: 0.76rem;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmented-btn:first-child {
+  border-left: none;
+  border-top-left-radius: 1px;
+  border-bottom-left-radius: 1px;
+}
+
+.segmented-btn:last-child {
+  border-top-right-radius: 1px;
+  border-bottom-right-radius: 1px;
+}
+
+.segmented-btn:hover:not(.is-active) {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
+.segmented-btn.is-active {
+  background: var(--ink);
+  color: var(--paper);
+  border-left-color: var(--ink);
+}
+
+.segmented-btn.is-active + .segmented-btn {
+  border-left-color: var(--ink);
+}
+
+.segmented-btn:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
+@media (forced-colors: active) {
+  .segmented-btn.is-active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    position: relative;
+    z-index: 1;
+  }
+}
+
 .view-mode-controls {
   display: inline-flex;
   align-items: center;
@@ -1142,6 +1194,22 @@ h3.tier-divider-head {
   box-shadow: 0 4px 12px var(--shadow-art);
 }
 
+.visual-grid-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-width: 0;
+}
+
+.visual-grid-tile.is-circular-artist .visual-grid-caption {
+  text-align: center;
+  align-items: center;
+}
+
+.visual-grid-tile.is-circular-artist .visual-grid-meta {
+  justify-content: center;
+}
+
 .visual-grid-art-link {
   display: block;
   text-decoration: none;
@@ -1189,11 +1257,37 @@ h3.tier-divider-head {
   z-index: 4;
 }
 
+.visual-gallery-actions {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 0.7rem);
+  gap: 0.22rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.visual-gallery-surface:focus-within .visual-gallery-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .visual-gallery-surface:focus-within .visual-gallery-scrim {
   opacity: 1;
 }
 
 @media (hover: hover) {
+  .visual-gallery-surface:hover .visual-gallery-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .visual-gallery-surface:hover .visual-gallery-scrim {
     opacity: 1;
   }
@@ -1252,6 +1346,13 @@ h3.tier-divider-head {
   font-size: 0.72rem;
   color: #ede5d6;
   font-variant-numeric: tabular-nums;
+}
+
+.visual-scrim-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .on-dark-tier-S { color: #e3b852; border-color: #e3b852; }
@@ -1364,6 +1465,10 @@ h3.tier-divider-head {
   .btn-small,
   .pill {
     min-height: 44px;
+  }
+  .segmented-btn {
+    min-height: 44px;
+    padding-inline: 0.65rem;
   }
   .btn.title-queue-btn,
   .inbox-star-btn,

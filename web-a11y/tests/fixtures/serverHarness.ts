@@ -13,7 +13,7 @@ const FORBIDDEN_SERVER_LOG_PATTERNS = [
   'Board poll failed',
 ] as const;
 
-export function resolveServerBinary(): string {
+function resolveServerBinary(): string {
   if (process.env.ROCHE_SERVER_BIN) {
     return process.env.ROCHE_SERVER_BIN;
   }
@@ -33,7 +33,7 @@ export function resolveServerBinary(): string {
   );
 }
 
-export async function getFreePort(): Promise<number> {
+async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
@@ -57,11 +57,11 @@ function appendBounded(current: string, chunk: Buffer): string {
     : combined;
 }
 
-export function matchesForbiddenServerLog(line: string): boolean {
+function matchesForbiddenServerLog(line: string): boolean {
   return FORBIDDEN_SERVER_LOG_PATTERNS.some((needle) => line.includes(needle));
 }
 
-export class ServerLogTracker {
+class ServerLogTracker {
   private logs = '';
   private readonly pending: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
   private readonly outboundViolations: string[] = [];
@@ -114,7 +114,7 @@ export class ServerLogTracker {
   }
 }
 
-export async function waitForServer(
+async function waitForServer(
   baseUrl: string,
   child: ChildProcess,
   getLogs: () => string,
@@ -153,7 +153,7 @@ export async function waitForServer(
   }
 }
 
-export async function stopServerGracefully(
+async function stopServerGracefully(
   child: ChildProcess | undefined,
   closedPromise: Promise<void> | undefined
 ): Promise<void> {
@@ -184,7 +184,7 @@ export async function stopServerGracefully(
   await waitForClose;
 }
 
-export function rocheTestEnv(dataDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+function rocheTestEnv(dataDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const cleanEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (!key.startsWith('ROCHE_')) {
@@ -256,7 +256,7 @@ function isExpectedOfflineFaviconHost(hostname: string): boolean {
   );
 }
 
-export function classifyBrowserRequest(
+function classifyBrowserRequest(
   rawUrl: string,
   resourceType: string,
   allowedOrigin: string
@@ -336,7 +336,7 @@ export async function installOfflineBrowserGuard(
   });
 }
 
-export function formatServerDiagnostics(
+function formatServerDiagnostics(
   child: ChildProcess | undefined,
   exitInfo: string | null,
   logs: string
@@ -347,7 +347,7 @@ export function formatServerDiagnostics(
   return `--- roche-server state (${state}) ---\n${logs.trim() || '(no output captured)'}`;
 }
 
-export function isAddrInUseError(err: unknown, logs: string): boolean {
+function isAddrInUseError(err: unknown, logs: string): boolean {
   const haystack = `${err instanceof Error ? err.message : String(err)}\n${logs}`;
   return /address already in use|addrinuse|eaddrinuse/i.test(haystack);
 }

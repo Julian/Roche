@@ -10,6 +10,7 @@ import type {
   ArchiveBatchRequest,
   ArchiveBatchResponse,
   AudioQueueResponse,
+  BackgroundQuery,
   Board,
   BoardDismissViewRequest,
   BoardDismissViewResponse,
@@ -34,6 +35,7 @@ import type {
   DiaryPagePayload,
   DiaryPageQuery,
   EntryDetailRichPayload,
+  EntryDetailRichQuery,
   EntryDetailView,
   EntryLinksResponse,
   EntryLogRequest,
@@ -53,10 +55,12 @@ import type {
   GeneratorAdvanceResponse,
   GeneratorUpdateRequest,
   HomePayload,
+  HomeQuery,
   InboxPagePayload,
   ItemDetail,
   ItemFilter,
   ItemReaderPayload,
+  ItemReaderQuery,
   LinkCandidatesResponse,
   LinkEntriesRequest,
   ListDetailPayload,
@@ -129,12 +133,13 @@ function patchJson<T>(path: string, body?: unknown, opts?: MutateOpts): Promise<
   return api.patch<T>(path);
 }
 
+function queryString(
+  params?: Record<string, string | number | boolean | null | undefined>,
+): string {
+  return params ? buildQuery(params) : '';
+}
+
 export type InboxQueryParams = ItemFilter;
-export type BoardItemsQueryParams = BoardItemsQuery;
-export type ListsOverviewQueryParams = ListsOverviewQuery;
-export type ListDetailQueryParams = ListDetailQuery;
-export type DiaryPageQueryParams = DiaryPageQuery;
-export type RankSessionQueryParams = RankSessionApiQuery;
 
 export const endpoints = {
   auth: {
@@ -159,7 +164,7 @@ export const endpoints = {
   },
 
   home: {
-    get(opts?: { include_unread?: boolean }, signal?: AbortSignal): Promise<HomePayload> {
+    get(opts?: HomeQuery, signal?: AbortSignal): Promise<HomePayload> {
       const qs = opts ? buildQuery({ include_unread: opts.include_unread }) : '';
       return getJson<HomePayload>(`/api/v1/home${qs}`, signal);
     },
@@ -195,8 +200,7 @@ export const endpoints = {
 
   items: {
     inbox(params: InboxQueryParams, signal?: AbortSignal): Promise<InboxPagePayload> {
-      const qs = buildQuery(params as Record<string, string | number | boolean | null | undefined>);
-      return getJson<InboxPagePayload>(`/api/v1/items/inbox${qs}`, signal);
+      return getJson<InboxPagePayload>(`/api/v1/items/inbox${queryString(params)}`, signal);
     },
     save(body: SaveItemRequest): Promise<SaveItemResponse> {
       return api.post<SaveItemResponse>('/api/v1/items/save', body);
@@ -206,7 +210,7 @@ export const endpoints = {
     },
     reader(
       id: string,
-      opts?: { view?: string | null },
+      opts?: ItemReaderQuery,
       signal?: AbortSignal,
     ): Promise<ItemReaderPayload> {
       const qs = opts?.view ? buildQuery({ view: opts.view }) : '';
@@ -292,18 +296,18 @@ export const endpoints = {
     list(signal?: AbortSignal): Promise<FeedsListResponse> {
       return getJson<FeedsListResponse>('/api/v1/feeds', signal);
     },
-    create(body: CreateFeedRequest, opts?: { background?: boolean }): Promise<Feed> {
+    create(body: CreateFeedRequest, opts?: BackgroundQuery): Promise<Feed> {
       const qs = opts?.background ? '?background=true' : '';
       return api.post<Feed>(`/api/v1/feeds${qs}`, body);
     },
-    update(id: string, body: UpdateFeedRequest, opts?: { background?: boolean }): Promise<Feed> {
+    update(id: string, body: UpdateFeedRequest, opts?: BackgroundQuery): Promise<Feed> {
       const qs = opts?.background ? '?background=true' : '';
       return api.patch<Feed>(`/api/v1/feeds/${enc(id)}${qs}`, body);
     },
     delete(id: string): Promise<void> {
       return api.delete<void>(`/api/v1/feeds/${enc(id)}`);
     },
-    refresh(id: string, opts?: { background?: boolean }): Promise<Feed> {
+    refresh(id: string, opts?: BackgroundQuery): Promise<Feed> {
       const qs = opts?.background ? '?background=true' : '';
       return api.post<Feed>(`/api/v1/feeds/${enc(id)}/refresh${qs}`);
     },
@@ -316,7 +320,7 @@ export const endpoints = {
     backfill(id: string, body: FeedBackfillRequest): Promise<FeedBackfillResponse> {
       return api.post<FeedBackfillResponse>(`/api/v1/feeds/${enc(id)}/backfill`, body);
     },
-    importOpml(opml: string, opts?: { background?: boolean }): Promise<OpmlImportResponse> {
+    importOpml(opml: string, opts?: BackgroundQuery): Promise<OpmlImportResponse> {
       const qs = opts?.background ? '?background=true' : '';
       return api.post<OpmlImportResponse>(`/api/v1/import/opml${qs}`, { opml });
     },
@@ -348,7 +352,7 @@ export const endpoints = {
     delete(id: string): Promise<void> {
       return api.delete<void>(`/api/v1/boards/${enc(id)}`);
     },
-    refresh(id: string, opts?: { background?: boolean }): Promise<Board> {
+    refresh(id: string, opts?: BackgroundQuery): Promise<Board> {
       const qs = opts?.background ? '?background=true' : '';
       return api.post<Board>(`/api/v1/boards/${enc(id)}/refresh${qs}`);
     },
@@ -360,13 +364,13 @@ export const endpoints = {
     },
     items(
       id: string,
-      params?: BoardItemsQueryParams,
+      params?: BoardItemsQuery,
       signal?: AbortSignal,
     ): Promise<BoardItemsPagePayload> {
-      const qs = params
-        ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
-        : '';
-      return getJson<BoardItemsPagePayload>(`/api/v1/boards/${enc(id)}/items${qs}`, signal);
+      return getJson<BoardItemsPagePayload>(
+        `/api/v1/boards/${enc(id)}/items${queryString(params)}`,
+        signal,
+      );
     },
     markSeen(boardId: string, externalId: string, opts?: MutateOpts): Promise<BoardItemState> {
       return postJson<BoardItemState>(
@@ -462,26 +466,26 @@ export const endpoints = {
 
   catalog: {
     listsOverview(
-      params?: ListsOverviewQueryParams,
+      params?: ListsOverviewQuery,
       signal?: AbortSignal,
     ): Promise<ListsOverviewPayload> {
-      const qs = params
-        ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
-        : '';
-      return getJson<ListsOverviewPayload>(`/api/v1/catalog/lists/overview${qs}`, signal);
+      return getJson<ListsOverviewPayload>(
+        `/api/v1/catalog/lists/overview${queryString(params)}`,
+        signal,
+      );
     },
     createList(body: CreateCollectionRequest): Promise<CollectionSummary> {
       return api.post<CollectionSummary>('/api/v1/catalog/lists', body);
     },
     listDetail(
       slug: string,
-      params?: ListDetailQueryParams,
+      params?: ListDetailQuery,
       signal?: AbortSignal,
     ): Promise<ListDetailPayload> {
-      const qs = params
-        ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
-        : '';
-      return getJson<ListDetailPayload>(`/api/v1/catalog/lists/${enc(slug)}/detail${qs}`, signal);
+      return getJson<ListDetailPayload>(
+        `/api/v1/catalog/lists/${enc(slug)}/detail${queryString(params)}`,
+        signal,
+      );
     },
     addListEntry(slugOrId: string, body: AddCollectionEntryRequest): Promise<void> {
       return api.post<void>(`/api/v1/catalog/lists/${enc(slugOrId)}/entries`, body);
@@ -533,7 +537,7 @@ export const endpoints = {
     },
     entryDetail(
       id: string,
-      params?: { merge_preview?: string | null },
+      params?: EntryDetailRichQuery,
       signal?: AbortSignal,
     ): Promise<EntryDetailRichPayload> {
       const qs = params?.merge_preview ? buildQuery({ merge_preview: params.merge_preview }) : '';
@@ -564,11 +568,11 @@ export const endpoints = {
       const body: MergeEntryRequest = { canonical_id: canonicalId };
       return api.post<CatalogEntry>(`/api/v1/catalog/entries/${enc(id)}/merge`, body);
     },
-    diaryPage(params?: DiaryPageQueryParams, signal?: AbortSignal): Promise<DiaryPagePayload> {
-      const qs = params
-        ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
-        : '';
-      return getJson<DiaryPagePayload>(`/api/v1/catalog/diary/page${qs}`, signal);
+    diaryPage(params?: DiaryPageQuery, signal?: AbortSignal): Promise<DiaryPagePayload> {
+      return getJson<DiaryPagePayload>(
+        `/api/v1/catalog/diary/page${queryString(params)}`,
+        signal,
+      );
     },
     logConsumption(body: LogConsumptionRequest): Promise<ConsumptionLogView> {
       return api.post<ConsumptionLogView>('/api/v1/catalog/log', body);
@@ -601,14 +605,11 @@ export const endpoints = {
     },
     rankSession(
       slug: string,
-      params?: RankSessionQueryParams,
+      params?: RankSessionApiQuery,
       signal?: AbortSignal,
     ): Promise<RankSessionPayload> {
-      const qs = params
-        ? buildQuery(params as Record<string, string | number | boolean | null | undefined>)
-        : '';
       return getJson<RankSessionPayload>(
-        `/api/v1/catalog/rank/${enc(slug)}/session${qs}`,
+        `/api/v1/catalog/rank/${enc(slug)}/session${queryString(params)}`,
         signal,
       );
     },

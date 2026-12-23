@@ -179,3 +179,60 @@ export async function pairSyncToken(
   const { token } = (await pairRes.json()) as { token: string };
   return token;
 }
+
+export async function pushPeerSync<T = Record<string, unknown>>(
+  baseUrl: string,
+  token: string,
+  payload: {
+    peer_id: string;
+    since_seq?: number;
+    entries?: unknown[];
+    collection_entries?: unknown[];
+    boards?: unknown[];
+  }
+): Promise<T> {
+  const res = await fetch(`${baseUrl}/api/v1/sync/peer`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      since_seq: 0,
+      ...payload,
+    }),
+  });
+  expect(res.status).toBe(200);
+  return (await res.json()) as T;
+}
+
+export function makeFeedSyncEntry(opts: {
+  id: string;
+  kind: 'publication' | 'podcast' | 'channel';
+  sourceType: 'rss' | 'podcast' | 'youtube' | 'arxiv';
+  title: string;
+  url: string;
+  createdAt: string;
+  hlc: string;
+  pollInterval?: number;
+  isActive?: boolean;
+}): Record<string, unknown> {
+  return {
+    id: opts.id,
+    kind: opts.kind,
+    title: opts.title,
+    url: opts.url,
+    created_at: opts.createdAt,
+    updated_at: opts.createdAt,
+    hlc: opts.hlc,
+    collection_spec: { role: 'feed' },
+    feed_source: {
+      feed_url: opts.url,
+      source_type: opts.sourceType,
+      feed_title: opts.title,
+      poll_interval: opts.pollInterval ?? 60,
+      is_active: opts.isActive ?? true,
+      hlc: opts.hlc,
+    },
+  };
+}

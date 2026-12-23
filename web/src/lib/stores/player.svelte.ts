@@ -646,7 +646,7 @@ class AudioPlayerStore {
   }
 
   private async hydrateRestoredOutroBypass(expectedItemId: string, feedId: string): Promise<void> {
-    await feedPrefs.ensureLoaded();
+    await feedPrefs.load();
     if (this.track?.itemId !== expectedItemId) return;
     const pref = feedPrefs.get(feedId);
     if (!pref) return;
@@ -761,7 +761,7 @@ class AudioPlayerStore {
   }
 
   private async hydrateFeedPrefsForTrack(expectedItemId: string, feedId: string): Promise<void> {
-    await feedPrefs.ensureLoaded();
+    await feedPrefs.load();
     if (this.track?.itemId !== expectedItemId) return;
     const pref = feedPrefs.get(feedId);
     if (!pref) return;

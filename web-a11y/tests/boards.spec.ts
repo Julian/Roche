@@ -6,7 +6,7 @@ import {
   gotoAndAssertOk,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { pairSyncToken } from './fixtures/seed';
+import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
   test('boards empty onboarding, populated ranked stream, backfill/undo, reader, and dark mode pass axe WCAG AA checks', async ({
@@ -87,115 +87,96 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const feedUnreadEntryId = 'a11y-feed-entry-40005';
     const feedDismissedEntryId = 'a11y-feed-entry-40033';
 
-    const syncRes = await fetch(`${baseUrl}/api/v1/sync/peer`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        peer_id: 'a11y-seeder',
-        since_seq: 0,
-        entries: [
-          {
-            id: feedId,
-            kind: 'publication',
-            title: 'Systems Digest',
-            url: 'https://stories.example.org/feed.xml',
-            created_at: snapIso,
-            updated_at: snapIso,
-            hlc: `${hlcMs}-0002-a11y-seeder`,
-            collection_spec: { role: 'feed' },
-            feed_source: {
-              feed_url: 'https://stories.example.org/feed.xml',
-              source_type: 'rss',
-              feed_title: 'Systems Digest',
-              poll_interval: 60,
-              is_active: true,
-              hlc: `${hlcMs}-0002-a11y-seeder`,
-            },
+    const syncData = await pushPeerSync<{ boards: Array<{ id: string }> }>(baseUrl, token, {
+      peer_id: 'a11y-seeder',
+      entries: [
+        makeFeedSyncEntry({
+          id: feedId,
+          kind: 'publication',
+          sourceType: 'rss',
+          title: 'Systems Digest',
+          url: 'https://stories.example.org/feed.xml',
+          createdAt: snapIso,
+          hlc: `${hlcMs}-0002-a11y-seeder`,
+        }),
+        {
+          id: feedUnreadEntryId,
+          kind: 'article',
+          title: 'Ranked Engineering Story #5',
+          url: 'https://www.stories.example.org/post-5/?utm_source=rss',
+          summary: 'Subscribed feed version of story #5.',
+          created_at: snapIso,
+          updated_at: snapIso,
+          hlc: `${hlcMs}-0003-a11y-seeder`,
+          content: {
+            content_type: 'article',
+            content_html:
+              '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
           },
-          {
-            id: feedUnreadEntryId,
-            kind: 'article',
-            title: 'Ranked Engineering Story #5',
-            url: 'https://www.stories.example.org/post-5/?utm_source=rss',
-            summary: 'Subscribed feed version of story #5.',
-            created_at: snapIso,
-            updated_at: snapIso,
+          state: {
+            inbox_state: 'unread',
+            progress: 0.42,
+            interaction_updated_at: snapIso,
             hlc: `${hlcMs}-0003-a11y-seeder`,
-            content: {
-              content_type: 'article',
-              content_html:
-                '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
-            },
-            state: {
-              inbox_state: 'unread',
-              progress: 0.42,
-              interaction_updated_at: snapIso,
-              hlc: `${hlcMs}-0003-a11y-seeder`,
-            },
           },
-          {
-            id: feedDismissedEntryId,
-            kind: 'article',
-            title: 'Ranked Engineering Story #33',
-            url: 'https://stories.example.org/post-33',
-            summary: 'Dismissed in feed inbox before opening board.',
-            created_at: snapIso,
-            updated_at: snapIso,
+        },
+        {
+          id: feedDismissedEntryId,
+          kind: 'article',
+          title: 'Ranked Engineering Story #33',
+          url: 'https://stories.example.org/post-33',
+          summary: 'Dismissed in feed inbox before opening board.',
+          created_at: snapIso,
+          updated_at: snapIso,
+          hlc: `${hlcMs}-0004-a11y-seeder`,
+          content: {
+            content_type: 'article',
+            content_html: '<article><p>Dismissed in feed inbox.</p></article>',
+          },
+          state: {
+            inbox_state: 'dismissed',
+            progress: 0.0,
+            interaction_updated_at: snapIso,
             hlc: `${hlcMs}-0004-a11y-seeder`,
-            content: {
-              content_type: 'article',
-              content_html: '<article><p>Dismissed in feed inbox.</p></article>',
-            },
-            state: {
-              inbox_state: 'dismissed',
-              progress: 0.0,
-              interaction_updated_at: snapIso,
-              hlc: `${hlcMs}-0004-a11y-seeder`,
-            },
           },
-        ],
-        collection_entries: [
-          {
-            collection_id: feedId,
-            entry_id: feedUnreadEntryId,
-            added_at: snapIso,
-            hlc: `${hlcMs}-0005-a11y-seeder`,
-          },
-          {
-            collection_id: feedId,
-            entry_id: feedDismissedEntryId,
-            added_at: snapIso,
-            hlc: `${hlcMs}-0006-a11y-seeder`,
-          },
-        ],
-        boards: [
-          {
-            id: '',
-            adapter_type: 'hacker_news',
-            source_key: 'top',
-            source_url: 'https://news.ycombinator.com/',
-            source_config_json: '{"section":"top"}',
-            title: 'Hacker News',
-            order_mode: 'ranked',
-            poll_interval: 30,
-            is_active: true,
-            last_polled_at: snapIso,
-            last_polled_by: 'a11y-seeder',
-            snapshot_fetched_at: snapIso,
-            snapshot_hlc: `${hlcMs}-0001-a11y-seeder`,
-            created_at: snapIso,
-            updated_at: snapIso,
-            hlc: `${hlcMs}-0000-a11y-seeder`,
-            snapshot_items: snapshotItems,
-          },
-        ],
-      }),
+        },
+      ],
+      collection_entries: [
+        {
+          collection_id: feedId,
+          entry_id: feedUnreadEntryId,
+          added_at: snapIso,
+          hlc: `${hlcMs}-0005-a11y-seeder`,
+        },
+        {
+          collection_id: feedId,
+          entry_id: feedDismissedEntryId,
+          added_at: snapIso,
+          hlc: `${hlcMs}-0006-a11y-seeder`,
+        },
+      ],
+      boards: [
+        {
+          id: '',
+          adapter_type: 'hacker_news',
+          source_key: 'top',
+          source_url: 'https://news.ycombinator.com/',
+          source_config_json: '{"section":"top"}',
+          title: 'Hacker News',
+          order_mode: 'ranked',
+          poll_interval: 30,
+          is_active: true,
+          last_polled_at: snapIso,
+          last_polled_by: 'a11y-seeder',
+          snapshot_fetched_at: snapIso,
+          snapshot_hlc: `${hlcMs}-0001-a11y-seeder`,
+          created_at: snapIso,
+          updated_at: snapIso,
+          hlc: `${hlcMs}-0000-a11y-seeder`,
+          snapshot_items: snapshotItems,
+        },
+      ],
     });
-    expect(syncRes.status).toBe(200);
-    const syncData = (await syncRes.json()) as { boards: Array<{ id: string }> };
     const boardId = syncData.boards[0]?.id;
     expect(boardId).toBeTruthy();
 

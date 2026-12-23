@@ -18,7 +18,6 @@ import {
   formatUnreadBadgeCount,
   groupRowsByTier,
   hasFeedCoverArt,
-  hasUsableArtworkUrl,
   inboxViewScopeKey,
   inferKindForCollectionMeta,
   isPortraitFocalKind,
@@ -35,7 +34,6 @@ import {
   resolveDominantListKind,
   resolveEmittedViewParam,
   resolveViewMode,
-  safeArtworkUrl,
   wantQueueViewScopeKey,
   writeGalleryDensity,
   writeSavedViewMode,
@@ -271,49 +269,6 @@ describe('rule_json, collection metadata inference, and dominant kind resolution
 });
 
 describe('artwork coverage & Catalog List default view modes', () => {
-  it('validates usable artwork URLs against cross-stack HTTPS, public-host, icon, emoji, and tracker rules', () => {
-    expect(safeArtworkUrl('https://covers.example/album.jpg')).toBe('https://covers.example/album.jpg');
-    expect(hasUsableArtworkUrl('https://covers.example/album.jpg')).toBe(true);
-    expect(hasUsableArtworkUrl('https://covers.example/pixel-art-album.jpg')).toBe(true);
-
-    // Rejects non-HTTPS, credentialed, synthetic, loopback, and private hosts
-    expect(hasUsableArtworkUrl('http://img.example/poster.jpg')).toBe(false);
-    expect(hasUsableArtworkUrl('https://user:pass@covers.example/album.jpg')).toBe(false);
-    expect(hasUsableArtworkUrl('https://roche.local/placeholder.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://127.0.0.1/cover.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://localhost/cover.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://[::1]/cover.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://10.0.0.5/cover.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://192.168.1.2/cover.png')).toBe(false);
-
-    // Rejects favicons, touch/pinned/ms-tile icons, favicon proxies, and percent-encoded icon paths
-    expect(hasUsableArtworkUrl('https://blog.example/favicon.ico')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/favicon.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/%66avicon.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/apple-touch-icon.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/apple-touch-icon-180x180.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/safari-pinned-tab.svg')).toBe(false);
-    expect(hasUsableArtworkUrl('https://blog.example/mstile-150x150.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://icons.duckduckgo.com/ip3/blog.example.ico')).toBe(false);
-    expect(hasUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(false);
-    expect(
-      hasUsableArtworkUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://blog.example'),
-    ).toBe(false);
-
-    // Rejects SVG/ICO, emojis, tracking pixels, unsafe schemes, and empty values
-    expect(hasUsableArtworkUrl('https://blog.example/logo.svg')).toBe(false);
-    expect(hasUsableArtworkUrl('https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://twemoji.maxcdn.com/v/latest/72x72/1f600.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://cdn.example/spacer.gif')).toBe(false);
-    expect(hasUsableArtworkUrl('https://cdn.example/1x1.gif')).toBe(false);
-    expect(hasUsableArtworkUrl('https://cdn.example/pixel.png')).toBe(false);
-    expect(hasUsableArtworkUrl('https://pixel.example/beacon.png')).toBe(false);
-    expect(hasUsableArtworkUrl('javascript:alert(1)')).toBe(false);
-    expect(hasUsableArtworkUrl('')).toBe(false);
-    expect(hasUsableArtworkUrl(null)).toBe(false);
-    expect(safeArtworkUrl(null)).toBeNull();
-  });
-
   it('computes artwork coverage accurately', () => {
     expect(computeArtworkCoverage([])).toBe(0);
     expect(

@@ -22,7 +22,6 @@
     type QueueSortOption,
     filterInProgressRows,
     filterQueueRows,
-    sortQueueRows,
   } from '../lib/utils/queueFilter';
   import {
     type FinishedRowTarget,
@@ -34,30 +33,24 @@
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     aspectForEntryKind,
-    clearSavedViewMode,
     computeArtworkCoverage,
     countRowKinds,
     defaultWantQueueViewMode,
     parseEntryKind,
-    parseViewMode,
-    readSavedViewMode,
     registerViewModeShortcut,
     resolveCollectionAspect,
     resolveDominantListKind,
-    resolveEmittedViewParam,
-    resolveViewMode,
     wantQueueViewScopeKey,
-    writeSavedViewMode,
     type ArtworkAspect,
     type ViewMode,
   } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import AudioQueueList from '../components/AudioQueueList.svelte';
-  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import QuickSaveUrlForm from '../components/QuickSaveUrlForm.svelte';
-  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
   import WantQueueRow from '../components/WantQueueRow.svelte';
   import WantQueueVisualGrid from '../components/WantQueueVisualGrid.svelte';
 
@@ -75,7 +68,7 @@
   let baselineQueueMeta = $state<
     Record<string, { coverage: number; rows: RankedEntryRow[] }>
   >({});
-  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
+  const viewMode = createScopedViewMode();
 
   function parseSortParam(raw: string | null): QueueSortOption {
     if (
@@ -97,7 +90,6 @@
   let filterQuery = $state(initialQuery.get('q') ?? '');
   let selectedQueue = $state<string>(initialQuery.get('queue') || 'all');
   let selectedKind = $state<string>(initialQuery.get('kind') || 'all');
-  let urlViewParam = $derived(parseViewMode(router.route.query.get('view')));
 
   function defaultModeForQueue(q: {
     collection: CollectionSummary;
@@ -109,26 +101,15 @@
     return defaultWantQueueViewMode(q.collection, baseRows, baseCoverage);
   }
 
-  function savedModeForQueue(collectionId: string): ViewMode | null {
-    const scopeKey = wantQueueViewScopeKey(collectionId);
-    if (scopeKey in savedViewOverrides) {
-      return savedViewOverrides[scopeKey] ?? null;
-    }
-    return readSavedViewMode(scopeKey);
-  }
-
   function viewModeForQueue(q: {
     collection: CollectionSummary;
     rows: RankedEntryRow[];
   }): ViewMode {
-    const defaultMode = defaultModeForQueue(q);
-    const savedMode = savedModeForQueue(q.collection.id);
-    const effectiveUrlParam = selectedQueue === q.collection.id ? urlViewParam : null;
-    return resolveViewMode({
-      urlParam: effectiveUrlParam,
-      savedMode,
-      defaultMode,
-    });
+    return viewMode.resolveFor(
+      wantQueueViewScopeKey(q.collection.id),
+      defaultModeForQueue(q),
+      selectedQueue === q.collection.id ? viewMode.urlParam : null,
+    );
   }
 
   function dominantKindForQueue(q: {
@@ -170,21 +151,12 @@
     if (selectedQueue !== 'all' && data) {
       const targetQueue = data.queues.find((q) => q.collection.id === selectedQueue);
       if (targetQueue) {
-        const targetDefault = defaultModeForQueue(targetQueue);
-        const targetSaved = savedModeForQueue(targetQueue.collection.id);
-        let targetView: ViewMode;
-        if (opts?.explicitView) {
-          targetView = opts.explicitView;
-        } else if (opts?.resetViewForQueue) {
-          targetView = targetSaved ?? targetDefault;
-        } else {
-          targetView = viewModeForQueue(targetQueue);
-        }
-        const emittedView = resolveEmittedViewParam({
-          mode: targetView,
-          defaultMode: targetDefault,
-          savedMode:
-            opts?.explicitView && opts.explicitView === targetDefault ? null : targetSaved,
+        const emittedView = viewMode.emittedParamFor({
+          scopeKey: wantQueueViewScopeKey(targetQueue.collection.id),
+          defaultMode: defaultModeForQueue(targetQueue),
+          explicitView: opts?.explicitView,
+          reset: opts?.resetViewForQueue,
+          fallbackMode: viewModeForQueue(targetQueue),
         });
         if (emittedView) {
           sp.set('view', emittedView);
@@ -199,15 +171,7 @@
     q: { collection: CollectionSummary; rows: RankedEntryRow[] },
     nextMode: ViewMode,
   ): void {
-    const scopeKey = wantQueueViewScopeKey(q.collection.id);
-    const defaultMode = defaultModeForQueue(q);
-    if (nextMode === defaultMode) {
-      clearSavedViewMode(scopeKey);
-      savedViewOverrides = { ...savedViewOverrides, [scopeKey]: null };
-    } else {
-      writeSavedViewMode(scopeKey, nextMode);
-      savedViewOverrides = { ...savedViewOverrides, [scopeKey]: nextMode };
-    }
+    viewMode.saveFor(wantQueueViewScopeKey(q.collection.id), defaultModeForQueue(q), nextMode);
     if (selectedQueue === q.collection.id) {
       syncUrl({ explicitView: nextMode });
     } else if (router.route.query.has('view')) {
@@ -283,20 +247,15 @@
     return filterInProgressRows(data.in_progress, filterQuery, selectedKind, data.title_plain);
   });
 
-  let visibleQueues = $derived.by(() => {
-    const useLoadedOrder = loadedSort === sort;
-    return queueFilteredSource
-      .map((qview) => {
-        const filtered = filterQueueRows(qview.rows, filterQuery, selectedKind, data?.title_plain);
-        const sorted = useLoadedOrder ? filtered : sortQueueRows(filtered, sort);
-        return {
-          ...qview,
-          rows: sorted,
-          totalCount: qview.rows.length,
-        };
-      })
-      .filter((qview) => qview.rows.length > 0);
-  });
+  let visibleQueues = $derived.by(() =>
+    queueFilteredSource
+      .map((qview) => ({
+        ...qview,
+        rows: filterQueueRows(qview.rows, filterQuery, selectedKind, data?.title_plain),
+        totalCount: qview.rows.length,
+      }))
+      .filter((qview) => qview.rows.length > 0),
+  );
 
   function resolveShortcutContext(): {
     targets: typeof visibleQueues;
@@ -627,9 +586,7 @@
     {#if audioQueue.count > 0 || Boolean(audioQueue.error)}
       <section class="queue-section" aria-label="Audio Up Next">
         <AudioQueueList
-          showHeader
           heading="Audio Up Next"
-          titleHtml={audioQueue.titleHtml}
           fallbackFocusEl={queueHeadingEl}
         />
       </section>
@@ -873,16 +830,11 @@
                 </span>
               </h3>
               <div class="queue-section-actions">
-                <div class="view-mode-controls">
-                  {#if queueViewMode === 'gallery'}
-                    <GalleryDensitySwitch />
-                  {/if}
-                  <ViewModeSwitch
-                    mode={queueViewMode}
-                    onChange={(next) => handleQueueViewModeChange(qview, next)}
-                    ariaLabel={`${qview.collection.title} view mode`}
-                  />
-                </div>
+                <ViewModeControls
+                  mode={queueViewMode}
+                  onChange={(next) => handleQueueViewModeChange(qview, next)}
+                  ariaLabel={`${qview.collection.title} view mode`}
+                />
                 {#if qview.totalCount >= 2}
                   <a
                     class="section-action"

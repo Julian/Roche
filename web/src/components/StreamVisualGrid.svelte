@@ -44,7 +44,7 @@
 </script>
 
 <ul
-  class={`home-stream-list stream-visual-grid is-${mode} is-aspect-${aspect}`}
+  class={`home-stream-list visual-grid-list stream-visual-grid is-${mode} is-aspect-${aspect}`}
   data-stream-view={mode}
   data-gallery-density={mode === 'gallery' ? galleryDensity.value : undefined}
 >
@@ -71,82 +71,26 @@
 
 <style>
   ul.stream-visual-grid {
-    list-style: none;
-    padding: 0;
-    margin: 0.75rem 0 0;
-    display: grid;
+    margin-top: 0.75rem;
   }
 
-  ul.stream-visual-grid.is-grid {
-    gap: 1.05rem 0.95rem;
-  }
-
-  ul.stream-visual-grid.is-grid.is-aspect-landscape {
-    grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
-  }
-
-  ul.stream-visual-grid.is-grid.is-aspect-square {
-    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
-  }
-
-  ul.stream-visual-grid.is-grid.is-aspect-portrait {
-    grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
-  }
-
-  ul.stream-visual-grid.is-gallery {
-    gap: 3px;
-  }
-
-  ul.stream-visual-grid.is-gallery.is-aspect-landscape {
-    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-landscape, 14.5rem), 100%), 1fr));
-  }
-
-  ul.stream-visual-grid.is-gallery.is-aspect-square {
-    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-square, 10.5rem), 100%), 1fr));
-  }
-
-  ul.stream-visual-grid.is-gallery.is-aspect-portrait {
-    grid-template-columns: repeat(auto-fill, minmax(min(var(--gallery-min-portrait, 10rem), 100%), 1fr));
-  }
-
-  @media (max-width: 600px) {
-    ul.stream-visual-grid.is-grid {
-      gap: 0.9rem 0.72rem;
-    }
-
+  @media (min-width: 601px) {
     ul.stream-visual-grid.is-grid.is-aspect-landscape {
-      grid-template-columns: repeat(1, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
     }
 
-    ul.stream-visual-grid.is-grid.is-aspect-square,
+    ul.stream-visual-grid.is-grid.is-aspect-square {
+      grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+    }
+
     ul.stream-visual-grid.is-grid.is-aspect-portrait {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    ul.stream-visual-grid.is-gallery.is-aspect-landscape {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    ul.stream-visual-grid.is-gallery.is-aspect-square,
-    ul.stream-visual-grid.is-gallery.is-aspect-portrait {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
     }
   }
 
   @media (max-width: 380px) {
     ul.stream-visual-grid.is-grid.is-aspect-square {
       grid-template-columns: repeat(1, minmax(0, 1fr));
-    }
-  }
-
-  @media (max-width: 360px) {
-    ul.stream-visual-grid.is-gallery.is-aspect-landscape {
-      grid-template-columns: repeat(1, minmax(0, 1fr));
-    }
-
-    ul.stream-visual-grid.is-gallery.is-aspect-square,
-    ul.stream-visual-grid.is-gallery.is-aspect-portrait {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

@@ -7,7 +7,7 @@ import {
   type TierLetter,
 } from '../api/types';
 import { shouldIgnoreGlobalShortcut } from './keyboard';
-import { isUsableArtworkUrl, safeUsableArtworkUrl } from './urlSecurity';
+import { isUsableArtworkUrl } from './urlSecurity';
 
 export type ViewMode = 'list' | 'grid' | 'gallery';
 export type ArtworkAspect = 'square' | 'portrait' | 'landscape';
@@ -392,18 +392,6 @@ export function resolveDominantListKind(opts: {
   return inferKindForCollectionMeta(opts.slug, opts.title);
 }
 
-/** Returns a safe, public `https://` cover artwork URL, or `null` for non-HTTPS/private/icon/emoji/tracker URLs. */
-export function safeArtworkUrl(url: string | null | undefined): string | null {
-  return safeUsableArtworkUrl(url);
-}
-
-/** Returns true when a thumbnail URL satisfies the cross-stack usable cover-artwork contract. */
-export function hasUsableArtworkUrl(url: string | null | undefined): boolean {
-  return isUsableArtworkUrl(url);
-}
-
-export { isUsableArtworkUrl };
-
 /** Computes fraction `[0, 1]` of rows carrying usable artwork URLs. */
 export function computeArtworkCoverage(
   rows: ReadonlyArray<{ entry: { thumbnail_url?: string | null } }>,
@@ -411,7 +399,7 @@ export function computeArtworkCoverage(
   if (rows.length === 0) return 0;
   let withArt = 0;
   for (const row of rows) {
-    if (hasUsableArtworkUrl(row.entry.thumbnail_url)) {
+    if (isUsableArtworkUrl(row.entry.thumbnail_url)) {
       withArt += 1;
     }
   }
@@ -598,7 +586,7 @@ export function hasFeedCoverArt(
   feed: Pick<Feed, 'feed_type' | 'thumbnail_url'>,
 ): boolean {
   if (feed.feed_type === 'rss' || feed.feed_type === 'arxiv') return false;
-  return hasUsableArtworkUrl(feed.thumbnail_url);
+  return isUsableArtworkUrl(feed.thumbnail_url);
 }
 
 export interface TierGroup<T> {

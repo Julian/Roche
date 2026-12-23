@@ -1,21 +1,15 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { router } from '../lib/router.svelte';
-  import { podcastEpisodesHref } from '../lib/utils/entryDetail';
-  import {
-    entryKindLabel,
-    extractDisplayHost,
-    formatClockDuration,
-    formatShortDate,
-  } from '../lib/utils/format';
-  import { formatQueuedRelativeTime, type QueueSortOption } from '../lib/utils/queueFilter';
+  import { entryKindLabel, extractDisplayHost } from '../lib/utils/format';
+  import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
-  import { extractYouTubeVideoId, videoExternalHref } from '../lib/utils/video';
+  import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
@@ -60,38 +54,20 @@
     onRemove,
   }: Props = $props();
 
-  let plainTitle = $derived(titlePlain ?? row.entry.title);
-  let encodedReturn = $derived(encodeURIComponent(returnTo));
-  let isPodcastFeed = $derived(isSubscribedFeed && row.entry.kind === 'podcast');
-  let detailsHref = $derived(
-    isReader && !isPodcastFeed
-      ? `/reader/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`
-      : `/entries/${encodeURIComponent(row.entry.id)}?return_to=${encodedReturn}`,
+  let meta = $derived(
+    deriveWantEntryMeta({
+      entry: row.entry,
+      titlePlain,
+      isReader,
+      isSubscribedFeed,
+      returnTo,
+      durationSeconds,
+      addedAt: row.added_at,
+      inProgressFraction,
+      isFinished: Boolean(finishedTarget),
+      hasActiveTvDevice: Boolean(smartTube.activeDevice),
+    }),
   );
-  let extVideoHref = $derived(videoExternalHref(row.entry));
-  let ytVideoId = $derived(extractYouTubeVideoId(row.entry.url));
-  let canCastTv = $derived(Boolean(smartTube.activeDevice && ytVideoId));
-  let opensExternally = $derived(Boolean(extVideoHref));
-  let titleHref = $derived(
-    isPodcastFeed ? podcastEpisodesHref(row.entry.id) : (extVideoHref ?? detailsHref),
-  );
-  let effectiveDurationSeconds = $derived(
-    durationSeconds ??
-      (typeof row.entry.metadata?.duration === 'number'
-        ? row.entry.metadata.duration
-        : typeof row.entry.metadata?.duration_seconds === 'number'
-          ? row.entry.metadata.duration_seconds
-          : null),
-  );
-  let tvCastTarget = $derived({
-    url: row.entry.url,
-    itemId: isReader ? row.entry.id : null,
-    title: plainTitle,
-    channel: row.entry.creators[0] ?? null,
-    readProgress: inProgressFraction,
-    duration: effectiveDurationSeconds,
-  });
-  let videoDuration = $derived(opensExternally ? formatClockDuration(effectiveDurationSeconds) : null);
   let host = $derived(extractDisplayHost(row.entry.url));
   let showHostFavicon = $derived(
     Boolean(
@@ -102,11 +78,6 @@
           row.entry.kind === 'podcast_episode' ||
           row.entry.kind === 'video'),
     ),
-  );
-  let queuedTime = $derived(formatQueuedRelativeTime(row.added_at ?? row.entry.created_at));
-  let publishedLabel = $derived(
-    formatShortDate(row.entry.published_at) ||
-      (row.entry.release_year !== null ? String(row.entry.release_year) : ''),
   );
 </script>
 
@@ -120,43 +91,43 @@
   {/if}
   <RowThumbnail
     src={row.entry.thumbnail_url}
-    title={plainTitle}
-    href={titleHref}
-    target={opensExternally && !canCastTv ? '_blank' : undefined}
-    rel={opensExternally ? 'noopener noreferrer' : undefined}
-    onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
+    title={meta.plainTitle}
+    href={meta.primaryHref}
+    target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
+    rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
+    onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
   />
   <div class="queue-item-content">
     <div class="queue-item-main">
       <div class="queue-item-title">
         <a
-          href={titleHref}
-          target={opensExternally && !canCastTv ? '_blank' : undefined}
-          rel={opensExternally ? 'noopener noreferrer' : undefined}
-          onclick={(e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget)}
+          href={meta.primaryHref}
+          target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
+          rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
+          onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
         >
-          <MathTitle html={titleHtml} text={plainTitle} />{#if canCastTv}<span
+          <MathTitle html={titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
               class="tv-cast-mark"
               aria-hidden="true"><Icons name="tv" /></span
-            ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if opensExternally}<span
+            ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span
               class="ext-link-mark"
               aria-hidden="true">↗</span
             ><span class="sr-only"> (opens in new tab)</span>{/if}
         </a>
       </div>
       <div class="queue-item-meta">
-        {#if sort === 'published_desc' && publishedLabel}
-          <span class="queue-added-time">{publishedLabel}</span>
-        {:else if queuedTime && sort !== 'priority'}
-          <span class="queue-added-time">{queuedTime}</span>
+        {#if sort === 'published_desc' && meta.publishedLabel}
+          <span class="queue-added-time">{meta.publishedLabel}</span>
+        {:else if meta.queuedTime && sort !== 'priority'}
+          <span class="queue-added-time">{meta.queuedTime}</span>
         {/if}
         {#if row.entry.creators.length > 0}
           <span>
             <CreatorLinks creators={row.entry.creators} {artistLinks} />
           </span>
         {/if}
-        {#if videoDuration}
-          <span>{videoDuration}</span>
+        {#if meta.videoDuration}
+          <span>{meta.videoDuration}</span>
         {/if}
         {#if host}
           {#if showHostFavicon}
@@ -169,21 +140,21 @@
           {/if}
         {/if}
         <span>{entryKindLabel(row.entry.kind)}</span>
-        {#if queuedTime && (sort === 'priority' || (sort === 'published_desc' && publishedLabel))}
-          <span>{queuedTime}</span>
+        {#if meta.queuedTime && (sort === 'priority' || (sort === 'published_desc' && meta.publishedLabel))}
+          <span>{meta.queuedTime}</span>
         {/if}
         {#if finishedTarget}
           <span class="badge badge-finished">
-            {opensExternally ? '✓ Watched' : '✓ Finished'}
+            {meta.opensExternally ? '✓ Watched' : '✓ Finished'}
           </span>
         {:else if inProgressBadge}
           <span class="badge badge-started">{inProgressBadge}</span>
         {/if}
-        {#if opensExternally || isPodcastFeed}
+        {#if meta.opensExternally || meta.isPodcastFeed}
           <a
             class="queue-meta-link"
-            href={detailsHref}
-            aria-label={`Details for ${plainTitle}`}
+            href={meta.detailsHref}
+            aria-label={`Details for ${meta.plainTitle}`}
           >
             Details
           </a>
@@ -192,60 +163,20 @@
     </div>
 
     <div class="inbox-controls">
-      {#if canCastTv && ytVideoId && !finishedTarget}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-          onclick={() =>
-            void smartTube.queueVideo({
-              videoId: ytVideoId,
-              itemId: isReader ? row.entry.id : null,
-              title: plainTitle,
-              channel: row.entry.creators[0] ?? null,
-            })}
-        >
-          + TV Queue
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="btn btn-small"
-        class:btn-primary={Boolean(finishedTarget)}
-        class:btn-ghost={!finishedTarget}
-        data-queue-action={finishedTarget ? 'rank' : 'finish'}
-        title={finishedTarget
-          ? 'Rank now'
-          : opensExternally
-            ? 'Mark watched'
-            : 'Mark finished'}
-        aria-disabled={busy ? 'true' : undefined}
-        onclick={() => {
-          if (busy) return;
-          if (finishedTarget) {
-            router.navigate(
-              `/rank/${encodeURIComponent(finishedTarget.rankSlug)}?focus=${encodeURIComponent(finishedTarget.focusId)}`,
-            );
-          } else {
-            void onComplete(row.entry.id, plainTitle);
-          }
-        }}
-      >
-        {finishedTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {plainTitle}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost btn-danger-quiet"
-        data-queue-action="dismiss"
-        aria-label={finishedTarget
-          ? `Dismiss ${plainTitle}`
-          : `Remove ${plainTitle} from queue`}
-        title={finishedTarget ? 'Dismiss from list' : 'Remove from queue'}
-        disabled={busy}
-        onclick={() => void onRemove(row.entry.id, plainTitle)}
-      >
-        <Icons name="dismiss" />
-      </button>
+      <QueueEntryActions
+        layout="row"
+        entryId={row.entry.id}
+        plainTitle={meta.plainTitle}
+        channel={row.entry.creators[0] ?? null}
+        {isReader}
+        ytVideoId={meta.ytVideoId}
+        canCastTv={meta.canCastTv}
+        finishAsWatched={meta.opensExternally}
+        {finishedTarget}
+        {busy}
+        onComplete={() => onComplete(row.entry.id, meta.plainTitle)}
+        onRemove={() => onRemove(row.entry.id, meta.plainTitle)}
+      />
     </div>
   </div>
 </li>

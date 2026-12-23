@@ -1,7 +1,7 @@
 import { test, expect, type Route } from '@playwright/test';
 import { assertAccessible, flushCssTransitions, gotoAndAssertOk } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { pairSyncToken } from './fixtures/seed';
+import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (ctx) => {
   test('Inbox and Boards automatically append older pages on scroll, handle retry without spinning, and pass axe checks', async ({
@@ -66,66 +66,48 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
       };
     });
 
-    const syncRes = await fetch(`${baseUrl}/api/v1/sync/peer`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        peer_id: 'a11y-scroll-seeder',
-        since_seq: 0,
-        entries: [
-          {
-            id: feedId,
-            kind: 'publication',
-            title: 'Scroll Dispatch',
-            url: 'https://scroll.example.org/feed.xml',
-            created_at: snapIso,
-            updated_at: snapIso,
-            hlc: `${hlcMs}-0001-a11y-scroll`,
-            collection_spec: { role: 'feed' },
-            feed_source: {
-              feed_url: 'https://scroll.example.org/feed.xml',
-              source_type: 'rss',
-              feed_title: 'Scroll Dispatch',
-              poll_interval: 60,
-              is_active: true,
-              hlc: `${hlcMs}-0001-a11y-scroll`,
-            },
-          },
-          ...seededItems,
-        ],
-        collection_entries: seededItems.map((entry, idx) => ({
-          collection_id: feedId,
-          entry_id: entry.id,
-          added_at: entry.created_at,
-          hlc: `${hlcMs}-${String(idx + 100).padStart(4, '0')}-a11y-scroll`,
-        })),
-        boards: [
-          {
-            id: '',
-            adapter_type: 'hacker_news',
-            source_key: 'best',
-            source_url: 'https://news.ycombinator.com/best',
-            source_config_json: '{"section":"best"}',
-            title: 'HN Best Auto-Scroll',
-            poll_interval: 30,
-            order_mode: 'ranked',
-            is_active: true,
-            last_polled_at: snapIso,
-            last_polled_by: 'a11y-scroll-seeder',
-            snapshot_fetched_at: snapIso,
-            snapshot_hlc: `${hlcMs}-0201-a11y-scroll`,
-            created_at: snapIso,
-            updated_at: snapIso,
-            hlc: `${hlcMs}-0200-a11y-scroll`,
-            snapshot_items: boardStories,
-          },
-        ],
-      }),
+    await pushPeerSync(baseUrl, token, {
+      peer_id: 'a11y-scroll-seeder',
+      entries: [
+        makeFeedSyncEntry({
+          id: feedId,
+          kind: 'publication',
+          sourceType: 'rss',
+          title: 'Scroll Dispatch',
+          url: 'https://scroll.example.org/feed.xml',
+          createdAt: snapIso,
+          hlc: `${hlcMs}-0001-a11y-scroll`,
+        }),
+        ...seededItems,
+      ],
+      collection_entries: seededItems.map((entry, idx) => ({
+        collection_id: feedId,
+        entry_id: entry.id,
+        added_at: entry.created_at,
+        hlc: `${hlcMs}-${String(idx + 100).padStart(4, '0')}-a11y-scroll`,
+      })),
+      boards: [
+        {
+          id: '',
+          adapter_type: 'hacker_news',
+          source_key: 'best',
+          source_url: 'https://news.ycombinator.com/best',
+          source_config_json: '{"section":"best"}',
+          title: 'HN Best Auto-Scroll',
+          poll_interval: 30,
+          order_mode: 'ranked',
+          is_active: true,
+          last_polled_at: snapIso,
+          last_polled_by: 'a11y-scroll-seeder',
+          snapshot_fetched_at: snapIso,
+          snapshot_hlc: `${hlcMs}-0201-a11y-scroll`,
+          created_at: snapIso,
+          updated_at: snapIso,
+          hlc: `${hlcMs}-0200-a11y-scroll`,
+          snapshot_items: boardStories,
+        },
+      ],
     });
-    expect(syncRes.status).toBe(200);
 
     const feedsRes = await fetch(`${baseUrl}/api/v1/feeds`, {
       headers: { Authorization: `Bearer ${token}` },

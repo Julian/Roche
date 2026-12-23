@@ -16,27 +16,20 @@
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
     aspectForEntryKind,
-    clearSavedViewMode,
     computeArtworkCoverage,
     defaultListViewMode,
     listViewScopeKey,
     parseEntryKind,
-    parseViewMode,
-    readSavedViewMode,
-    registerViewModeShortcut,
     resolveCollectionAspect,
     resolveDominantListKind,
-    resolveEmittedViewParam,
-    resolveViewMode,
-    writeSavedViewMode,
     type ViewMode,
   } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import CatalogVisualGrid from '../components/CatalogVisualGrid.svelte';
   import DrawSleeve from '../components/DrawSleeve.svelte';
-  import GalleryDensitySwitch from '../components/GalleryDensitySwitch.svelte';
   import Pagination from '../components/Pagination.svelte';
   import RankedTable from '../components/RankedTable.svelte';
-  import ViewModeSwitch from '../components/ViewModeSwitch.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
 
   interface Props {
     slug: string;
@@ -61,7 +54,6 @@
   let loading = $derived(detailFetch.loading);
   let errorMsg = $derived(detailFetch.error);
   let baselineArtworkCoverage = $state<Record<string, number>>({});
-  let savedViewOverrides = $state<Record<string, ViewMode | null>>({});
 
   let localFilter = $state('');
   let addTitle = $state('');
@@ -84,7 +76,6 @@
   let tierParam = $derived((router.route.query.get('tier') ?? '').toUpperCase());
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
-  let viewParam = $derived(parseViewMode(router.route.query.get('view')));
 
   let isManualList = $derived(
     Boolean(data && !data.is_dynamic && data.view.collection.role === 'list'),
@@ -150,26 +141,10 @@
     return computeArtworkCoverage(matchingRows);
   });
 
-  let defaultViewMode = $derived(
-    defaultListViewMode(effectiveDominantKind, collectionArtworkCoverage),
-  );
-  let viewScopeKey = $derived(
-    data ? listViewScopeKey(data.view.collection.id, parsedKind) : null,
-  );
-  let savedViewMode = $derived.by(() => {
-    if (!viewScopeKey) return null;
-    if (viewScopeKey in savedViewOverrides) {
-      return savedViewOverrides[viewScopeKey] ?? null;
-    }
-    return readSavedViewMode(viewScopeKey);
+  const viewMode = createScopedViewMode({
+    getScopeKey: () => (data ? listViewScopeKey(data.view.collection.id, parsedKind) : null),
+    getDefaultMode: () => defaultListViewMode(effectiveDominantKind, collectionArtworkCoverage),
   });
-  let activeViewMode = $derived(
-    resolveViewMode({
-      urlParam: viewParam,
-      savedMode: savedViewMode,
-      defaultMode: defaultViewMode,
-    }),
-  );
   let displayedRows = $derived.by(() => {
     if (!data) return [];
     const q = localFilter.trim().toLowerCase();
@@ -187,7 +162,7 @@
       : resolveCollectionAspect(dominantKind, data?.kind_counts),
   );
   let circularArtistGrid = $derived(
-    effectiveDominantKind === 'artist' && activeViewMode === 'grid',
+    effectiveDominantKind === 'artist' && viewMode.mode === 'grid',
   );
   let groupByTier = $derived(
     Boolean(
@@ -234,11 +209,7 @@
         ? overrides.view || undefined
         : kindChanged
           ? undefined
-          : resolveEmittedViewParam({
-              mode: activeViewMode,
-              defaultMode: defaultViewMode,
-              savedMode: savedViewMode,
-            });
+          : viewMode.emittedViewParam;
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       status: emittedStatus,
@@ -248,29 +219,6 @@
       view: emittedView,
     });
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
-  }
-
-  function handleViewModeChange(nextMode: ViewMode): void {
-    if (!viewScopeKey) return;
-    if (nextMode === defaultViewMode) {
-      clearSavedViewMode(viewScopeKey);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: null };
-    } else {
-      writeSavedViewMode(viewScopeKey, nextMode);
-      savedViewOverrides = { ...savedViewOverrides, [viewScopeKey]: nextMode };
-    }
-    const sp = new URLSearchParams(router.route.query);
-    const emitted = resolveEmittedViewParam({
-      mode: nextMode,
-      defaultMode: defaultViewMode,
-      savedMode: nextMode === defaultViewMode ? null : nextMode,
-    });
-    if (emitted) {
-      sp.set('view', emitted);
-    } else {
-      sp.delete('view');
-    }
-    router.replaceSearch(sp);
   }
 
   async function loadDetail(): Promise<void> {
@@ -335,10 +283,8 @@
   });
 
   onMount(() =>
-    registerViewModeShortcut({
-      getCurrentMode: () => activeViewMode,
-      onCycle: handleViewModeChange,
-      isEnabled: () => Boolean(data && viewScopeKey),
+    viewMode.registerShortcut({
+      isEnabled: () => Boolean(data && viewMode.scopeKey),
       isModalOpen: () => modals.anyOpen,
     }),
   );
@@ -436,16 +382,11 @@
         </div>
 
         <div class="list-detail-head-actions">
-          <div class="view-mode-controls">
-            {#if activeViewMode === 'gallery'}
-              <GalleryDensitySwitch />
-            {/if}
-            <ViewModeSwitch
-              mode={activeViewMode}
-              onChange={handleViewModeChange}
-              ariaLabel="List view mode"
-            />
-          </div>
+          <ViewModeControls
+            mode={viewMode.mode}
+            onChange={viewMode.setMode}
+            ariaLabel="List view mode"
+          />
           {#if data.full_total >= 2}
             <a
               class="btn btn-primary btn-small"
@@ -607,7 +548,7 @@
             {/if}
           </div>
         {/if}
-      {:else if activeViewMode === 'list'}
+      {:else if viewMode.mode === 'list'}
         <RankedTable
           rows={displayedRows}
           {rankedMode}
@@ -622,7 +563,7 @@
       {:else}
         <CatalogVisualGrid
           rows={displayedRows}
-          mode={activeViewMode}
+          mode={viewMode.mode}
           {rankedMode}
           {groupByTier}
           tierCounts={tierCountsForDisplay}

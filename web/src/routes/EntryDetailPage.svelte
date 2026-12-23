@@ -50,7 +50,6 @@
   let pendingEnrichReload = $state(false);
   let busy = $state(false);
   let addingKeys = $state<Record<string, boolean>>({});
-  let failedImages = $state<Record<string, boolean>>({});
 
   let heroRef = $state<EntryHero | null>(null);
   let musicSectionsRef = $state<EntryMusicSections | null>(null);
@@ -127,11 +126,6 @@
     ),
   );
 
-  function markImageFailed(url: string | null | undefined): void {
-    if (!url || failedImages[url]) return;
-    failedImages = { ...failedImages, [url]: true };
-  }
-
   function closeEditDrawer(restoreFocus = true): void {
     editOpen = false;
     if (editQueryParam) {
@@ -201,7 +195,6 @@
     refreshing = false;
     pendingEnrichReload = false;
     editOpen = false;
-    failedImages = {};
     untrack(() => {
       void loadEntry(true);
     });
@@ -325,12 +318,12 @@
     const gen = ++enrichingGeneration;
     enrichingEntryId = null;
     refreshing = true;
-    failedImages = {};
     try {
       await endpoints.catalog.refreshEntryMetadata(data.detail.entry.id);
       if (entryFetch.destroyed || enrichingGeneration !== gen) return;
       await loadEntry(false);
       if (entryFetch.destroyed || enrichingGeneration !== gen) return;
+      heroRef?.resetFailedImage();
       toast.show('Metadata refreshed');
     } catch (err) {
       if (!entryFetch.destroyed && enrichingGeneration === gen) {
@@ -536,8 +529,6 @@
         {refreshing}
         {editOpen}
         {busy}
-        {failedImages}
-        onImageFailed={markImageFailed}
         onRefreshMetadata={() => void handleRefreshMetadata()}
         onToggleEdit={() => {
           if (editOpen) {
@@ -569,8 +560,6 @@
         {discogSummaryCount}
         returnPathname={router.pathname}
         {addingKeys}
-        {failedImages}
-        onImageFailed={markImageFailed}
         onAddExternalAlbum={(album, key) => void handleAddExternalAlbum(album, key)}
       />
     </section>

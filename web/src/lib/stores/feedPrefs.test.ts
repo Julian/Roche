@@ -65,7 +65,7 @@ describe('FeedPrefsStore', () => {
     );
 
     const p1 = feedPrefs.load();
-    const p2 = feedPrefs.ensureLoaded();
+    const p2 = feedPrefs.load();
     expect(getSpy).toHaveBeenCalledTimes(1);
 
     resolveFeeds!({
