@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, HomePayload } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
@@ -7,9 +8,10 @@
     formatMonthDay,
     statusBadgeClass,
   } from '../lib/utils/format';
-  import { videoExternalHref } from '../lib/utils/video';
+  import { externalOnlyVideoHref, extractYouTubeVideoId } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import DrawSleeve from './DrawSleeve.svelte';
+  import Icons from './Icons.svelte';
   import ItemRow from './ItemRow.svelte';
   import MathTitle from './MathTitle.svelte';
   import QuickSaveUrlForm from './QuickSaveUrlForm.svelte';
@@ -123,30 +125,45 @@
           {@const tier = data.diary_tiers[log.entry.id]}
           {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
           {@const plainTitle = dearrowState.title}
-          {@const extHref = videoExternalHref(log.entry)}
+          {@const extHref = externalOnlyVideoHref(log.entry)}
+          {@const ytVideoId = log.entry.kind === 'channel' ? null : extractYouTubeVideoId(log.entry.url)}
+          {@const canCastTv = Boolean(smartTube.activeDevice && ytVideoId)}
+          {@const isEmbeddableYouTube = Boolean(ytVideoId)}
           {@const detailsHref = readerIds.has(log.entry.id)
             ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
             : `/entries/${encodeURIComponent(log.entry.id)}`}
-          {@const primaryHref = extHref ?? resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
+          {@const primaryHref =
+            extHref ??
+            (isEmbeddableYouTube
+              ? detailsHref
+              : resolveCatalogEntryHref(log.entry, { subscribedFeedIds }))}
+          {@const tvCastTarget = {
+            url: log.entry.url,
+            itemId: readerIds.has(log.entry.id) ? log.entry.id : null,
+            title: data.title_plain[log.entry.id] ?? log.entry.title,
+            channel: log.entry.creators[0] ?? null,
+          }}
           <li class="home-diary-row">
             <RowThumbnail
               src={dearrowState.thumbnailUrl}
               fallbackSrc={dearrowState.fallbackThumbnailUrl}
               title={plainTitle}
               href={primaryHref}
-              target={extHref ? '_blank' : undefined}
+              target={extHref && !canCastTv ? '_blank' : undefined}
               rel={extHref ? 'noopener noreferrer' : undefined}
+              onclick={ytVideoId ? (e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget) : undefined}
               surface="paper"
             />
             <div class="home-diary-main">
-              {#if extHref}
+              {#if extHref || canCastTv}
                 <a
                   class="home-diary-title"
-                  href={extHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href={primaryHref}
+                  target={extHref && !canCastTv ? '_blank' : undefined}
+                  rel={extHref ? 'noopener noreferrer' : undefined}
+                  onclick={ytVideoId ? (e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget) : undefined}
                 >
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                 </a>
               {:else}
                 <a
@@ -162,7 +179,7 @@
                   <span class="home-diary-sep" aria-hidden="true">·</span>
                   <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
                 {/if}
-                {#if extHref}
+                {#if extHref || canCastTv}
                   <span class="home-diary-sep" aria-hidden="true">·</span>
                   <a
                     class="home-diary-details"

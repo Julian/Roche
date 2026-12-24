@@ -33,9 +33,13 @@
     backHref: string;
     backLabel: string;
     isArtist: boolean;
+    hideHeroArt?: boolean;
     isStarred: boolean;
     showKindEyebrow: boolean;
     entryHref: string | null;
+    canCastYouTube?: boolean;
+    activeTvDeviceName?: string | null;
+    onTitleLinkClick?: (e: MouseEvent) => void;
     albumTrackCount: number;
     totalAlbumMs: number;
     discogSummaryCount: string;
@@ -66,9 +70,13 @@
     backHref,
     backLabel,
     isArtist,
+    hideHeroArt = false,
     isStarred,
     showKindEyebrow,
     entryHref,
+    canCastYouTube = false,
+    activeTvDeviceName = null,
+    onTitleLinkClick,
     albumTrackCount,
     totalAlbumMs,
     discogSummaryCount,
@@ -123,7 +131,7 @@
   );
   let isPosterHero = $derived(aspectForEntryKind(entry.kind) === 'portrait');
   let showHeroArt = $derived(
-    isArtist || (hasHeroImage && !isPublicationIconArt),
+    !hideHeroArt && (isArtist || (hasHeroImage && !isPublicationIconArt)),
   );
   let hasByline = $derived(
     isArtist
@@ -222,7 +230,7 @@
   class:has-art={showHeroArt}
   class:is-artist-hero={isArtist}
 >
-  {#if isArtist}
+  {#if isArtist && !hideHeroArt}
     {#if heroImg.hasImage && heroImg.activeSrc}
       {#key heroImg.activeSrc}
         {@const expectedSrc = heroImg.activeSrc}
@@ -239,7 +247,7 @@
         {faviconInitial(resolvedTitlePlain)}
       </div>
     {/if}
-  {:else if heroImg.hasImage && heroImg.activeSrc && !isPublicationIconArt}
+  {:else if !hideHeroArt && heroImg.hasImage && heroImg.activeSrc && !isPublicationIconArt}
     {#key heroImg.activeSrc}
       {@const expectedSrc = heroImg.activeSrc}
       <img
@@ -275,11 +283,11 @@
           <a
             class="entry-title-link"
             href={entryHref}
-            target="_blank"
+            target={canCastYouTube ? undefined : '_blank'}
             rel="noopener noreferrer"
+            onclick={onTitleLinkClick}
           >
-            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
-            <span class="sr-only"> (opens in new tab)</span>
+            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />{#if canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
           </a>
         {:else}
           <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />

@@ -171,7 +171,7 @@
           <span class="byline-item">{entry.release_year}</span>
         {/if}
         <span class="byline-item">Started {formatShortDate(ts)}</span>
-        {#if meta.opensExternally || meta.isPodcastFeed}
+        {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
           <a
             class="catalog-meta-link"
             href={meta.detailsHref}

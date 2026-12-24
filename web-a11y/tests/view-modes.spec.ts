@@ -584,7 +584,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await page.locator('[data-grid-labels-toggle]').click();
     await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
 
-    // Single YouTube feed defaults directly to Grid (labels ON)
+    // Single YouTube feed defaults directly to Grid (labels ON) and routes clicks in-app to the click-to-play embed
     await gotoAndAssertOk(
       page,
       baseUrl,
@@ -597,6 +597,197 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     );
     await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(page.locator('.day-heading')).toHaveCount(0);
+
+    // Clicking a YouTube video opens /reader/{id} in-app with a click-to-play youtube-nocookie facade
+    const firstYtTitleLink = page.locator('.stream-title-link').first();
+    await expect(firstYtTitleLink).not.toHaveAttribute('target', '_blank');
+    await firstYtTitleLink.click();
+    await page.waitForURL((u) => u.pathname.startsWith('/reader/'));
+    const realYtEntryId = decodeURIComponent(
+      new URL(page.url()).pathname.replace(/^\/reader\//, ''),
+    );
+    const facadeBtn = page.locator('.video-facade-btn');
+    await expect(facadeBtn).toBeVisible();
+    await expect(page.locator('.video-facade-resume')).toHaveText('Resume 7:03');
+    await expect(page.locator('iframe.yt-embed-frame')).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, '/reader/<youtube> (click-to-play facade, light)');
+    await assertAccessible(page, '/reader/<youtube> (click-to-play facade, light)');
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/reader/<youtube> (click-to-play facade, dark)');
+    await assertAccessible(page, '/reader/<youtube> (click-to-play facade, dark)');
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+
+    let embedLoadCount = 0;
+    const releaseYtMock = await ctx.mockExternalRoute(
+      page,
+      (req) =>
+        req.resourceType() === 'document' &&
+        req.url().startsWith('https://www.youtube-nocookie.com/embed/'),
+      async (route) => {
+        embedLoadCount += 1;
+        // First load verifies live embed + postMessage error recovery (code 150); second load succeeds.
+        const script =
+          embedLoadCount === 1
+            ? `<script>window.addEventListener('message', (ev) => {
+                if (typeof ev.data === 'string' && ev.data.includes('"listening"')) {
+                  window.parent.postMessage(JSON.stringify({ event: 'onError', info: 150 }), '*');
+                }
+              });</script>`
+            : '';
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: `<!doctype html><html lang="en"><body>stub player${script}</body></html>`,
+        });
+      }
+    );
+    try {
+      // Activate facade via keyboard Enter and verify focus transfers to the mounted iframe
+      await facadeBtn.focus();
+      await page.keyboard.press('Enter');
+      const embedFrame = page.locator('iframe.yt-embed-frame');
+      const errorAlert = page.locator('.yt-embed-error[role="alert"]');
+      // First load immediately posts onError: 150 after listening handshake -> surfaces fallback card with focus
+      await expect(errorAlert).toBeVisible();
+      await expect(errorAlert).toBeFocused();
+      await expect(errorAlert).toContainText('disabled embedded playback');
+      await expect(errorAlert.locator('a', { hasText: 'Watch on YouTube' })).toHaveAttribute(
+        'target',
+        '_blank',
+      );
+      await assertNoHorizontalOverflow(page, '/reader/<youtube> (embed error fallback, light)');
+      await assertAccessible(page, '/reader/<youtube> (embed error fallback, light)');
+
+      await page.locator('#roche-theme-toggle').click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await flushCssTransitions(page);
+      await assertAccessible(page, '/reader/<youtube> (embed error fallback, dark)');
+
+      // Clicking "Try Again" remounts the iframe with resume timestamp, sandbox, & referrer policy and moves focus
+      await errorAlert.locator('button', { hasText: 'Try Again' }).click();
+      await expect(embedFrame).toBeVisible();
+      await expect(embedFrame).toHaveAttribute(
+        'src',
+        /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}\?.*enablejsapi=1.*autoplay=1.*start=423/,
+      );
+      await expect(embedFrame).toHaveAttribute(
+        'referrerpolicy',
+        'strict-origin-when-cross-origin',
+      );
+      await expect(embedFrame).toHaveAttribute('sandbox', /allow-scripts/);
+      await expect(embedFrame).toBeFocused();
+      await assertNoHorizontalOverflow(page, '/reader/<youtube> (active embed, dark)');
+      await assertAccessible(page, '/reader/<youtube> (active embed, dark)');
+
+      await page.locator('#roche-theme-toggle').click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      await flushCssTransitions(page);
+      await assertNoHorizontalOverflow(page, '/reader/<youtube> (active embed, light)');
+      await assertAccessible(page, '/reader/<youtube> (active embed, light)');
+
+      // Entry Detail page (/entries/<id>) renders the click-to-play YouTube embed even with DeArrow OFF
+      await gotoAndAssertOk(
+        page,
+        baseUrl,
+        `/entries/${encodeURIComponent(realYtEntryId)}`,
+        `/entries/${encodeURIComponent(realYtEntryId)}`,
+      );
+      await expect(page.locator('.video-facade-btn')).toBeVisible();
+      await expect(page.locator('iframe.yt-embed-frame')).toHaveCount(0);
+      await assertNoHorizontalOverflow(page, '/entries/<youtube> (click-to-play facade, DeArrow off)');
+      await assertAccessible(page, '/entries/<youtube> (click-to-play facade, DeArrow off)');
+
+      // Inline prose <figure class="video-embed"> upgrades in-place on keyboard Enter, passes axe, and closes cleanly
+      const proseEmbedId = 'a11y-view-prose-embed-article';
+      await pushPeerSync(baseUrl, token, {
+        peer_id: 'a11y-view-seeder',
+        entries: [
+          {
+            id: proseEmbedId,
+            kind: 'article',
+            title: 'Article with Embedded Talk',
+            url: 'https://editorial.example/posts/embedded-talk',
+            summary: 'An essay featuring an inline YouTube video embed.',
+            published_at: earlierIso,
+            created_at: earlierIso,
+            updated_at: earlierIso,
+            hlc: `${hlcMs}-0020-a11y-view`,
+            content: {
+              content_type: 'article',
+              content_html:
+                '<p>Introductory essay paragraph.</p>' +
+                '<figure class="video-embed">' +
+                '<a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">' +
+                '<img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" alt="Watch on YouTube">' +
+                '</a>' +
+                '<figcaption><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Inline Talk · Watch on YouTube</a></figcaption>' +
+                '</figure>',
+            },
+            state: {
+              inbox_state: 'dismissed',
+              progress: 0.0,
+              interaction_updated_at: earlierIso,
+              hlc: `${hlcMs}-0020-a11y-view`,
+            },
+          },
+        ],
+      });
+      const proseLookupRes = await fetch(
+        `${baseUrl}/api/v1/items/inbox?status=all&q=${encodeURIComponent('Article with Embedded Talk')}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      expect(proseLookupRes.status).toBe(200);
+      const proseLookupJson = (await proseLookupRes.json()) as {
+        items: Array<{ id: string; title: string }>;
+      };
+      const realProseEmbedId =
+        proseLookupJson.items.find((i) => i.title === 'Article with Embedded Talk')?.id ?? '';
+      expect(realProseEmbedId).toBeTruthy();
+      await gotoAndAssertOk(
+        page,
+        baseUrl,
+        `/reader/${encodeURIComponent(realProseEmbedId)}`,
+        `/reader/${encodeURIComponent(realProseEmbedId)}`,
+      );
+      const prosePosterLink = page.locator('figure.video-embed > a');
+      const proseCaptionLink = page.locator('figure.video-embed figcaption a');
+      await expect(prosePosterLink).toBeVisible();
+      await expect(prosePosterLink).not.toHaveAttribute('target', '_blank');
+      await expect(prosePosterLink).toHaveAttribute('aria-label', 'Play video: Inline Talk');
+      await expect(proseCaptionLink).toHaveAttribute('target', '_blank');
+      await assertAccessible(page, '/reader/<prose-embed> (poster facade, light)');
+
+      await prosePosterLink.focus();
+      await page.keyboard.press('Enter');
+      const proseFrame = page.locator('iframe.video-embed-iframe');
+      await expect(proseFrame).toBeVisible();
+      await expect(proseFrame).toHaveAttribute(
+        'src',
+        /^https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ\?.*enablejsapi=1.*autoplay=1/,
+      );
+      await expect(proseFrame).toHaveAttribute('sandbox', /allow-scripts/);
+      await expect(proseFrame).toHaveAttribute(
+        'referrerpolicy',
+        'strict-origin-when-cross-origin',
+      );
+      await expect(proseFrame).toBeFocused();
+      await assertNoHorizontalOverflow(page, '/reader/<prose-embed> (active inline embed, light)');
+      await assertAccessible(page, '/reader/<prose-embed> (active inline embed, light)');
+
+      const proseCloseBtn = page.locator('button.video-embed-close-btn');
+      await expect(proseCloseBtn).toHaveAttribute('aria-label', 'Close player: Inline Talk');
+      await proseCloseBtn.click();
+      await expect(proseFrame).toHaveCount(0);
+      await expect(prosePosterLink).toBeVisible();
+      await expect(prosePosterLink).toBeFocused();
+    } finally {
+      await releaseYtMock();
+    }
 
     // Single Podcast feed defaults to List and switches cleanly to Grid (1:1) with Play & Want queue
     await gotoAndAssertOk(

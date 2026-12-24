@@ -360,6 +360,10 @@ h2 math,
   position: relative;
   display: inline-block;
   max-width: 100%;
+  min-width: 12rem;
+  min-height: 6.75rem;
+  background: var(--paper);
+  border-radius: 2px;
   line-height: 0;
 }
 
@@ -398,12 +402,60 @@ h2 math,
   border-width: 0.65rem 0 0.65rem 1.1rem;
   border-color: transparent transparent transparent #fff;
   pointer-events: none;
+  transition: transform 120ms ease;
 }
 
 .reader-prose figure.video-embed > a:hover::before,
 .reader-prose figure.video-embed > a:focus-visible::before {
   background: rgba(0, 0, 0, 0.82);
   transform: scale(1.06);
+}
+
+.reader-prose figure.video-embed > a:hover::after,
+.reader-prose figure.video-embed > a:focus-visible::after {
+  transform: translateX(2px) scale(1.06);
+}
+
+.reader-prose figure.video-embed .video-embed-player {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.reader-prose figure.video-embed .video-embed-frame-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.reader-prose figure.video-embed .video-embed-frame-wrap:has(.video-embed-iframe:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.reader-prose figure.video-embed .video-embed-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.reader-prose figure.video-embed .video-embed-iframe:focus-visible {
+  outline: none;
+}
+
+.reader-prose figure.video-embed .video-embed-controls {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (forced-colors: active) {
+  .reader-prose figure.video-embed .video-embed-frame-wrap:has(.video-embed-iframe:focus-visible) {
+    outline: 2px solid Highlight;
+  }
 }
 
 .reader-prose figure.video-embed figcaption {

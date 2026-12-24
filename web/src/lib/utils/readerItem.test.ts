@@ -366,11 +366,25 @@ describe('readerItem payload and media helpers', () => {
         hasData: true,
         chapters,
         isAudioLoaded: true,
+        isAudioPlaying: true,
         audioCurrentTime: 75,
         hasVideoSrc: true,
+        isVideoPlaying: false,
         videoCurrentTime: 10,
       }),
     ).toBe(1);
+    expect(
+      resolveActiveChapterIndex({
+        hasData: true,
+        chapters,
+        isAudioLoaded: true,
+        isAudioPlaying: false,
+        audioCurrentTime: 75,
+        hasVideoSrc: true,
+        isVideoPlaying: true,
+        videoCurrentTime: 10,
+      }),
+    ).toBe(0);
     expect(
       resolveActiveChapterIndex({
         hasData: true,
@@ -792,9 +806,22 @@ describe('simulcast unified reader metadata and payloads', () => {
           entry_kind: 'video',
           url: 'https://www.youtube.com/@3Blue1Brown',
         }),
+        video_source: {
+          entry_id: 'item-1',
+          feed_id: 'feed-1',
+          feed_title: 'Channel',
+          url: 'https://www.youtube.com/@3Blue1Brown',
+          youtube_video_id: 'videoseries',
+          direct_video_url: null,
+          video_media_id: null,
+          thumbnail_url: null,
+          duration: null,
+          is_static_video: false,
+        },
       }),
     );
     expect(ytChannelUrlMeta.isPrimaryTitleYouTube).toBe(false);
+    expect(ytChannelUrlMeta.youtubeVideoId).toBeNull();
 
     // Direct video source blocks automatic scroll finish
     expect(

@@ -302,12 +302,13 @@ function classifyBrowserRequest(
 export async function installOfflineBrowserGuard(
   context: BrowserContext,
   baseUrl: string,
-  unexpectedExternalRequests: string[]
+  unexpectedExternalRequests: string[],
+  isAllowedMockedRequest?: (req: Request) => boolean
 ): Promise<void> {
   const allowedOrigin = new URL(baseUrl).origin;
   const recordedRequests = new WeakSet<Request>();
   const recordUnexpected = (req: Request) => {
-    if (recordedRequests.has(req)) {
+    if (recordedRequests.has(req) || isAllowedMockedRequest?.(req)) {
       return;
     }
     recordedRequests.add(req);

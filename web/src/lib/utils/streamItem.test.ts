@@ -216,6 +216,39 @@ describe('createStreamItemController', () => {
       });
       expect(ytCtrl.rowThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
       expect(ytCtrl.tileArtworkUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+      expect(ytCtrl.opensExternally).toBe(false);
+      expect(ytCtrl.primaryHref).toBe(ytCtrl.readerHref);
+
+      // Non-YouTube external video continues to open externally
+      const vimeoItem = makeItem({
+        title: 'External Talk',
+        url: 'https://vimeo.com/987654',
+        entry_kind: 'video',
+        content_type: 'video',
+      });
+      const vimeoCtrl = createStreamItemController({
+        get item() {
+          return vimeoItem;
+        },
+      });
+      expect(vimeoCtrl.opensExternally).toBe(true);
+      expect(vimeoCtrl.primaryHref).toBe('https://vimeo.com/987654');
+
+      // When SmartTube TV is active, YouTube videos set canCastYouTube while staying opensExternally: false
+      const prevActive = smartTube.activeDevice;
+      smartTube.activeDevice = {
+        id: 'tv-1',
+        name: 'Living Room TV',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      };
+      try {
+        expect(ytCtrl.canCastYouTube).toBe(true);
+        expect(ytCtrl.opensExternally).toBe(false);
+        expect(ytCtrl.primaryHref).toBe(ytCtrl.readerHref);
+      } finally {
+        smartTube.activeDevice = prevActive;
+      }
 
       // When DeArrow is ON and thumbnail_is_original is true with null item.thumbnail_url,
       // tileArtworkUrl still resolves hqdefault.jpg cleanly.

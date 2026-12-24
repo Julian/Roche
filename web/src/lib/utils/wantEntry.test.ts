@@ -55,7 +55,7 @@ describe('deriveWantEntryMeta', () => {
     expect(bookMeta.primaryHref).toBe('/entries/pod-42');
   });
 
-  it('builds reader vs entry detailsHref and handles external YouTube videos with TV cast metadata', () => {
+  it('routes embeddable YouTube videos in-app with TV cast metadata while keeping non-YouTube videos external', () => {
     const yt = makeEntry({
       id: 'vid-1',
       kind: 'video',
@@ -78,8 +78,8 @@ describe('deriveWantEntryMeta', () => {
     expect(meta.plainTitle).toBe('Clean DeArrow Title');
     expect(meta.detailsHref).toBe('/reader/vid-1?return_to=%2Fqueue%3Fq%3Dmath');
     expect(meta.isVideo).toBe(true);
-    expect(meta.opensExternally).toBe(true);
-    expect(meta.primaryHref).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(meta.opensExternally).toBe(false);
+    expect(meta.primaryHref).toBe('/reader/vid-1?return_to=%2Fqueue%3Fq%3Dmath');
     expect(meta.ytVideoId).toBe('dQw4w9WgXcQ');
     expect(meta.canCastTv).toBe(true);
     expect(meta.durationSeconds).toBe(125);
@@ -94,6 +94,46 @@ describe('deriveWantEntryMeta', () => {
     });
     expect(meta.hasProgressBar).toBe(true);
     expect(meta.progressPct).toBe(42);
+
+    // Non-YouTube external videos still open in a new tab with Details link
+    const vimeo = makeEntry({
+      id: 'vid-2',
+      kind: 'video',
+      title: 'Vimeo Short',
+      url: 'https://vimeo.com/123456',
+      metadata: { duration_seconds: 90 },
+    });
+    const vimeoMeta = deriveWantEntryMeta({
+      entry: vimeo,
+      isReader: true,
+      returnTo: '/queue',
+    });
+    expect(vimeoMeta.isVideo).toBe(true);
+    expect(vimeoMeta.opensExternally).toBe(true);
+    expect(vimeoMeta.primaryHref).toBe('https://vimeo.com/123456');
+    expect(vimeoMeta.videoDuration).toBe('1:30');
+
+    // Catalog-only (non-reader) YouTube video routes to /entries/{id} when no TV is active
+    const catalogMeta = deriveWantEntryMeta({
+      entry: yt,
+      isReader: false,
+      hasActiveTvDevice: false,
+    });
+    expect(catalogMeta.opensExternally).toBe(false);
+    expect(catalogMeta.canCastTv).toBe(false);
+    expect(catalogMeta.primaryHref).toBe('/entries/vid-1');
+
+    // Channel entries never classify as videos
+    const channelMeta = deriveWantEntryMeta({
+      entry: makeEntry({
+        id: 'chan-1',
+        kind: 'channel',
+        url: 'https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw',
+      }),
+    });
+    expect(channelMeta.isVideo).toBe(false);
+    expect(channelMeta.opensExternally).toBe(false);
+    expect(channelMeta.primaryHref).toBe('/entries/chan-1');
   });
 
   it('respects duration precedence, publishedLabel fallback, and progress bar bounds', () => {

@@ -156,12 +156,12 @@
         {/if}
         {#if finishedTarget}
           <span class="badge badge-finished">
-            {meta.opensExternally ? '✓ Watched' : '✓ Finished'}
+            {meta.isVideo ? '✓ Watched' : '✓ Finished'}
           </span>
         {:else if inProgressBadge}
           <span class="badge badge-started">{inProgressBadge}</span>
         {/if}
-        {#if meta.opensExternally || meta.isPodcastFeed}
+        {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
           <a
             class="queue-meta-link"
             href={meta.detailsHref}
@@ -183,7 +183,7 @@
         {isReader}
         ytVideoId={meta.ytVideoId}
         canCastTv={meta.canCastTv}
-        finishAsWatched={meta.opensExternally}
+        finishAsWatched={meta.isVideo}
         {finishedTarget}
         {busy}
         onComplete={() => onComplete(row.entry.id, meta.plainTitle)}

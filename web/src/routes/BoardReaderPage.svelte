@@ -16,6 +16,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import {
+    formatClockDuration,
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
@@ -32,6 +33,7 @@
   } from '../lib/utils/video';
   import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
@@ -61,6 +63,10 @@
   let failedHeroThumbSrc = $state<string | null>(null);
 
   let proseEl = $state<HTMLElement | null>(null);
+  let videoHeroRef = $state<ReturnType<typeof ReaderVideoHero> | null>(null);
+  let videoPlaying = $state(false);
+  let videoEmbedActive = $state(false);
+  let videoResetKey = $state(0);
 
   let defaultBack = $derived(`/boards/${encodeURIComponent(boardId)}`);
   let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), defaultBack));
@@ -112,10 +118,15 @@
       }
     },
   });
+  let linkedDurationSeconds = $derived(data?.view.linked_entry?.duration ?? null);
+  let linkedDurationDisplay = $derived(formatClockDuration(linkedDurationSeconds));
+  let linkedReadProgress = $derived(
+    item?.linked_read_progress || data?.view.linked_entry?.read_progress || 0,
+  );
   let dearrowToggle = $derived(
     deriveDeArrowToggleState(dearrowState, {
       showTitle: true,
-      showThumbnail: showVideoHero || fallbackPreviewImg.hasAnyCandidate,
+      showThumbnail: (showVideoHero && !videoEmbedActive) || fallbackPreviewImg.hasAnyCandidate,
       failedThumbnailSrc: failedHeroThumbSrc,
     }),
   );
@@ -200,14 +211,15 @@
 
   const reader = createReaderDwell({
     showProseTools: () => hasProse,
-    canAutoTrackScroll: () => hasProse,
-    hasDwellContent: () => hasProse,
+    canAutoTrackScroll: () => hasProse && !showVideoHero && !videoPlaying,
+    hasDwellContent: () => hasProse && !showVideoHero,
     onAutoFinish: triggerAutoFinish,
     onStar: toggleStar,
     onQueue: toggleQueue,
     onDismiss: toggleDismiss,
     getDiscussionHref: () => discHref,
     onBack: () => router.navigate(returnTo),
+    onProseVideoPlay: () => videoHeroRef?.pause(),
   });
 
   let contentHtml = $derived(data?.content_html ?? null);
@@ -228,6 +240,9 @@
       {
         onSuccess: async (payload, signal) => {
           data = payload;
+          videoPlaying = false;
+          videoEmbedActive = false;
+          videoResetKey += 1;
           router.setTitle(payload.title_plain);
           await tick();
           if (signal.aborted || readerFetch.destroyed) return;
@@ -256,11 +271,19 @@
       itemId: linkedEntryId,
       title: data.title_plain,
       channel: item.author?.trim() || item.domain || null,
+      readProgress: linkedReadProgress,
+      duration: linkedDurationSeconds,
     });
+    if (e.defaultPrevented) {
+      videoHeroRef?.pause();
+      reader.pauseProseVideos();
+    }
   }
 
   function handleCastVideo(): void {
     if (!data || !item || !youtubeVideoId) return;
+    videoHeroRef?.pause();
+    reader.pauseProseVideos();
     void smartTube.playVideo({
       videoId: youtubeVideoId,
       itemId: linkedEntryId,
@@ -525,7 +548,7 @@
   ready={Boolean(data && item)}
   loadingLabel="Loading story…"
   {errorMsg}
-  showProgressBar={hasProse}
+  showProgressBar={hasProse && !showVideoHero}
   readPct={reader.readPct}
   fontSizeIdx={reader.fontSizeIdx}
   {hasVisibleToc}
@@ -578,10 +601,16 @@
           <a
             class="reader-title-link"
             href={itemHref}
-            target="_blank"
+            target={isYouTubeVideo && canCastYouTube ? undefined : '_blank'}
             rel="noopener noreferrer"
+            onclick={isYouTubeVideo
+              ? (e) => {
+                  handleVideoLinkClick(e);
+                  videoHeroRef?.pause();
+                }
+              : undefined}
           >
-            <MathTitle html={displayTitleHtml} text={displayTitlePlain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+            <MathTitle html={displayTitleHtml} text={displayTitlePlain} />{#if isYouTubeVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
           </a>
         {:else}
           <MathTitle html={displayTitleHtml} text={displayTitlePlain} />
@@ -669,12 +698,21 @@
   {#if data && item}
     {#if showVideoHero}
       <ReaderVideoHero
+        bind:this={videoHeroRef}
+        bind:playing={videoPlaying}
+        bind:embedActive={videoEmbedActive}
         thumbnailUrl={dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl}
         fallbackThumbnailUrl={videoHeroFallbackThumbnailUrl}
         {itemHref}
         channelName={item.author?.trim() || item.domain || null}
-        durationDisplay={null}
+        durationDisplay={linkedDurationDisplay}
         {isYouTubeVideo}
+        {youtubeVideoId}
+        titlePlain={dearrowState?.title ?? data.title_plain}
+        itemId={linkedEntryId}
+        readProgress={linkedReadProgress}
+        durationSeconds={linkedDurationSeconds}
+        resetKey={videoResetKey}
         {canCastYouTube}
         {activeTvDeviceName}
         dearrowCanToggleOriginal={dearrowToggle.canToggle}
@@ -692,6 +730,7 @@
         onVideoLinkClick={handleVideoLinkClick}
         onCastVideo={handleCastVideo}
         onQueueVideoOnTv={handleQueueVideoOnTv}
+        onPlayStart={() => reader.pauseProseVideos()}
       />
     {/if}
 
