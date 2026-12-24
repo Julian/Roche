@@ -24,10 +24,11 @@ use roche_core::{
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
-        extract_youtube_channel_path_id, extract_youtube_feed_channel_id,
-        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_non_thumbnail_url,
-        is_valid_arxiv_id, is_valid_youtube_channel_id, is_valid_youtube_handle,
-        is_youtube_channel_or_feed,
+        extract_preview_thumbnail_from_html, extract_youtube_channel_path_id,
+        extract_youtube_feed_channel_id, extract_youtube_playlist_id_lenient,
+        extract_youtube_video_id, is_non_thumbnail_url, is_valid_arxiv_id,
+        is_valid_youtube_channel_id, is_valid_youtube_handle, is_youtube_channel_or_feed,
+        youtube_thumbnail_url_str,
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port,
@@ -272,6 +273,12 @@ pub fn url_extract_youtube_video_id(raw_url: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
+pub fn url_youtube_thumbnail(raw_url: String) -> Option<String> {
+    youtube_thumbnail_url_str(&raw_url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn url_is_direct_feed(raw_url: String) -> bool {
     is_direct_feed_url(&raw_url)
 }
@@ -401,6 +408,16 @@ pub fn url_is_non_thumbnail(raw_url: String) -> bool {
 #[must_use]
 pub fn url_extract_first_image_from_html(html: String, base_url: Option<String>) -> Option<String> {
     extract_first_image_url_from_html(&html, base_url.as_deref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_extract_preview_thumbnail_from_html(
+    html: String,
+    base_url: Option<String>,
+) -> Option<String> {
+    let parsed_base = base_url.as_deref().and_then(|b| Url::parse(b.trim()).ok());
+    extract_preview_thumbnail_from_html(&html, parsed_base.as_ref())
 }
 
 #[uniffi::export]
@@ -580,6 +597,37 @@ mod tests {
             external_canonical_arxiv_abstract_url(s("https://arxiv.org/pdf/2301.07041v2.PDF"))
                 .as_deref(),
             Some("https://arxiv.org/abs/2301.07041")
+        );
+    }
+
+    #[test]
+    fn ffi_urls_youtube_and_preview_thumbnail_extraction() {
+        assert_eq!(
+            url_youtube_thumbnail(s("https://youtu.be/dQw4w9WgXcQ?t=42")).as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+        assert_eq!(url_youtube_thumbnail(s("https://example.com/video")), None);
+        assert_eq!(
+            url_extract_preview_thumbnail_from_html(
+                s(concat!(
+                    r#"<html><head>"#,
+                    r#"<meta property="og:image" content="http://cdn.example.com/card.jpg">"#,
+                    r#"<meta property="og:image:secure_url" content="https://cdn.example.com/card.jpg">"#,
+                    r#"</head><body><img src="https://cdn.example.com/body.jpg"></body></html>"#,
+                )),
+                Some(s("https://example.com/post")),
+            )
+            .as_deref(),
+            Some("https://cdn.example.com/card.jpg")
+        );
+        assert_eq!(
+            url_extract_preview_thumbnail_from_html(
+                s(
+                    r#"<html><head><title>No meta</title></head><body><img src="https://cdn.example.com/body.jpg"></body></html>"#
+                ),
+                Some(s("https://example.com/post")),
+            ),
+            None
         );
     }
 

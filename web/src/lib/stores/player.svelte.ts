@@ -9,7 +9,11 @@ import {
 } from '../utils/playbackTrim';
 import { volumeBoostWebAudioVolume } from '../utils/podcastSettings';
 import { computePlaybackFraction, ProgressReporter } from '../utils/progressReporter';
-import { safeHttpHref } from '../utils/urlSecurity';
+import {
+  resolvePreferredItemThumbnail,
+  resolveSecondaryItemThumbnailFallback,
+} from '../utils/thumbnails';
+import { safeHttpHref, safeImageSrc } from '../utils/urlSecurity';
 import { audioQueue } from './audioQueue.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { PlayerMediaSession, type MediaSessionPlayerActions } from './player/mediaSession';
@@ -187,6 +191,12 @@ class AudioPlayerStore {
       skipAutoEnqueue?: boolean;
     },
   ): void {
+    const artworkUrl = resolvePreferredItemThumbnail(item, {
+      includePodcastFeedFallback: true,
+    });
+    const artworkFallbackUrl = resolveSecondaryItemThumbnailFallback(item, artworkUrl, {
+      includePodcastFeedFallback: true,
+    });
     this.playOrToggle({
       itemId: item.id,
       feedId: item.feed_id,
@@ -194,7 +204,8 @@ class AudioPlayerStore {
       titleHtml: opts?.titleHtml ?? audioQueue.titleHtml[item.id] ?? null,
       feed: item.feed_title,
       audioUrl: item.audio_url,
-      artworkUrl: item.thumbnail_url,
+      artworkUrl,
+      artworkFallbackUrl,
       progress: item.read_progress,
       durationSeconds: item.duration,
       isFinished: item.is_finished,
@@ -213,6 +224,7 @@ class AudioPlayerStore {
     feed?: string | null;
     audioUrl?: string | null;
     artworkUrl?: string | null;
+    artworkFallbackUrl?: string | null;
     progress?: number;
     durationSeconds?: number | null;
     isFinished?: boolean;
@@ -223,7 +235,10 @@ class AudioPlayerStore {
   }): void {
     const src = endpoints.items.audioUrl(opts.itemId);
     const validAudioUrl = safeHttpHref(opts.audioUrl);
-    const validArtworkUrl = safeHttpHref(opts.artworkUrl);
+    const validArtworkUrl = safeImageSrc(opts.artworkUrl);
+    const rawFallbackArtwork = safeImageSrc(opts.artworkFallbackUrl);
+    const validArtworkFallbackUrl =
+      rawFallbackArtwork && rawFallbackArtwork !== validArtworkUrl ? rawFallbackArtwork : null;
     const feedId = opts.feedId?.trim() || null;
     const resolvedTitleHtml = opts.titleHtml ?? audioQueue.titleHtml[opts.itemId] ?? null;
     const explicitStartSec = normalizeExplicitStartSeconds(opts.startTimeSeconds);
@@ -239,6 +254,7 @@ class AudioPlayerStore {
         titleHtml: resolvedTitleHtml,
         validAudioUrl,
         validArtworkUrl,
+        validArtworkFallbackUrl,
         explicitStartSec,
       })
     ) {
@@ -286,6 +302,7 @@ class AudioPlayerStore {
       src,
       audioUrl: validAudioUrl,
       artworkUrl: validArtworkUrl,
+      artworkFallbackUrl: validArtworkFallbackUrl,
       currentTime: startSec,
       duration: estDuration,
       rate: effectiveRate,
@@ -703,6 +720,7 @@ class AudioPlayerStore {
     titleHtml: string | null;
     validAudioUrl: string | null;
     validArtworkUrl: string | null;
+    validArtworkFallbackUrl: string | null;
     explicitStartSec: number | null;
   }): boolean {
     if (!this.track) return false;
@@ -719,6 +737,15 @@ class AudioPlayerStore {
     }
     if (opts.validArtworkUrl && !this.track.artworkUrl) {
       this.track.artworkUrl = opts.validArtworkUrl;
+      persistTrack(this.track);
+      this.syncMediaSessionMetadata();
+    }
+    if (
+      opts.validArtworkFallbackUrl &&
+      !this.track.artworkFallbackUrl &&
+      opts.validArtworkFallbackUrl !== this.track.artworkUrl
+    ) {
+      this.track.artworkFallbackUrl = opts.validArtworkFallbackUrl;
       persistTrack(this.track);
       this.syncMediaSessionMetadata();
     }
@@ -815,7 +842,7 @@ class AudioPlayerStore {
       audioUrl: current.audioUrl,
       title: current.title,
       subtitle: current.feed,
-      artworkUrl: current.artworkUrl,
+      artworkUrl: safeHttpHref(current.artworkUrl) ?? safeHttpHref(current.artworkFallbackUrl),
       currentTime: current.currentTime,
       playbackRate: clampCastPlaybackRate(this.rate),
     });

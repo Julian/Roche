@@ -66,6 +66,7 @@ import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.feedsViewModeScopeKey
 import com.grayvines.roche.model.resolveFeedsDefaultViewConfig
 import com.grayvines.roche.model.resolveViewModeConfig
+import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -83,7 +84,6 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
-import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.SortArrowsIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -1108,12 +1108,10 @@ private fun FeedRowIdentityBlock(
     val headlineFamily = currentHeadlineFontFamily()
     val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        SiteFaviconBadge(
-            faviconCandidates = feed.faviconCandidates,
-            domain = feed.displayDomain,
-            title = cleanFeedTitle,
-            feedType = feed.feedType,
-            size = 28.dp,
+        FeedListAvatar(
+            feed = feed,
+            coverSize = 36.dp,
+            fallbackFaviconSize = 28.dp,
         )
         Spacer(modifier = Modifier.width(11.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

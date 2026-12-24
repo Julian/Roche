@@ -112,6 +112,19 @@ internal fun feedsViewModeScopeKey(feedType: FeedType?): String =
 
 internal fun inboxFeedViewModeScopeKey(feedId: String): String = "inbox:feed:${feedId.trim()}"
 
+internal fun inboxTagViewModeScopeKey(tag: String): String =
+    "inbox:tag:${tag.trim().lowercase(Locale.ROOT)}"
+
+internal fun inboxFormatViewModeScopeKey(formatFilter: InboxFormatFilter): String =
+    when (formatFilter) {
+        InboxFormatFilter.VIDEOS -> INBOX_VIDEO_VIEW_MODE_SCOPE_KEY
+        InboxFormatFilter.ALL -> "inbox:all"
+        InboxFormatFilter.PODCASTS -> "inbox:kind:podcast"
+        InboxFormatFilter.ARTICLES -> "inbox:kind:article"
+        InboxFormatFilter.PAPERS -> "inbox:kind:paper"
+        InboxFormatFilter.AUDIO -> "inbox:kind:audio"
+    }
+
 internal fun starredViewScopeKey(filterKey: String): String =
     "starred:${filterKey.trim().ifEmpty { "all" }}"
 
@@ -120,14 +133,20 @@ internal fun wantQueueViewScopeKey(collectionId: String): String = "queue:${coll
 internal fun diaryViewScopeKey(filterKey: String): String =
     "diary:${filterKey.trim().ifEmpty { DEFAULT_DIARY_SCOPE_SUFFIX }}"
 
+internal fun boardsViewModeScopeKey(boardId: String): String = "boards:${boardId.trim()}"
+
+internal fun defaultBoardsViewConfig(): ViewModeConfig =
+    ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
+
 internal fun resolveInboxViewModeScopeKey(
     selectedFeedId: String?,
     activeFormatFilter: InboxFormatFilter,
-): String? =
+    selectedTag: String? = null,
+): String =
     when {
         !selectedFeedId.isNullOrBlank() -> inboxFeedViewModeScopeKey(selectedFeedId)
-        activeFormatFilter == InboxFormatFilter.VIDEOS -> INBOX_VIDEO_VIEW_MODE_SCOPE_KEY
-        else -> null
+        !selectedTag.isNullOrBlank() -> inboxTagViewModeScopeKey(selectedTag)
+        else -> inboxFormatViewModeScopeKey(activeFormatFilter)
     }
 
 internal fun sanitizeViewModeScopeKey(rawKey: String): String? {
@@ -646,6 +665,9 @@ internal fun resolveInboxAspectBucket(
 ): CoverAspectBucket =
     when {
         activeFormatFilter == InboxFormatFilter.VIDEOS -> CoverAspectBucket.LANDSCAPE
+        activeFormatFilter == InboxFormatFilter.PODCASTS ||
+            activeFormatFilter == InboxFormatFilter.AUDIO ||
+            activeFormatFilter == InboxFormatFilter.PAPERS -> CoverAspectBucket.SQUARE
         selectedFeedType == FeedType.PODCAST || selectedFeedType == FeedType.ARXIV ->
             CoverAspectBucket.SQUARE
         else -> CoverAspectBucket.LANDSCAPE

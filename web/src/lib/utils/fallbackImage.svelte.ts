@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import { safeHttpHref } from './urlSecurity';
+import { safeImageSrc } from './urlSecurity';
 
 export interface FallbackImageOptions {
   getSrc: () => string | null | undefined;
@@ -13,7 +13,7 @@ export interface FallbackImageOptions {
  * sanitization, automatic reset when inputs change, and primary-failure tracking.
  */
 export function createFallbackImageState(opts: FallbackImageOptions) {
-  const sanitize = opts.sanitize ?? safeHttpHref;
+  const sanitize = opts.sanitize ?? safeImageSrc;
 
   class FallbackImageState {
     #failedKey = $state('');

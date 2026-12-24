@@ -34,6 +34,7 @@ import com.grayvines.roche.data.boards.pruneExpiredBoardStatesInDao
 import com.grayvines.roche.data.boards.resolveBoardItemForAction
 import com.grayvines.roche.data.boards.setBoardItemDismissedInTx
 import com.grayvines.roche.data.boards.updateBoardConfigInTx
+import com.grayvines.roche.data.boards.validateUsablePreviewThumbnail
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.deleteConsumedLogsInDao
 import com.grayvines.roche.data.local.BoardEntity
@@ -59,6 +60,8 @@ internal constructor(
     private val feedRepository: FeedRepository,
     private val mutationNotifier: LocalMutationNotifier = syncManager,
     private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
+    private val peekPreviewThumbnail: (String) -> String? = { null },
+    private val onExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
 ) {
     private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
@@ -334,16 +337,21 @@ internal constructor(
             runSuspendCatching {
                 val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
                 markBoardItemSeen(boardId, externalId)
-                loadBoardItemReaderContent(
-                    dao = dao,
-                    publicWebFetcher = publicWebFetcher,
-                    adapterRegistry = boardAdapterRegistry,
-                    readerCache = boardReaderCache,
-                    board = board,
-                    externalId = externalId,
-                    fallbackItem = fallbackItem,
-                    forceRefresh = forceRefresh,
-                ) ?: error("Board item not found: $externalId")
+                val loaded =
+                    loadBoardItemReaderContent(
+                        dao = dao,
+                        publicWebFetcher = publicWebFetcher,
+                        adapterRegistry = boardAdapterRegistry,
+                        readerCache = boardReaderCache,
+                        board = board,
+                        externalId = externalId,
+                        fallbackItem = fallbackItem,
+                        forceRefresh = forceRefresh,
+                    ) ?: error("Board item not found: $externalId")
+                validateUsablePreviewThumbnail(loaded.extractedThumbnailUrl)?.let { validThumb ->
+                    onExtractedThumbnail(loaded.item.url, validThumb)
+                }
+                loaded
             }
         }
 
@@ -422,6 +430,7 @@ internal constructor(
                             extractedPublishedAt = cachedExtract?.publishedAt,
                             extractedReleaseYear = cachedExtract?.releaseYear,
                             extractedThumbnailUrl = cachedExtract?.thumbnailUrl,
+                            previewThumbnailUrl = peekPreviewThumbnail(resolvedItem.url),
                             notes = notes,
                             tagName = tagName,
                             listId = listId,

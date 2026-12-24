@@ -13,6 +13,7 @@ import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.model.defaultDiaryViewConfig
@@ -20,6 +21,7 @@ import com.grayvines.roche.model.diaryViewScopeKey as modelDiaryViewScopeKey
 import com.grayvines.roche.model.resolveCatalogAspectBucket
 import com.grayvines.roche.model.resolveCatalogDominantKind
 import com.grayvines.roche.model.resolveViewModeConfig
+import com.grayvines.roche.ui.catalog.resolveMatchedCoverUrls
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
 import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
 import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
@@ -221,6 +223,8 @@ private fun DiaryCoverTileHost(
         ) ?: onEdit
     DiaryCoverTile(
         diary = diary,
+        matchedEntry = state.entryById[diary.entryId],
+        isReadable = diary.entryId in state.readableEntryIds,
         presentation = presentation,
         onClick = onOpen,
         onLongClick = onEdit,
@@ -230,11 +234,17 @@ private fun DiaryCoverTileHost(
 @Composable
 private fun DiaryCoverTile(
     diary: DiaryEntryItem,
+    matchedEntry: InboxEntry?,
+    isReadable: Boolean,
     presentation: CoverViewPresentation,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val shortDate = remember(diary.dateLabel, diary.ts) { formatDiaryShortDate(diary) }
+    val (primaryThumb, fallbackThumb) =
+        remember(diary.thumbnailUrl, matchedEntry) {
+            resolveMatchedCoverUrls(diary.thumbnailUrl, matchedEntry)
+        }
     val accessibilityLabel =
         remember(diary, shortDate) { buildDiaryTileContentDescription(diary, shortDate) }
     val tileSpec =
@@ -242,7 +252,10 @@ private fun DiaryCoverTile(
             testTag = "diary_tile_${diary.id}",
             title = diary.title,
             kind = diary.kind,
-            thumbnailUrl = diary.thumbnailUrl,
+            thumbnailUrl = primaryThumb,
+            fallbackThumbnailUrl = fallbackThumb,
+            serverMediaId = matchedEntry?.thumbnailMediaId,
+            offlineItemId = matchedEntry?.id ?: diary.entryId.takeIf { isReadable },
             accessibilityLabel = accessibilityLabel,
             url = diary.url,
             onLongClickLabel = DIARY_EDIT_LONG_CLICK_LABEL,

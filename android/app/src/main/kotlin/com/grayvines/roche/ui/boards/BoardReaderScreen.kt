@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.ui.boards
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -58,11 +63,17 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
+import com.grayvines.roche.media.buildPublicImageModels
+import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DeArrowToggleButton
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
@@ -71,6 +82,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
 import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
 import com.grayvines.roche.ui.reader.ReaderEndCardShell
@@ -240,7 +252,7 @@ private fun buildBoardReaderCallbacks(
             jumpToReaderAnchor(
                 anchorId = anchorId,
                 parsedState = bundle.parsedState,
-                sectionBlockOffset = BOARD_READER_HEADER_ITEMS,
+                sectionBlockOffset = boardReaderHeaderItemOffset(item, bundle),
                 listState = listState,
                 coroutineScope = coroutineScope,
             )
@@ -385,36 +397,28 @@ private fun BoardReaderScaffold(
     onDismissTypography: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
+    val showVideoHero = shouldShowBoardReaderVideoHero(item, bundle)
     ReaderScaffoldFrame(
         listState = listState,
         listTestTag = "board_reader_list",
         fallbackProgress = if (item?.isFinished == true) 1.0 else 0.0,
         settings = settings,
         parsedState = bundle.parsedState,
-        sectionBlockOffset = BOARD_READER_HEADER_ITEMS,
+        sectionBlockOffset = boardReaderHeaderItemOffset(item, bundle),
         showTypographyDrawer = showTypographyDrawer,
         onDismissTypography = onDismissTypography,
         onAction = onAction,
         onJumpToAnchor = callbacks.onJumpToAnchor,
         modifier = Modifier.testTag("board_reader_screen"),
         toolbar = {
-            ReaderToolbarShell(
-                backLabel = "← ${board?.title ?: "Boards"}",
-                backTestTag = "board_reader_back_btn",
+            BoardReaderToolbar(
+                board = board,
+                item = item,
                 showTypographyDrawer = showTypographyDrawer,
-                typographyTestTag = "board_reader_typography_btn",
-                onBack = { onAction(MainAction.CloseBoardReader) },
+                callbacks = callbacks,
                 onToggleTypography = onToggleTypography,
-            ) {
-                if (item != null) {
-                    BoardReaderItemToolbarActions(
-                        item = item,
-                        onToggleQueue = callbacks.onToggleQueue,
-                        onToggleStar = callbacks.onToggleStar,
-                        onOpenMore = callbacks.onOpenMore,
-                    )
-                }
-            }
+                onBack = { onAction(MainAction.CloseBoardReader) },
+            )
         },
     ) { _, linkStyles ->
         if (item != null) {
@@ -422,6 +426,7 @@ private fun BoardReaderScaffold(
                 BoardReaderArticleHeader(
                     item = item,
                     content = bundle.content,
+                    showDeArrowToggle = !showVideoHero,
                     onOpenExternalUrl = callbacks.onOpenExternalUrl,
                 )
             }
@@ -429,11 +434,47 @@ private fun BoardReaderScaffold(
         boardReaderMainBodyItems(
             item = item,
             bundle = bundle,
+            showVideoHero = showVideoHero,
             linkStyles = linkStyles,
             callbacks = callbacks,
         )
     }
 }
+
+@Composable
+private fun BoardReaderToolbar(
+    board: BoardSummary?,
+    item: BoardItemView?,
+    showTypographyDrawer: Boolean,
+    callbacks: BoardReaderCallbacks,
+    onToggleTypography: () -> Unit,
+    onBack: () -> Unit,
+) {
+    ReaderToolbarShell(
+        backLabel = "← ${board?.title ?: "Boards"}",
+        backTestTag = "board_reader_back_btn",
+        showTypographyDrawer = showTypographyDrawer,
+        typographyTestTag = "board_reader_typography_btn",
+        onBack = onBack,
+        onToggleTypography = onToggleTypography,
+    ) {
+        if (item != null) {
+            BoardReaderItemToolbarActions(
+                item = item,
+                onToggleQueue = callbacks.onToggleQueue,
+                onToggleStar = callbacks.onToggleStar,
+                onOpenMore = callbacks.onOpenMore,
+            )
+        }
+    }
+}
+
+private fun boardReaderHeaderItemOffset(item: BoardItemView?, bundle: BoardReaderBundle): Int =
+    if (shouldShowBoardReaderVideoHero(item, bundle)) {
+        BOARD_READER_HEADER_ITEMS + 1
+    } else {
+        BOARD_READER_HEADER_ITEMS
+    }
 
 internal fun hasReadableBoardReaderBody(
     isLoading: Boolean,
@@ -585,16 +626,38 @@ private fun BoardReaderTopQueuePill(
     }
 }
 
+private fun shouldShowBoardReaderVideoHero(
+    item: BoardItemView?,
+    bundle: BoardReaderBundle,
+): Boolean =
+    item != null &&
+        inferContentType(item.url) == ContentType.VIDEO &&
+        !bundle.isLoading &&
+        !bundle.parsedState.isParsing &&
+        bundle.errorMessage.isNullOrBlank()
+
 private fun LazyListScope.boardReaderMainBodyItems(
     item: BoardItemView?,
     bundle: BoardReaderBundle,
+    showVideoHero: Boolean,
     linkStyles: TextLinkStyles,
     callbacks: BoardReaderCallbacks,
 ) {
-    when {
-        bundle.isLoading || bundle.parsedState.isParsing -> {
-            item(key = "board_reader_loading") { BoardReaderLoadingCard() }
+    if (bundle.isLoading || bundle.parsedState.isParsing) {
+        item(key = "board_reader_loading") { BoardReaderLoadingCard() }
+        return
+    }
+    if (showVideoHero && item != null) {
+        item(key = "board_reader_video_hero") {
+            BoardReaderVideoHeroCard(
+                item = item,
+                content = bundle.content,
+                showPromotionButtons = !bundle.hasReadableBody,
+                callbacks = callbacks,
+            )
         }
+    }
+    when {
         bundle.hasReadableBody && bundle.parsedState.blocks.isNotEmpty() -> {
             readerHtmlBlockItems(
                 blocks = bundle.parsedState.blocks,
@@ -613,10 +676,11 @@ private fun LazyListScope.boardReaderMainBodyItems(
             )
             boardReaderEndCardItem(item, callbacks)
         }
-        else -> {
+        !showVideoHero -> {
             item(key = "board_reader_fallback") {
                 BoardReaderFallbackCard(
                     item = item,
+                    content = bundle.content,
                     errorMessage = bundle.errorMessage,
                     callbacks = callbacks,
                 )
@@ -640,11 +704,17 @@ private fun LazyListScope.boardReaderEndCardItem(
 private fun BoardReaderArticleHeader(
     item: BoardItemView,
     content: BoardReaderContent?,
+    showDeArrowToggle: Boolean,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val scale = LocalReaderFontScale.current
-    val deArrow = rememberDeArrowUi(item.url, item.title, null)
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.url,
+            originalTitle = item.title,
+            originalThumbnailUrl = content?.extractedThumbnailUrl ?: item.thumbnailUrl,
+        )
     val metadataText = remember(item) { formatBoardStoryMetadata(item) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SelectionContainer {
@@ -661,7 +731,8 @@ private fun BoardReaderArticleHeader(
             )
         }
         val onToggleDeArrow = deArrow.onToggleShowOriginal
-        if (deArrow.hasTitleOverride && onToggleDeArrow != null) {
+        val hasDeArrowOverride = deArrow.hasTitleOverride || deArrow.hasThumbnailOverride
+        if (showDeArrowToggle && hasDeArrowOverride && onToggleDeArrow != null) {
             DeArrowToggleButton(
                 isShowingOriginal = deArrow.isShowingOriginal,
                 onToggle = onToggleDeArrow,
@@ -686,7 +757,8 @@ private fun BoardReaderArticleHeader(
 private fun BoardReaderMetadataRow(item: BoardItemView, metadataText: String) {
     val colors = LocalRocheColors.current
     val showDomainFavicon =
-        !item.isInFeed &&
+        !item.isSelfPost &&
+            !item.isInFeed &&
             (item.displayDomain.isNotBlank() || item.linkedFeedFaviconCandidates.isNotEmpty())
     if (showDomainFavicon) {
         Row(
@@ -948,19 +1020,152 @@ internal fun resolveBoardFallbackModel(
 }
 
 @Composable
+private fun BoardReaderVideoHeroCard(
+    item: BoardItemView,
+    content: BoardReaderContent?,
+    showPromotionButtons: Boolean,
+    callbacks: BoardReaderCallbacks,
+) {
+    val colors = LocalRocheColors.current
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.url,
+            originalTitle = item.title,
+            originalThumbnailUrl = content?.extractedThumbnailUrl ?: item.thumbnailUrl,
+        )
+    val heroModels =
+        remember(deArrow.primaryThumbnailUrl, deArrow.fallbackThumbnailUrl) {
+            buildPublicImageModels(
+                listOf(deArrow.primaryThumbnailUrl, deArrow.fallbackThumbnailUrl)
+            )
+        }
+    val heroPainter =
+        rememberFallbackImagePainter(models = heroModels, targetSizePx = TARGET_INLINE_IMAGE_PX)
+    val discussionUrl = item.discussionUrl?.takeIf { it.isNotBlank() }
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+
+    RocheSurfaceCard(modifier = Modifier.testTag("board_reader_video_hero_card")) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BoardVideoHeroThumbnailBox(
+                heroPainter = heroPainter,
+                cleanTitle = cleanTitle,
+                onClick = { callbacks.onOpenExternalUrl(item.url) },
+            )
+            BoardVideoHeroActionRow(
+                item = item,
+                discussionUrl = discussionUrl,
+                deArrow = deArrow,
+                onOpenExternalUrl = callbacks.onOpenExternalUrl,
+            )
+            if (showPromotionButtons) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                BoardReaderPromotionButtons(item = item, callbacks = callbacks)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardVideoHeroThumbnailBox(
+    heroPainter: androidx.compose.ui.graphics.painter.Painter?,
+    cleanTitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Artwork
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.fillMaxWidth()
+                .aspectRatio(BOARD_PREVIEW_ASPECT_RATIO)
+                .clip(shape)
+                .background(BOARD_VIDEO_HERO_BG)
+                .border(1.dp, colors.border, shape)
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Watch video: $cleanTitle"
+                },
+    ) {
+        if (heroPainter != null) {
+            Image(
+                painter = heroPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.size(56.dp)
+                    .clip(CircleShape)
+                    .background(BOARD_VIDEO_PLAY_SCRIM)
+                    .border(1.5.dp, BOARD_VIDEO_PLAY_RING, CircleShape),
+        ) {
+            PlayPauseIcon(isPlaying = false, tint = BOARD_VIDEO_LIGHT_INK, size = 24.dp)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BoardVideoHeroActionRow(
+    item: BoardItemView,
+    discussionUrl: String?,
+    deArrow: DeArrowUiResult,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HeaderActionButton(
+            label = "Watch Video ↗",
+            style = RocheButtonStyle.PRIMARY,
+            onClick = { onOpenExternalUrl(item.url) },
+            modifier = Modifier.testTag("board_reader_watch_video_btn"),
+        )
+        if (discussionUrl != null) {
+            BoardFallbackDiscussionButton(
+                commentCount = item.commentCount,
+                discussionUrl = discussionUrl,
+                isPrimary = false,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+        val onToggleDeArrow = deArrow.onToggleShowOriginal
+        if (deArrow.hasOverride && onToggleDeArrow != null) {
+            DeArrowToggleButton(
+                isShowingOriginal = deArrow.isShowingOriginal,
+                onToggle = onToggleDeArrow,
+                testTag = "board_reader_video_dearrow_toggle_btn",
+            )
+        }
+    }
+}
+
+@Composable
 private fun BoardReaderFallbackCard(
     item: BoardItemView?,
+    content: BoardReaderContent?,
     errorMessage: String?,
     callbacks: BoardReaderCallbacks,
 ) {
     val colors = LocalRocheColors.current
     val fallback = remember(item, errorMessage) { resolveBoardFallbackModel(item, errorMessage) }
+    val previewPainter = rememberBoardFallbackPreviewPainter(item = item, content = content)
 
     RocheSurfaceCard(modifier = Modifier.testTag("board_reader_fallback_card")) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            previewPainter?.let { BoardFallbackPreviewImage(painter = it) }
             Text(
                 text = fallback.heading,
                 color = colors.textPrimary,
@@ -986,6 +1191,47 @@ private fun BoardReaderFallbackCard(
             }
         }
     }
+}
+
+@Composable
+private fun rememberBoardFallbackPreviewPainter(
+    item: BoardItemView?,
+    content: BoardReaderContent?,
+): androidx.compose.ui.graphics.painter.Painter? {
+    if (item == null || item.isSelfPost) return null
+    val previewThumb =
+        rememberBoardPreviewThumbnail(
+            url = item.url,
+            existingThumbnailUrl = content?.extractedThumbnailUrl ?: item.thumbnailUrl,
+        )
+    val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
+    val previewModels =
+        remember(deArrow.primaryThumbnailUrl, deArrow.fallbackThumbnailUrl) {
+            buildPublicImageModels(
+                listOf(deArrow.primaryThumbnailUrl, deArrow.fallbackThumbnailUrl)
+            )
+        }
+    return rememberFallbackImagePainter(
+        models = previewModels,
+        targetSizePx = TARGET_INLINE_IMAGE_PX,
+    )
+}
+
+@Composable
+private fun BoardFallbackPreviewImage(painter: androidx.compose.ui.graphics.painter.Painter) {
+    val colors = LocalRocheColors.current
+    Image(
+        painter = painter,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier =
+            Modifier.fillMaxWidth()
+                .aspectRatio(BOARD_PREVIEW_ASPECT_RATIO)
+                .clip(RocheShapes.Artwork)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, RocheShapes.Artwork)
+                .testTag("board_reader_fallback_preview_img"),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1160,3 +1406,8 @@ private fun BoardReaderPromotionButtons(
 }
 
 private const val BOARD_READER_HEADER_ITEMS = 1
+private const val BOARD_PREVIEW_ASPECT_RATIO = 16f / 9f
+private val BOARD_VIDEO_HERO_BG = Color(0xFF1A2226)
+private val BOARD_VIDEO_PLAY_SCRIM = Color(0xCC141413)
+private val BOARD_VIDEO_PLAY_RING = Color(0xFFD6CEC6)
+private val BOARD_VIDEO_LIGHT_INK = Color(0xFFE4DFDA)

@@ -238,12 +238,12 @@ private fun SettlementNeighborsSection(
 @Composable
 private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
     val colors = LocalRocheColors.current
-    val deArrow = rememberDeArrowUi(row.entry.url, row.entry.title, null)
+    val deArrow = rememberDeArrowUi(row.entry.url, row.entry.title, row.entry.thumbnailUrl)
     val bg = if (isFocus) colors.accentBlue.copy(alpha = 0.11f) else Color.Transparent
     Row(
         modifier =
             Modifier.fillMaxWidth().background(bg).padding(horizontal = 14.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -252,6 +252,13 @@ private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
             fontFamily = FontFamily.Monospace,
             fontSize = 11.5.sp,
             modifier = Modifier.width(30.dp),
+        )
+        RankCoverThumb(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackLabel = deArrow.displayTitle,
+            size = 28.dp,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
         )
         val formattedRowTitle =
             remember(deArrow.displayTitle) { formatInlineMathAnnotated(deArrow.displayTitle) }

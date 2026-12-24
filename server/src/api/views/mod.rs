@@ -16,6 +16,7 @@ use roche_core::{
         sanitize_entry_metadata_podcast_fields, upgrade_http_default_port_to_https,
     },
     math::{render_inline_math_html, strip_inline_math_delimiters},
+    media_urls::resolve_and_validate_thumbnail_url,
     url_guard::parse_public_url,
 };
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,36 @@ use crate::{
 };
 
 pub(super) const LIST_PAGE_SIZE: usize = 200;
+pub(super) const LIST_PREVIEW_THUMB_LIMIT: usize = 5;
+
+/// Loads up to [`LIST_PREVIEW_THUMB_LIMIT`] sanitized `(title_plain, thumbnail_url)` preview pairs
+/// per collection for both Lists Overview and Rich Workspace Search.
+pub(super) async fn load_sanitized_collection_previews(
+    service: &RocheService,
+    collections: &[CollectionSummary],
+) -> HashMap<String, Vec<(String, String)>> {
+    if collections.is_empty() {
+        return HashMap::new();
+    }
+    let mut previews = service
+        .db()
+        .catalog()
+        .load_collection_preview_thumbnails(collections, LIST_PREVIEW_THUMB_LIMIT)
+        .await
+        .unwrap_or_default();
+    for items in previews.values_mut() {
+        items.retain_mut(|(title, thumb)| {
+            let Some(clean_thumb) = resolve_and_validate_thumbnail_url(thumb, None) else {
+                return false;
+            };
+            *title = strip_inline_math_delimiters(title);
+            *thumb = clean_thumb;
+            true
+        });
+    }
+    previews.retain(|_, items| !items.is_empty());
+    previews
+}
 
 /// Hydrated per-view presentation metadata (`artist_links`, `reader_item_ids`,
 /// `subscribed_feed_ids`, `title_html`, `title_plain`) shared across dashboard, search, list,
@@ -354,10 +385,15 @@ pub(in crate::api) fn sanitize_item_detail_for_web(detail: &mut ItemDetail) {
     sanitize_item_plain_fields(&mut detail.item, false);
 }
 
-/// Populates sanitized `title_html` and strips inline HTML/LaTeX from plain-rendered board item
-/// metadata fields (`author`, `linked_feed_title`, and optionally `summary`) at the API boundary.
+/// Populates sanitized `title_html`, validates `thumbnail_url` via SSRF/non-thumbnail guards, and
+/// strips inline HTML/LaTeX from plain-rendered board item metadata fields (`author`,
+/// `linked_feed_title`, and optionally `summary`) at the API boundary.
 pub(in crate::api) fn hydrate_board_item_for_web(item: &mut BoardItemView, sanitize_summary: bool) {
     item.title_html = render_inline_math_html(&item.title);
+    if let Some(raw_thumb) = item.thumbnail_url.take() {
+        let base = parse_public_url(&item.url).ok();
+        item.thumbnail_url = resolve_and_validate_thumbnail_url(&raw_thumb, base.as_ref());
+    }
     sanitize_opt_plain(&mut item.author);
     sanitize_opt_plain(&mut item.linked_feed_title);
     if sanitize_summary {

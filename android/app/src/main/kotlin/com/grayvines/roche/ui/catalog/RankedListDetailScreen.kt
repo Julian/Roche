@@ -115,6 +115,7 @@ internal fun RankedListDetailPane(
             collectionState = collectionState,
             presentation = presentation,
             readableIds = state.readableEntryIds,
+            entryById = state.entryById,
             subscribedFeedIds = state.subscribedFeedIds,
             listState = listState,
             gridState = gridState,
@@ -449,6 +450,7 @@ private fun RankedDetailBody(
     collectionState: CatalogCollectionUiState,
     presentation: CoverViewPresentation,
     readableIds: Set<String>,
+    entryById: Map<String, com.grayvines.roche.model.InboxEntry>,
     subscribedFeedIds: Set<String>,
     listState: LazyListState,
     gridState: LazyGridState,
@@ -488,6 +490,7 @@ private fun RankedDetailBody(
             collectionState = collectionState,
             presentation = presentation,
             readableIds = readableIds,
+            entryById = entryById,
             subscribedFeedIds = subscribedFeedIds,
             gridState = gridState,
             onAction = onAction,
@@ -820,17 +823,13 @@ private fun RankedEntryTableRow(
                 textAlign = TextAlign.End,
                 modifier = Modifier.width(24.dp),
             )
-            if (
-                !deArrow.primaryThumbnailUrl.isNullOrBlank() || item.entry.kind == EntryKind.ALBUM
-            ) {
-                CatalogCoverThumbnail(
-                    thumbnailUrl = deArrow.primaryThumbnailUrl,
-                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-                    kind = item.entry.kind,
-                    size = 36.dp,
-                )
-            }
+            CatalogCoverThumbnail(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                kind = item.entry.kind,
+                size = 36.dp,
+            )
         },
         trailingContent = {
             RankedEntryTrailingCluster(

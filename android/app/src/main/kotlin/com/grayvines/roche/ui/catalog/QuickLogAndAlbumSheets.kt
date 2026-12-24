@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +33,7 @@ import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
@@ -111,19 +113,33 @@ private fun DrawNoteSheetHeader(
         fontWeight = FontWeight.Normal,
     )
     if (draw != null) {
-        val deArrow = rememberDeArrowUi(draw.url, draw.title, null)
+        val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.imageUrl ?: draw.thumbnailUrl)
         val subtitle =
             if (draw.creator.isNotBlank()) {
                 "${deArrow.displayTitle} — ${draw.creator}"
             } else {
                 deArrow.displayTitle
             }
-        Text(
-            text = subtitle,
-            color = colors.textSecondary,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CatalogCoverThumbnail(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                kind = draw.kind,
+                size = 44.dp,
+            )
+            Text(
+                text = subtitle,
+                color = colors.textSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
     Text(
         text =

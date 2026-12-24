@@ -48,12 +48,45 @@ export function safeHttpHref(raw: string | null | undefined): string | null {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (u.username || u.password) return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
     if (!host || host === 'roche.local' || host.endsWith('.roche.local')) return null;
     return u.href;
   } catch {
     return null;
   }
+}
+
+const LOCAL_MEDIA_PATH_RE = /^\/api\/v1\/media\/([A-Za-z0-9._~%-]+)$/;
+
+/**
+ * Validates same-origin Roche media asset paths emitted by `endpoints.media.url(...)`
+ * (`/api/v1/media/<encoded-id>`), rejecting traversal segments, control chars, or extra slashes.
+ */
+export function safeLocalMediaPath(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const match = LOCAL_MEDIA_PATH_RE.exec(trimmed);
+  if (!match) return null;
+  const encodedId = match[1]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encodedId);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f/\\]/.test(decoded)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Validates image `src` values: permits either same-origin `/api/v1/media/<id>` assets or
+ * defense-in-depth validated external `http(s)://` URLs.
+ */
+export function safeImageSrc(raw: string | null | undefined): string | null {
+  return safeLocalMediaPath(raw) ?? safeHttpHref(raw);
 }
 
 /**
@@ -127,7 +160,7 @@ function isPrivateOrLocalIpV4(host: string): boolean {
  * RFC1918/CGNAT private IP, IPv6 non-public literal, or single-label hostname.
  */
 export function isNonPublicHost(rawHost: string): boolean {
-  const host = rawHost.trim().toLowerCase().replace(/\.$/, '');
+  const host = rawHost.trim().toLowerCase().replace(/\.+$/, '');
   if (!host) return true;
   if (
     host === 'roche.local' ||
@@ -192,7 +225,7 @@ export function isNonThumbnailUrl(rawUrl: string | null | undefined): boolean {
   let pathPart: string;
   try {
     const parsed = new URL(trimmed);
-    host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     pathPart = parsed.pathname;
   } catch {
     pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
@@ -222,7 +255,7 @@ export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
   let pathPart: string;
   try {
     const parsed = new URL(trimmed);
-    host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     pathPart = parsed.pathname;
   } catch {
     pathPart = trimmed.split('#', 1)[0]?.split('?', 1)[0] ?? '';
@@ -241,6 +274,8 @@ export function isIconAssetUrl(rawUrl: string | null | undefined): boolean {
  * `.svg`/`.ico`, inline emojis, and tracking pixels.
  */
 export function safeUsableArtworkUrl(rawUrl: string | null | undefined): string | null {
+  const localMedia = safeLocalMediaPath(rawUrl);
+  if (localMedia) return localMedia;
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
@@ -252,7 +287,7 @@ export function safeUsableArtworkUrl(rawUrl: string | null | undefined): string 
   }
   if (parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
-  const lowerHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const lowerHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (isNonPublicHost(lowerHost)) return null;
   if (isNonThumbnailUrl(parsed.href)) return null;
   const lowerPath = safeDecodePath(parsed.pathname).toLowerCase();

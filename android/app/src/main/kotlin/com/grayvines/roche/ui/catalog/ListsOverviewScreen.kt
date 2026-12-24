@@ -493,7 +493,6 @@ private fun ListOverviewRow(
     onRank: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
-    val previewThumbs = summary.previewThumbnails
     val clickModifier =
         if (onLongPress != null) {
             Modifier.combinedClickable(
@@ -520,29 +519,45 @@ private fun ListOverviewRow(
             summary = summary,
             modifier = Modifier.weight(1f).padding(end = 10.dp),
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showThumbs && previewThumbs.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    previewThumbs.forEach { preview ->
-                        CatalogCoverThumbnail(
-                            thumbnailUrl = preview.thumbnailUrl,
-                            kind = preview.kind,
-                            size = 28.dp,
-                        )
-                    }
+        ListOverviewTrailingControls(
+            summary = summary,
+            showFullThumbs = showThumbs,
+            onRank = onRank,
+        )
+    }
+}
+
+@Composable
+private fun ListOverviewTrailingControls(
+    summary: CatalogListSummary,
+    showFullThumbs: Boolean,
+    onRank: () -> Unit,
+) {
+    val previewThumbs = summary.previewThumbnails
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (previewThumbs.isNotEmpty()) {
+            val visibleThumbs = if (showFullThumbs) previewThumbs else previewThumbs.take(3)
+            val thumbSize = if (showFullThumbs) 28.dp else 24.dp
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                visibleThumbs.forEach { preview ->
+                    CatalogCoverThumbnail(
+                        thumbnailUrl = preview.thumbnailUrl,
+                        kind = preview.kind,
+                        size = thumbSize,
+                    )
                 }
             }
-            if (summary.entryCount >= 2) {
-                HeaderActionButton(
-                    label = "Rank",
-                    onClick = onRank,
-                    horizontalPadding = 10.dp,
-                    modifier = Modifier.testTag("overview_rank_${summary.collectionId}"),
-                )
-            }
+        }
+        if (summary.entryCount >= 2) {
+            HeaderActionButton(
+                label = "Rank",
+                onClick = onRank,
+                horizontalPadding = 10.dp,
+                modifier = Modifier.testTag("overview_rank_${summary.collectionId}"),
+            )
         }
     }
 }

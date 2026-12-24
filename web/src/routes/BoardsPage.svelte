@@ -19,12 +19,20 @@
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import {
+    boardsViewScopeKey,
+    defaultBoardsViewConfig,
+    resolveEmittedViewParam,
+  } from '../lib/utils/viewMode';
+  import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import Icons from '../components/Icons.svelte';
   import LoadMoreFooter from '../components/LoadMoreFooter.svelte';
+  import ViewModeControls from '../components/ViewModeControls.svelte';
   import BoardAddForm, { QUICK_HN_BOARDS } from '../components/boards/BoardAddForm.svelte';
   import BoardSettingsPopover from '../components/boards/BoardSettingsPopover.svelte';
   import BoardStoryRow from '../components/boards/BoardStoryRow.svelte';
   import BoardsSidebar from '../components/boards/BoardsSidebar.svelte';
+  import BoardsVisualGrid from '../components/boards/BoardsVisualGrid.svelte';
 
   interface Props {
     boardId: string | null;
@@ -77,6 +85,38 @@
   let queryBoardId = $derived(router.route.query.get('board'));
   let urlQParam = $derived(router.route.query.get('q') ?? '');
   let effectiveBoardId = $derived(boardId ?? queryBoardId ?? boards[0]?.id ?? null);
+
+  const layoutView = createScopedViewMode({
+    getScopeKey: () => boardsViewScopeKey(selectedBoard?.id ?? effectiveBoardId),
+    getDefaultConfig: defaultBoardsViewConfig,
+    getAspect: () => 'landscape',
+    variant: 'stream',
+    onSyncUrl: (nextMode) => {
+      const sp = new URLSearchParams(router.route.query);
+      const isDismissedFilter = sp.get('view') === 'dismissed';
+      if (nextMode === 'list') {
+        sp.delete('labels');
+        sp.delete('cols');
+      }
+      if (isDismissedFilter) {
+        if (nextMode === 'list') {
+          router.replaceSearch(sp);
+        }
+        return;
+      }
+      const emitted = resolveEmittedViewParam({
+        mode: nextMode,
+        defaultMode: 'list',
+        savedMode: nextMode === 'list' ? null : nextMode,
+      });
+      if (emitted) {
+        sp.set('view', emitted);
+      } else {
+        sp.delete('view');
+      }
+      router.replaceSearch(sp);
+    },
+  });
 
   let visibleItems = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -267,7 +307,7 @@
         },
         scrollIntoView: (story) => {
           document
-            .querySelector(`li.board-row[data-external-id="${CSS.escape(story.external_id)}"]`)
+            .querySelector(`#roche-board-list li[data-external-id="${CSS.escape(story.external_id)}"]`)
             ?.scrollIntoView({ block: 'nearest' });
         },
         onOpen: (story) => {
@@ -297,8 +337,13 @@
       });
     };
     window.addEventListener('keydown', onKeyDown);
+    const unsubViewShortcut = layoutView.registerShortcut({
+      isEnabled: () => Boolean(selectedBoard),
+      isModalOpen: () => modals.anyOpen,
+    });
     return () => {
       unsub();
+      unsubViewShortcut();
       window.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -824,6 +869,17 @@
         </div>
 
         <div class="board-toolbar-actions">
+          <ViewModeControls
+            mode={layoutView.mode}
+            showLabels={layoutView.showLabels}
+            columns={layoutView.effectiveColumns}
+            maxColumns={layoutView.maxColumns}
+            onModeChange={layoutView.setMode}
+            onShowLabelsChange={layoutView.setShowLabels}
+            onColumnsChange={layoutView.setColumns}
+            ariaLabel="Board view mode"
+          />
+
           <div class="board-toolbar-search search-kbd-wrap">
             <label for="roche-board-search" class="sr-only">Filter board stories</label>
             <input
@@ -888,7 +944,7 @@
               : 'No stories yet. Try Refresh above.'}
           </p>
         {/if}
-      {:else}
+      {:else if layoutView.mode === 'list'}
         <ol id="roche-board-list" class="board-list">
           {#each visibleItems as story, idx (story.external_id)}
             <BoardStoryRow
@@ -908,27 +964,49 @@
             />
           {/each}
         </ol>
+      {:else}
+        <BoardsVisualGrid
+          items={visibleItems}
+          boardId={selectedBoard.id}
+          scopeKey={layoutView.scopeKey}
+          showLabels={layoutView.showLabels}
+          columns={layoutView.effectiveCustomColumns}
+          tileDensity={layoutView.tileDensity}
+          onGridLayout={layoutView.recordGridLayout}
+          {storyTitlePlain}
+          {storyFavicons}
+          {storyReaderHref}
+          filterView={viewMode}
+          {liveIds}
+          {selectedIdx}
+          {busyStoryIds}
+          onOpenStory={(s) => markFeedBackedStorySeen(s, s.board_id)}
+          onStar={handleStar}
+          onQueue={handleQueue}
+          onDismiss={handleDismiss}
+          onRestore={handleRestore}
+        />
+      {/if}
 
-        {#if !loading && (viewMode === 'active' || hasMoreBuffered)}
-          <LoadMoreFooter
-            hasMore={hasMoreStories}
-            {loading}
-            loadingMore={pager.loadingMore}
-            failed={pager.failed}
-            canAutoLoad={canAutoLoadMore}
-            reobserveKey={pager.consecutiveZeroFresh}
-            rootMargin="320px 0px"
-            footerClass="board-load-more"
-            buttonClass="js-board-load-more"
-            idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
-            loadingLabel="Loading…"
-            retryLabel="Retry Loading More"
-            endNote={viewMode === 'active' ? 'End of board' : null}
-            endNoteClass="board-end-note"
-            onAutoLoad={() => void handleLoadMore()}
-            onManualLoad={() => void handleLoadMore({ manual: true })}
-          />
-        {/if}
+      {#if visibleItems.length > 0 && !loading && (viewMode === 'active' || hasMoreBuffered)}
+        <LoadMoreFooter
+          hasMore={hasMoreStories}
+          {loading}
+          loadingMore={pager.loadingMore}
+          failed={pager.failed}
+          canAutoLoad={canAutoLoadMore}
+          reobserveKey={pager.consecutiveZeroFresh}
+          rootMargin="320px 0px"
+          footerClass="board-load-more"
+          buttonClass="js-board-load-more"
+          idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
+          loadingLabel="Loading…"
+          retryLabel="Retry Loading More"
+          endNote={viewMode === 'active' ? 'End of board' : null}
+          endNoteClass="board-end-note"
+          onAutoLoad={() => void handleLoadMore()}
+          onManualLoad={() => void handleLoadMore({ manual: true })}
+        />
       {/if}
       <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
       </div>

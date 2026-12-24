@@ -42,6 +42,9 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -139,7 +142,8 @@ internal fun CatalogContextListPickerBody(
     ) {
         CatalogListPickerHeader(
             headingLabel = if (isMove) "Move to List" else "Add to List",
-            entryTitle = deArrow.displayTitle,
+            entryKind = entry.kind,
+            deArrow = deArrow,
             onBack = onBack,
         )
         CatalogPickerListsCard(
@@ -186,7 +190,8 @@ private fun buildListPickAction(
 @Composable
 private fun CatalogListPickerHeader(
     headingLabel: String,
-    entryTitle: String,
+    entryKind: EntryKind,
+    deArrow: DeArrowUiResult,
     onBack: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -197,22 +202,38 @@ private fun CatalogListPickerHeader(
         role = Role.Button,
         modifier = Modifier.testTag("catalog_ctx_picker_back_btn"),
     )
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(
-            text = headingLabel,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Normal,
-            modifier = Modifier.semantics { heading() },
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = entryKind,
+            size = 40.dp,
         )
-        Text(
-            text = remember(entryTitle) { formatInlineMathAnnotated(entryTitle) },
-            color = colors.textMuted,
-            fontSize = 12.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = headingLabel,
+                color = colors.textPrimary,
+                fontFamily = currentHeadlineFontFamily(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Normal,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
+                color = colors.textMuted,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

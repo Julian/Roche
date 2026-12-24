@@ -35,13 +35,16 @@ import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.parsePublicationDateStr
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
+import com.grayvines.roche.data.catalog.validateEditableThumbnailUrl
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -86,6 +89,7 @@ internal data class EditEntryInitialValues(
     val doi: String,
     val arxiv: String,
     val isbn: String,
+    val thumbnailUrl: String = "",
 )
 
 internal fun hasEditEntryUnsavedChanges(
@@ -99,6 +103,7 @@ internal fun hasEditEntryUnsavedChanges(
         current.year.trim() != initial.year.trim() ||
         current.url.trim() != initial.url.trim() ||
         current.summary.trim() != initial.summary.trim() ||
+        current.thumbnailUrl.trim() != initial.thumbnailUrl.trim() ||
         current.doi.trim() != initial.doi.trim() ||
         current.arxiv.trim() != initial.arxiv.trim() ||
         current.isbn.trim() != initial.isbn.trim()
@@ -111,6 +116,7 @@ private class EditEntryFormState(
     val date: MutableState<String>,
     val year: MutableState<String>,
     val url: MutableState<String>,
+    val thumbnailUrl: MutableState<String>,
     val summary: MutableState<String>,
     val doi: MutableState<String>,
     val arxiv: MutableState<String>,
@@ -135,6 +141,7 @@ private class EditEntryFormState(
                     doi = doi.value,
                     arxiv = arxiv.value,
                     isbn = isbn.value,
+                    thumbnailUrl = thumbnailUrl.value,
                 ),
         )
 }
@@ -153,6 +160,7 @@ private val EditEntryInitialSaver =
                 v.doi,
                 v.arxiv,
                 v.isbn,
+                v.thumbnailUrl,
             )
         },
         restore = { s ->
@@ -167,6 +175,7 @@ private val EditEntryInitialSaver =
                 doi = s[7],
                 arxiv = s[8],
                 isbn = s[9],
+                thumbnailUrl = s.getOrElse(THUMBNAIL_SAVER_INDEX) { "" },
             )
         },
     )
@@ -186,6 +195,7 @@ private fun rememberEditEntryFormState(entry: CatalogEntryItem): EditEntryFormSt
                 doi = findIdentVal(entry, SCHEME_DOI),
                 arxiv = findIdentVal(entry, SCHEME_ARXIV),
                 isbn = findIdentVal(entry, SCHEME_ISBN),
+                thumbnailUrl = entry.thumbnailUrl.orEmpty(),
             )
         }
     return EditEntryFormState(
@@ -196,6 +206,7 @@ private fun rememberEditEntryFormState(entry: CatalogEntryItem): EditEntryFormSt
         date = rememberSaveable(entry.id) { mutableStateOf(initial.date) },
         year = rememberSaveable(entry.id) { mutableStateOf(initial.year) },
         url = rememberSaveable(entry.id) { mutableStateOf(initial.url) },
+        thumbnailUrl = rememberSaveable(entry.id) { mutableStateOf(initial.thumbnailUrl) },
         summary = rememberSaveable(entry.id) { mutableStateOf(initial.summary) },
         doi = rememberSaveable(entry.id) { mutableStateOf(initial.doi) },
         arxiv = rememberSaveable(entry.id) { mutableStateOf(initial.arxiv) },
@@ -230,6 +241,7 @@ private fun EditEntrySheetBody(
         )
         EditEntryCoreFields(form)
         EditEntryDateAndUrlFields(form)
+        EditEntryThumbnailUrlField(form)
         EditEntryIdentifierFields(form)
         form.error.value?.let { message ->
             Text(
@@ -334,6 +346,64 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
         maxLines = 5,
         modifier = Modifier.fillMaxWidth().testTag("edit_entry_summary_input"),
     )
+}
+
+@Composable
+private fun EditEntryThumbnailUrlField(form: EditEntryFormState) {
+    val colors = LocalRocheColors.current
+    val rawThumb = form.thumbnailUrl.value
+    val validatedCandidate =
+        remember(rawThumb) { runCatching { parseOptionalEditThumbnailUrl(rawThumb) }.getOrNull() }
+    val httpsPreview = validatedCandidate?.takeIf(::isHttpsUrl)
+    val isCleartextHttp = validatedCandidate != null && httpsPreview == null
+    val kind = remember(form.kindWire.value) { EntryKind.fromWireValue(form.kindWire.value) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CatalogCoverThumbnail(
+                thumbnailUrl = httpsPreview,
+                kind = kind,
+                size = 44.dp,
+                modifier = Modifier.testTag("edit_entry_thumbnail_preview"),
+            )
+            RocheOutlinedTextField(
+                value = rawThumb,
+                onValueChange = {
+                    form.thumbnailUrl.value = it.replace("\n", "").replace("\r", "")
+                    form.error.value = null
+                },
+                label = { Text("Thumbnail URL") },
+                placeholder = { Text("https://…") },
+                singleLine = true,
+                keyboardOptions =
+                    KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                modifier = Modifier.weight(1f).testTag("edit_entry_thumbnail_input"),
+            )
+            if (rawThumb.isNotBlank()) {
+                HeaderActionButton(
+                    label = "Clear",
+                    style = RocheButtonStyle.SECONDARY,
+                    onClick = {
+                        form.thumbnailUrl.value = ""
+                        form.error.value = null
+                    },
+                    modifier = Modifier.testTag("edit_entry_thumbnail_clear_btn"),
+                )
+            }
+        }
+        if (isCleartextHttp) {
+            Text(
+                text =
+                    "HTTP cover URL — live preview requires HTTPS (HTTP URLs can still be saved).",
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("edit_entry_thumbnail_http_note"),
+            )
+        }
+    }
 }
 
 @Composable
@@ -456,6 +526,8 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
                 explicitYear ?: parsedDate?.releaseYear
             }
         val cleanUrl = parseOptionalEditUrl(form.url.value)
+        val (thumbPatchUrl, clearThumb) =
+            resolveEditedThumbnailPatch(form.thumbnailUrl.value, form.initial.thumbnailUrl)
         val normDoi = parseOptionalIdent(form.doi.value, ::normalizeDoi, "Invalid DOI format")
         val normArxiv =
             parseOptionalIdent(form.arxiv.value, ::extractArxivIdentifier, "Invalid arXiv ID")
@@ -473,6 +545,8 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
             clearReleaseYear = parsedYear == null,
             summary = cleanSummary.takeIf { it.isNotEmpty() },
             clearSummary = cleanSummary.isEmpty(),
+            thumbnailUrl = thumbPatchUrl,
+            clearThumbnailUrl = clearThumb,
             doi = normDoi,
             clearDoi = normDoi == null,
             arxivId = normArxiv,
@@ -481,6 +555,17 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
             clearIsbn = normIsbn == null,
         )
     }
+
+internal fun resolveEditedThumbnailPatch(
+    currentRaw: String,
+    initialRaw: String,
+): Pair<String?, Boolean> {
+    if (currentRaw.trim() == initialRaw.trim()) {
+        return null to false
+    }
+    val parsed = parseOptionalEditThumbnailUrl(currentRaw)
+    return parsed to (parsed == null)
+}
 
 private fun parseOptionalEditDate(raw: String): com.grayvines.roche.core.ParsedPublicationDate? {
     val clean = raw.trim()
@@ -506,6 +591,11 @@ internal fun parseOptionalEditUrl(raw: String): String? {
         "URL must start with http://, https://, or localpdf://"
     }
     return clean
+}
+
+internal fun parseOptionalEditThumbnailUrl(raw: String): String? {
+    val clean = raw.trim()
+    return if (clean.isEmpty()) null else validateEditableThumbnailUrl(clean)
 }
 
 private fun parseOptionalIdent(
@@ -543,3 +633,4 @@ private const val ISO_MONTH_DASH_IDX = 7
 private const val ISO_DATE_PREFIX_LEN = 10
 private const val EDIT_YEAR_MIN = 1000
 private const val EDIT_YEAR_MAX = 2100
+private const val THUMBNAIL_SAVER_INDEX = 10

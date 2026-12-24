@@ -473,6 +473,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Ep 300: Quantum Gravity',
           entry_kind: 'podcast_episode',
           content_type: 'audio',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: 3900,
           is_current: true,
           link_origin: null,
@@ -486,6 +489,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Ep 300: Quantum Gravity (Video)',
           entry_kind: 'video',
           content_type: 'video',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: 4200,
           is_current: false,
           link_origin: 'manual',
@@ -600,6 +606,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Ep 300: Quantum Gravity',
           entry_kind: 'podcast_episode',
           content_type: 'audio',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: 3900,
           is_current: false,
           link_origin: 'auto_match',
@@ -613,6 +622,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Ep 300: Quantum Gravity (Video)',
           entry_kind: 'video',
           content_type: 'video',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: 4200,
           is_current: true,
           link_origin: null,
@@ -688,6 +700,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Full Transcript',
           entry_kind: 'article',
           content_type: 'article',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: null,
           is_current: true,
           link_origin: null,
@@ -701,6 +716,9 @@ describe('simulcast unified reader metadata and payloads', () => {
           title: 'Ep 300',
           entry_kind: 'podcast_episode',
           content_type: 'video',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
           duration: 1800,
           is_current: false,
           link_origin: 'manual',
@@ -828,5 +846,114 @@ describe('simulcast unified reader metadata and payloads', () => {
         isVideoPlaying: false,
       }),
     ).toBe(false);
+  });
+
+  it('resolves local thumbnail_media_id, podcast feed art, YouTube fallback, and secondary fallback chains', () => {
+    const podcastMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          audio_url: 'https://cdn.example/ep.mp3',
+          thumbnail_media_id: 'ep-local-1',
+          thumbnail_url: 'https://cdn.example/ep-remote.jpg',
+        }),
+        feed: makeFeed({
+          feed_type: 'podcast',
+          thumbnail_url: 'https://cdn.example/show-cover.jpg',
+        }),
+      }),
+    );
+    expect(podcastMeta.audioArtworkUrl).toBe('/api/v1/media/ep-local-1');
+    expect(podcastMeta.audioArtworkFallbackUrl).toBe('https://cdn.example/ep-remote.jpg');
+
+    const podcastShowFallbackMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          audio_url: 'https://cdn.example/ep.mp3',
+          thumbnail_url: 'https://cdn.example/ep-remote.jpg',
+        }),
+        feed: makeFeed({
+          feed_type: 'podcast',
+          thumbnail_url: 'https://cdn.example/show-cover.jpg',
+        }),
+      }),
+    );
+    expect(podcastShowFallbackMeta.audioArtworkUrl).toBe('https://cdn.example/ep-remote.jpg');
+    expect(podcastShowFallbackMeta.audioArtworkFallbackUrl).toBe(
+      'https://cdn.example/show-cover.jpg',
+    );
+
+    // Non-podcast feeds never leak feed thumbnail into audio artwork hero
+    const rssAudioMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          entry_kind: 'article',
+          content_type: 'audio',
+          audio_url: 'https://cdn.example/essay.mp3',
+          thumbnail_url: null,
+        }),
+        feed: makeFeed({
+          feed_type: 'youtube',
+          thumbnail_url: 'https://yt3.googleusercontent.com/avatar=s900',
+        }),
+      }),
+    );
+    expect(rssAudioMeta.audioArtworkUrl).toBeNull();
+    expect(rssAudioMeta.audioArtworkFallbackUrl).toBeNull();
+
+    const localArticleMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          thumbnail_media_id: 'media-thumb-7',
+          thumbnail_url: 'http://insecure.example/a.jpg',
+        }),
+      }),
+    );
+    expect(localArticleMeta.articleLeadThumbnailUrl).toBe('/api/v1/media/media-thumb-7');
+    expect(localArticleMeta.articleLeadFallbackThumbnailUrl).toBeNull();
+
+    const localHttpsArticleMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          thumbnail_media_id: 'media-thumb-8',
+          thumbnail_url: 'https://cdn.example/lead.jpg',
+        }),
+      }),
+    );
+    expect(localHttpsArticleMeta.articleLeadThumbnailUrl).toBe('/api/v1/media/media-thumb-8');
+    expect(localHttpsArticleMeta.articleLeadFallbackThumbnailUrl).toBe(
+      'https://cdn.example/lead.jpg',
+    );
+
+    const nonYtVideoLocalThumbMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          entry_kind: 'video',
+          content_type: 'video',
+          url: 'https://vimeo.com/123456',
+          thumbnail_media_id: 'vid-thumb-9',
+          thumbnail_url: 'https://cdn.example/vimeo-poster.jpg',
+        }),
+      }),
+    );
+    expect(nonYtVideoLocalThumbMeta.videoThumbnailUrl).toBe('/api/v1/media/vid-thumb-9');
+    expect(nonYtVideoLocalThumbMeta.videoThumbnailFallbackUrl).toBe(
+      'https://cdn.example/vimeo-poster.jpg',
+    );
+
+    const ytNoThumbMeta = deriveReaderItemMeta(
+      makePayload({
+        detail: makeDetail({
+          entry_kind: 'video',
+          content_type: 'video',
+          url: 'https://youtu.be/9bZkp7q19f0',
+          thumbnail_url: null,
+        }),
+      }),
+    );
+    expect(ytNoThumbMeta.videoThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
   });
 });

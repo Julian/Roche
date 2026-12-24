@@ -49,9 +49,27 @@ pub struct FeedLinkView {
     pub feed_a_id: String,
     pub feed_a_title: Option<String>,
     pub feed_a_type: FeedType,
+    #[serde(default)]
+    pub feed_a_thumbnail_url: Option<String>,
+    #[serde(skip)]
+    pub feed_a_url: String,
+    #[serde(skip)]
+    pub feed_a_site_url: Option<String>,
+    #[serde(default)]
+    #[sqlx(skip)]
+    pub feed_a_favicon_candidates: Vec<String>,
     pub feed_b_id: String,
     pub feed_b_title: Option<String>,
     pub feed_b_type: FeedType,
+    #[serde(default)]
+    pub feed_b_thumbnail_url: Option<String>,
+    #[serde(skip)]
+    pub feed_b_url: String,
+    #[serde(skip)]
+    pub feed_b_site_url: Option<String>,
+    #[serde(default)]
+    #[sqlx(skip)]
+    pub feed_b_favicon_candidates: Vec<String>,
     pub status: LinkStatus,
     pub origin: FeedLinkOrigin,
     pub static_video_feed_id: Option<String>,
@@ -101,6 +119,8 @@ pub struct LinkedEntrySummary {
     pub feed_title: Option<String>,
     pub feed_type: Option<FeedType>,
     pub feed_thumbnail_url: Option<String>,
+    pub feed_url: Option<String>,
+    pub feed_site_url: Option<String>,
     pub url: Option<String>,
     pub title: String,
     pub entry_kind: EntryKind,
@@ -128,6 +148,7 @@ pub struct ScanFeedRow {
     pub source_type: FeedType,
     pub feed_url: String,
     pub site_url: Option<String>,
+    pub thumbnail_url: Option<String>,
 }
 
 /// Entry snapshot row loaded for Tier-1 / Tier-2 simulcast matching scans.
@@ -160,6 +181,8 @@ struct RawLinkedEntryRow {
     feed_title: Option<String>,
     feed_type: Option<FeedType>,
     feed_thumbnail_url: Option<String>,
+    feed_url: Option<String>,
+    feed_site_url: Option<String>,
     url: Option<String>,
     title: String,
     entry_kind: EntryKind,
@@ -187,6 +210,8 @@ impl RawLinkedEntryRow {
             feed_title: self.feed_title,
             feed_type: self.feed_type,
             feed_thumbnail_url: self.feed_thumbnail_url,
+            feed_url: self.feed_url,
+            feed_site_url: self.feed_site_url,
             url: self.url,
             title: self.title,
             entry_kind: self.entry_kind,
@@ -220,9 +245,13 @@ pub struct LinkCandidateRow {
     pub entry_id: String,
     pub title: String,
     pub url: Option<String>,
+    pub thumbnail_url: Option<String>,
     pub feed_id: Option<String>,
     pub feed_title: Option<String>,
     pub feed_type: Option<FeedType>,
+    pub feed_thumbnail_url: Option<String>,
+    pub feed_url: Option<String>,
+    pub feed_site_url: Option<String>,
     pub entry_kind: EntryKind,
     pub content_type: ContentType,
     pub published_at: Option<UtcDateTime>,
@@ -234,9 +263,15 @@ macro_rules! feed_link_view_select_sql {
         "SELECT fl.feed_a_id,
                 COALESCE(NULLIF(TRIM(fs_a.feed_title), ''), NULLIF(TRIM(e_a.title), ''), fs_a.feed_url) AS feed_a_title,
                 fs_a.source_type AS feed_a_type,
+                e_a.thumbnail_url AS feed_a_thumbnail_url,
+                fs_a.feed_url AS feed_a_url,
+                fs_a.site_url AS feed_a_site_url,
                 fl.feed_b_id,
                 COALESCE(NULLIF(TRIM(fs_b.feed_title), ''), NULLIF(TRIM(e_b.title), ''), fs_b.feed_url) AS feed_b_title,
                 fs_b.source_type AS feed_b_type,
+                e_b.thumbnail_url AS feed_b_thumbnail_url,
+                fs_b.feed_url AS feed_b_url,
+                fs_b.site_url AS feed_b_site_url,
                 fl.status,
                 fl.origin,
                 fl.static_video_feed_id,
@@ -853,6 +888,8 @@ impl<'a> SimulcastRepo<'a> {
                     COALESCE(NULLIF(TRIM(fs_primary.feed_title), ''), NULLIF(TRIM(fe_primary.title), ''), fs_primary.feed_url) AS feed_title,
                     fs_primary.source_type AS feed_type,
                     fe_primary.thumbnail_url AS feed_thumbnail_url,
+                    fs_primary.feed_url AS feed_url,
+                    fs_primary.site_url AS feed_site_url,
                     i.url,
                     i.title,
                     i.kind AS entry_kind, ",
@@ -1044,9 +1081,13 @@ impl<'a> SimulcastRepo<'a> {
              SELECT i.id AS entry_id,
                     i.title,
                     i.url,
+                    i.thumbnail_url,
                     fs_primary.collection_id AS feed_id,
                     COALESCE(NULLIF(TRIM(fs_primary.feed_title), ''), NULLIF(TRIM(fe_primary.title), ''), fs_primary.feed_url) AS feed_title,
                     fs_primary.source_type AS feed_type,
+                    fe_primary.thumbnail_url AS feed_thumbnail_url,
+                    fs_primary.feed_url AS feed_url,
+                    fs_primary.site_url AS feed_site_url,
                     i.kind AS entry_kind, ",
             )
             .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
@@ -1680,7 +1721,8 @@ impl<'a> SimulcastRepo<'a> {
                     COALESCE(NULLIF(TRIM(fs.feed_title), ''), NULLIF(TRIM(e.title), ''), fs.feed_url) AS title,
                     fs.source_type,
                     fs.feed_url,
-                    fs.site_url
+                    fs.site_url,
+                    e.thumbnail_url
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE e.merged_into_id IS NULL

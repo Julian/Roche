@@ -1,14 +1,17 @@
 package com.grayvines.roche.core
 
+import uniffi.roche_core_ffi.dearrowIsValidVideoId
 import uniffi.roche_core_ffi.feedExtractHtmlFaviconUrls
 import uniffi.roche_core_ffi.urlExtractAllImagesFromHtml
 import uniffi.roche_core_ffi.urlExtractCleanDomain
 import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
+import uniffi.roche_core_ffi.urlExtractPreviewThumbnailFromHtml
 import uniffi.roche_core_ffi.urlIsNonThumbnail
 import uniffi.roche_core_ffi.urlIsSvgFavicon
 import uniffi.roche_core_ffi.urlIsValidRasterFaviconResponse
 import uniffi.roche_core_ffi.urlResolveAndValidateFavicon
 import uniffi.roche_core_ffi.urlResolveFaviconCandidates
+import uniffi.roche_core_ffi.urlYoutubeThumbnail
 
 internal fun extractCleanDomain(rawUrl: String): String = urlExtractCleanDomain(rawUrl)
 
@@ -54,3 +57,20 @@ internal fun extractFirstImageUrlFromHtml(html: String?, baseUrl: String? = null
 
 internal fun extractAllImageUrlsFromHtml(html: String?, baseUrl: String? = null): List<String> =
     html?.let { urlExtractAllImagesFromHtml(it, baseUrl) }.orEmpty()
+
+internal fun extractPreviewThumbnailFromHtml(html: String?, baseUrl: String? = null): String? =
+    html?.let {
+        urlExtractPreviewThumbnailFromHtml(it, baseUrl)
+    }
+
+internal fun youtubeThumbnailUrl(rawUrl: String?): String? =
+    rawUrl?.takeIf { it.isNotBlank() }?.let { urlYoutubeThumbnail(it) }
+
+internal fun youtubeThumbnailUrlForVideoId(videoId: String?): String? {
+    val clean = videoId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return if (dearrowIsValidVideoId(clean)) {
+        "https://i.ytimg.com/vi/$clean/hqdefault.jpg"
+    } else {
+        null
+    }
+}

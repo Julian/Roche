@@ -136,6 +136,38 @@ class DeArrowUiAndImageTest {
     }
 
     @Test
+    fun `inactiveDeArrowUiResult falls back to deterministic YouTube thumbnail when DeArrow is disabled`() {
+        val missingThumb =
+            inactiveDeArrowUiResult(
+                videoId = "dQw4w9WgXcQ",
+                originalTitle = "Video Title",
+                originalThumbnailUrl = null,
+            )
+        assertEquals(YT_THUMB, missingThumb.primaryThumbnailUrl)
+        assertEquals(null, missingThumb.fallbackThumbnailUrl)
+        assertFalse(missingThumb.hasOverride)
+        assertFalse(missingThumb.isDeArrowThumbnail)
+
+        val customThumb =
+            inactiveDeArrowUiResult(
+                videoId = "dQw4w9WgXcQ",
+                originalTitle = "Video Title",
+                originalThumbnailUrl = FEED_FALLBACK_THUMB,
+            )
+        assertEquals(FEED_FALLBACK_THUMB, customThumb.primaryThumbnailUrl)
+        assertEquals(YT_THUMB, customThumb.fallbackThumbnailUrl)
+
+        val nonYoutube =
+            inactiveDeArrowUiResult(
+                videoId = null,
+                originalTitle = "Article Title",
+                originalThumbnailUrl = null,
+            )
+        assertEquals(null, nonYoutube.primaryThumbnailUrl)
+        assertEquals(null, nonYoutube.fallbackThumbnailUrl)
+    }
+
+    @Test
     fun `buildEntryImageModels puts leading DeArrow thumbnail ahead of serverMediaId with fallbacks`() {
         val withDeArrow =
             buildEntryImageModels(

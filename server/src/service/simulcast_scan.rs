@@ -5,6 +5,7 @@ use std::{
 
 use roche_core::{
     UtcDateTime,
+    feeds::{resolve_and_validate_favicon_url, resolve_favicon_candidates},
     identity::canonicalize_url_match_key,
     math::strip_inline_math_delimiters,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, canonical_link_pair},
@@ -45,9 +46,25 @@ pub struct FeedLinkSuggestionView {
     pub feed_a_id: String,
     pub feed_a_title: String,
     pub feed_a_type: FeedType,
+    #[serde(default)]
+    pub feed_a_thumbnail_url: Option<String>,
+    #[serde(skip)]
+    pub(crate) feed_a_url: String,
+    #[serde(skip)]
+    pub(crate) feed_a_site_url: Option<String>,
+    #[serde(default)]
+    pub feed_a_favicon_candidates: Vec<String>,
     pub feed_b_id: String,
     pub feed_b_title: String,
     pub feed_b_type: FeedType,
+    #[serde(default)]
+    pub feed_b_thumbnail_url: Option<String>,
+    #[serde(skip)]
+    pub(crate) feed_b_url: String,
+    #[serde(skip)]
+    pub(crate) feed_b_site_url: Option<String>,
+    #[serde(default)]
+    pub feed_b_favicon_candidates: Vec<String>,
     pub reason: FeedMatchReason,
     pub confidence: f64,
     pub observed_cross_links: u32,
@@ -184,18 +201,30 @@ fn compute_padded_date_window(
     (start, end)
 }
 
-async fn load_feed_candidates(db: &Db) -> DbResult<Vec<FeedMatchCandidate>> {
+struct LoadedScanFeeds {
+    candidates: Vec<FeedMatchCandidate>,
+    thumbnails: HashMap<String, Option<String>>,
+}
+
+async fn load_feed_candidates_with_thumbs(db: &Db) -> DbResult<LoadedScanFeeds> {
     let rows = db.simulcast().list_scan_feeds().await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| FeedMatchCandidate {
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut thumbnails = HashMap::with_capacity(rows.len());
+    for r in rows {
+        thumbnails.insert(r.id.clone(), r.thumbnail_url);
+        candidates.push(FeedMatchCandidate {
             id: r.id,
             title: plain_title(&r.title),
             source_type: r.source_type,
             feed_url: r.feed_url,
             site_url: r.site_url,
-        })
-        .collect())
+        });
+    }
+    Ok(LoadedScanFeeds { candidates, thumbnails })
+}
+
+async fn load_feed_candidates(db: &Db) -> DbResult<Vec<FeedMatchCandidate>> {
+    Ok(load_feed_candidates_with_thumbs(db).await?.candidates)
 }
 
 fn resolve_target_feed_id(feeds: &[FeedMatchCandidate], raw_ref: &str) -> DbResult<String> {
@@ -258,16 +287,55 @@ async fn load_existing_cross_feed_entry_link_counts(
 fn to_feed_link_suggestion_view(
     link: &DiscoveredFeedLink,
     feed_by_id: &HashMap<String, &FeedMatchCandidate>,
+    thumbnails: &HashMap<String, Option<String>>,
 ) -> Option<FeedLinkSuggestionView> {
     let first = feed_by_id.get(&link.feed_a_id)?;
     let second = feed_by_id.get(&link.feed_b_id)?;
+    let first_raw_thumb = thumbnails.get(&first.id).and_then(Option::as_deref);
+    let second_raw_thumb = thumbnails.get(&second.id).and_then(Option::as_deref);
+    let first_thumbnail_url = first_raw_thumb.and_then(|raw| {
+        resolve_and_validate_favicon_url(
+            raw,
+            first.site_url.as_deref().or(Some(first.feed_url.as_str())),
+        )
+    });
+    let second_thumbnail_url = second_raw_thumb.and_then(|raw| {
+        resolve_and_validate_favicon_url(
+            raw,
+            second.site_url.as_deref().or(Some(second.feed_url.as_str())),
+        )
+    });
+    let first_favicon_candidates = resolve_favicon_candidates(
+        first_thumbnail_url.as_deref(),
+        first.site_url.as_deref(),
+        Some(first.feed_url.as_str()),
+        None,
+        false,
+        true,
+    );
+    let second_favicon_candidates = resolve_favicon_candidates(
+        second_thumbnail_url.as_deref(),
+        second.site_url.as_deref(),
+        Some(second.feed_url.as_str()),
+        None,
+        false,
+        true,
+    );
     Some(FeedLinkSuggestionView {
         feed_a_id: first.id.clone(),
         feed_a_title: first.title.clone(),
         feed_a_type: first.source_type,
+        feed_a_thumbnail_url: first_thumbnail_url,
+        feed_a_url: first.feed_url.clone(),
+        feed_a_site_url: first.site_url.clone(),
+        feed_a_favicon_candidates: first_favicon_candidates,
         feed_b_id: second.id.clone(),
         feed_b_title: second.title.clone(),
         feed_b_type: second.source_type,
+        feed_b_thumbnail_url: second_thumbnail_url,
+        feed_b_url: second.feed_url.clone(),
+        feed_b_site_url: second.site_url.clone(),
+        feed_b_favicon_candidates: second_favicon_candidates,
         reason: link.reason,
         confidence: link.confidence,
         observed_cross_links: link.observed_cross_links,
@@ -507,7 +575,9 @@ async fn run_tier1_cross_link_scan(
 /// - Never overrides existing `'linked'` or `'rejected'` rows in `feed_links` or `entry_links`.
 #[allow(clippy::too_many_lines)]
 pub async fn scan_simulcasts(db: &Db, opts: SimulcastScanOptions) -> DbResult<SimulcastScanReport> {
-    let feeds = load_feed_candidates(db).await?;
+    let loaded = load_feed_candidates_with_thumbs(db).await?;
+    let feeds = loaded.candidates;
+    let feed_thumbnails = loaded.thumbnails;
     let target_feed_id = match opts.feed_id.as_deref() {
         Some(raw) => Some(resolve_target_feed_id(&feeds, raw)?),
         None => None,
@@ -575,11 +645,11 @@ pub async fn scan_simulcasts(db: &Db, opts: SimulcastScanOptions) -> DbResult<Si
         .suggestions
         .into_iter()
         .filter(|l| matches_target(&l.feed_a_id, &l.feed_b_id))
-        .filter_map(|l| to_feed_link_suggestion_view(&l, &feed_by_id))
+        .filter_map(|l| to_feed_link_suggestion_view(&l, &feed_by_id, &feed_thumbnails))
         .collect();
     let proposed_feed_links: Vec<FeedLinkSuggestionView> = auto_feed_links
         .iter()
-        .filter_map(|l| to_feed_link_suggestion_view(l, &feed_by_id))
+        .filter_map(|l| to_feed_link_suggestion_view(l, &feed_by_id, &feed_thumbnails))
         .collect();
 
     let mut feed_links_created = 0usize;
@@ -739,7 +809,8 @@ pub async fn scan_simulcasts(db: &Db, opts: SimulcastScanOptions) -> DbResult<Si
 /// Surfaces both un-applied high-confidence `auto_links` and lower-confidence `suggestions`,
 /// excluding all pairs already `'linked'` or `'rejected'`.
 pub async fn list_feed_link_suggestions(db: &Db) -> DbResult<Vec<FeedLinkSuggestionView>> {
-    let feeds = load_feed_candidates(db).await?;
+    let loaded = load_feed_candidates_with_thumbs(db).await?;
+    let feeds = loaded.candidates;
     if feeds.len() < 2 {
         return Ok(Vec::new());
     }
@@ -753,7 +824,7 @@ pub async fn list_feed_link_suggestions(db: &Db) -> DbResult<Vec<FeedLinkSuggest
         .auto_links
         .into_iter()
         .chain(discovery.suggestions)
-        .filter_map(|link| to_feed_link_suggestion_view(&link, &feed_by_id))
+        .filter_map(|link| to_feed_link_suggestion_view(&link, &feed_by_id, &loaded.thumbnails))
         .collect();
     out.sort_by(|a, b| {
         b.confidence

@@ -6,9 +6,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.boards.BoardPreviewRepository
 import com.grayvines.roche.data.dearrow.DeArrowRepository
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
@@ -101,6 +103,15 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
+    val boardPreviewRepository: BoardPreviewRepository by lazy {
+        BoardPreviewRepository(
+            publicWebFetcher = publicWebFetcher,
+            scope = appScope,
+            cacheDir = appContext.cacheDir,
+            isOffline = { networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE },
+        )
+    }
+
     internal val serverConnectivity: ServerConnectivityState by lazy {
         ServerConnectivityState(isVpnActive = networkTierProvider::isVpnTransportActive)
     }
@@ -116,6 +127,8 @@ class AppGraph(context: Context) : AutoCloseable {
             albumStreamingResolver = AlbumStreamingResolver(transport = publicWebFetcher.transport),
             publicWebFetcher = publicWebFetcher,
             serverConnectivity = serverConnectivity,
+            peekBoardPreviewThumbnail = boardPreviewRepository::peekThumbnail,
+            onBoardExtractedThumbnail = boardPreviewRepository::seedFound,
         )
     }
 

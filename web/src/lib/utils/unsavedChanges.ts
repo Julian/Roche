@@ -140,6 +140,7 @@ export interface EntryEditDraft {
   releaseYear: string | number | null;
   summary: string;
   url: string;
+  thumbnailUrl: string;
   doi: string;
   arxiv: string;
   isbn: string;
@@ -158,6 +159,7 @@ export function createEntryEditDraft(entry: CatalogEntry): EntryEditDraft {
     releaseYear: entry.release_year != null ? String(entry.release_year) : '',
     summary: entry.summary ?? '',
     url: entry.url ?? '',
+    thumbnailUrl: entry.thumbnail_url ?? '',
     doi: findIdentifierValue(entry, 'doi'),
     arxiv: findIdentifierValue(entry, 'arxiv'),
     isbn: findIdentifierValue(entry, 'isbn'),
@@ -182,6 +184,7 @@ export function isEntryEditDraftDirty(
   if (trimmedText(draft.title) !== trimmedText(initial.title)) return true;
   if (trimmedText(draft.summary) !== trimmedText(initial.summary)) return true;
   if (normalizedUrl(draft.url) !== normalizedUrl(initial.url)) return true;
+  if (normalizedUrl(draft.thumbnailUrl) !== normalizedUrl(initial.thumbnailUrl)) return true;
   if (draft.kind === 'artist') return false;
   if (!arraysEqual(parseCsvList(draft.creators), parseCsvList(initial.creators))) return true;
   if (trimmedText(draft.publishedDate) !== trimmedText(initial.publishedDate)) return true;

@@ -9,6 +9,7 @@ pub mod http_auth;
 mod http_media;
 mod items;
 mod media;
+mod previews;
 mod simulcast;
 mod sync;
 mod tags;
@@ -325,6 +326,7 @@ impl ApiRoutes {
     fn board_routes() -> Router<Arc<RocheService>> {
         Router::new()
             .route("/api/v1/boards", get(boards::boards_list).post(boards::boards_create))
+            .route("/api/v1/boards/previews", post(previews::boards_previews_post))
             .route(
                 "/api/v1/boards/{id}",
                 patch(boards::boards_update).delete(boards::boards_delete),

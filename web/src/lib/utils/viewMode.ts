@@ -286,11 +286,20 @@ export function feedsViewScopeKey(kindFilter: 'all' | FeedType): string {
 export function inboxViewScopeKey(opts: {
   feedId?: string | null;
   kindParam?: string | null;
-}): string | null {
+  tagId?: string | null;
+}): string {
   const cleanFeedId = opts.feedId?.trim();
   if (cleanFeedId) return `inbox:feed:${cleanFeedId}`;
-  if (opts.kindParam?.trim().toLowerCase() === 'video') return 'inbox:kind:video';
-  return null;
+  const cleanTagId = opts.tagId?.trim();
+  if (cleanTagId) return `inbox:tag:${cleanTagId}`;
+  const cleanKind = opts.kindParam?.trim().toLowerCase();
+  if (cleanKind) return `inbox:kind:${cleanKind}`;
+  return 'inbox:all';
+}
+
+export function boardsViewScopeKey(boardId?: string | null): string {
+  const cleanBoardId = boardId?.trim();
+  return cleanBoardId ? `boards:${cleanBoardId}` : 'boards';
 }
 
 export function wantQueueViewScopeKey(collectionId: string): string {
@@ -836,11 +845,12 @@ export function defaultFeedsViewConfig(kindFilter: 'all' | FeedType): ViewModeCo
 }
 
 /** Whether the Inbox / Feed Stream header should display the view switcher. */
-export function canSwitchInboxView(opts: {
+export function canSwitchInboxView(_opts?: {
   activeFeed?: Pick<Feed, 'id' | 'feed_type'> | null;
   kindParam?: string | null;
+  tagId?: string | null;
 }): boolean {
-  return Boolean(opts.activeFeed) || opts.kindParam?.trim().toLowerCase() === 'video';
+  return true;
 }
 
 /** Default Web view config for the Inbox / Feed Stream. */
@@ -854,6 +864,11 @@ export function defaultInboxViewConfig(opts: {
   if (opts.activeFeed?.feed_type === 'youtube') {
     return { mode: 'grid', showLabels: true, columns: null };
   }
+  return { mode: 'list', showLabels: true, columns: null };
+}
+
+/** Default Web view config for Boards. */
+export function defaultBoardsViewConfig(): ViewModeConfig {
   return { mode: 'list', showLabels: true, columns: null };
 }
 
@@ -924,15 +939,20 @@ export function aspectForInboxStream(opts: {
   activeFeed?: Pick<Feed, 'feed_type'> | null;
   kindParam?: string | null;
 }): ArtworkAspect {
-  if (opts.kindParam?.trim().toLowerCase() === 'video') return 'landscape';
+  const cleanKind = opts.kindParam?.trim().toLowerCase();
+  if (cleanKind === 'video' || cleanKind === 'article') return 'landscape';
+  if (cleanKind === 'podcast' || cleanKind === 'audio' || cleanKind === 'paper' || cleanKind === 'pdf') {
+    return 'square';
+  }
   switch (opts.activeFeed?.feed_type) {
     case 'youtube':
     case 'rss':
       return 'landscape';
     case 'podcast':
     case 'arxiv':
-    default:
       return 'square';
+    default:
+      return 'landscape';
   }
 }
 

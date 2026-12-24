@@ -568,6 +568,9 @@ fn resolve_sync_entry_summary_and_thumb(
             .filter(|s| !s.is_empty())
     };
 
+    let is_user_edited =
+        roche_core::crdt::extract_entry_edited_hlc_from_value(rec.metadata.as_ref()).is_some();
+
     let clean_thumb = if rec.feed_source.is_some() {
         rec.thumbnail_url
             .as_deref()
@@ -577,11 +580,14 @@ fn resolve_sync_entry_summary_and_thumb(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|u| {
-                resolve_and_validate_thumbnail_url(u, parsed_url)
-                    .or_else(|| parse_public_url(u).ok().map(String::from))
+            .and_then(|u| resolve_and_validate_thumbnail_url(u, parsed_url))
+            .or_else(|| {
+                if is_user_edited {
+                    None
+                } else {
+                    clean_html.and_then(|h| extract_first_image_url_with_base(h, parsed_url))
+                }
             })
-            .or_else(|| clean_html.and_then(|h| extract_first_image_url_with_base(h, parsed_url)))
     };
 
     (clean_summary, clean_thumb)
@@ -1406,5 +1412,67 @@ mod tests {
         bare_arxiv.url = Some("arxiv:2301.07041".to_owned());
         let prep_bare = prepare_sync_entry(bare_arxiv);
         assert_eq!(prep_bare.arxiv_id.as_deref(), Some("2301.07041"));
+    }
+
+    #[test]
+    fn test_prepare_sync_entry_respects_user_cleared_thumbnail_and_rejects_svg_non_feed_thumbs() {
+        let html_with_img =
+            r#"<article><p>Lead</p><img src="https://cdn.example.com/body-hero.jpg"></article>"#;
+
+        // 1. Unedited non-feed entry with thumbnail_url: None extracts first body image.
+        let mut unedited = sample_sync_entry("unedited-thumb");
+        unedited.url = Some("https://blog.example.com/post-1".to_owned());
+        unedited.content = Some(SyncEntryContent {
+            content_type: ContentType::Article,
+            content_html: Some(html_with_img.to_owned()),
+            audio_url: None,
+            video_url: None,
+            duration: None,
+        });
+        let prep_unedited = prepare_sync_entry(unedited.clone());
+        assert_eq!(
+            prep_unedited.clean_thumb.as_deref(),
+            Some("https://cdn.example.com/body-hero.jpg")
+        );
+
+        // 2. User-edited entry (`edited_hlc` set) with thumbnail_url: None must NOT resurrect
+        //    a thumbnail from content_html.
+        let mut edited_cleared = unedited;
+        edited_cleared.id = "edited-cleared-thumb".to_owned();
+        edited_cleared.metadata =
+            Some(serde_json::json!({ "edited_hlc": "001795463000005-0000-peer-a" }));
+        let prep_edited = prepare_sync_entry(edited_cleared);
+        assert_eq!(prep_edited.clean_thumb, None);
+
+        // 3. Non-feed entries must NOT bypass resolve_and_validate_thumbnail_url for .svg / .ico
+        //    / emoji / tracking pixels.
+        for bad_thumb in [
+            "https://blog.example.com/logo.svg",
+            "https://blog.example.com/favicon.ico",
+            "https://s.w.org/images/core/emoji/15/72x72/1f600.png",
+            "https://blog.example.com/pixel.gif",
+        ] {
+            let mut rec = sample_sync_entry("bad-non-feed-thumb");
+            rec.url = Some("https://blog.example.com/post-2".to_owned());
+            rec.thumbnail_url = Some(bad_thumb.to_owned());
+            let prep = prepare_sync_entry(rec);
+            assert_eq!(
+                prep.clean_thumb, None,
+                "non-feed sync entry must reject disallowed thumbnail {bad_thumb}"
+            );
+        }
+
+        // 4. Feed entries still allow valid .svg and .ico favicons via favicon validator.
+        let mut feed_rec = sample_sync_entry("feed-svg-icon");
+        feed_rec.kind = EntryKind::Collection;
+        feed_rec.url = Some("https://blog.example.com/".to_owned());
+        feed_rec.thumbnail_url = Some("https://blog.example.com/logo.svg".to_owned());
+        feed_rec.feed_source = Some(SyncFeedSource {
+            feed_url: "https://blog.example.com/feed.xml".to_owned(),
+            source_type: FeedType::Rss,
+            ..SyncFeedSource::default()
+        });
+        let prep_feed = prepare_sync_entry(feed_rec);
+        assert_eq!(prep_feed.clean_thumb.as_deref(), Some("https://blog.example.com/logo.svg"));
     }
 }

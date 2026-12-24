@@ -1,5 +1,5 @@
 import { clampPlaybackSpeed } from '../../utils/playbackTrim';
-import { safeHttpHref } from '../../utils/urlSecurity';
+import { safeHttpHref, safeImageSrc } from '../../utils/urlSecurity';
 
 export const STORAGE_KEY = 'roche_active_audio_v1';
 export const GLOBAL_RATE_KEY = 'roche_audio_default_rate_v1';
@@ -14,6 +14,7 @@ export interface AudioTrack {
   src: string;
   audioUrl: string | null;
   artworkUrl: string | null;
+  artworkFallbackUrl?: string | null;
   currentTime: number;
   duration: number;
   rate: number;
@@ -68,7 +69,8 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
       feed: parsed.feed ?? '',
       src: parsed.src,
       audioUrl: safeHttpHref(parsed.audioUrl),
-      artworkUrl: safeHttpHref(parsed.artworkUrl),
+      artworkUrl: safeImageSrc(parsed.artworkUrl),
+      artworkFallbackUrl: safeImageSrc(parsed.artworkFallbackUrl),
       currentTime: Number(parsed.currentTime ?? 0) || 0,
       duration: Number(parsed.duration ?? 0) || 0,
       rate: restoredRate,

@@ -37,6 +37,7 @@ import com.grayvines.roche.platform.launchStreamingResolution
 import com.grayvines.roche.platform.resolveEnrichedAlbumLaunch
 import com.grayvines.roche.platform.resolveInitialAlbumLaunchPlan
 import com.grayvines.roche.playback.PodcastPlaybackService
+import com.grayvines.roche.ui.boards.LocalBoardPreviewRepository
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
 import com.grayvines.roche.ui.components.LocalDeArrowRepository
 import com.grayvines.roche.ui.components.LocalRocheImageEngine
@@ -108,6 +109,7 @@ class MainActivity : ComponentActivity() {
         val pdfDocumentStore = appGraph.pdfDocumentStore
         val articleBlockCache = appGraph.articleBlockCache
         val deArrowRepository = appGraph.deArrowRepository
+        val boardPreviewRepository = appGraph.boardPreviewRepository
 
         setContent {
             val initialRootConfig =
@@ -131,6 +133,7 @@ class MainActivity : ComponentActivity() {
                 LocalPdfDocumentStore provides pdfDocumentStore,
                 LocalArticleBlockCache provides articleBlockCache,
                 LocalDeArrowRepository provides deArrowRepository,
+                LocalBoardPreviewRepository provides boardPreviewRepository,
             ) {
                 RocheTheme(
                     themeMode = rootConfig.themeMode,

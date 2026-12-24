@@ -474,14 +474,38 @@ class ViewModeResolutionTest {
 
     @Test
     fun `inbox view mode defaults, podcast cover fallback, captions, and TalkBack labels stay accurate`() {
-        assertNull(resolveInboxViewModeScopeKey(null, InboxFormatFilter.ALL))
+        assertEquals("inbox:all", resolveInboxViewModeScopeKey(null, InboxFormatFilter.ALL))
+        assertEquals(
+            "inbox:kind:podcast",
+            resolveInboxViewModeScopeKey(null, InboxFormatFilter.PODCASTS),
+        )
+        assertEquals(
+            "inbox:kind:article",
+            resolveInboxViewModeScopeKey(null, InboxFormatFilter.ARTICLES),
+        )
+        assertEquals(
+            "inbox:kind:paper",
+            resolveInboxViewModeScopeKey(null, InboxFormatFilter.PAPERS),
+        )
+        assertEquals(
+            "inbox:kind:audio",
+            resolveInboxViewModeScopeKey(null, InboxFormatFilter.AUDIO),
+        )
         assertEquals(
             INBOX_VIDEO_VIEW_MODE_SCOPE_KEY,
             resolveInboxViewModeScopeKey(null, InboxFormatFilter.VIDEOS),
         )
         assertEquals(
+            "inbox:tag:rust",
+            resolveInboxViewModeScopeKey(null, InboxFormatFilter.ALL, selectedTag = "Rust"),
+        )
+        assertEquals(
             "inbox:feed:feed-yt",
             resolveInboxViewModeScopeKey("feed-yt", InboxFormatFilter.ALL),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            resolveInboxDefaultViewConfig(null, InboxFormatFilter.ALL),
         )
         assertEquals(
             ViewModeConfig(DisplayViewMode.GRID, showLabels = true),

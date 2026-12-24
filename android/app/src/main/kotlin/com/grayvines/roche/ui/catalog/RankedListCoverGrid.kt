@@ -18,6 +18,7 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.inferForCollection
 import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.model.computeArtworkCoverage
@@ -41,6 +42,7 @@ import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
+import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.MainAction
 
 private val GALLERY_TIER_ORDER: List<Char?> = listOf('S', 'A', 'B', 'C', 'D', null)
@@ -52,6 +54,7 @@ private data class RankedGridItemEnv(
     val collectionState: CatalogCollectionUiState,
     val presentation: CoverViewPresentation,
     val readableIds: Set<String>,
+    val entryById: Map<String, InboxEntry>,
     val subscribedFeedIds: Set<String>,
     val showQualityMeta: Boolean,
     val onAction: (MainAction) -> Unit,
@@ -174,6 +177,7 @@ internal fun RankedDetailCoverGrid(
     collectionState: CatalogCollectionUiState,
     presentation: CoverViewPresentation,
     readableIds: Set<String>,
+    entryById: Map<String, InboxEntry> = emptyMap(),
     subscribedFeedIds: Set<String>,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
@@ -205,6 +209,7 @@ internal fun RankedDetailCoverGrid(
             collectionState = collectionState,
             presentation = presentation,
             readableIds = readableIds,
+            entryById = entryById,
             subscribedFeedIds = subscribedFeedIds,
             showQualityMeta = showQualityMeta,
             onAction = onAction,
@@ -315,6 +320,7 @@ private fun LazyGridScope.rankedGridItems(
                 resolveRowCanRank(item, env.collectionState, env.activeList, env.canRankInList),
             presentation = env.presentation,
             readableIds = env.readableIds,
+            entryById = env.entryById,
             subscribedFeedIds = env.subscribedFeedIds,
             showQualityMeta = env.showQualityMeta,
             onAction = env.onAction,
@@ -330,6 +336,7 @@ private fun RankedCoverGridTileHost(
     canRankInList: Boolean,
     presentation: CoverViewPresentation,
     readableIds: Set<String>,
+    entryById: Map<String, InboxEntry>,
     subscribedFeedIds: Set<String>,
     showQualityMeta: Boolean,
     onAction: (MainAction) -> Unit,
@@ -347,6 +354,11 @@ private fun RankedCoverGridTileHost(
         )
     val onTap = actions.onOpen ?: actions.onOpenContextSheet
     val entry = item.entry
+    val matchedEntry = entryById[entry.id]
+    val (primaryThumb, fallbackThumb) =
+        remember(entry.thumbnailUrl, matchedEntry) {
+            resolveMatchedCoverUrls(entry.thumbnailUrl, matchedEntry)
+        }
     val accessibilityLabel =
         remember(item, showQualityMeta) {
             buildCatalogTileContentDescription(item, showQualityMeta)
@@ -356,7 +368,10 @@ private fun RankedCoverGridTileHost(
             testTag = "ranked_entry_tile_${entry.id}",
             title = entry.title,
             kind = entry.kind,
-            thumbnailUrl = entry.thumbnailUrl,
+            thumbnailUrl = primaryThumb,
+            fallbackThumbnailUrl = fallbackThumb,
+            serverMediaId = matchedEntry?.thumbnailMediaId,
+            offlineItemId = matchedEntry?.id ?: entry.id.takeIf { it in readableIds },
             accessibilityLabel = accessibilityLabel,
             url = entry.url,
         )
@@ -425,4 +440,22 @@ private fun RankedBookplateTile(
                 null
             },
     )
+}
+
+internal fun resolveMatchedCoverUrls(
+    catalogThumbnailUrl: String?,
+    matchedEntry: InboxEntry?,
+): Pair<String?, String?> {
+    val inboxUrls = matchedEntry?.let(::resolveInboxCoverThumbnailUrls)
+    val inboxPrimary = inboxUrls?.first
+    val inboxFallback = inboxUrls?.second
+    val catalogThumb = catalogThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val primary = catalogThumb ?: inboxPrimary
+    val fallback =
+        if (primary == inboxPrimary) {
+            inboxFallback
+        } else {
+            inboxPrimary ?: inboxFallback
+        }
+    return primary to fallback
 }

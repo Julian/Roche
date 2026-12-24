@@ -162,8 +162,9 @@ describe('createStreamItemController', () => {
     expect(ctrl.progressPct).toBe(50);
     expect(ctrl.remainingText).toBe('15m left');
 
-    // Switching feedType to 'podcast' enables both tile fallback and audio player artwork fallback.
+    // Switching feedType to 'podcast' enables row, tile, and audio player artwork fallback.
     feedType = 'podcast';
+    expect(ctrl.rowThumbnailUrl).toBe('https://cdn.example/feed-art.jpg');
     expect(ctrl.tileArtworkUrl).toBe('https://cdn.example/feed-art.jpg');
 
     const triggerEl = {} as HTMLElement;
@@ -175,6 +176,72 @@ describe('createStreamItemController', () => {
         audioUrl: 'https://cdn.example/ep.mp3',
       }),
     );
+  });
+
+  it('prefers local thumbnail_media_id and resolves deterministic YouTube thumbnails whether DeArrow is OFF or ON', async () => {
+    vi.useFakeTimers();
+    try {
+      dearrow.resetForTests();
+
+      // Local downloaded thumbnail takes precedence over remote thumbnail_url with remote fallback
+      const localItem = makeItem({
+        thumbnail_media_id: 'thumb-media-9',
+        thumbnail_url: 'https://cdn.example/remote.jpg',
+      });
+      const localCtrl = createStreamItemController({
+        get item() {
+          return localItem;
+        },
+      });
+      expect(localCtrl.rowThumbnailUrl).toBe('/api/v1/media/thumb-media-9');
+      expect(localCtrl.rowThumbnailFallbackUrl).toBe('https://cdn.example/remote.jpg');
+      expect(localCtrl.tileArtworkUrl).toBe('/api/v1/media/thumb-media-9');
+
+      // YouTube video without stored thumbnail resolves hqdefault.jpg when DeArrow is OFF
+      const ytNoThumb = makeItem({
+        title: 'Clean Talk',
+        url: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+        entry_kind: 'video',
+        content_type: 'video',
+        thumbnail_url: null,
+        feed_thumbnail_url: 'https://yt3.googleusercontent.com/avatar=s900',
+      });
+      const ytCtrl = createStreamItemController({
+        get item() {
+          return ytNoThumb;
+        },
+        get feedType() {
+          return 'youtube' as const;
+        },
+      });
+      expect(ytCtrl.rowThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+      expect(ytCtrl.tileArtworkUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+
+      // When DeArrow is ON and thumbnail_is_original is true with null item.thumbnail_url,
+      // tileArtworkUrl still resolves hqdefault.jpg cleanly.
+      vi.spyOn(endpoints.dearrow, 'branding').mockResolvedValue({
+        entries: {
+          '9bZkp7q19f0': {
+            video_id: '9bZkp7q19f0',
+            title: null,
+            title_is_original: true,
+            thumbnail_timestamp: null,
+            thumbnail_is_original: true,
+            thumbnail_is_crowdsourced: false,
+            thumbnail_url: null,
+          },
+        },
+        failed_ids: [],
+      });
+      dearrow.setEnabled(true);
+      void ytCtrl.tileArtworkUrl;
+      await vi.advanceTimersByTimeAsync(35);
+      expect(ytCtrl.tileArtworkUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+      expect(ytCtrl.rowThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+    } finally {
+      dearrow.resetForTests();
+      vi.useRealTimers();
+    }
   });
 
   it('applies DeArrow title, thumbnail fallback, and clears raw titleHtml on handlePlay', async () => {

@@ -523,11 +523,18 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await flushCssTransitions(page);
 
     // -------------------------------------------------------------------------
-    // 4. Inbox & Single Feed Streams: Mixed Inbox has no switcher;
+    // 4. Inbox & Single Feed Streams: Mixed Inbox supports List <-> Grid (defaults to List);
     //    Video filter & YouTube feed default to continuous 16:9 Grid (labels ON)
     // -------------------------------------------------------------------------
     await gotoAndAssertOk(page, baseUrl, '/', '/');
-    await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
+    const mixedInboxSwitch = page.locator('[aria-label="Stream view mode"]');
+    await expect(mixedInboxSwitch).toHaveAttribute('data-view-mode', 'list');
+    await mixedInboxSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/ (mixed inbox grid, light)');
+    await assertAccessible(page, '/ (mixed inbox grid, light)');
+    await mixedInboxSwitch.locator('[data-view-option="list"]').click();
+    await expect(mixedInboxSwitch).toHaveAttribute('data-view-mode', 'list');
 
     await gotoAndAssertOk(page, baseUrl, '/?kind=video', '/');
     const streamSwitch = page.locator('[aria-label="Stream view mode"]');
@@ -803,8 +810,31 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       }
     }
 
-    // 3b. v shortcut is disabled on mixed Home Inbox (/) where switcher is hidden
+    // 3b. v shortcut toggles List <-> Grid on mixed Home Inbox (/) and is a no-op on /search
     await gotoAndAssertOk(page, baseUrl, '/', '/');
+    const homeSwitch = page.locator('[aria-label="Stream view mode"]');
+    await expect(homeSwitch).toHaveCount(1);
+    await expect(homeSwitch.locator('button', { hasText: 'List' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.keyboard.press('v');
+    await expect(homeSwitch.locator('button', { hasText: 'Grid' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.keyboard.press('v');
+    await expect(homeSwitch.locator('button', { hasText: 'List' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.evaluate(() => {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
+      }
+    });
+
+    await gotoAndAssertOk(page, baseUrl, '/search?q=Design', '/search');
     await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
     await page.keyboard.press('v');
     await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);

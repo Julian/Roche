@@ -13,11 +13,13 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parsePublicationDateStr
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stampEntryEditedHlc
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
@@ -46,6 +48,12 @@ internal suspend fun updateEntryInDao(
     val nextUrl = resolveEditedUrl(existing.url, input.url, input.clearUrl)
     val (nextPublishedAt, nextReleaseYear) = harmonizeEditedDates(existing, input)
     val nextSummary = resolveEditedSummary(existing.summary, input.summary, input.clearSummary)
+    val nextThumbnailUrl =
+        resolveEditedThumbnailUrl(
+            existing.thumbnailUrl,
+            input.thumbnailUrl,
+            input.clearThumbnailUrl,
+        )
     val identPatches = buildIdentPatches(nextKind, existing.url, nextUrl, input)
     ensureNoIdentifierConflicts(dao, resolvedId, nextKind, identPatches)
 
@@ -63,6 +71,7 @@ internal suspend fun updateEntryInDao(
             publishedAt = nextPublishedAt,
             releaseYear = nextReleaseYear,
             summary = nextSummary,
+            thumbnailUrl = nextThumbnailUrl,
             metadataJson = nextMetadataJson,
             updatedAt = nowIso,
             hlc = hlc,
@@ -75,6 +84,7 @@ internal suspend fun updateEntryInDao(
     }
     applyEditedIdentifiersInTx(dao, resolvedId, existing.url, nextUrl, identPatches)
     syncContentTypeAfterKindEdit(dao, resolvedId, nextKind)
+    clearStaleServerThumbnailIfChanged(dao, resolvedId, existing.thumbnailUrl, nextThumbnailUrl)
     if ((nextKind == EntryKind.ALBUM || nextKind == EntryKind.SONG) && nextCreators.isNotEmpty()) {
         synthesizeArtistsInDao(dao, resolvedId, nextCreators, nowIso, isSyncable, nodeId)
     }
@@ -135,6 +145,45 @@ private fun resolveEditedSummary(
     if (clearSummary) return null
     if (patchSummary == null) return existingSummary
     return patchSummary.trim().takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_SUMMARY_CHARS)
+}
+
+internal const val MAX_EDITABLE_THUMBNAIL_URL_LEN = 2_048
+
+internal fun validateEditableThumbnailUrl(raw: String): String {
+    val clean = raw.trim()
+    require(clean.length <= MAX_EDITABLE_THUMBNAIL_URL_LEN) {
+        "Thumbnail URL exceeds maximum length of $MAX_EDITABLE_THUMBNAIL_URL_LEN characters"
+    }
+    val sanitized =
+        sanitizePublicHttpUrl(clean)?.takeIf {
+            it.length <= MAX_EDITABLE_THUMBNAIL_URL_LEN && !isNonThumbnailUrl(it)
+        }
+    require(sanitized != null) { "Thumbnail URL must be a valid public http(s) image URL" }
+    return sanitized
+}
+
+private fun resolveEditedThumbnailUrl(
+    existingThumbnailUrl: String?,
+    patchThumbnailUrl: String?,
+    clearThumbnailUrl: Boolean,
+): String? {
+    if (clearThumbnailUrl) return null
+    if (patchThumbnailUrl == null) return existingThumbnailUrl
+    val clean = patchThumbnailUrl.trim()
+    return if (clean.isEmpty()) null else validateEditableThumbnailUrl(clean)
+}
+
+private suspend fun clearStaleServerThumbnailIfChanged(
+    dao: RocheDao,
+    entryId: String,
+    previousThumbnailUrl: String?,
+    nextThumbnailUrl: String?,
+) {
+    if (previousThumbnailUrl == nextThumbnailUrl) return
+    val existingContent = dao.getEntryContentById(entryId)
+    if (existingContent?.thumbnailMediaId != null) {
+        dao.upsertEntryContent(existingContent.copy(thumbnailMediaId = null))
+    }
 }
 
 internal fun harmonizeEditedDates(

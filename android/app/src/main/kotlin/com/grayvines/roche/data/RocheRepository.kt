@@ -126,6 +126,8 @@ internal constructor(
         val localPeerIdProvider: suspend () -> String,
         val dispatchers: RocheDispatchers = RocheDispatchers.Default,
         val beforeDomainLoad: (suspend () -> Unit)? = null,
+        val peekBoardPreviewThumbnail: (String) -> String? = { null },
+        val onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
     )
 
     private class CoreGraph(
@@ -158,6 +160,8 @@ internal constructor(
                 ),
             dispatchers: RocheDispatchers = RocheDispatchers.Default,
             beforeDomainLoad: (suspend () -> Unit)? = null,
+            peekBoardPreviewThumbnail: (String) -> String? = { null },
+            onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
         ): RocheRepository {
             val inputs =
                 GraphInputs(
@@ -175,6 +179,8 @@ internal constructor(
                     localPeerIdProvider = settings::currentLocalPeerId,
                     dispatchers = dispatchers,
                     beforeDomainLoad = beforeDomainLoad,
+                    peekBoardPreviewThumbnail = peekBoardPreviewThumbnail,
+                    onBoardExtractedThumbnail = onBoardExtractedThumbnail,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
         }
@@ -247,6 +253,8 @@ internal constructor(
                     syncManager = core.sync,
                     feedRepository = feeds,
                     dispatchers = inputs.dispatchers,
+                    peekPreviewThumbnail = inputs.peekBoardPreviewThumbnail,
+                    onExtractedThumbnail = inputs.onBoardExtractedThumbnail,
                 )
             return feeds to boards
         }

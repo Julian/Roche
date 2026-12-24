@@ -283,6 +283,14 @@ pub enum ConditionalTextResponse {
     Modified { text: String, etag: Option<String>, last_modified: Option<String> },
 }
 
+/// Bounded HTML `<head>` prefix returned by [`SafeHttpClient::fetch_html_head_prefix`],
+/// preserving the post-redirect final URL so relative `<meta>` image URLs resolve accurately.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtmlHeadPrefix {
+    pub html: String,
+    pub final_url: Url,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FetchValidation {
     Raw,
@@ -307,6 +315,7 @@ const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
 const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
 const JSON_ACCEPT: &str = "application/json, */*;q=0.5";
 const HTML_ACCEPT: &str = "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8";
+const HTML_HEAD_PREFIX_ACCEPT: &str = "text/html, application/xhtml+xml;q=0.9, */*;q=0.1";
 const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 
 fn is_tls_certificate_error_message(lower: &str) -> bool {
@@ -485,6 +494,261 @@ fn map_http_body_error(err: HttpBodyError) -> HttpFetchError {
             HttpFetchError::DecompressionFailed { reason: err.to_string() }
         }
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum HeadScanState {
+    #[default]
+    TopLevel,
+    InComment,
+    InRawText(&'static [u8]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadScanStep {
+    Continue,
+    NeedMore,
+    FoundHeadEnd(usize),
+}
+
+/// Incremental HTML `<head>` end scanner that skips HTML comments (`<!-- ... -->`), raw-text
+/// elements (`<script>`, `<style>`, `<title>`), and quoted `<meta>` attributes across arbitrary
+/// chunk boundaries in `O(n)` total time.
+#[derive(Debug, Default)]
+struct HeadEndScanner {
+    cursor: usize,
+    state: HeadScanState,
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+const fn find_open_tag_end(buf: &[u8], start: usize) -> Option<usize> {
+    let mut pos = start;
+    let mut quote: Option<u8> = None;
+    while pos < buf.len() {
+        let b = buf[pos];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'>' => return Some(pos + 1),
+                b'"' | b'\'' => quote = Some(b),
+                _ => {}
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
+const fn is_tag_name_boundary(b: u8) -> bool {
+    matches!(b, b'>' | b'/') || b.is_ascii_whitespace()
+}
+
+impl HeadEndScanner {
+    fn advance(&mut self, buf: &[u8]) -> Option<usize> {
+        loop {
+            let step = match self.state {
+                HeadScanState::TopLevel => self.advance_top_level(buf),
+                HeadScanState::InComment => self.advance_in_comment(buf),
+                HeadScanState::InRawText(close_tag) => self.advance_in_raw_text(buf, close_tag),
+            };
+            match step {
+                HeadScanStep::Continue => {}
+                HeadScanStep::NeedMore => return None,
+                HeadScanStep::FoundHeadEnd(end) => return Some(end),
+            }
+        }
+    }
+
+    fn advance_in_comment(&mut self, buf: &[u8]) -> HeadScanStep {
+        if let Some(rel) = find_bytes(&buf[self.cursor..], b"-->") {
+            self.cursor += rel + 3;
+            self.state = HeadScanState::TopLevel;
+            return HeadScanStep::Continue;
+        }
+        self.cursor = self.cursor.max(buf.len().saturating_sub(2));
+        HeadScanStep::NeedMore
+    }
+
+    fn advance_in_raw_text(&mut self, buf: &[u8], close_tag: &'static [u8]) -> HeadScanStep {
+        let Some(rel) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
+            self.cursor = buf.len();
+            return HeadScanStep::NeedMore;
+        };
+        let lt = self.cursor + rel;
+        let rest = &buf[lt..];
+        if rest.len() <= close_tag.len() {
+            if close_tag[..rest.len()].eq_ignore_ascii_case(rest) {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            }
+            self.cursor = lt + 1;
+            return HeadScanStep::Continue;
+        }
+        if !rest[..close_tag.len()].eq_ignore_ascii_case(close_tag) {
+            self.cursor = lt + 1;
+            return HeadScanStep::Continue;
+        }
+        let boundary = rest[close_tag.len()];
+        if !is_tag_name_boundary(boundary) {
+            self.cursor = lt + 1;
+            return HeadScanStep::Continue;
+        }
+        let Some(gt_rel) = rest[close_tag.len()..].iter().position(|&b| b == b'>') else {
+            self.cursor = lt;
+            return HeadScanStep::NeedMore;
+        };
+        self.cursor = lt + close_tag.len() + gt_rel + 1;
+        self.state = HeadScanState::TopLevel;
+        HeadScanStep::Continue
+    }
+
+    fn advance_top_level(&mut self, buf: &[u8]) -> HeadScanStep {
+        const COMMENT_OPEN: &[u8] = b"<!--";
+        const HEAD_CLOSE: &[u8] = b"</head";
+        const META_OPEN: &[u8] = b"<meta";
+        const RAWTEXT_TAGS: [(&[u8], &[u8]); 3] =
+            [(b"<script", b"</script"), (b"<style", b"</style"), (b"<title", b"</title")];
+
+        let Some(rel) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
+            self.cursor = buf.len();
+            return HeadScanStep::NeedMore;
+        };
+        let lt = self.cursor + rel;
+        let rest = &buf[lt..];
+
+        if rest.len() < COMMENT_OPEN.len() {
+            if rest == &COMMENT_OPEN[..rest.len()] {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            }
+        } else if rest.starts_with(COMMENT_OPEN) {
+            self.cursor = lt + COMMENT_OPEN.len();
+            self.state = HeadScanState::InComment;
+            return HeadScanStep::Continue;
+        }
+
+        if rest.len() <= HEAD_CLOSE.len() {
+            if HEAD_CLOSE[..rest.len()].eq_ignore_ascii_case(rest) {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            }
+        } else if rest[..HEAD_CLOSE.len()].eq_ignore_ascii_case(HEAD_CLOSE) {
+            let mut scan = lt + HEAD_CLOSE.len();
+            while scan < buf.len() && buf[scan].is_ascii_whitespace() {
+                scan += 1;
+            }
+            if scan == buf.len() {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            }
+            if buf[scan] == b'>' {
+                return HeadScanStep::FoundHeadEnd(scan + 1);
+            }
+        }
+
+        for (open_tag, close_tag) in RAWTEXT_TAGS {
+            if rest.len() <= open_tag.len() {
+                if open_tag[..rest.len()].eq_ignore_ascii_case(rest) {
+                    self.cursor = lt;
+                    return HeadScanStep::NeedMore;
+                }
+            } else if rest[..open_tag.len()].eq_ignore_ascii_case(open_tag)
+                && is_tag_name_boundary(rest[open_tag.len()])
+            {
+                let Some(tag_end) = find_open_tag_end(buf, lt + open_tag.len()) else {
+                    self.cursor = lt;
+                    return HeadScanStep::NeedMore;
+                };
+                self.cursor = tag_end;
+                self.state = HeadScanState::InRawText(close_tag);
+                return HeadScanStep::Continue;
+            }
+        }
+
+        if rest.len() <= META_OPEN.len() {
+            if META_OPEN[..rest.len()].eq_ignore_ascii_case(rest) {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            }
+        } else if rest[..META_OPEN.len()].eq_ignore_ascii_case(META_OPEN)
+            && is_tag_name_boundary(rest[META_OPEN.len()])
+        {
+            let Some(tag_end) = find_open_tag_end(buf, lt + META_OPEN.len()) else {
+                self.cursor = lt;
+                return HeadScanStep::NeedMore;
+            };
+            self.cursor = tag_end;
+            return HeadScanStep::Continue;
+        }
+
+        self.cursor = lt + 1;
+        HeadScanStep::Continue
+    }
+}
+
+#[cfg(test)]
+fn find_ascii_head_end(haystack: &[u8]) -> Option<usize> {
+    HeadEndScanner::default().advance(haystack)
+}
+
+fn is_likely_utf16_text(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
+    {
+        return false;
+    }
+    bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || matches!(bytes, [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0)
+        || matches!(bytes, [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0)
+}
+
+fn looks_like_binary_payload(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if is_valid_pdf_bytes(bytes)
+        || bytes.starts_with(b"\x89PNG\r\n\x1A\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12
+            && &bytes[..4] == b"RIFF"
+            && matches!(&bytes[8..12], b"WEBP" | b"WAVE" | b"AVI "))
+        || bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+        || bytes.starts_with(&[0x1F, 0x8B, 0x08])
+        || (bytes.len() >= 10
+            && &bytes[..3] == b"BZh"
+            && matches!(bytes[3], b'1'..=b'9')
+            && &bytes[4..10] == b"\x31\x41\x59\x26\x53\x59")
+        || bytes.starts_with(b"\xFD7zXZ\x00")
+        || bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || bytes.starts_with(b"7z\xBC\xAF\x27\x1C")
+        || bytes.starts_with(b"OggS")
+        || bytes.starts_with(b"fLaC")
+        || (bytes.len() >= 5 && &bytes[..3] == b"ID3" && matches!(bytes[3], 2..=4) && bytes[4] == 0)
+        || (bytes.len() >= 8 && &bytes[4..8] == b"ftyp")
+        || bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || bytes.starts_with(b"\x7FELF")
+        || bytes.starts_with(b"\x00asm")
+    {
+        return true;
+    }
+    if is_likely_utf16_text(bytes) {
+        return false;
+    }
+    let sample = &bytes[..bytes.len().min(4_096)];
+    sample.contains(&0)
 }
 
 fn validate_content_encoding_header(content_encoding: Option<&str>) -> Result<(), HttpFetchError> {
@@ -752,6 +1016,133 @@ impl SafeHttpClient {
         ))
     }
 
+    fn build_html_head_prefix_request(
+        &self,
+        client: &reqwest::Client,
+        url: &Url,
+    ) -> reqwest::RequestBuilder {
+        client
+            .get(url.clone())
+            .timeout(self.timeout)
+            .header(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(HTML_HEAD_PREFIX_ACCEPT),
+            )
+            .header(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            )
+    }
+
+    async fn read_html_head_prefix_response(
+        mut response: reqwest::Response,
+        max_bytes: usize,
+    ) -> Result<Option<HtmlHeadPrefix>, HttpFetchError> {
+        Self::check_response_status(&response)?;
+
+        let final_url = response.url().clone();
+        let content_type = extract_content_type(response.headers());
+        let mime_essence = content_type
+            .as_deref()
+            .map(|ct| ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty());
+        let missing_content_type = mime_essence.is_none();
+        if let Some(mime) = mime_essence.as_deref()
+            && !matches!(mime, "text/html" | "application/xhtml+xml")
+        {
+            return Ok(None);
+        }
+
+        let content_encoding = extract_content_encoding(response.headers());
+        validate_content_encoding_header(content_encoding.as_deref())?;
+        if max_bytes == 0 {
+            return Ok(None);
+        }
+
+        let is_identity = !has_non_identity_content_encoding(content_encoding.as_deref());
+        let mut wire_bytes = Vec::with_capacity(max_bytes.min(16 * 1024));
+        let mut head_scanner = HeadEndScanner::default();
+        while wire_bytes.len() < max_bytes {
+            let Some(chunk) = response.chunk().await? else {
+                break;
+            };
+            let remaining = max_bytes - wire_bytes.len();
+            let take = chunk.len().min(remaining);
+            let prev_len = wire_bytes.len();
+            wire_bytes.extend_from_slice(&chunk[..take]);
+            if is_identity {
+                if wire_bytes.len() >= 5 && is_valid_pdf_bytes(&wire_bytes) {
+                    return Ok(None);
+                }
+                if missing_content_type && prev_len < 12 && looks_like_binary_payload(&wire_bytes) {
+                    return Ok(None);
+                }
+                if head_scanner.advance(&wire_bytes).is_some() {
+                    break;
+                }
+            }
+        }
+
+        if wire_bytes.is_empty() {
+            return Ok(None);
+        }
+
+        let html = if missing_content_type && !is_identity {
+            let decoded_bytes = roche_core::http_body::decompress_http_body_prefix(
+                &wire_bytes,
+                content_encoding.as_deref(),
+                max_bytes,
+            )
+            .map_err(map_http_body_error)?;
+            if looks_like_binary_payload(&decoded_bytes) {
+                return Ok(None);
+            }
+            roche_core::http_body::decode_http_text_prefix(
+                &decoded_bytes,
+                None,
+                content_type.as_deref(),
+                max_bytes,
+            )
+            .map_err(map_http_body_error)?
+        } else {
+            roche_core::http_body::decode_http_text_prefix(
+                &wire_bytes,
+                content_encoding.as_deref(),
+                content_type.as_deref(),
+                max_bytes,
+            )
+            .map_err(map_http_body_error)?
+        };
+        if html.trim().is_empty() || is_valid_pdf_bytes(html.as_bytes()) {
+            return Ok(None);
+        }
+        Ok(Some(HtmlHeadPrefix { html, final_url }))
+    }
+
+    /// Streams at most `max_bytes` of an HTML page's leading `<head>` prefix with full SSRF,
+    /// DNS-pinning, redirect, no-cookie, and legacy-TLS-fallback protections.
+    ///
+    /// Returns `Ok(None)` without reading the body when the upstream responds with a non-HTML
+    /// `Content-Type` (e.g. `application/pdf`, `image/*`, `application/json`) or an obvious binary
+    /// payload when `Content-Type` is omitted. Stops reading early as soon as `</head>` is
+    /// observed on uncompressed responses and decodes truncated compressed prefixes gracefully
+    /// when origins ignore `Accept-Encoding: identity`.
+    pub async fn fetch_html_head_prefix(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Option<HtmlHeadPrefix>, HttpFetchError> {
+        validate_public_url(url)?;
+        #[cfg(test)]
+        Self::reject_live_test_ip_literal(url)?;
+        let response = self
+            .send_public_get_with_legacy_tls_fallback(url, |client| {
+                self.build_html_head_prefix_request(client, url)
+            })
+            .await?;
+        Self::read_html_head_prefix_response(response, max_bytes).await
+    }
+
     fn build_favicon_probe_request(
         &self,
         client: &reqwest::Client,
@@ -967,12 +1358,7 @@ impl SafeHttpClient {
         Self::read_validated_response_bytes(url, response, max_bytes, validation).await
     }
 
-    async fn read_validated_response_bytes(
-        url: &Url,
-        response: reqwest::Response,
-        max_bytes: usize,
-        validation: FetchValidation,
-    ) -> Result<FetchedResponseBody, HttpFetchError> {
+    fn check_response_status(response: &reqwest::Response) -> Result<(), HttpFetchError> {
         let response_status = response.status();
         if !response_status.is_success() {
             if let Some(provider) = roche_core::fetch_error::detect_bot_challenge_provider(
@@ -989,6 +1375,16 @@ impl SafeHttpClient {
             }
             return Err(HttpFetchError::HttpStatus { status: response_status });
         }
+        Ok(())
+    }
+
+    async fn read_validated_response_bytes(
+        url: &Url,
+        response: reqwest::Response,
+        max_bytes: usize,
+        validation: FetchValidation,
+    ) -> Result<FetchedResponseBody, HttpFetchError> {
+        Self::check_response_status(&response)?;
         let content_type = extract_content_type(response.headers());
         if validation == FetchValidation::HtmlText
             && let Some(ct_str) = content_type.as_deref()
@@ -2524,5 +2920,277 @@ mod tests {
             matches!(plain_err, HttpFetchError::HttpStatus { status: StatusCode::FORBIDDEN }),
             "plain 403 without challenge header must stay HttpStatus(403), got: {plain_err:?}"
         );
+    }
+
+    /// Gzip encoding (439 wire bytes -> 992 HTML bytes) whose `<head>` carries
+    /// `<meta property="og:image" content="https://cdn.example.com/gz.webp">`.
+    const GZIP_HTML_WITH_OG_IMAGE: &[u8] = &[
+        0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x55, 0xD3, 0x4B, 0x6E, 0x1B,
+        0x31, 0x0C, 0x80, 0xE1, 0xAB, 0xB0, 0x3E, 0x80, 0x47, 0x24, 0xF5, 0xA0, 0x82, 0x89, 0x0F,
+        0xD1, 0x1B, 0x50, 0x12, 0x95, 0x14, 0x88, 0x3D, 0x83, 0x64, 0x80, 0x34, 0x3D, 0x7D, 0x83,
+        0xC6, 0x05, 0x18, 0x2D, 0xB4, 0xF8, 0x17, 0x82, 0xF0, 0x81, 0x5C, 0x7F, 0x8C, 0xAD, 0x1F,
+        0x1F, 0xBB, 0xC1, 0xF3, 0x71, 0x7D, 0xB9, 0xAC, 0xF7, 0xDB, 0x74, 0x5C, 0xD6, 0xAB, 0x1D,
+        0x0A, 0xFB, 0xEB, 0xB6, 0xDB, 0xEB, 0xF1, 0xF1, 0x78, 0xDA, 0x9E, 0x1E, 0x7E, 0x5D, 0xF5,
+        0xC9, 0x4E, 0xD0, 0xB7, 0xDB, 0x61, 0xB7, 0xE3, 0xF1, 0xF4, 0x7C, 0x1C, 0xFB, 0xDB, 0xC3,
+        0xB2, 0xF4, 0x71, 0x3B, 0xDB, 0x6F, 0xBD, 0xEE, 0x2F, 0x76, 0xEE, 0xDB, 0x75, 0x79, 0xFA,
+        0x73, 0x7E, 0xB7, 0xB6, 0x9F, 0x2E, 0xEB, 0xF2, 0xF5, 0x54, 0xDB, 0xC6, 0xC7, 0x65, 0xDD,
+        0x2F, 0x3F, 0xB7, 0x77, 0x08, 0x10, 0xEE, 0x67, 0x5D, 0xF6, 0xFF, 0x11, 0xA1, 0x1A, 0x97,
+        0x52, 0x1B, 0xBA, 0x48, 0xC0, 0x3D, 0xDB, 0xE4, 0x4C, 0x2E, 0x32, 0x0C, 0xD5, 0x9C, 0x07,
+        0xB2, 0x8B, 0x11, 0x8A, 0x8C, 0x61, 0xB9, 0x47, 0x17, 0x13, 0x60, 0xC1, 0x94, 0x43, 0x49,
+        0x2E, 0x66, 0x68, 0x29, 0xF6, 0xA1, 0x94, 0x5D, 0x2C, 0x90, 0x58, 0x62, 0xE2, 0x51, 0x5C,
+        0x14, 0x98, 0xD8, 0x5A, 0x1F, 0x22, 0x2E, 0x56, 0x90, 0x39, 0x39, 0x16, 0xAE, 0xFE, 0xF3,
+        0x01, 0xC8, 0x48, 0x7B, 0x30, 0xF5, 0x15, 0xA1, 0xF7, 0x4C, 0xAC, 0xB5, 0xF9, 0x4A, 0x90,
+        0xB5, 0xD6, 0x16, 0x63, 0xF7, 0x95, 0x21, 0xC8, 0x40, 0x1A, 0x73, 0xF8, 0x1A, 0x41, 0x4B,
+        0x10, 0x2D, 0x6A, 0xBE, 0x26, 0x88, 0x29, 0x06, 0xC2, 0x34, 0x7D, 0xCD, 0x70, 0x07, 0xFC,
+        0xC6, 0x5A, 0x40, 0x50, 0x27, 0xC6, 0xEE, 0x5D, 0x51, 0x00, 0xA7, 0x65, 0xB1, 0xE2, 0x61,
+        0xB1, 0x42, 0x33, 0xB4, 0x20, 0xE4, 0x65, 0x29, 0x40, 0xEA, 0x29, 0x09, 0x0E, 0x4F, 0x4B,
+        0x08, 0x53, 0xA5, 0xCF, 0x26, 0xDE, 0x96, 0x08, 0xAA, 0xF4, 0x58, 0x12, 0x7B, 0x5C, 0x62,
+        0xE0, 0x3C, 0x9B, 0x99, 0x79, 0x5D, 0x8A, 0x30, 0x12, 0x73, 0x96, 0xEA, 0x79, 0x29, 0x41,
+        0xE1, 0xAC, 0x46, 0xD1, 0xFB, 0x52, 0xFE, 0xC4, 0x54, 0x4A, 0x6D, 0x7A, 0x5F, 0x2A, 0xA0,
+        0x73, 0xD4, 0x91, 0xD4, 0xFB, 0x92, 0x40, 0x34, 0xC4, 0x38, 0x93, 0xF7, 0xA5, 0x0A, 0xD6,
+        0xA3, 0xF4, 0x1A, 0xBC, 0x2F, 0x07, 0x10, 0x95, 0x10, 0xA9, 0x79, 0x5F, 0xC6, 0xCF, 0x47,
+        0x5A, 0x69, 0x3D, 0x7B, 0x5F, 0x26, 0xB8, 0xCF, 0xA2, 0xF7, 0x65, 0x86, 0x9C, 0x28, 0x7F,
+        0xFE, 0xC3, 0xFB, 0x72, 0x84, 0xC0, 0xC9, 0xA8, 0xCA, 0xB7, 0xC1, 0x4D, 0xA0, 0x58, 0x93,
+        0x32, 0x7B, 0x5F, 0xCE, 0xC0, 0xB3, 0x0F, 0xEC, 0xE6, 0x7D, 0xB9, 0xC0, 0xB0, 0x10, 0x6B,
+        0xAE, 0xDE, 0x97, 0x05, 0x4A, 0xE7, 0x8E, 0x21, 0x7A, 0x5F, 0xAE, 0x80, 0x5A, 0x58, 0xEA,
+        0xFC, 0xF2, 0x5D, 0xBE, 0x96, 0x6D, 0xF9, 0xB7, 0xCA, 0x7F, 0x01, 0x26, 0x09, 0xD5, 0xD2,
+        0xE0, 0x03, 0x00, 0x00,
+    ];
+
+    #[tokio::test]
+    async fn test_fetch_html_head_prefix_headers_content_type_early_head_stop_and_gzip() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+
+        // 1. SSRF loopback blocked before network
+        let loopback = Url::parse("http://127.0.0.1/page").unwrap();
+        assert!(matches!(
+            safe.fetch_html_head_prefix(&loopback, 128 * 1024).await.unwrap_err(),
+            HttpFetchError::BlockedUrl(_)
+        ));
+
+        // 2. Request headers: Accept prefers HTML, Accept-Encoding: identity, NO cookies even on YouTube
+        let yt = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+        let req = safe.build_html_head_prefix_request(&safe.client, &yt).build().unwrap();
+        assert_eq!(
+            req.headers().get(reqwest::header::ACCEPT).unwrap().to_str().unwrap(),
+            HTML_HEAD_PREFIX_ACCEPT
+        );
+        assert_eq!(
+            req.headers().get(reqwest::header::ACCEPT_ENCODING).unwrap().to_str().unwrap(),
+            "identity"
+        );
+        assert!(
+            req.headers().get(reqwest::header::COOKIE).is_none(),
+            "head prefix preview fetcher must never send cookies"
+        );
+
+        let raw_client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 3. Non-HTML Content-Type returns Ok(None) immediately without reading body
+        for non_html_ct in ["application/pdf", "image/png", "application/json", "video/mp4"] {
+            let (addr, _rx) = serve_http_response(non_html_ct, None, vec![b'X'; 4096]).await;
+            let resp = raw_client.get(format!("http://{addr}/bin")).send().await.unwrap();
+            let res = SafeHttpClient::read_html_head_prefix_response(resp, 1024).await.unwrap();
+            assert_eq!(res, None, "non-HTML Content-Type {non_html_ct} must return Ok(None)");
+        }
+
+        // 4. Uncompressed HTML stops early at </HEAD> even when Content-Length >> max_bytes
+        //    and server streams huge body after </HEAD>
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let head_part1 = b"<!doctype html><html><head><meta property=\"og:image\" content=\"https://cdn.example.com/early.jpg\"></he";
+                let head_part2 = b"AD><body>";
+                let huge_total_len = head_part1.len() + head_part2.len() + 10_000_000;
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {huge_total_len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(headers.as_bytes()).await;
+                let _ = stream.write_all(head_part1).await;
+                let _ = stream.flush().await;
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                let _ = stream.write_all(head_part2).await;
+                let _ = stream.flush().await;
+                // Deliberately stall before sending the 10 MB body — reader MUST stop on </heAD>!
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let resp = raw_client.get(format!("http://{addr}/large")).send().await.unwrap();
+        let early = tokio::time::timeout(
+            Duration::from_secs(2),
+            SafeHttpClient::read_html_head_prefix_response(resp, 4096),
+        )
+        .await
+        .expect("must stop early at </head> without waiting for body")
+        .unwrap()
+        .unwrap();
+        server_task.abort();
+        assert!(early.html.contains("https://cdn.example.com/early.jpg"));
+        assert_eq!(early.final_url.as_str(), format!("http://{addr}/large"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_html_head_prefix_decodes_truncated_gzip_and_classifies_bot_challenge() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let raw_client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Server that ignores Accept-Encoding: identity and returns gzipped HTML larger than
+        //    max_bytes still decodes the truncated gzip prefix cleanly!
+        let (gz_addr, _rx) = serve_http_response(
+            "text/html; charset=utf-8",
+            Some("gzip"),
+            GZIP_HTML_WITH_OG_IMAGE.to_vec(),
+        )
+        .await;
+        let gz_resp = raw_client.get(format!("http://{gz_addr}/gz")).send().await.unwrap();
+        // Limit to 256 wire/output bytes (smaller than the 439-byte compressed payload!)
+        let gz_prefix =
+            SafeHttpClient::read_html_head_prefix_response(gz_resp, 256).await.unwrap().unwrap();
+        assert!(gz_prefix.html.contains("https://cdn.example.com/gz.webp"));
+        assert!(gz_prefix.html.len() <= 256);
+
+        // 2. Non-2xx status and Cloudflare bot challenge return typed errors
+        let bot_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bot_addr = bot_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = bot_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\ncf-mitigated: challenge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        let bot_resp = raw_client.get(format!("http://{bot_addr}/cf")).send().await.unwrap();
+        let bot_err =
+            SafeHttpClient::read_html_head_prefix_response(bot_resp, 4096).await.unwrap_err();
+        assert!(matches!(
+            bot_err,
+            HttpFetchError::BotChallenge { status: StatusCode::FORBIDDEN, .. }
+        ));
+    }
+
+    #[test]
+    fn test_head_end_scanner_skips_comments_rawtext_and_meta_attrs_even_byte_by_byte() {
+        let html = concat!(
+            "<!doctype html><html><head>",
+            "<!-- commented </head> should be ignored -->",
+            "<title>Guide to </head> tags</title>",
+            "<style>/* </head> */ body { color: black; }</style>",
+            r#"<script type="text/javascript" data-gt=">">const s = "</head>"; const t = "</scripting>";</script>"#,
+            r#"<meta name="description" content="Explaining </head> behavior">"#,
+            r#"<meta property="og:image" content="https://cdn.example.com/after-script.webp">"#,
+            "</HEAD ><body><p>Body</p></body></html>",
+        );
+        let bytes = html.as_bytes();
+        let expected_end = html.find("<body>").unwrap();
+        assert_eq!(find_ascii_head_end(bytes), Some(expected_end));
+        assert!(html[..expected_end].contains("https://cdn.example.com/after-script.webp"));
+
+        // Incremental 1-byte feeding must produce the exact same split point.
+        let mut scanner = HeadEndScanner::default();
+        let mut incremental = Vec::with_capacity(bytes.len());
+        let mut found = None;
+        for &b in bytes {
+            incremental.push(b);
+            if let Some(end) = scanner.advance(&incremental) {
+                found = Some(end);
+                break;
+            }
+        }
+        assert_eq!(found, Some(expected_end));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_html_head_prefix_skips_missing_ct_binary_and_preserves_redirect_final_url()
+    {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let raw_client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let spawn_raw = |raw_resp: Vec<u8>| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream.write_all(&raw_resp).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+            addr
+        };
+
+        // 1. Missing Content-Type with PNG / ZIP / NUL binary payloads returns Ok(None)
+        for binary_body in [
+            b"\x89PNG\r\n\x1A\n\x00\x00\x00\x0DIHDRbinary".to_vec(),
+            b"PK\x03\x04\x14\x00\x00\x00zipdata".to_vec(),
+            b"random\x00binary\x00payload".to_vec(),
+        ] {
+            let mut raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                binary_body.len()
+            )
+            .into_bytes();
+            raw.extend_from_slice(&binary_body);
+            let addr = spawn_raw(raw).await;
+            let resp = raw_client.get(format!("http://{addr}/blob")).send().await.unwrap();
+            assert_eq!(
+                SafeHttpClient::read_html_head_prefix_response(resp, 4096).await.unwrap(),
+                None
+            );
+        }
+
+        // 2. Missing Content-Type with UTF-16LE HTML still succeeds
+        let utf16_html = r#"<html><head><meta property="og:image" content="https://cdn.example.com/u16.png"></head></html>"#;
+        let mut utf16_bytes = vec![0xFFu8, 0xFE];
+        for unit in utf16_html.encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut u16_raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            utf16_bytes.len()
+        )
+        .into_bytes();
+        u16_raw.extend_from_slice(&utf16_bytes);
+        let u16_addr = spawn_raw(u16_raw).await;
+        let u16_resp = raw_client.get(format!("http://{u16_addr}/u16")).send().await.unwrap();
+        let u16_prefix =
+            SafeHttpClient::read_html_head_prefix_response(u16_resp, 4096).await.unwrap().unwrap();
+        assert!(u16_prefix.html.contains("https://cdn.example.com/u16.png"));
+
+        // 3. Redirect preserves post-redirect final_url
+        let dest_body =
+            r#"<html><head><meta property="og:image" content="/assets/hero.webp"></head></html>"#;
+        let dest_raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{dest_body}",
+            dest_body.len()
+        )
+        .into_bytes();
+        let dest_addr = spawn_raw(dest_raw).await;
+        let redir_raw = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{dest_addr}/posts/2026/article\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        let redir_addr = spawn_raw(redir_raw).await;
+        let redir_resp = raw_client.get(format!("http://{redir_addr}/go")).send().await.unwrap();
+        let redir_prefix = SafeHttpClient::read_html_head_prefix_response(redir_resp, 4096)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            redir_prefix.final_url.as_str(),
+            format!("http://{dest_addr}/posts/2026/article")
+        );
+        assert!(redir_prefix.html.contains("/assets/hero.webp"));
     }
 }

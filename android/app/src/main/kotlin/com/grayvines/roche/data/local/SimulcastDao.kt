@@ -18,6 +18,12 @@ data class FeedLinkViewRow(
     val origin: String,
     val staticVideoFeedId: String?,
     val updatedAt: String,
+    val feedAThumbnailUrl: String? = null,
+    val feedASiteUrl: String? = null,
+    val feedAUrl: String? = null,
+    val feedBThumbnailUrl: String? = null,
+    val feedBSiteUrl: String? = null,
+    val feedBUrl: String? = null,
 )
 
 data class LinkedSiblingEdgeRow(
@@ -50,6 +56,10 @@ data class LinkCandidateRow(
     val contentType: String,
     val publishedAt: String?,
     val duration: String?,
+    val thumbnailUrl: String? = null,
+    val feedThumbnailUrl: String? = null,
+    val feedSiteUrl: String? = null,
+    val feedUrl: String? = null,
 )
 
 data class CrossFeedEntryLinkCountRow(
@@ -96,7 +106,13 @@ private const val FEED_LINK_VIEW_SELECT =
         "fl.status AS status, " +
         "fl.origin AS origin, " +
         "fl.static_video_feed_id AS staticVideoFeedId, " +
-        "fl.updated_at AS updatedAt " +
+        "fl.updated_at AS updatedAt, " +
+        "e_a.thumbnailUrl AS feedAThumbnailUrl, " +
+        "fs_a.siteUrl AS feedASiteUrl, " +
+        "fs_a.feedUrl AS feedAUrl, " +
+        "e_b.thumbnailUrl AS feedBThumbnailUrl, " +
+        "fs_b.siteUrl AS feedBSiteUrl, " +
+        "fs_b.feedUrl AS feedBUrl " +
         "FROM feed_links fl " +
         "INNER JOIN feed_sources fs_a ON fs_a.collectionId = fl.feed_a_id " +
         "INNER JOIN entries e_a ON e_a.id = fl.feed_a_id " +
@@ -150,7 +166,11 @@ private const val LINK_CANDIDATE_QUERY =
         "e.kind AS entryKind, " +
         "$CONTENT_TYPE_EXPR AS contentType, " +
         "e.publishedAt AS publishedAt, " +
-        "ec.duration AS duration " +
+        "ec.duration AS duration, " +
+        "e.thumbnailUrl AS thumbnailUrl, " +
+        "fe_p.thumbnailUrl AS feedThumbnailUrl, " +
+        "fs_p.siteUrl AS feedSiteUrl, " +
+        "fs_p.feedUrl AS feedUrl " +
         "FROM entries e " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +

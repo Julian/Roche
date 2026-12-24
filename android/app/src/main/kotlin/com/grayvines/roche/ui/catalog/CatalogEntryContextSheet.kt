@@ -324,15 +324,13 @@ private fun CatalogEntryContextHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!deArrow.primaryThumbnailUrl.isNullOrBlank() || entry.kind == EntryKind.ALBUM) {
-            CatalogCoverThumbnail(
-                thumbnailUrl = deArrow.primaryThumbnailUrl,
-                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-                kind = entry.kind,
-                size = 44.dp,
-            )
-        }
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = entry.kind,
+            size = 44.dp,
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text =

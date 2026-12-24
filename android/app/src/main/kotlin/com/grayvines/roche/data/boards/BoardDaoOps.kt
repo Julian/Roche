@@ -27,6 +27,7 @@ import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.inferContentTypeWireValue
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isEntryUserEdited
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.mergeDiscussionIntoMetadata
@@ -35,6 +36,8 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
+import com.grayvines.roche.core.sanitizePublicHttpUrl
+import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.catalog.addCollectionMemberInDao
 import com.grayvines.roche.data.catalog.appendConsumptionInDao
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
@@ -89,6 +92,7 @@ internal data class BoardPromoteParams(
     val extractedPublishedAt: String? = null,
     val extractedReleaseYear: Int? = null,
     val extractedThumbnailUrl: String? = null,
+    val previewThumbnailUrl: String? = null,
     val notes: String? = null,
     val tagName: String? = null,
     val listId: String? = null,
@@ -575,8 +579,7 @@ private fun mergePromotedEntryMetadata(
         existing.summary?.takeIf { it.isNotBlank() }
             ?: (params.extractedSummary ?: params.item.summary)?.take(MAX_SQLITE_SUMMARY_CHARS)
     val nextThumb =
-        existing.thumbnailUrl?.takeIf { it.isNotBlank() }
-            ?: sanitizeHttpUrl(params.extractedThumbnailUrl)
+        existing.thumbnailUrl?.takeIf { it.isNotBlank() } ?: resolvePromotedThumbnailUrl(params)
     return existing.copy(
         creatorsJson = nextCreators,
         publishedAt = nextPublishedAt,
@@ -589,6 +592,17 @@ private fun mergePromotedEntryMetadata(
         isLocalDirty = isSyncable || existing.isLocalDirty,
     )
 }
+
+private fun sanitizePromotedThumbnailUrl(rawUrl: String?): String? =
+    sanitizePublicHttpUrl(rawUrl)?.takeIf {
+        it.length <= PREVIEW_MAX_SYNC_URL_LEN && !isNonThumbnailUrl(it)
+    }
+
+private fun resolvePromotedThumbnailUrl(params: BoardPromoteParams): String? =
+    sanitizePromotedThumbnailUrl(params.extractedThumbnailUrl)
+        ?: sanitizePromotedThumbnailUrl(params.item.thumbnailUrl)
+        ?: sanitizePromotedThumbnailUrl(params.previewThumbnailUrl)
+        ?: youtubeThumbnailUrl(params.item.url)
 
 private fun resolvePromotedCreatorsJson(existing: EntryEntity, params: BoardPromoteParams): String {
     val cleanAuthors = normalizeExtractedAuthors(params.extractedAuthors)
@@ -697,7 +711,7 @@ private fun buildNewPromotedEntry(
         publishedAt = publishedAt,
         releaseYear = releaseYear,
         summary = summary,
-        thumbnailUrl = sanitizeHttpUrl(params.extractedThumbnailUrl),
+        thumbnailUrl = resolvePromotedThumbnailUrl(params),
         metadataJson = metadataJson,
         mergedIntoId = null,
         createdAt = nowIso,

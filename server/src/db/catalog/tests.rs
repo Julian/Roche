@@ -1355,6 +1355,9 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
                 kind: Some(EntryKind::Article),
                 creators: Some(Vec::new()),
                 summary: crate::util::Patch::Clear,
+                thumbnail_url: crate::util::Patch::Set(
+                    "https://cdn.example.com/paper-cover.webp".to_owned(),
+                ),
                 identifier_updates: vec![("doi".to_owned(), None)],
                 ..crate::db::UpdateEntryInput::default()
             },
@@ -1364,7 +1367,51 @@ async fn test_update_entry_edits_metadata_harmonizes_dates_identifiers_and_prote
     assert_eq!(cleared.entry.kind, EntryKind::Article);
     assert_eq!(cleared.entry.creators, Vec::<String>::new());
     assert_eq!(cleared.entry.summary, None);
+    assert_eq!(
+        cleared.entry.thumbnail_url.as_deref(),
+        Some("https://cdn.example.com/paper-cover.webp")
+    );
     assert_eq!(cleared.entry.identifier("doi"), None);
+
+    // Invalid / SSRF / oversized / non-thumbnail URLs are rejected when editing thumbnail_url
+    let oversized_thumb = format!(
+        "https://cdn.example.com/{}.jpg",
+        "a".repeat(roche_core::url_guard::MAX_SYNC_URL_LEN)
+    );
+    for bad_thumb in [
+        "http://127.0.0.1/secret.jpg",
+        "https://user:pass@cdn.example.com/a.jpg",
+        "https://cdn.example.com/icon.svg",
+        "https://cdn.example.com/favicon.ico",
+        "https://cdn.example.com/pixel.gif",
+        "javascript:alert(1)",
+        oversized_thumb.as_str(),
+    ] {
+        let err = catalog
+            .update_entry(
+                &paper.id,
+                &crate::db::UpdateEntryInput {
+                    thumbnail_url: crate::util::Patch::Set(bad_thumb.to_owned()),
+                    ..crate::db::UpdateEntryInput::default()
+                },
+            )
+            .await;
+        assert!(
+            matches!(err, Err(DbError::InvalidInput(_))),
+            "expected InvalidInput for thumbnail_url={bad_thumb}, got {err:?}"
+        );
+    }
+    let cleared_thumb = catalog
+        .update_entry(
+            &paper.id,
+            &crate::db::UpdateEntryInput {
+                thumbnail_url: crate::util::Patch::Clear,
+                ..crate::db::UpdateEntryInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared_thumb.entry.thumbnail_url, None);
 
     // Duplicate DOI owned by another entry is rejected
     let other = catalog

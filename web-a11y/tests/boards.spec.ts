@@ -211,7 +211,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await assertNoHorizontalOverflow(page, '/?status=all&feed=... (populated stream)');
     await assertAccessible(page, '/?status=all&feed=... (populated stream)');
 
-    // 4. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + Settings popover
+    // 4. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + ViewMode + Settings popover
     await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
     await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
     await expect(page.locator('.board-comments-link').first()).toContainText('38 comments');
@@ -219,8 +219,26 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await expect(feedMatchedRow).toHaveClass(/board-in-feed/);
     await expect(feedMatchedRow.locator('.board-feed-pill')).toContainText('Systems Digest');
     await expect(feedMatchedRow.locator('.board-meta-progress')).toContainText('42% read');
+    // Non-feed stories display domain favicons inline in byline
+    const domainStoryRow = page.locator('#roche-board-list .board-row[data-external-id="40003"]');
+    await expect(domainStoryRow.locator('.board-meta-domain .feed-favicon')).toHaveCount(1);
     await assertNoHorizontalOverflow(page, '/boards (populated)');
     await assertAccessible(page, '/boards (populated light)');
+
+    // Boards List <-> Grid (Labels ON & OFF) switches cleanly with zero overflow & WCAG AA
+    const boardViewSwitch = page.locator('[aria-label="Board view mode"]');
+    await expect(boardViewSwitch).toHaveAttribute('data-view-mode', 'list');
+    await boardViewSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/boards (labeled grid, light)');
+    await assertAccessible(page, '/boards (labeled grid, light)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, light)');
+    await assertAccessible(page, '/boards (unlabeled wall, light)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await boardViewSwitch.locator('[data-view-option="list"]').click();
+    await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
 
     await page.locator('.board-settings-trigger').click();
     await expect(page.locator('.board-settings-panel')).toBeVisible();
@@ -298,6 +316,22 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     );
     await flushCssTransitions(page);
     await assertAccessible(page, '/boards (populated dark)');
+
+    // Dark-mode Boards Grid (Labels ON & OFF) passes zero overflow & WCAG AA
+    await boardViewSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/boards (labeled grid, dark)');
+    await assertAccessible(page, '/boards (labeled grid, dark)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, dark)');
+    await assertAccessible(page, '/boards (unlabeled wall, dark)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await boardViewSwitch.locator('[data-view-option="list"]').click();
+    await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
+
     await page.locator('#roche-theme-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
@@ -399,6 +433,23 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const restoreBtns = page.locator('#roche-board-list button[data-board-action="board-restore"]');
     await expect(restoreBtns).toHaveCount(2);
     await assertAccessible(page, '/boards (dismissed view)');
+
+    // Switching List <-> Grid in ?view=dismissed preserves ?view=dismissed and passes overflow & WCAG AA
+    await boardViewSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page).toHaveURL(new RegExp(`/boards/${boardId}\\?view=dismissed$`));
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    await expect(restoreBtns).toHaveCount(2);
+    await assertNoHorizontalOverflow(page, '/boards?view=dismissed (labeled grid)');
+    await assertAccessible(page, '/boards?view=dismissed (labeled grid)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/boards?view=dismissed (unlabeled wall)');
+    await assertAccessible(page, '/boards?view=dismissed (unlabeled wall)');
+    await page.locator('[data-grid-labels-toggle]').click();
+    await boardViewSwitch.locator('[data-view-option="list"]').click();
+    await expect(page).toHaveURL(new RegExp(`/boards/${boardId}\\?view=dismissed$`));
+    await expect(restoreBtns).toHaveCount(2);
+
     await restoreBtns.first().click();
     await expect(restoreBtns).toHaveCount(1);
     await restoreBtns.first().click();

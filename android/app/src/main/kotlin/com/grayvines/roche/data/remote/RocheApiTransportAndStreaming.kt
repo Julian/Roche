@@ -24,6 +24,7 @@ data class HttpRequest(
     val maxResponseBytes: Int? = null,
     val requireImageContentType: Boolean = false,
     val truncateToMaxResponseBytes: Boolean = false,
+    val htmlHeadPrefixOnly: Boolean = false,
     val readTimeoutMs: Long? = null,
     val writeTimeoutMs: Long? = null,
     val callTimeoutMs: Long? = null,
@@ -36,6 +37,7 @@ data class HttpResponse(
     val body: String,
     val headers: Map<String, String> = emptyMap(),
     val bodyBytes: ByteArray? = null,
+    val finalUrl: String? = null,
 )
 
 fun interface HttpTransport {

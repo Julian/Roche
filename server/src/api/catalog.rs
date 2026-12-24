@@ -256,3 +256,204 @@ pub(super) async fn catalog_list_generator_abandon(
     sanitize_generator_plain_fields(&mut generator);
     Ok(Json(GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+    use url::Url;
+
+    use crate::{
+        api::ApiRoutes,
+        config::Config,
+        db::{ContentType, Db, MediaType, NewItem},
+        ingest::OfflineFeedFetcher,
+        media::MediaStore,
+        service::{RocheService, create_device_token},
+    };
+
+    async fn send_api(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        auth: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder =
+            Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, auth);
+        let req = match body {
+            Some(payload) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                builder.body(Body::from(payload.to_string())).unwrap()
+            }
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, parsed)
+    }
+
+    async fn setup_catalog_test_app() -> (tempfile::TempDir, Db, MediaStore, Router, String) {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.storage.media_dir = tmp_dir.path().to_path_buf();
+        let media_store = MediaStore::new(&config.storage.media_dir);
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "catalog-thumb-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let service = RocheService::new(db.clone(), OfflineFeedFetcher, config);
+        let app = ApiRoutes::router_with_service(service);
+        (tmp_dir, db, media_store, app, auth)
+    }
+
+    #[tokio::test]
+    async fn patch_entry_thumbnail_edit_and_clear_purges_stale_local_thumbnail_media() {
+        let (tmp_dir, db, media_store, app, auth) = setup_catalog_test_app().await;
+        let item = db
+            .items()
+            .create(&NewItem {
+                feed_id: None,
+                title: "Video Talk",
+                url: &Url::parse("https://example.com/talk-1").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+        let thumb_path = "thumbnails/talk-1.jpg";
+        let video_path = "downloads/talk-1.mp4";
+        let thumb_size = media_store.write_bytes(thumb_path, b"fake-jpeg").await.unwrap();
+        let video_size = media_store.write_bytes(video_path, b"fake-mp4").await.unwrap();
+        let thumb_media = db
+            .media()
+            .create(&item.id, MediaType::Thumbnail, thumb_path, Some(thumb_size), None)
+            .await
+            .unwrap();
+        let video_media = db
+            .media()
+            .create(&item.id, MediaType::Video, video_path, Some(video_size), Some(90))
+            .await
+            .unwrap();
+
+        let patch_uri = format!("/api/v1/catalog/entries/{}", item.id);
+        let item_uri = format!("/api/v1/items/{}", item.id);
+
+        // 1. Editing unrelated title preserves local thumbnail_media_id and file on disk.
+        let (st1, _) =
+            send_api(&app, "PATCH", &patch_uri, &auth, Some(&json!({ "title": "Renamed Talk" })))
+                .await;
+        assert_eq!(st1, StatusCode::OK);
+        let (_, after_title) = send_api(&app, "GET", &item_uri, &auth, None).await;
+        assert_eq!(after_title["thumbnail_media_id"], thumb_media.id);
+        assert!(tmp_dir.path().join(thumb_path).exists());
+
+        // 2. Editing thumbnail_url purges stale thumbnail media & file while keeping video media.
+        let (st2, _) = send_api(
+            &app,
+            "PATCH",
+            &patch_uri,
+            &auth,
+            Some(&json!({ "thumbnail_url": "https://cdn.example.com/custom-cover.webp" })),
+        )
+        .await;
+        assert_eq!(st2, StatusCode::OK);
+        let (_, after_edit) = send_api(&app, "GET", &item_uri, &auth, None).await;
+        assert!(after_edit["thumbnail_media_id"].is_null());
+        assert_eq!(after_edit["thumbnail_url"], "https://cdn.example.com/custom-cover.webp");
+        assert!(!tmp_dir.path().join(thumb_path).exists());
+        assert!(tmp_dir.path().join(video_path).exists());
+        let remaining_media = db.media().list_for_item(&item.id).await.unwrap();
+        assert_eq!(remaining_media.len(), 1);
+        assert_eq!(remaining_media[0].id, video_media.id);
+
+        // 3. Clearing thumbnail_url (null) also purges a local thumbnail media row & file.
+        let thumb_path2 = "thumbnails/talk-1-v2.jpg";
+        let thumb_size2 = media_store.write_bytes(thumb_path2, b"fake-jpeg-2").await.unwrap();
+        let _ = db
+            .media()
+            .create(&item.id, MediaType::Thumbnail, thumb_path2, Some(thumb_size2), None)
+            .await
+            .unwrap();
+        let (st3, _) =
+            send_api(&app, "PATCH", &patch_uri, &auth, Some(&json!({ "thumbnail_url": null })))
+                .await;
+        assert_eq!(st3, StatusCode::OK);
+        let (_, after_clear) = send_api(&app, "GET", &item_uri, &auth, None).await;
+        assert!(after_clear["thumbnail_media_id"].is_null());
+        assert!(after_clear["thumbnail_url"].is_null());
+        assert!(!tmp_dir.path().join(thumb_path2).exists());
+    }
+
+    #[tokio::test]
+    async fn patch_entry_thumbnail_clear_preserves_shared_local_file_referenced_by_other_entry() {
+        let (tmp_dir, db, media_store, app, auth) = setup_catalog_test_app().await;
+
+        let item_a = db
+            .items()
+            .create(&NewItem {
+                feed_id: None,
+                title: "Item A",
+                url: &Url::parse("https://example.com/shared-a").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        let item_b = db
+            .items()
+            .create(&NewItem {
+                feed_id: None,
+                title: "Item B",
+                url: &Url::parse("https://example.com/shared-b").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Article,
+            })
+            .await
+            .unwrap();
+        let shared_path = "thumbnails/shared.jpg";
+        let shared_size = media_store.write_bytes(shared_path, b"shared-img").await.unwrap();
+        let _ = db
+            .media()
+            .create(&item_a.id, MediaType::Thumbnail, shared_path, Some(shared_size), None)
+            .await
+            .unwrap();
+        let media_b = db
+            .media()
+            .create(&item_b.id, MediaType::Thumbnail, shared_path, Some(shared_size), None)
+            .await
+            .unwrap();
+
+        // Clearing item A's thumbnail removes item A's row even though entries.thumbnail_url was
+        // already NULL, while keeping the shared file on disk for item B!
+        let (st, _) = send_api(
+            &app,
+            "PATCH",
+            &format!("/api/v1/catalog/entries/{}", item_a.id),
+            &auth,
+            Some(&json!({ "thumbnail_url": null })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, view_a) =
+            send_api(&app, "GET", &format!("/api/v1/items/{}", item_a.id), &auth, None).await;
+        let (_, view_b) =
+            send_api(&app, "GET", &format!("/api/v1/items/{}", item_b.id), &auth, None).await;
+        assert!(view_a["thumbnail_media_id"].is_null());
+        assert_eq!(view_b["thumbnail_media_id"], media_b.id);
+        assert!(tmp_dir.path().join(shared_path).exists());
+    }
+}

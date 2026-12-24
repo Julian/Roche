@@ -3,7 +3,11 @@ use std::collections::{HashMap, HashSet};
 use roche_core::{
     boards::{BoardOrderMode, BoardType, extract_hn_item_id},
     identity::{STARRED_COLLECTION_ID, canonicalize_sync_url, canonicalize_url_match_key},
-    media_urls::{extract_arxiv_id, strip_arxiv_version},
+    media_urls::{
+        extract_arxiv_id, resolve_and_validate_thumbnail_url, strip_arxiv_version,
+        youtube_thumbnail_url,
+    },
+    url_guard::parse_public_url,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
@@ -421,6 +425,11 @@ impl BoardRepo<'_> {
                 && linked_inbox_state == Some(InboxState::Dismissed)
                 && !is_finished;
             let is_dismissed = dismissed_at.is_some() || dismissed_in_feed;
+            let item_base_url = parse_public_url(item.url.trim()).ok();
+            let thumbnail_url = best_flags
+                .and_then(|f| f.entry_thumbnail_url.as_deref())
+                .and_then(|raw| resolve_and_validate_thumbnail_url(raw, item_base_url.as_ref()))
+                .or_else(|| item_base_url.as_ref().and_then(youtube_thumbnail_url));
 
             out.push(BoardItemView {
                 board_id: item.board_id,
@@ -437,6 +446,7 @@ impl BoardRepo<'_> {
                 comment_count: item.comment_count,
                 summary: item.summary,
                 self_text_html: item.self_text_html,
+                thumbnail_url,
                 fetched_at: item.fetched_at,
                 is_seen: seen_at.is_some(),
                 seen_at,
@@ -570,7 +580,8 @@ impl BoardRepo<'_> {
                         ) AS feed_title,
                         fs_primary.feed_url AS feed_url,
                         fs_primary.site_url AS feed_site_url,
-                        fe_primary.thumbnail_url AS feed_thumbnail_url
+                        fe_primary.thumbnail_url AS feed_thumbnail_url,
+                        e.thumbnail_url AS entry_thumbnail_url
                  FROM entries e
                  LEFT JOIN entry_state es ON es.entry_id = e.id
                  LEFT JOIN feed_sources fs_primary ON fs_primary.collection_id = (

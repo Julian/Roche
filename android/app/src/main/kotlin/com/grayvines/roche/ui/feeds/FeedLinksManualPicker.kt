@@ -37,6 +37,7 @@ import com.grayvines.roche.model.FeedLinkViewModel
 import com.grayvines.roche.model.FeedLinksOverviewState
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.simulcastTypeLabel
+import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheDropdownMenu
@@ -321,7 +322,7 @@ private fun FeedPickerDropdownField(
             FeedPickerTriggerRow(
                 fieldLabel = fieldLabel,
                 displayText = displayText,
-                hasSelection = selectedFeed != null,
+                selectedFeed = selectedFeed,
                 enabled = enabled,
                 testTag = testTag,
                 onClick = { expanded = true },
@@ -335,6 +336,13 @@ private fun FeedPickerDropdownField(
                         label = formatFeedPickerLabel(option),
                         selected = selectedFeed?.id == option.id,
                         fontSize = 13.sp,
+                        leadingIcon = {
+                            FeedListAvatar(
+                                feed = option,
+                                coverSize = 22.dp,
+                                fallbackFaviconSize = 18.dp,
+                            )
+                        },
                         onClick = {
                             expanded = false
                             onSelect(option)
@@ -351,7 +359,7 @@ private fun FeedPickerDropdownField(
 private fun FeedPickerTriggerRow(
     fieldLabel: String,
     displayText: String,
-    hasSelection: Boolean,
+    selectedFeed: FeedItem?,
     enabled: Boolean,
     testTag: String,
     onClick: () -> Unit,
@@ -372,12 +380,19 @@ private fun FeedPickerTriggerRow(
                     contentDescription = "$fieldLabel: $displayText"
                 }
                 .testTag(testTag),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectedFeed != null) {
+            FeedListAvatar(
+                feed = selectedFeed,
+                coverSize = 22.dp,
+                fallbackFaviconSize = 18.dp,
+            )
+        }
         Text(
             text = displayText,
-            color = if (hasSelection) colors.textPrimary else colors.textMuted,
+            color = if (selectedFeed != null) colors.textPrimary else colors.textMuted,
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

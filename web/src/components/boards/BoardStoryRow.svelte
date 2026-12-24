@@ -4,12 +4,15 @@
     READER_AUTO_READ_THRESHOLD,
     type BoardItemView,
   } from '../../lib/api/types';
+  import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
+  import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import {
     clampExcerpt,
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
+    safeUsableArtworkUrl,
   } from '../../lib/utils/format';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
@@ -47,13 +50,20 @@
     onRestore,
   }: Props = $props();
 
+  let baseThumb = $derived(boardPreviews.resolve(story.url, story.thumbnail_url));
   let dearrowState = $derived(
     dearrow.resolve({
       url: story.url,
       originalTitle: plainTitle,
+      originalThumbnailUrl: baseThumb,
       titleHtml: story.title_html,
     }),
   );
+  const thumbImg = createFallbackImageState({
+    getSrc: () => dearrowState.thumbnailUrl,
+    getFallbackSrc: () => dearrowState.fallbackThumbnailUrl,
+    sanitize: safeUsableArtworkUrl,
+  });
   let displayTitle = $derived(dearrowState.title);
   let linkedFeedLabel = $derived(story.linked_feed_title?.trim() ?? '');
   let cleanAuthor = $derived(story.author?.trim() ?? '');
@@ -135,7 +145,12 @@
 
     <div class="item-byline board-byline">
       {#if story.domain}
-        <span class="board-meta-domain">{story.domain}</span>
+        <span class="board-meta-domain">
+          {#if !story.linked_feed_id && faviconCandidates.length > 0}
+            <FeedFavicon title={story.domain} candidates={faviconCandidates} size="sm" />
+          {/if}
+          <span>{story.domain}</span>
+        </span>
       {/if}
       {#if story.score !== null}
         <span class="board-meta-points">{story.score} pts</span>
@@ -165,6 +180,29 @@
       <p class="board-excerpt">{clampExcerpt(story.summary, 200)}</p>
     {/if}
   </div>
+
+  {#if thumbImg.hasImage && thumbImg.activeSrc}
+    {#key thumbImg.activeSrc}
+      {@const expectedSrc = thumbImg.activeSrc}
+      <a
+        class="board-row-thumb"
+        href={readerHref}
+        tabindex="-1"
+        aria-hidden="true"
+        onclick={() => onOpenStory(story)}
+      >
+        <img
+          src={expectedSrc}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable="false"
+          referrerpolicy="no-referrer"
+          onerror={() => thumbImg.handleError(expectedSrc)}
+        />
+      </a>
+    {/key}
+  {/if}
 
   <div class="inbox-controls inbox-controls-subtle">
     {#if viewMode === 'dismissed'}
@@ -269,7 +307,32 @@
   }
 
   .board-meta-domain {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
     color: var(--ink-soft);
+  }
+
+  .board-row-thumb {
+    flex: 0 0 auto;
+    align-self: center;
+    width: 6.5rem;
+    aspect-ratio: 16 / 10;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    background: var(--paper-deep);
+    overflow: hidden;
+    text-decoration: none;
+  }
+
+  .board-row-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: none;
   }
 
   .board-meta-points {
@@ -361,7 +424,14 @@
   @media (max-width: 600px) {
     li.board-row {
       flex-wrap: wrap;
-      gap: 0.35rem 0.55rem;
+      gap: 0.35rem 0.5rem;
+    }
+    li.board-row .board-body {
+      flex: 1 1 8rem;
+    }
+    .board-row-thumb {
+      width: 4.5rem;
+      align-self: flex-start;
     }
     li.board-row .inbox-controls {
       flex-basis: 100%;

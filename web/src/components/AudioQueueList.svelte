@@ -7,12 +7,17 @@
   } from '../lib/api/types';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { player } from '../lib/stores/player.svelte';
   import {
     computeRemainingSeconds,
     formatDuration,
     formatRemainingListeningTime,
   } from '../lib/utils/format';
+  import {
+    resolvePreferredItemThumbnail,
+    resolveSecondaryItemThumbnailFallback,
+  } from '../lib/utils/thumbnails';
   import { hitTestListDrop, startPointerReorder } from '../lib/utils/pointerReorder';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
@@ -69,8 +74,16 @@
     return formatDuration(item.duration);
   }
 
-  function handlePlayEpisode(item: Item, triggerEl: HTMLElement): void {
-    player.playItem(item, { triggerEl, titleHtml: audioQueue.titleHtml[item.id] ?? null });
+  function handlePlayEpisode(
+    item: Item,
+    triggerEl: HTMLElement,
+    display?: { titlePlain: string; titleHtml: string | null },
+  ): void {
+    player.playItem(item, {
+      triggerEl,
+      titlePlain: display?.titlePlain ?? dearrow.peekTitle(item.url, audioQueue.titlePlain[item.id] ?? item.title),
+      titleHtml: display ? display.titleHtml : (audioQueue.titleHtml[item.id] ?? null),
+    });
   }
 
   function handlePlayQueue(triggerEl: HTMLElement): void {
@@ -81,7 +94,13 @@
       : undefined;
     const target = activeInQueue ?? audioQueue.items[0];
     if (!target) return;
-    player.playItem(target, { triggerEl, titleHtml: audioQueue.titleHtml[target.id] ?? null });
+    const baseTitle = audioQueue.titlePlain[target.id] ?? target.title;
+    const resolvedTitle = dearrow.peekTitle(target.url, baseTitle);
+    player.playItem(target, {
+      triggerEl,
+      titlePlain: resolvedTitle,
+      titleHtml: resolvedTitle === baseTitle ? (audioQueue.titleHtml[target.id] ?? null) : null,
+    });
   }
 
   async function handleMove(fromIdx: number, toIdx: number): Promise<void> {
@@ -275,9 +294,24 @@
       {#each audioQueue.items as item, idx (item.id)}
         {@const isLoaded = player.isItemLoaded(item.id)}
         {@const isPlaying = player.isItemPlaying(item.id)}
-        {@const plainTitle = audioQueue.titlePlain[item.id] ?? item.title}
+        {@const baseTitle = audioQueue.titlePlain[item.id] ?? item.title}
+        {@const baseThumb = resolvePreferredItemThumbnail(item, {
+          includePodcastFeedFallback: true,
+        })}
+        {@const da = dearrow.resolve({
+          url: item.url,
+          originalTitle: baseTitle,
+          originalThumbnailUrl: baseThumb,
+          titleHtml: audioQueue.titleHtml[item.id],
+        })}
+        {@const plainTitle = da.title}
         {@const plainFeed = item.feed_title?.trim() ?? ''}
-        {@const itemTitleHtml = audioQueue.titleHtml[item.id] ?? null}
+        {@const itemTitleHtml = da.titleHtml ?? null}
+        {@const fallbackThumb =
+          da.fallbackThumbnailUrl ??
+          resolveSecondaryItemThumbnailFallback(item, da.thumbnailUrl, {
+            includePodcastFeedFallback: true,
+          })}
         {@const durLabel = itemDurationLabel(item)}
         {@const isDragging = draggedItemId === item.id}
         {@const isDropBefore =
@@ -315,10 +349,15 @@
             aria-label={isPlaying
               ? `Pause ${plainTitle}`
               : `Play ${plainTitle}${plainFeed ? ` from ${plainFeed}` : ''}`}
-            onclick={(e) => handlePlayEpisode(item, e.currentTarget as HTMLElement)}
+            onclick={(e) =>
+              handlePlayEpisode(item, e.currentTarget as HTMLElement, {
+                titlePlain: plainTitle,
+                titleHtml: itemTitleHtml,
+              })}
           >
             <RowThumbnail
-              src={item.thumbnail_url}
+              src={da.thumbnailUrl}
+              fallbackSrc={fallbackThumb}
               title={plainTitle}
               surface={compact ? (isLoaded ? 'paper' : 'deep') : isLoaded ? 'deep' : 'paper'}
             />

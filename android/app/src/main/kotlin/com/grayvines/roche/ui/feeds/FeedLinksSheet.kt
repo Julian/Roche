@@ -43,6 +43,7 @@ import com.grayvines.roche.model.FeedLinkViewModel
 import com.grayvines.roche.model.FeedLinksOverviewState
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.simulcastTypeLabel
+import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -296,8 +297,14 @@ private fun ActiveFeedLinkCard(
                 FeedPairSummaryColumn(
                     feedATitle = cleanA,
                     feedAType = link.feedAType,
+                    feedAThumbnailUrl = link.feedAThumbnailUrl,
+                    feedAFaviconCandidates = link.feedAFaviconCandidates,
+                    feedADomain = link.feedADomain,
                     feedBTitle = cleanB,
                     feedBType = link.feedBType,
+                    feedBThumbnailUrl = link.feedBThumbnailUrl,
+                    feedBFaviconCandidates = link.feedBFaviconCandidates,
+                    feedBDomain = link.feedBDomain,
                     badgeLabel = originLabel,
                     highlightBadge = link.origin == FeedLinkOrigin.AUTO,
                     modifier = Modifier.weight(1f),
@@ -393,8 +400,14 @@ private fun SuggestedFeedLinkCard(
             FeedPairSummaryColumn(
                 feedATitle = cleanA,
                 feedAType = suggestion.feedAType,
+                feedAThumbnailUrl = suggestion.feedAThumbnailUrl,
+                feedAFaviconCandidates = suggestion.feedAFaviconCandidates,
+                feedADomain = suggestion.feedADomain,
                 feedBTitle = cleanB,
                 feedBType = suggestion.feedBType,
+                feedBThumbnailUrl = suggestion.feedBThumbnailUrl,
+                feedBFaviconCandidates = suggestion.feedBFaviconCandidates,
+                feedBDomain = suggestion.feedBDomain,
                 badgeLabel = suggestion.reasonLabel,
                 highlightBadge = suggestion.isAutoCandidate,
             )
@@ -434,16 +447,36 @@ private fun SuggestedFeedLinkCard(
 private fun FeedPairSummaryColumn(
     feedATitle: String,
     feedAType: FeedType,
+    feedAThumbnailUrl: String?,
+    feedAFaviconCandidates: List<String>,
+    feedADomain: String,
     feedBTitle: String,
     feedBType: FeedType,
+    feedBThumbnailUrl: String?,
+    feedBFaviconCandidates: List<String>,
+    feedBDomain: String,
     badgeLabel: String,
     highlightBadge: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FeedTitleWithTypeRow(title = feedATitle, feedType = feedAType)
-        FeedTitleWithTypeRow(title = "↔ $feedBTitle", feedType = feedBType)
+        FeedTitleWithTypeRow(
+            title = feedATitle,
+            displayTitle = feedATitle,
+            feedType = feedAType,
+            thumbnailUrl = feedAThumbnailUrl,
+            faviconCandidates = feedAFaviconCandidates,
+            domain = feedADomain,
+        )
+        FeedTitleWithTypeRow(
+            title = feedBTitle,
+            displayTitle = "↔ $feedBTitle",
+            feedType = feedBType,
+            thumbnailUrl = feedBThumbnailUrl,
+            faviconCandidates = feedBFaviconCandidates,
+            domain = feedBDomain,
+        )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FeedMetaPill(
                 text = badgeLabel,
@@ -462,14 +495,30 @@ private fun FeedPairSummaryColumn(
 }
 
 @Composable
-private fun FeedTitleWithTypeRow(title: String, feedType: FeedType) {
+private fun FeedTitleWithTypeRow(
+    title: String,
+    displayTitle: String,
+    feedType: FeedType,
+    thumbnailUrl: String?,
+    faviconCandidates: List<String>,
+    domain: String,
+) {
     val colors = LocalRocheColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        FeedListAvatar(
+            feedType = feedType,
+            coverUrl = thumbnailUrl,
+            faviconCandidates = faviconCandidates,
+            domain = domain,
+            title = title,
+            coverSize = 22.dp,
+            fallbackFaviconSize = 18.dp,
+        )
         Text(
-            text = title,
+            text = displayTitle,
             color = colors.textPrimary,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,

@@ -523,12 +523,91 @@ impl CatalogRepo<'_> {
     /// Stamps `"edited_hlc"` in `metadata_json` so explicit user corrections (including clearing
     /// creators, dates, summary, URL, or identifiers) win deterministically during peer sync and
     /// are protected from being clobbered by stale feed repolls.
-    #[allow(clippy::too_many_lines)]
     pub async fn update_entry(
         &self,
         id: &str,
         input: &UpdateEntryInput,
     ) -> DbResult<EntryDetailView> {
+        self.update_entry_inner(id, input, false).await.map(|(detail, _)| detail)
+    }
+
+    /// Like [`Self::update_entry`], but defers deleting exclusively owned local `thumbnail`
+    /// `entry_media` rows so the service layer can unlink their files from `MediaStore` first.
+    pub(crate) async fn update_entry_deferring_thumbnail_unlink(
+        &self,
+        id: &str,
+        input: &UpdateEntryInput,
+    ) -> DbResult<(EntryDetailView, Vec<crate::db::Media>)> {
+        self.update_entry_inner(id, input, true).await
+    }
+
+    async fn purge_stale_thumbnail_media_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        defer_local_unlink: bool,
+    ) -> DbResult<Vec<crate::db::Media>> {
+        // Remote-only thumbnail rows have no local file on disk to unlink.
+        sqlx::query(
+            "DELETE FROM entry_media
+             WHERE entry_id = ? AND media_type = 'thumbnail' AND local_path IS NULL",
+        )
+        .bind(entry_id)
+        .execute(&mut *conn)
+        .await?;
+
+        if !defer_local_unlink {
+            sqlx::query(
+                "DELETE FROM entry_media
+                 WHERE entry_id = ? AND media_type = 'thumbnail'",
+            )
+            .bind(entry_id)
+            .execute(&mut *conn)
+            .await?;
+            return Ok(Vec::new());
+        }
+
+        // If any other row still references the same local_path, delete only this entry's
+        // thumbnail row without unlinking the shared file on disk.
+        sqlx::query(
+            "DELETE FROM entry_media
+             WHERE entry_id = ?
+               AND media_type = 'thumbnail'
+               AND local_path IS NOT NULL
+               AND EXISTS (
+                   SELECT 1 FROM entry_media m2
+                   WHERE m2.local_path = entry_media.local_path
+                     AND m2.id != entry_media.id
+                     AND (m2.entry_id != entry_media.entry_id OR m2.media_type != 'thumbnail')
+               )",
+        )
+        .bind(entry_id)
+        .execute(&mut *conn)
+        .await?;
+
+        Ok(sqlx::query_as::<_, crate::db::Media>(
+            "SELECT m.id,
+                    m.entry_id AS item_id,
+                    m.media_type,
+                    m.local_path AS path,
+                    m.file_size,
+                    m.duration
+             FROM entry_media m
+             WHERE m.entry_id = ?
+               AND m.media_type = 'thumbnail'
+               AND m.local_path IS NOT NULL",
+        )
+        .bind(entry_id)
+        .fetch_all(&mut *conn)
+        .await?)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn update_entry_inner(
+        &self,
+        id: &str,
+        input: &UpdateEntryInput,
+        defer_local_thumbnail_unlink: bool,
+    ) -> DbResult<(EntryDetailView, Vec<crate::db::Media>)> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
@@ -644,9 +723,20 @@ impl CatalogRepo<'_> {
                 let trimmed = raw_thumb.trim();
                 if trimmed.is_empty() {
                     None
+                } else if trimmed.len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+                    return Err(DbError::InvalidInput(format!(
+                        "Thumbnail URL exceeds maximum length of {} bytes",
+                        roche_core::url_guard::MAX_SYNC_URL_LEN
+                    )));
                 } else {
-                    validate_http_url(trimmed, "Thumbnail URL")?;
-                    Some(trimmed.to_owned())
+                    let validated =
+                        roche_core::media_urls::resolve_and_validate_thumbnail_url(trimmed, None)
+                            .ok_or_else(|| {
+                            DbError::InvalidInput(
+                                "Thumbnail URL must be a valid public http(s) image URL".to_owned(),
+                            )
+                        })?;
+                    Some(validated)
                 }
             }
             crate::util::Patch::Clear => None,
@@ -804,6 +894,19 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
+        let purge_thumbnail_media = !input.thumbnail_url.is_unchanged()
+            && (target_thumb != raw.thumbnail_url || target_thumb.is_none());
+        let stale_thumbnail_media = if purge_thumbnail_media {
+            Self::purge_stale_thumbnail_media_in_tx(
+                tx.conn(),
+                &canon_id,
+                defer_local_thumbnail_unlink,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
         // Sync URL identifier when URL was explicitly patched
         if !input.url.is_unchanged() && target_url != raw.url {
             if let Some(ref old_url) = raw.url {
@@ -879,9 +982,11 @@ impl CatalogRepo<'_> {
 
         tx.commit().await?;
 
-        self.get_entry_detail(&canon_id)
+        let detail = self
+            .get_entry_detail(&canon_id)
             .await?
-            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{canon_id}'")))?;
+        Ok((detail, stale_thumbnail_media))
     }
 
     /// Merges explicit key overrides into an existing entry's `metadata_json` (replacing matching

@@ -9,6 +9,8 @@ import {
   isYouTubeHandle,
   normalizeUrlInput,
   safeHttpHref,
+  safeImageSrc,
+  safeLocalMediaPath,
   safeUsableArtworkUrl,
 } from './urlSecurity';
 
@@ -51,6 +53,7 @@ describe('urlSecurity utilities', () => {
     expect(safeHttpHref('https://example.org/a\r\nX-Injected: 1')).toBeNull();
     expect(safeHttpHref('https://roche.local/items/1')).toBeNull();
     expect(safeHttpHref('https://sub.roche.local/items/1')).toBeNull();
+    expect(safeHttpHref('https://roche.local../items/1')).toBeNull();
     expect(safeHttpHref(null)).toBeNull();
   });
 
@@ -100,8 +103,10 @@ describe('urlSecurity utilities', () => {
     expect(isUsableArtworkUrl('http://cdn.example.com/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://user:pass@cdn.example.com/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://roche.local/placeholder.png')).toBe(false);
+    expect(isUsableArtworkUrl('https://roche.local../placeholder.png')).toBe(false);
     expect(isUsableArtworkUrl('https://127.0.0.1/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://localhost/cover.jpg')).toBe(false);
+    expect(isUsableArtworkUrl('https://localhost../cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://[::1]/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://10.0.0.5/cover.jpg')).toBe(false);
     expect(isUsableArtworkUrl('https://192.168.1.5/cover.jpg')).toBe(false);
@@ -109,7 +114,23 @@ describe('urlSecurity utilities', () => {
     expect(isUsableArtworkUrl('https://blog.example/apple-touch-icon-180x180.png')).toBe(false);
     expect(isUsableArtworkUrl('https://icons.duckduckgo.com/ip3/blog.example.ico')).toBe(false);
     expect(isUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(false);
-    expect(isUsableArtworkUrl('javascript:alert(1)')).toBe(false);
+    expect(safeUsableArtworkUrl('javascript:alert(1)')).toBeNull();
     expect(safeUsableArtworkUrl(null)).toBeNull();
+
+    // Same-origin /api/v1/media/<id> local thumbnail paths are allowed for images & usable artwork
+    expect(safeLocalMediaPath('/api/v1/media/thumb-123')).toBe('/api/v1/media/thumb-123');
+    expect(safeLocalMediaPath('/api/v1/media/..%2Fsecret')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/media/thumb%00id')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/media/thumb%0Aid')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/media/thumb%7Fid')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/media/..')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/media/a/b')).toBeNull();
+    expect(safeLocalMediaPath('/api/v1/items/1')).toBeNull();
+
+    expect(safeImageSrc('/api/v1/media/thumb-123')).toBe('/api/v1/media/thumb-123');
+    expect(safeImageSrc('https://cdn.example.com/cover.jpg')).toBe('https://cdn.example.com/cover.jpg');
+    expect(safeImageSrc('javascript:alert(1)')).toBeNull();
+    expect(safeUsableArtworkUrl('/api/v1/media/thumb-123')).toBe('/api/v1/media/thumb-123');
+    expect(isUsableArtworkUrl('/api/v1/media/thumb-123')).toBe(true);
   });
 });

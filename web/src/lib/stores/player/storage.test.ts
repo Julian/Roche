@@ -61,6 +61,7 @@ describe('player storage helpers', () => {
       src: '/api/v1/items/ep-1/audio',
       audioUrl: 'https://cdn.example/ep1.mp3',
       artworkUrl: 'javascript:alert(1)',
+      artworkFallbackUrl: 'https://cdn.example/show.jpg',
       currentTime: 42,
       duration: 1200,
       rate: 1.5,
@@ -73,6 +74,7 @@ describe('player storage helpers', () => {
     expect(restored).toEqual({
       ...expectedTrack,
       artworkUrl: null,
+      artworkFallbackUrl: 'https://cdn.example/show.jpg',
     });
 
     // Rejects tampered non-API src paths

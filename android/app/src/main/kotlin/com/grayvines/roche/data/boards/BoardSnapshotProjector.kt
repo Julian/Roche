@@ -10,6 +10,7 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHackerNewsItemId
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -87,6 +88,7 @@ internal data class BoardDedupLookup(
     val starredEntryIds: Set<String> = emptySet(),
     val finishedEntryIds: Set<String> = emptySet(),
     val feedByEntryId: Map<String, BoardLinkedFeedMeta> = emptyMap(),
+    val thumbnailUrlByEntryId: Map<String, String?> = emptyMap(),
     val inboxStateByEntryId: Map<String, String> = emptyMap(),
     val readProgressByEntryId: Map<String, Double> = emptyMap(),
     val precomputedMatchKeyByUrl: Map<String, String?> = emptyMap(),
@@ -179,6 +181,7 @@ private data class ResolvedScopedEntries(
     val redirects: Map<String, String>,
     val kindById: Map<String, String>,
     val createdAtById: Map<String, String>,
+    val thumbnailUrlById: Map<String, String?>,
 )
 
 private data class ScopedEntryStateMaps(
@@ -293,6 +296,7 @@ internal suspend fun loadScopedBoardDedupLookup(
         starredEntryIds = starredIds,
         finishedEntryIds = finishedIds,
         feedByEntryId = feedByEntryId,
+        thumbnailUrlByEntryId = resolved.thumbnailUrlById,
         inboxStateByEntryId = stateMaps.inboxStateByEntryId,
         readProgressByEntryId = stateMaps.readProgressByEntryId,
         precomputedMatchKeyByUrl = prepared.matchKeyByUrl,
@@ -542,6 +546,7 @@ private suspend fun resolveScopedEntryRedirects(
     val redirects = HashMap<String, String>()
     val kindById = HashMap<String, String>(initialIds.size)
     val createdAtById = HashMap<String, String>(initialIds.size)
+    val thumbnailUrlById = HashMap<String, String?>(initialIds.size)
     val visited = HashSet<String>(initialIds.size)
     var frontier: List<String> = initialIds.toList()
     while (frontier.isNotEmpty()) {
@@ -553,6 +558,7 @@ private suspend fun resolveScopedEntryRedirects(
                 toFetch = toFetch,
                 kindById = kindById,
                 createdAtById = createdAtById,
+                thumbnailUrlById = thumbnailUrlById,
                 redirects = redirects,
                 visited = visited,
             )
@@ -561,6 +567,7 @@ private suspend fun resolveScopedEntryRedirects(
         redirects = redirects,
         kindById = kindById,
         createdAtById = createdAtById,
+        thumbnailUrlById = thumbnailUrlById,
     )
 }
 
@@ -569,6 +576,7 @@ private suspend fun fetchRedirectFrontier(
     toFetch: List<String>,
     kindById: MutableMap<String, String>,
     createdAtById: MutableMap<String, String>,
+    thumbnailUrlById: MutableMap<String, String?>,
     redirects: MutableMap<String, String>,
     visited: Set<String>,
 ): List<String> {
@@ -577,6 +585,7 @@ private suspend fun fetchRedirectFrontier(
         for (entry in dao.getEntriesByIds(chunk)) {
             kindById[entry.id] = entry.kind
             createdAtById[entry.id] = entry.createdAt
+            thumbnailUrlById[entry.id] = entry.thumbnailUrl
             val target = entry.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() && it != entry.id }
             if (target != null) {
                 redirects[entry.id] = target
@@ -666,6 +675,11 @@ internal suspend fun projectBoardsSnapshot(
     )
 }
 
+internal fun resolveBoardItemTier1Thumbnail(
+    url: String,
+    linkedEntryThumbnailUrl: String?,
+): String? = validateUsablePreviewThumbnail(linkedEntryThumbnailUrl) ?: youtubeThumbnailUrl(url)
+
 internal fun projectBoardItemView(
     board: BoardEntity,
     item: BoardItemEntity,
@@ -680,6 +694,11 @@ internal fun projectBoardItemView(
             cachedUrlMatchKey = item.urlMatchKey,
         )
     val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
+    val thumbnailUrl =
+        resolveBoardItemTier1Thumbnail(
+            url = item.url,
+            linkedEntryThumbnailUrl = linkedId?.let { dedup.thumbnailUrlByEntryId[it] },
+        )
     return BoardItemView(
         boardId = item.boardId,
         externalId = item.externalId,
@@ -694,6 +713,7 @@ internal fun projectBoardItemView(
         commentCount = item.commentCount,
         summary = item.summary,
         selfTextHtml = item.selfTextHtml,
+        thumbnailUrl = thumbnailUrl,
         metadataJson = item.metadataJson,
         fetchedAt = item.fetchedAt,
         seenAt = state?.seenAt,
@@ -726,6 +746,11 @@ internal fun projectBoardCandidateView(
     val linkedId =
         dedup.resolveLinkedEntryId(board.adapterType, candidate.url, candidate.externalId)
     val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
+    val thumbnailUrl =
+        resolveBoardItemTier1Thumbnail(
+            url = candidate.url,
+            linkedEntryThumbnailUrl = linkedId?.let { dedup.thumbnailUrlByEntryId[it] },
+        )
     return BoardItemView(
         boardId = board.id,
         externalId = candidate.externalId,
@@ -740,6 +765,7 @@ internal fun projectBoardCandidateView(
         commentCount = candidate.commentCount,
         summary = candidate.summary,
         selfTextHtml = candidate.selfTextHtml,
+        thumbnailUrl = thumbnailUrl,
         metadataJson = candidate.metadataJson,
         fetchedAt = fetchedAtIso,
         seenAt = state?.seenAt,

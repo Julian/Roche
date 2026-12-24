@@ -573,15 +573,13 @@ private fun StarredCatalogEntryRow(
             ) {
                 StarIcon(tint = colors.accentEcru, isStarred = true, size = 17.dp)
             }
-            if (!deArrow.primaryThumbnailUrl.isNullOrBlank()) {
-                CatalogCoverThumbnail(
-                    thumbnailUrl = deArrow.primaryThumbnailUrl,
-                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-                    kind = item.entry.kind,
-                    size = 38.dp,
-                )
-            }
+            CatalogCoverThumbnail(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                kind = item.entry.kind,
+                size = 38.dp,
+            )
         },
         subtitleContent = { StarredCatalogSubtitleRow(item = item) },
         trailingContent = item.tier?.let { tier -> { TierBadgePill(tier = tier) } },

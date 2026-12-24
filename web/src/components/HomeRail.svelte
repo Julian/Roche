@@ -13,6 +13,7 @@
   import ItemRow from './ItemRow.svelte';
   import MathTitle from './MathTitle.svelte';
   import QuickSaveUrlForm from './QuickSaveUrlForm.svelte';
+  import RowThumbnail from './RowThumbnail.svelte';
 
   interface Props {
     data: HomePayload;
@@ -126,8 +127,17 @@
           {@const detailsHref = readerIds.has(log.entry.id)
             ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
             : `/entries/${encodeURIComponent(log.entry.id)}`}
+          {@const primaryHref = extHref ?? resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
           <li class="home-diary-row">
-            <span class="home-diary-date">{formatMonthDay(log.ts)}</span>
+            <RowThumbnail
+              src={dearrowState.thumbnailUrl}
+              fallbackSrc={dearrowState.fallbackThumbnailUrl}
+              title={plainTitle}
+              href={primaryHref}
+              target={extHref ? '_blank' : undefined}
+              rel={extHref ? 'noopener noreferrer' : undefined}
+              surface="paper"
+            />
             <div class="home-diary-main">
               {#if extHref}
                 <a
@@ -141,30 +151,28 @@
               {:else}
                 <a
                   class="home-diary-title"
-                  href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
+                  href={primaryHref}
                 >
                   <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
                 </a>
               {/if}
-              {#if log.entry.creators.length > 0 || extHref}
-                <div class="home-diary-sub">
-                  {#if log.entry.creators.length > 0}
-                    <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
-                  {/if}
-                  {#if extHref}
-                    {#if log.entry.creators.length > 0}
-                      <span class="home-diary-sep" aria-hidden="true">·</span>
-                    {/if}
-                    <a
-                      class="home-diary-details"
-                      href={detailsHref}
-                      aria-label={`Details for ${plainTitle}`}
-                    >
-                      Details
-                    </a>
-                  {/if}
-                </div>
-              {/if}
+              <div class="home-diary-sub">
+                <span class="home-diary-date">{formatMonthDay(log.ts)}</span>
+                {#if log.entry.creators.length > 0}
+                  <span class="home-diary-sep" aria-hidden="true">·</span>
+                  <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                {/if}
+                {#if extHref}
+                  <span class="home-diary-sep" aria-hidden="true">·</span>
+                  <a
+                    class="home-diary-details"
+                    href={detailsHref}
+                    aria-label={`Details for ${plainTitle}`}
+                  >
+                    Details
+                  </a>
+                {/if}
+              </div>
             </div>
             <div class="home-diary-badge">
               {#if log.status !== 'consumed'}
@@ -188,13 +196,26 @@
   }
 
   .home-diary-row {
-    display: grid;
-    grid-template-columns: 3.6rem minmax(0, 1fr) auto;
+    --row-thumb-width: 2.85rem;
+    --row-thumb-placeholder-size: 1.05rem;
+    display: flex;
+    align-items: stretch;
     gap: 0.55rem;
-    align-items: baseline;
-    padding: 0.42rem 0;
+    padding: 0;
     border-bottom: 1px solid var(--rule-soft);
     font-size: 0.86rem;
+  }
+
+  .home-diary-main {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-block: 0.45rem;
+  }
+
+  .home-diary-badge {
+    align-self: center;
+    flex-shrink: 0;
+    padding-block: 0.45rem;
   }
 
   .home-diary-row:last-child {

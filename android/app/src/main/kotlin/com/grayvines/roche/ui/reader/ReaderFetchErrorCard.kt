@@ -1,28 +1,42 @@
 package com.grayvines.roche.ui.reader
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.MAX_HTTP_STATUS
 import com.grayvines.roche.core.MIN_HTTP_STATUS
+import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
+import com.grayvines.roche.media.buildEntryImageModels
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberFallbackImagePainter
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 import uniffi.roche_core.ArticleFetchErrorKind as CoreArticleFetchErrorKind
+
+private const val READER_FALLBACK_PREVIEW_ASPECT_RATIO = 16f / 9f
 
 internal data class ReaderFetchErrorPresentation(
     val heading: String,
@@ -66,6 +80,56 @@ private fun formatHttpStatusHeading(statusCode: Int?): String =
         "Couldn't fetch article"
     }
 
+@Composable
+internal fun ReaderFallbackPreviewImage(
+    entry: InboxEntry,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    if (entry.isVideo) return
+    val colors = LocalRocheColors.current
+    val deArrow = rememberInboxEntryDeArrow(entry)
+    val primaryUrl = deArrow.primaryThumbnailUrl ?: entry.effectiveThumbnailUrl
+    val models =
+        remember(
+            entry.thumbnailMediaId,
+            primaryUrl,
+            deArrow.fallbackThumbnailUrl,
+            deArrow.isDeArrowThumbnail,
+            entry.id,
+        ) {
+            buildEntryImageModels(
+                leadingPublicUrls =
+                    if (deArrow.isDeArrowThumbnail) listOf(primaryUrl) else emptyList(),
+                serverMediaId = entry.thumbnailMediaId,
+                fallbackPublicUrls =
+                    if (deArrow.isDeArrowThumbnail) {
+                        listOf(deArrow.fallbackThumbnailUrl)
+                    } else {
+                        listOf(primaryUrl, deArrow.fallbackThumbnailUrl)
+                    },
+                offlineItemId = entry.id,
+            )
+        }
+    val painter =
+        rememberFallbackImagePainter(models = models, targetSizePx = TARGET_INLINE_IMAGE_PX)
+    if (painter != null) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .aspectRatio(READER_FALLBACK_PREVIEW_ASPECT_RATIO)
+                    .clip(RocheShapes.Artwork)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, RocheShapes.Artwork)
+                    .testTag(testTag),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderFetchErrorCard(
@@ -75,6 +139,7 @@ internal fun ReaderFetchErrorCard(
     onOpenExternalUrl: (String) -> Unit,
     onRetryFetch: () -> Unit,
     modifier: Modifier = Modifier,
+    entry: InboxEntry? = null,
 ) {
     val presentation = remember(error) { resolveReaderFetchErrorPresentation(error) } ?: return
     val colors = LocalRocheColors.current
@@ -84,6 +149,9 @@ internal fun ReaderFetchErrorCard(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            entry?.let {
+                ReaderFallbackPreviewImage(entry = it, testTag = "reader_fetch_error_preview_img")
+            }
             Text(
                 text = presentation.heading,
                 color = colors.textPrimary,

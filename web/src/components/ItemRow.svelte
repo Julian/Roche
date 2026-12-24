@@ -188,18 +188,16 @@
   class:is-finished={Boolean(finishedRankTarget)}
   data-item-id={item.id}
 >
-  {#if !compact}
-    <RowThumbnail
-      src={ctrl.rowThumbnailUrl}
-      fallbackSrc={ctrl.rowThumbnailFallbackUrl}
-      title={ctrl.plainTitle}
-      href={ctrl.primaryHref}
-      target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
-      rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-      surface={selected ? 'paper' : 'deep'}
-      onclick={ctrl.handleVideoPrimaryClick}
-    />
-  {/if}
+  <RowThumbnail
+    src={ctrl.rowThumbnailUrl}
+    fallbackSrc={ctrl.rowThumbnailFallbackUrl}
+    title={ctrl.plainTitle}
+    href={ctrl.primaryHref}
+    target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
+    rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
+    surface={compact || selected ? 'paper' : 'deep'}
+    onclick={ctrl.handleVideoPrimaryClick}
+  />
 
   <div class="inbox-content">
     <div class="inbox-body" class:has-star={!compact}>
@@ -522,8 +520,10 @@
   }
 
   li.inbox-row.is-compact {
+    --row-thumb-width: 2.9rem;
+    --row-thumb-placeholder-size: 1.05rem;
     gap: 0.55rem;
-    padding: 0 0.25rem;
+    padding: 0 0.25rem 0 0;
   }
 
   li.inbox-row.is-compact:hover {

@@ -7,9 +7,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use roche_core::{
+    feeds::resolve_and_validate_favicon_url,
     identity::canonicalize_sync_url,
     math::{render_inline_math_html, strip_inline_math_delimiters},
+    media_urls::{resolve_and_validate_thumbnail_url, youtube_thumbnail_url},
     simulcast::{EntryLinkOrigin, simulcast_primary_rank},
+    url_guard::parse_public_url,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -70,6 +73,9 @@ pub(in crate::api) struct ReaderLinkedSource {
     pub(in crate::api) title: String,
     pub(in crate::api) entry_kind: EntryKind,
     pub(in crate::api) content_type: ContentType,
+    pub(in crate::api) thumbnail_url: Option<String>,
+    pub(in crate::api) feed_thumbnail_url: Option<String>,
+    pub(in crate::api) favicon_candidates: Vec<String>,
     pub(in crate::api) duration: Option<i64>,
     pub(in crate::api) is_current: bool,
     pub(in crate::api) link_origin: Option<EntryLinkOrigin>,
@@ -193,11 +199,35 @@ pub(in crate::api) fn build_reader_linked_sources(
     item: &Item,
     feed: Option<&Feed>,
     linked_siblings: &[LinkedEntrySummary],
+    https_only: bool,
 ) -> Vec<ReaderLinkedSource> {
     if linked_siblings.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(linked_siblings.len() + 1);
+    let item_base_url = parse_public_url(item.url.as_str()).ok();
+    let item_thumb = item
+        .thumbnail_url
+        .as_deref()
+        .and_then(|u| resolve_and_validate_thumbnail_url(u, item_base_url.as_ref()))
+        .or_else(|| item_base_url.as_ref().and_then(youtube_thumbnail_url));
+    let item_raw_feed_thumb =
+        feed.and_then(|f| f.thumbnail_url.as_deref()).or(item.feed_thumbnail_url.as_deref());
+    let item_feed_site = feed.and_then(|f| f.site_url.as_deref()).or(item.feed_site_url.as_deref());
+    let item_feed_url = feed.map(|f| f.url.as_str()).or(item.feed_url.as_deref());
+    let item_feed_thumb = item_raw_feed_thumb.and_then(|u| {
+        resolve_and_validate_favicon_url(
+            u,
+            item_feed_site.or(item_feed_url).or(Some(item.url.as_str())),
+        )
+    });
+    let item_favicons = resolve_web_favicon_candidates(
+        item_raw_feed_thumb,
+        item_feed_site,
+        item_feed_url,
+        Some(item.url.as_str()),
+        https_only,
+    );
     out.push(ReaderLinkedSource {
         entry_id: item.id.clone(),
         feed_id: item.feed_id.clone(),
@@ -209,11 +239,33 @@ pub(in crate::api) fn build_reader_linked_sources(
         title: strip_inline_math_delimiters(&item.title),
         entry_kind: item.entry_kind,
         content_type: item.content_type,
+        thumbnail_url: item_thumb,
+        feed_thumbnail_url: item_feed_thumb,
+        favicon_candidates: item_favicons,
         duration: item.duration,
         is_current: true,
         link_origin: None,
     });
     for sib in linked_siblings {
+        let sib_base_url = sib.url.as_deref().and_then(|u| parse_public_url(u).ok());
+        let sib_thumb = sib
+            .thumbnail_url
+            .as_deref()
+            .and_then(|u| resolve_and_validate_thumbnail_url(u, sib_base_url.as_ref()))
+            .or_else(|| sib_base_url.as_ref().and_then(youtube_thumbnail_url));
+        let sib_feed_thumb = sib.feed_thumbnail_url.as_deref().and_then(|u| {
+            resolve_and_validate_favicon_url(
+                u,
+                sib.feed_site_url.as_deref().or(sib.feed_url.as_deref()).or(sib.url.as_deref()),
+            )
+        });
+        let sib_favicons = resolve_web_favicon_candidates(
+            sib.feed_thumbnail_url.as_deref(),
+            sib.feed_site_url.as_deref(),
+            sib.feed_url.as_deref(),
+            sib.url.as_deref(),
+            https_only,
+        );
         out.push(ReaderLinkedSource {
             entry_id: sib.entry_id.clone(),
             feed_id: sib.feed_id.clone(),
@@ -223,6 +275,9 @@ pub(in crate::api) fn build_reader_linked_sources(
             title: strip_inline_math_delimiters(&sib.title),
             entry_kind: sib.entry_kind,
             content_type: sib.content_type,
+            thumbnail_url: sib_thumb,
+            feed_thumbnail_url: sib_feed_thumb,
+            favicon_candidates: sib_favicons,
             duration: sib.duration,
             is_current: false,
             link_origin: Some(sib.link_origin),
@@ -648,7 +703,8 @@ async fn build_item_reader_payload(
     );
     let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
-    let linked_sources = build_reader_linked_sources(&detail.item, feed.as_ref(), &linked_siblings);
+    let linked_sources =
+        build_reader_linked_sources(&detail.item, feed.as_ref(), &linked_siblings, https_only);
     let group_progress = compute_group_progress(&detail.item, &linked_siblings);
 
     sanitize_item_detail_for_web(&mut detail);

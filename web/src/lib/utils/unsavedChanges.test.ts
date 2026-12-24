@@ -220,6 +220,9 @@ describe('unsavedChanges helpers', () => {
     expect(isEntryEditDraftDirty(book, { ...clean, releaseYear: 2005 })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, summary: 'Edited summary' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, url: '' })).toBe(true);
+    expect(isEntryEditDraftDirty(book, { ...clean, thumbnailUrl: 'https://cdn.example/cover.jpg' })).toBe(
+      true,
+    );
     expect(isEntryEditDraftDirty(book, { ...clean, doi: '' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, arxiv: '2501.00001' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, isbn: '' })).toBe(true);
@@ -247,6 +250,7 @@ describe('unsavedChanges helpers', () => {
         releaseYear: '',
         summary: 'Trumpeter',
         url: '',
+        thumbnailUrl: '',
         doi: 'ignored',
         arxiv: '',
         isbn: '',
@@ -261,6 +265,22 @@ describe('unsavedChanges helpers', () => {
         releaseYear: '',
         summary: 'Jazz trumpeter & composer',
         url: '',
+        thumbnailUrl: '',
+        doi: '',
+        arxiv: '',
+        isbn: '',
+      }),
+    ).toBe(true);
+    expect(
+      isEntryEditDraftDirty(artist, {
+        kind: 'artist',
+        title: 'Miles Davis',
+        creators: '',
+        publishedDate: '',
+        releaseYear: '',
+        summary: 'Trumpeter',
+        url: '',
+        thumbnailUrl: 'https://cdn.example/artist.jpg',
         doi: '',
         arxiv: '',
         isbn: '',

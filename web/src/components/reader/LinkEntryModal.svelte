@@ -8,7 +8,14 @@
     formatLinkCandidateMetaParts,
     resolveLinkModalKeyAction,
   } from '../../lib/utils/simulcast';
+  import {
+    resolvePreferredItemThumbnail,
+    resolveSecondaryItemThumbnailFallback,
+  } from '../../lib/utils/thumbnails';
+  import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
+  import FeedFavicon from '../FeedFavicon.svelte';
   import ModalDialog from '../ModalDialog.svelte';
+  import RowThumbnail from '../RowThumbnail.svelte';
 
   export type LinkCounterpartResult = { ok: true } | { ok: false; error: string };
 
@@ -290,7 +297,30 @@
       aria-label="Candidate entries"
     >
       {#each candidates as cand, idx (cand.entry_id)}
-        {@const candDearrow = dearrow.resolve({ url: cand.url, originalTitle: cand.title })}
+        {@const candThumbInput = {
+          thumbnail_url: safeUsableArtworkUrl(cand.thumbnail_url),
+          feed_thumbnail_url: safeUsableArtworkUrl(cand.feed_thumbnail_url),
+          url: cand.url,
+          entry_kind: cand.entry_kind,
+        }}
+        {@const baseThumb = resolvePreferredItemThumbnail(candThumbInput, {
+          feedType: cand.feed_type,
+          includePodcastFeedFallback: true,
+        })}
+        {@const candDearrow = dearrow.resolve({
+          url: cand.url,
+          originalTitle: cand.title,
+          originalThumbnailUrl: baseThumb,
+        })}
+        {@const candThumbSrc = safeUsableArtworkUrl(candDearrow.thumbnailUrl)}
+        {@const candThumbFallback =
+          safeUsableArtworkUrl(candDearrow.fallbackThumbnailUrl) ??
+          safeUsableArtworkUrl(
+            resolveSecondaryItemThumbnailFallback(candThumbInput, candThumbSrc, {
+              feedType: cand.feed_type,
+              includePodcastFeedFallback: true,
+            }),
+          )}
         {@const metaParts = formatLinkCandidateMetaParts(cand)}
         {@const isLinkingThis = linkingEntryId === cand.entry_id}
         {@const isDisabled = busy || linkingEntryId !== null}
@@ -321,10 +351,26 @@
             }
           }}
         >
+          <RowThumbnail
+            src={candThumbSrc}
+            fallbackSrc={candThumbFallback}
+            title={candDearrow.title}
+            surface="paper"
+            class="link-candidate-thumb"
+          />
           <span class="link-candidate-main">
             <span class="link-candidate-title">{candDearrow.title}</span>
-            {#if metaParts.length > 0}
-              <span class="link-candidate-meta">{metaParts.join(' · ')}</span>
+            {#if metaParts.length > 0 || cand.favicon_candidates.length > 0}
+              <span class="link-candidate-meta">
+                {#if cand.favicon_candidates.length > 0}
+                  <FeedFavicon
+                    title={cand.feed_title || candDearrow.title}
+                    candidates={cand.favicon_candidates}
+                    size="sm"
+                  />
+                {/if}
+                <span>{metaParts.join(' · ')}</span>
+              </span>
             {/if}
           </span>
           <span class="link-candidate-cta" aria-hidden="true">
@@ -382,12 +428,14 @@
   }
 
   .link-candidate-option {
+    --row-thumb-width: 3.5rem;
+    --row-thumb-placeholder-size: 1.15rem;
     width: 100%;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.55rem 0.7rem;
+    gap: 0.65rem;
+    padding: 0 0.7rem 0 0;
     border: 1px solid var(--rule);
     border-radius: 2px;
     background: var(--paper-deep);
@@ -396,7 +444,12 @@
     text-align: left;
     cursor: pointer;
     box-sizing: border-box;
+    overflow: hidden;
     transition: border-color 120ms ease, background 120ms ease;
+  }
+
+  .link-candidate-option :global(.link-candidate-thumb) {
+    min-height: 2.75rem;
   }
 
   .link-candidate-option:hover:not(.is-disabled),
@@ -420,7 +473,9 @@
     flex: 1;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 0.18rem;
+    padding-block: 0.5rem;
   }
 
   .link-candidate-title {
@@ -432,12 +487,17 @@
   }
 
   .link-candidate-meta {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.3rem;
     font-size: 0.76rem;
     color: var(--ink-soft);
     line-height: 1.3;
   }
 
   .link-candidate-cta {
+    align-self: center;
     flex-shrink: 0;
     font-size: 0.74rem;
     font-weight: 600;

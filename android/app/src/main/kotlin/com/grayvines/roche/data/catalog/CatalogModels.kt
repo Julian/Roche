@@ -298,6 +298,8 @@ data class UpdateCatalogEntryInput(
     val clearReleaseYear: Boolean = false,
     val summary: String? = null,
     val clearSummary: Boolean = false,
+    val thumbnailUrl: String? = null,
+    val clearThumbnailUrl: Boolean = false,
     val doi: String? = null,
     val clearDoi: Boolean = false,
     val arxivId: String? = null,

@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State};
-use roche_core::math::strip_inline_math_delimiters;
+use roche_core::{
+    math::strip_inline_math_delimiters, media_urls::resolve_and_validate_thumbnail_url,
+    url_guard::parse_public_url,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -86,6 +89,13 @@ pub(in crate::api) async fn board_reader_view_get(
         .or(view.item.summary.as_deref())
         .and_then(render_summary_paragraphs_html);
     hydrate_board_item_for_web(&mut view.item, false);
+    if let Some(raw_thumb) = view.thumbnail_url.take() {
+        let base = parse_public_url(&view.item.url).ok();
+        view.thumbnail_url = resolve_and_validate_thumbnail_url(&raw_thumb, base.as_ref());
+    }
+    if view.thumbnail_url.is_none() {
+        view.thumbnail_url.clone_from(&view.item.thumbnail_url);
+    }
     let title_html = view.item.title_html.clone();
 
     Ok(Json(BoardReaderRichPayload {

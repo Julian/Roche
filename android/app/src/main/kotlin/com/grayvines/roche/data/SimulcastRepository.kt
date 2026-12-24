@@ -2,6 +2,7 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.FeedLinkEntity
 import com.grayvines.roche.data.local.LinkCandidateRow
@@ -601,4 +602,15 @@ private fun toLinkCandidate(row: LinkCandidateRow): LinkCandidate =
         contentType = ContentType.fromWireValue(row.contentType),
         publishedAt = row.publishedAt,
         duration = row.duration,
+        thumbnailUrl = row.thumbnailUrl,
+        feedThumbnailUrl = row.feedThumbnailUrl,
+        faviconCandidates =
+            resolveFaviconCandidates(
+                storedIconUrl = row.feedThumbnailUrl,
+                siteUrl = row.feedSiteUrl,
+                feedUrl = row.feedUrl,
+                itemUrl = row.url,
+                httpsOnly = true,
+                allowSvg = false,
+            ),
     )

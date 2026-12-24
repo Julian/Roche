@@ -23,6 +23,7 @@ import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.model.starredViewScopeKey
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.effectiveTier
+import com.grayvines.roche.ui.catalog.resolveMatchedCoverUrls
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
 import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
 import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
@@ -291,13 +292,21 @@ private fun StarredCatalogTileHost(
         resolveStarredCatalogOpenAction(item, state, onAction, onOpenExternalUrl)
             ?: onOpenContextSheet
     val entry = item.entry
+    val matchedEntry = state.entryById[entry.id]
+    val (primaryThumb, fallbackThumb) =
+        remember(entry.thumbnailUrl, matchedEntry) {
+            resolveMatchedCoverUrls(entry.thumbnailUrl, matchedEntry)
+        }
     val accessibilityLabel = remember(item) { buildStarredCatalogTileContentDescription(item) }
     val tileSpec =
         CatalogCoverTileSpec(
             testTag = "starred_catalog_tile_${entry.id}",
             title = entry.title,
             kind = entry.kind,
-            thumbnailUrl = entry.thumbnailUrl,
+            thumbnailUrl = primaryThumb,
+            fallbackThumbnailUrl = fallbackThumb,
+            serverMediaId = matchedEntry?.thumbnailMediaId,
+            offlineItemId = matchedEntry?.id ?: entry.id.takeIf { it in state.readableEntryIds },
             accessibilityLabel = accessibilityLabel,
             url = entry.url,
         )

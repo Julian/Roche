@@ -54,13 +54,27 @@ describe('createFallbackImageState', () => {
     expect(state.failedPrimarySrc).toBeNull();
   });
 
-  it('rejects unsafe non-HTTP(S) URLs cleanly', () => {
-    const state = createFallbackImageState({
+  it('rejects unsafe non-HTTP(S) URLs cleanly while allowing same-origin /api/v1/media assets', () => {
+    const unsafe = createFallbackImageState({
       getSrc: () => 'javascript:alert(1)',
       getFallbackSrc: () => 'data:image/svg+xml,<svg/>',
     });
-    expect(state.activeSrc).toBeNull();
-    expect(state.hasImage).toBe(false);
-    expect(state.hasAnyCandidate).toBe(false);
+    expect(unsafe.activeSrc).toBeNull();
+    expect(unsafe.hasImage).toBe(false);
+    expect(unsafe.hasAnyCandidate).toBe(false);
+
+    const local = createFallbackImageState({
+      getSrc: () => '/api/v1/media/thumb-1',
+      getFallbackSrc: () => 'https://cdn.example.com/remote.jpg',
+    });
+    expect(local.activeSrc).toBe('/api/v1/media/thumb-1');
+    expect(local.hasImage).toBe(true);
+    local.handleError('/api/v1/media/thumb-1');
+    expect(local.activeSrc).toBe('https://cdn.example.com/remote.jpg');
+
+    const traversal = createFallbackImageState({
+      getSrc: () => '/api/v1/media/..%2Fsecret',
+    });
+    expect(traversal.activeSrc).toBeNull();
   });
 });

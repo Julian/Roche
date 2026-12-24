@@ -1,14 +1,21 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use roche_core::{UtcDateTime, math::strip_inline_math_delimiters};
+use roche_core::{
+    UtcDateTime,
+    feeds::resolve_and_validate_favicon_url,
+    math::strip_inline_math_delimiters,
+    media_urls::{resolve_and_validate_thumbnail_url, youtube_thumbnail_url},
+    url_guard::parse_public_url,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
     error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
+    http_auth::RequestSecurityContext,
     views::{
         ReaderLinkedSource, build_reader_linked_sources, links::sanitize_non_local_href,
-        sanitize_opt_plain,
+        resolve_web_favicon_candidates, sanitize_opt_plain,
     },
 };
 use crate::{
@@ -44,21 +51,44 @@ pub(super) struct LinkCandidateItem {
     entry_id: String,
     title: String,
     url: Option<String>,
+    thumbnail_url: Option<String>,
     feed_id: Option<String>,
     feed_title: Option<String>,
     feed_type: Option<FeedType>,
+    feed_thumbnail_url: Option<String>,
+    favicon_candidates: Vec<String>,
     entry_kind: EntryKind,
     content_type: ContentType,
     published_at: Option<UtcDateTime>,
     duration: Option<i64>,
 }
 
-impl From<LinkCandidateRow> for LinkCandidateItem {
-    fn from(row: LinkCandidateRow) -> Self {
+impl LinkCandidateItem {
+    fn from_row(row: LinkCandidateRow, https_only: bool) -> Self {
+        let base_url = row.url.as_deref().and_then(|u| parse_public_url(u).ok());
+        let thumbnail_url = row
+            .thumbnail_url
+            .as_deref()
+            .and_then(|u| resolve_and_validate_thumbnail_url(u, base_url.as_ref()))
+            .or_else(|| base_url.as_ref().and_then(youtube_thumbnail_url));
+        let feed_thumbnail_url = row.feed_thumbnail_url.as_deref().and_then(|u| {
+            resolve_and_validate_favicon_url(
+                u,
+                row.feed_site_url.as_deref().or(row.feed_url.as_deref()).or(row.url.as_deref()),
+            )
+        });
+        let favicon_candidates = resolve_web_favicon_candidates(
+            row.feed_thumbnail_url.as_deref(),
+            row.feed_site_url.as_deref(),
+            row.feed_url.as_deref(),
+            row.url.as_deref(),
+            https_only,
+        );
         Self {
             entry_id: row.entry_id,
             title: strip_inline_math_delimiters(&row.title),
             url: row.url.as_deref().and_then(sanitize_non_local_href).map(str::to_owned),
+            thumbnail_url,
             feed_id: row.feed_id,
             feed_title: row
                 .feed_title
@@ -66,6 +96,8 @@ impl From<LinkCandidateRow> for LinkCandidateItem {
                 .map(strip_inline_math_delimiters)
                 .filter(|s| !s.trim().is_empty()),
             feed_type: row.feed_type,
+            feed_thumbnail_url,
+            favicon_candidates,
             entry_kind: row.entry_kind,
             content_type: row.content_type,
             published_at: row.published_at,
@@ -109,14 +141,70 @@ pub(super) struct FeedLinkMutationRequest {
     static_video_feed_id: Option<String>,
 }
 
-fn sanitize_feed_link_view(view: &mut FeedLinkView) {
+fn sanitize_feed_link_view(view: &mut FeedLinkView, https_only: bool) {
     sanitize_opt_plain(&mut view.feed_a_title);
     sanitize_opt_plain(&mut view.feed_b_title);
+    view.feed_a_favicon_candidates = resolve_web_favicon_candidates(
+        view.feed_a_thumbnail_url.as_deref(),
+        view.feed_a_site_url.as_deref(),
+        Some(view.feed_a_url.as_str()),
+        None,
+        https_only,
+    );
+    view.feed_b_favicon_candidates = resolve_web_favicon_candidates(
+        view.feed_b_thumbnail_url.as_deref(),
+        view.feed_b_site_url.as_deref(),
+        Some(view.feed_b_url.as_str()),
+        None,
+        https_only,
+    );
+    view.feed_a_thumbnail_url = view.feed_a_thumbnail_url.as_deref().and_then(|u| {
+        resolve_and_validate_favicon_url(
+            u,
+            view.feed_a_site_url.as_deref().or(Some(view.feed_a_url.as_str())),
+        )
+    });
+    view.feed_b_thumbnail_url = view.feed_b_thumbnail_url.as_deref().and_then(|u| {
+        resolve_and_validate_favicon_url(
+            u,
+            view.feed_b_site_url.as_deref().or(Some(view.feed_b_url.as_str())),
+        )
+    });
+}
+
+fn hydrate_feed_link_suggestion_for_web(view: &mut FeedLinkSuggestionView, https_only: bool) {
+    view.feed_a_favicon_candidates = resolve_web_favicon_candidates(
+        view.feed_a_thumbnail_url.as_deref(),
+        view.feed_a_site_url.as_deref(),
+        Some(view.feed_a_url.as_str()),
+        None,
+        https_only,
+    );
+    view.feed_b_favicon_candidates = resolve_web_favicon_candidates(
+        view.feed_b_thumbnail_url.as_deref(),
+        view.feed_b_site_url.as_deref(),
+        Some(view.feed_b_url.as_str()),
+        None,
+        https_only,
+    );
+    view.feed_a_thumbnail_url = view.feed_a_thumbnail_url.as_deref().and_then(|u| {
+        resolve_and_validate_favicon_url(
+            u,
+            view.feed_a_site_url.as_deref().or(Some(view.feed_a_url.as_str())),
+        )
+    });
+    view.feed_b_thumbnail_url = view.feed_b_thumbnail_url.as_deref().and_then(|u| {
+        resolve_and_validate_favicon_url(
+            u,
+            view.feed_b_site_url.as_deref().or(Some(view.feed_b_url.as_str())),
+        )
+    });
 }
 
 async fn build_entry_links_response(
     service: &RocheService,
     entry_id: &str,
+    https_only: bool,
 ) -> Result<EntryLinksResponse, ApiError> {
     let detail = service.items().get(entry_id).await?;
     let feed = match detail.item.feed_id.as_deref() {
@@ -124,89 +212,114 @@ async fn build_entry_links_response(
         None => None,
     };
     let siblings = service.db().simulcast().list_linked_entries(&detail.item.id).await?;
-    let linked_sources = build_reader_linked_sources(&detail.item, feed.as_ref(), &siblings);
+    let linked_sources =
+        build_reader_linked_sources(&detail.item, feed.as_ref(), &siblings, https_only);
     Ok(EntryLinksResponse { entry_id: detail.item.id, linked_sources })
 }
 
 pub(super) async fn entry_links_create(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(entry_id): ProblemPath<String>,
     ProblemJson(req): ProblemJson<LinkEntriesRequest>,
 ) -> Result<Json<EntryLinksResponse>, ApiError> {
     let outcome = service.simulcast().link_entries(&entry_id, &req.target_entry_id).await?;
-    Ok(Json(build_entry_links_response(&service, &outcome.resolved_entry_id).await?))
+    Ok(Json(
+        build_entry_links_response(&service, &outcome.resolved_entry_id, sec.forwarded_https)
+            .await?,
+    ))
 }
 
 pub(super) async fn entry_links_delete(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath((entry_id, target_id)): ProblemPath<(String, String)>,
 ) -> Result<Json<EntryLinksResponse>, ApiError> {
     let resolved_entry_id = service.simulcast().unlink_entry_pair(&entry_id, &target_id).await?;
-    Ok(Json(build_entry_links_response(&service, &resolved_entry_id).await?))
+    Ok(Json(build_entry_links_response(&service, &resolved_entry_id, sec.forwarded_https).await?))
 }
 
 pub(super) async fn entry_split_post(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(entry_id): ProblemPath<String>,
 ) -> Result<Json<EntryLinksResponse>, ApiError> {
     let outcome = service.simulcast().split_entry(&entry_id).await?;
-    Ok(Json(build_entry_links_response(&service, &outcome.resolved_entry_id).await?))
+    Ok(Json(
+        build_entry_links_response(&service, &outcome.resolved_entry_id, sec.forwarded_https)
+            .await?,
+    ))
 }
 
 pub(super) async fn entry_link_candidates_get(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemPath(entry_id): ProblemPath<String>,
     ProblemQuery(q): ProblemQuery<LinkCandidatesQuery>,
 ) -> Result<Json<LinkCandidatesResponse>, ApiError> {
     let rows =
         service.simulcast().search_link_candidates(&entry_id, q.q.as_deref(), q.limit).await?;
-    let candidates = rows.into_iter().map(LinkCandidateItem::from).collect();
+    let candidates =
+        rows.into_iter().map(|row| LinkCandidateItem::from_row(row, sec.forwarded_https)).collect();
     Ok(Json(LinkCandidatesResponse { candidates }))
 }
 
 pub(super) async fn feed_links_list(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
 ) -> Result<Json<FeedLinksResponse>, ApiError> {
     let mut links = service.db().simulcast().list_feed_links().await?;
     for link in &mut links {
-        sanitize_feed_link_view(link);
+        sanitize_feed_link_view(link, sec.forwarded_https);
     }
-    let suggestions = service.simulcast().list_feed_link_suggestions().await?;
+    let mut suggestions = service.simulcast().list_feed_link_suggestions().await?;
+    for suggestion in &mut suggestions {
+        hydrate_feed_link_suggestion_for_web(suggestion, sec.forwarded_https);
+    }
     Ok(Json(FeedLinksResponse { links, suggestions }))
 }
 
 pub(super) async fn simulcast_scan_post(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     OptionalProblemJson(req): OptionalProblemJson<SimulcastScanRequest>,
 ) -> Result<Json<SimulcastScanReport>, ApiError> {
-    let report = service
+    let mut report = service
         .simulcast()
         .scan(SimulcastScanOptions { dry_run: req.dry_run, feed_id: req.feed_id })
         .await?;
+    for suggestion in &mut report.proposed_feed_links {
+        hydrate_feed_link_suggestion_for_web(suggestion, sec.forwarded_https);
+    }
+    for suggestion in &mut report.suggested_feed_links {
+        hydrate_feed_link_suggestion_for_web(suggestion, sec.forwarded_https);
+    }
     Ok(Json(report))
 }
 
 pub(super) async fn feed_links_create(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemJson(req): ProblemJson<FeedLinkMutationRequest>,
 ) -> Result<Json<FeedLinkView>, ApiError> {
     let mut view = service
         .simulcast()
         .create_feed_link(&req.feed_a_id, &req.feed_b_id, req.static_video_feed_id.as_deref())
         .await?;
-    sanitize_feed_link_view(&mut view);
+    sanitize_feed_link_view(&mut view, sec.forwarded_https);
     Ok(Json(view))
 }
 
 pub(super) async fn feed_links_update(
     State(service): State<Arc<RocheService>>,
+    sec: RequestSecurityContext,
     ProblemJson(req): ProblemJson<FeedLinkMutationRequest>,
 ) -> Result<Json<FeedLinkView>, ApiError> {
     let mut view = service
         .simulcast()
         .update_feed_link(&req.feed_a_id, &req.feed_b_id, req.static_video_feed_id.as_deref())
         .await?;
-    sanitize_feed_link_view(&mut view);
+    sanitize_feed_link_view(&mut view, sec.forwarded_https);
     Ok(Json(view))
 }
 
@@ -1084,5 +1197,208 @@ mod tests {
         assert_eq!(ambig_status, StatusCode::CONFLICT);
         let ambig_json: Value = serde_json::from_slice(&ambig_bytes).unwrap();
         assert_eq!(ambig_json["candidates"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn simulcast_endpoints_expose_sanitized_thumbnails_and_https_favicon_candidates() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "simulcast-thumbs-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, OfflineFeedFetcher);
+
+        // Seed Podcast + YouTube feeds with icons (one http default-port, one private SSRF)
+        let pod_feed = db
+            .feeds()
+            .create_with_params(
+                FeedType::Podcast,
+                &Url::parse("https://show.example.com/podcast.xml").unwrap(),
+                CreateFeedParams {
+                    title: Some("Signal Show"),
+                    site_url: Some("https://show.example.com/"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let yt_feed = db
+            .feeds()
+            .create_with_params(
+                FeedType::Youtube,
+                &Url::parse(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=UC9123456789012345678901",
+                )
+                .unwrap(),
+                CreateFeedParams {
+                    title: Some("Signal Show"),
+                    site_url: Some("https://www.youtube.com/channel/UC9123456789012345678901"),
+                    poll_interval: 30,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("http://show.example.com/icon.png")
+            .bind(&pod_feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("http://127.0.0.1/private-icon.png")
+            .bind(&yt_feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let pod_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&pod_feed.id),
+                title: "Ep 1: Networks",
+                url: &Url::parse("https://show.example.com/ep1").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Audio,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("https://cdn.show.example.com/ep1.jpg")
+            .bind(&pod_item.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let yt_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&yt_feed.id),
+                title: "Ep 1: Networks Video",
+                url: &Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+        // Inject an unsafe SVG thumbnail on yt_item -> should fall back to deterministic YouTube thumbnail!
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("https://evil.example.com/bad.svg")
+            .bind(&yt_item.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let loopback_peer = std::net::SocketAddr::from(([127, 0, 0, 1], 12345));
+
+        // 1. Feed link suggestion (via GET /api/v1/feed-links over HTTPS) exposes sanitized thumbnails & favicons
+        let mut fl_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/feed-links")
+            .header(header::AUTHORIZATION, &auth)
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap();
+        fl_req.extensions_mut().insert(axum::extract::ConnectInfo(loopback_peer));
+        let fl_resp = app.clone().oneshot(fl_req).await.unwrap();
+        assert_eq!(fl_resp.status(), StatusCode::OK);
+        let fl_bytes = to_bytes(fl_resp.into_body(), usize::MAX).await.unwrap();
+        let fl_json: Value = serde_json::from_slice(&fl_bytes).unwrap();
+        let sugg = &fl_json["suggestions"][0];
+        let (pod_prefix, yt_prefix) = if sugg["feed_a_id"] == pod_feed.id {
+            ("feed_a", "feed_b")
+        } else {
+            ("feed_b", "feed_a")
+        };
+        assert_eq!(sugg[format!("{pod_prefix}_thumbnail_url")], "http://show.example.com/icon.png");
+        // Under X-Forwarded-Proto: https, default-port http icon upgrades to https in favicon_candidates!
+        assert_eq!(
+            sugg[format!("{pod_prefix}_favicon_candidates")][0],
+            "https://show.example.com/icon.png"
+        );
+        // Private 127.0.0.1 feed icon is stripped from feed_thumbnail_url and never appears in favicon_candidates
+        assert!(sugg[format!("{yt_prefix}_thumbnail_url")].is_null());
+        assert!(
+            sugg[format!("{yt_prefix}_favicon_candidates")]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| !v.as_str().unwrap().contains("127.0.0.1"))
+        );
+
+        // 2. Link candidates picker exposes sanitized thumbnail_url, feed_thumbnail_url, and favicon_candidates
+        let mut cands_req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/entries/{}/link-candidates?q=Networks", pod_item.id))
+            .header(header::AUTHORIZATION, &auth)
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap();
+        cands_req.extensions_mut().insert(axum::extract::ConnectInfo(loopback_peer));
+        let cands_resp = app.clone().oneshot(cands_req).await.unwrap();
+        assert_eq!(cands_resp.status(), StatusCode::OK);
+        let cands_bytes = to_bytes(cands_resp.into_body(), usize::MAX).await.unwrap();
+        let cands_json: Value = serde_json::from_slice(&cands_bytes).unwrap();
+        let yt_cand = &cands_json["candidates"][0];
+        assert_eq!(yt_cand["entry_id"], yt_item.id);
+        assert_eq!(yt_cand["thumbnail_url"], "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
+        assert!(yt_cand["feed_thumbnail_url"].is_null());
+        assert_ne!(yt_cand["favicon_candidates"].as_array().unwrap().len(), 0);
+
+        // 3. Linked sources (on POST /api/v1/entries/{id}/links AND GET /api/v1/items/{id}/reader)
+        //    include thumbnail_url, feed_thumbnail_url, and https-upgraded favicon_candidates for EVERY source
+        let mut link_req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/entries/{}/links", pod_item.id))
+            .header(header::AUTHORIZATION, &auth)
+            .header("x-forwarded-proto", "https")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "target_entry_id": yt_item.id }).to_string()))
+            .unwrap();
+        link_req.extensions_mut().insert(axum::extract::ConnectInfo(loopback_peer));
+        let link_resp = app.clone().oneshot(link_req).await.unwrap();
+        assert_eq!(link_resp.status(), StatusCode::OK);
+        let link_bytes = to_bytes(link_resp.into_body(), usize::MAX).await.unwrap();
+        let link_json: Value = serde_json::from_slice(&link_bytes).unwrap();
+        let sources = link_json["linked_sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 2);
+        let pod_src = sources.iter().find(|s| s["entry_id"] == pod_item.id).unwrap();
+        assert_eq!(pod_src["thumbnail_url"], "https://cdn.show.example.com/ep1.jpg");
+        assert_eq!(pod_src["feed_thumbnail_url"], "http://show.example.com/icon.png");
+        assert_eq!(pod_src["favicon_candidates"][0], "https://show.example.com/icon.png");
+        let yt_src = sources.iter().find(|s| s["entry_id"] == yt_item.id).unwrap();
+        assert_eq!(yt_src["thumbnail_url"], "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
+        assert!(yt_src["feed_thumbnail_url"].is_null());
+        assert_ne!(yt_src["favicon_candidates"].as_array().unwrap().len(), 0);
+
+        // 4. POST /api/v1/feed-links returns FeedLinkView with sanitized thumbnails & favicon_candidates
+        let mut created_fl_req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/feed-links")
+            .header(header::AUTHORIZATION, &auth)
+            .header("x-forwarded-proto", "https")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({ "feed_a_id": pod_feed.id, "feed_b_id": yt_feed.id })
+                    .to_string(),
+            ))
+            .unwrap();
+        created_fl_req.extensions_mut().insert(axum::extract::ConnectInfo(loopback_peer));
+        let created_fl_resp = app.oneshot(created_fl_req).await.unwrap();
+        assert_eq!(created_fl_resp.status(), StatusCode::OK);
+        let created_fl_bytes = to_bytes(created_fl_resp.into_body(), usize::MAX).await.unwrap();
+        let created_fl: Value = serde_json::from_slice(&created_fl_bytes).unwrap();
+        assert_eq!(
+            created_fl[format!("{pod_prefix}_thumbnail_url")],
+            "http://show.example.com/icon.png"
+        );
+        assert_eq!(
+            created_fl[format!("{pod_prefix}_favicon_candidates")][0],
+            "https://show.example.com/icon.png"
+        );
+        assert!(created_fl[format!("{yt_prefix}_thumbnail_url")].is_null());
     }
 }

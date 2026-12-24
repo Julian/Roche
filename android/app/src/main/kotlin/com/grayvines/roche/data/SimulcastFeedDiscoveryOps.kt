@@ -1,7 +1,9 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.local.FeedLinkEntity
@@ -305,6 +307,12 @@ private fun toSuggestionModel(
         confidence = link.confidence,
         isAutoCandidate = isAutoCandidate,
         observedCrossLinks = observed,
+        feedAThumbnailUrl = feedA.thumbnailUrl,
+        feedAFaviconCandidates = feedA.faviconCandidates,
+        feedADomain = feedA.displayDomain,
+        feedBThumbnailUrl = feedB.thumbnailUrl,
+        feedBFaviconCandidates = feedB.faviconCandidates,
+        feedBDomain = feedB.displayDomain,
     )
 }
 
@@ -320,4 +328,24 @@ internal fun toFeedLinkViewFromRow(row: FeedLinkViewRow): FeedLinkView =
         origin = FeedLinkOrigin.fromWireValue(row.origin),
         staticVideoFeedId = row.staticVideoFeedId,
         updatedAt = row.updatedAt,
+        feedAThumbnailUrl = row.feedAThumbnailUrl,
+        feedAFaviconCandidates =
+            resolveFaviconCandidates(
+                storedIconUrl = row.feedAThumbnailUrl,
+                siteUrl = row.feedASiteUrl,
+                feedUrl = row.feedAUrl,
+                httpsOnly = true,
+                allowSvg = false,
+            ),
+        feedADomain = extractCleanDomain(row.feedASiteUrl ?: row.feedAUrl.orEmpty()),
+        feedBThumbnailUrl = row.feedBThumbnailUrl,
+        feedBFaviconCandidates =
+            resolveFaviconCandidates(
+                storedIconUrl = row.feedBThumbnailUrl,
+                siteUrl = row.feedBSiteUrl,
+                feedUrl = row.feedBUrl,
+                httpsOnly = true,
+                allowSvg = false,
+            ),
+        feedBDomain = extractCleanDomain(row.feedBSiteUrl ?: row.feedBUrl.orEmpty()),
     )

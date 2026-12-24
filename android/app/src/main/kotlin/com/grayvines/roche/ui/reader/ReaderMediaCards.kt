@@ -56,11 +56,13 @@ import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
+import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 
 internal fun isPdfLikeEntry(entry: InboxEntry): Boolean {
@@ -451,6 +453,7 @@ internal fun ReaderAudioPlayerCard(
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_audio_card")) {
         Column(modifier = Modifier.fillMaxWidth()) {
             ReaderAudioPrimaryRow(
+                entry = entry,
                 heading = heading,
                 subtitle = subtitle,
                 isPlaying = isPlaying,
@@ -475,6 +478,7 @@ internal fun ReaderAudioPlayerCard(
 
 @Composable
 private fun ReaderAudioPrimaryRow(
+    entry: InboxEntry,
     heading: String,
     subtitle: String,
     isPlaying: Boolean,
@@ -490,6 +494,12 @@ private fun ReaderAudioPrimaryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        PodcastArtworkBox(
+            entry = entry,
+            size = 56.dp,
+            cornerRadius = RocheCornerRadius.Small,
+            modifier = Modifier.testTag("reader_audio_artwork"),
+        )
         ReaderAudioPlayButton(isPlaying = isPlaying, onClick = onTogglePlay)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(

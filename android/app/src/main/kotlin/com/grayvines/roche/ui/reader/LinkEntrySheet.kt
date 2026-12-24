@@ -19,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -145,16 +144,24 @@ private fun LinkCandidateRow(
     candidate: LinkCandidate,
     onLink: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, null)
+    val baseThumb =
+        resolveSimulcastBaseThumbnail(
+            thumbnailUrl = candidate.thumbnailUrl,
+            feedThumbnailUrl = candidate.feedThumbnailUrl,
+            entryKind = candidate.entryKind,
+            feedType = candidate.feedType,
+        )
+    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, baseThumb)
     val cleanTitle =
         remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val cleanFeed =
+        remember(candidate.feedTitle) {
+            candidate.feedTitle?.let(::stripInlineMathDelimiters).orEmpty()
+        }
     val meta =
-        remember(candidate) {
+        remember(candidate, cleanFeed) {
             listOfNotNull(
-                    candidate.feedTitle
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let(::stripInlineMathDelimiters),
+                    cleanFeed.takeIf { it.isNotBlank() },
                     candidateKindLabel(candidate),
                     candidate.duration?.takeIf { it.isNotBlank() },
                 )
@@ -164,31 +171,22 @@ private fun LinkCandidateRow(
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
+            SimulcastRowLeadingThumbnail(
+                deArrow = deArrow,
+                entryKind = candidate.entryKind,
+                feedType = candidate.feedType,
+                faviconCandidates = candidate.faviconCandidates,
+                url = candidate.url,
+                feedTitle = cleanFeed.ifBlank { cleanTitle },
+                offlineItemId = candidate.entryId,
+            )
+            SimulcastRowTextColumn(
+                cleanTitle = cleanTitle,
+                meta = meta,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = cleanTitle,
-                    color = colors.textPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            )
             HeaderActionButton(
                 label = "Link",
                 contentDescription = "Link $cleanTitle",
