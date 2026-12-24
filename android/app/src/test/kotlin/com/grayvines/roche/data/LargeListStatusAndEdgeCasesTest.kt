@@ -75,6 +75,52 @@ class LargeListStatusAndEdgeCasesTest {
             assertFalse(all.entries.first { it.entry.id == "alb-both" }.isUnranked)
             assertTrue(all.entries.first { it.entry.id == "alb-abandoned" }.isUnranked)
             assertTrue(all.entries.first { it.entry.id == "alb-merged-host" }.isUnranked)
+
+            // Multiselect New-only (UNENGAGED) returns only unengaged entries
+            val newOnly =
+                catalog.loadCollectionPage(albumsId, statusFilter = ListStatusFilter.UNENGAGED)
+            assertEquals(
+                setOf("alb-abandoned", "alb-merged-host"),
+                newOnly.entries.map { it.entry.id }.toSet(),
+            )
+            // New & Finished returns engaged-finished plus unengaged entries
+            val newOrFinished =
+                catalog.loadCollectionPage(
+                    albumsId,
+                    statusFilter = ListStatusFilter.NEW_OR_FINISHED,
+                )
+            assertEquals(3, newOrFinished.filteredTotalCount)
+            // New & Started excludes Finished-only items
+            val notFinished =
+                catalog.loadCollectionPage(albumsId, statusFilter = ListStatusFilter.NOT_FINISHED)
+            assertEquals(
+                setOf("alb-abandoned", "alb-merged-host"),
+                notFinished.entries.map { it.entry.id }.toSet(),
+            )
+            assertEquals(
+                ListStatusFilter.UNENGAGED,
+                ListStatusFilter.fromSelection(
+                    includeNew = true,
+                    includeStarted = false,
+                    includeFinished = false,
+                ),
+            )
+            assertEquals(
+                ListStatusFilter.NOT_FINISHED,
+                ListStatusFilter.fromSelection(
+                    includeNew = true,
+                    includeStarted = true,
+                    includeFinished = false,
+                ),
+            )
+            assertEquals(
+                ListStatusFilter.NEW_OR_FINISHED,
+                ListStatusFilter.fromSelection(
+                    includeNew = true,
+                    includeStarted = false,
+                    includeFinished = true,
+                ),
+            )
         }
 
     @Test
@@ -110,6 +156,70 @@ class LargeListStatusAndEdgeCasesTest {
                 setOf("mov-unlogged-compared-a", "mov-unlogged-compared-b"),
                 manualEngaged.entries.map { it.entry.id }.toSet(),
             )
+        }
+
+    @Test
+    fun `large banded lists obey multiselect unengaged not finished and new or finished filters`() =
+        runTest {
+            val db = openDb()
+            val catalog = CatalogStore(db)
+            catalog.ensureSystemSeeded()
+            seedLargeCollectionsFixture(db)
+            val moviesId = systemCollectionUuid(EntryKind.MOVIE.systemListSlug)
+
+            val p1 =
+                catalog.loadCollectionPage(
+                    moviesId,
+                    statusFilter = ListStatusFilter.UNENGAGED,
+                    limit = 20,
+                    offset = 0,
+                )
+            val p2 =
+                catalog.loadCollectionPage(
+                    moviesId,
+                    statusFilter = ListStatusFilter.UNENGAGED,
+                    limit = 20,
+                    offset = 20,
+                )
+            assertEquals(505, p1.filteredTotalCount)
+            assertEquals(20, p1.entries.size)
+            assertTrue(p1.hasMore)
+            assertTrue(p1.entries.all { it.isUnranked && it.entry.id.startsWith("mov-u-") })
+            assertEquals(20, p2.entries.size)
+            assertTrue(
+                p1.entries.map { it.entry.id }.none { id -> p2.entries.any { it.entry.id == id } }
+            )
+
+            val notFinished =
+                catalog.loadCollectionPage(
+                    moviesId,
+                    statusFilter = ListStatusFilter.NOT_FINISHED,
+                    limit = 20,
+                )
+            assertEquals(505, notFinished.filteredTotalCount)
+
+            val boundary =
+                catalog.loadCollectionPage(
+                    moviesId,
+                    statusFilter = ListStatusFilter.NEW_OR_FINISHED,
+                    limit = 20,
+                    offset = 500,
+                )
+            assertEquals(1010, boundary.filteredTotalCount)
+            assertEquals(20, boundary.entries.size)
+            assertTrue(boundary.entries.take(5).all { !it.isUnranked })
+            assertTrue(boundary.entries.drop(5).all { it.isUnranked })
+
+            val manualNew =
+                catalog.loadCollectionPage(
+                    "large-manual-col",
+                    statusFilter = ListStatusFilter.UNENGAGED,
+                    limit = 15,
+                    offset = 15,
+                )
+            assertEquals(505, manualNew.filteredTotalCount)
+            assertEquals(15, manualNew.entries.size)
+            assertTrue(manualNew.entries.all { it.entry.id.startsWith("mov-u-") })
         }
 
     @Test

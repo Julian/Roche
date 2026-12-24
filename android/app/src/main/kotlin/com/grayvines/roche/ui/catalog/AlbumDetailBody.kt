@@ -187,7 +187,7 @@ internal fun AlbumHeroCoverButton(
     fallbackThumbnailUrl: String? = null,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Artwork
+    val shape = RocheShapes.Control
     val painter =
         rememberHighResImagePainter(
             primaryKey = primaryThumbnailUrl,
@@ -200,7 +200,7 @@ internal fun AlbumHeroCoverButton(
             Modifier.size(78.dp)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button

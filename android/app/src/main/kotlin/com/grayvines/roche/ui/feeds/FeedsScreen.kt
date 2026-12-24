@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,20 +63,22 @@ import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.feedsViewModeScopeKey
 import com.grayvines.roche.model.resolveFeedsDefaultViewConfig
 import com.grayvines.roche.model.resolveViewModeConfig
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
-import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
-import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RefreshIcon
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheDropdownMenu
-import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
-import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
@@ -87,7 +86,6 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SortArrowsIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
-import com.grayvines.roche.ui.inbox.MAX_FILTER_DRAWER_HEIGHT
 import com.grayvines.roche.ui.shell.FeedsUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -175,6 +173,56 @@ private fun rememberFeedsViewModePresentation(
         )
     }
 
+private class FeedsFilterController(
+    val sortOrder: FeedSortOrder,
+    val statusFilter: FeedStatusFilter,
+    val typeFilter: FeedTypeFilter,
+    val searchQuery: String,
+    val showArchived: Boolean,
+    val showFilterDrawer: Boolean,
+    val onSelectSortOrder: (FeedSortOrder) -> Unit,
+    val onSelectStatusFilter: (FeedStatusFilter) -> Unit,
+    val onSelectTypeFilter: (FeedTypeFilter) -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onToggleFilterDrawer: () -> Unit,
+    val onDismissFilterDrawer: () -> Unit,
+    val onToggleShowArchived: () -> Unit,
+    val onShowArchived: () -> Unit,
+    val onClearFilters: () -> Unit,
+)
+
+@Composable
+private fun rememberFeedsFilterController(): FeedsFilterController {
+    var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
+    var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.MOST_CONSUMED) }
+    var statusFilter by rememberSaveable { mutableStateOf(FeedStatusFilter.ALL) }
+    var typeFilter by rememberSaveable { mutableStateOf(FeedTypeFilter.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    return FeedsFilterController(
+        sortOrder = sortOrder,
+        statusFilter = statusFilter,
+        typeFilter = typeFilter,
+        searchQuery = searchQuery,
+        showArchived = showArchived,
+        showFilterDrawer = showFilterDrawer,
+        onSelectSortOrder = { sortOrder = it },
+        onSelectStatusFilter = { statusFilter = it },
+        onSelectTypeFilter = { typeFilter = it },
+        onSearchQueryChange = { searchQuery = it },
+        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+        onDismissFilterDrawer = { showFilterDrawer = false },
+        onToggleShowArchived = { showArchived = !showArchived },
+        onShowArchived = { showArchived = true },
+        onClearFilters = {
+            statusFilter = FeedStatusFilter.ALL
+            typeFilter = FeedTypeFilter.ALL
+            showArchived = false
+            searchQuery = ""
+        },
+    )
+}
+
 @Composable
 fun FeedsAndTagsTabContent(
     state: FeedsUiState,
@@ -184,84 +232,65 @@ fun FeedsAndTagsTabContent(
         key(filter) { rememberLazyGridState() }
     },
 ) {
-    var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
-    var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.MOST_CONSUMED) }
-    var statusFilter by rememberSaveable { mutableStateOf(FeedStatusFilter.ALL) }
-    var typeFilter by rememberSaveable { mutableStateOf(FeedTypeFilter.ALL) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val filters = rememberFeedsFilterController()
     val derived =
         rememberFeedsListDerived(
-            activeFeeds = state.activeFeeds,
-            archivedFeeds = state.archivedFeeds,
-            statusFilter = statusFilter,
-            typeFilter = typeFilter,
-            searchQuery = searchQuery,
-            sortOrder = sortOrder,
-            showArchived = showArchived,
+            state.activeFeeds,
+            state.archivedFeeds,
+            filters.statusFilter,
+            filters.typeFilter,
+            filters.searchQuery,
+            filters.sortOrder,
+            filters.showArchived,
         )
     val viewModePresentation =
         rememberFeedsViewModePresentation(
-            effectiveTypeFilter = derived.effectiveTypeFilter,
-            overrides = state.settings.viewModeOverrides,
+            derived.effectiveTypeFilter,
+            state.settings.viewModeOverrides,
         )
     val activeGridState = gridStateProvider(derived.effectiveTypeFilter)
-    val hasActiveDrawer =
-        showFilterDrawer || showArchived || searchQuery.isNotBlank() || state.selectedTag != null
-
+    val activeFilterCount =
+        resolveFeedsActiveFilterCount(
+            derived.effectiveStatusFilter,
+            derived.effectiveTypeFilter,
+            filters.showArchived,
+            filters.searchQuery,
+        )
     FeedsTabScaffold(
         state = state,
         derived = derived,
+        filters = filters,
         viewModePresentation = viewModePresentation,
-        sortOrder = sortOrder,
-        showFilterDrawer = showFilterDrawer,
-        hasActiveDrawer = hasActiveDrawer,
-        showArchived = showArchived,
-        searchQuery = searchQuery,
+        activeFilterCount = activeFilterCount,
         scrollState = scrollState,
         gridState = activeGridState,
-        onSelectViewMode = { change ->
-            onAction(MainAction.UpdateViewMode(viewModePresentation.scopeKey, change))
-        },
-        onSelectStatusFilter = { statusFilter = it },
-        onSelectTypeFilter = { typeFilter = it },
-        onSelectSortOrder = { sortOrder = it },
-        onSearchQueryChange = { searchQuery = it },
-        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
-        onDismissFilterDrawer = { showFilterDrawer = false },
-        onToggleShowArchived = { showArchived = !showArchived },
-        onShowArchived = { showArchived = true },
-        onClearFilters = {
-            statusFilter = FeedStatusFilter.ALL
-            typeFilter = FeedTypeFilter.ALL
-            searchQuery = ""
-        },
         onAction = onAction,
     )
+}
+
+private fun resolveFeedsActiveFilterCount(
+    status: FeedStatusFilter,
+    type: FeedTypeFilter,
+    showArchived: Boolean,
+    searchQuery: String,
+): Int {
+    var count = 0
+    if (status != FeedStatusFilter.ALL) count += 1
+    if (type != FeedTypeFilter.ALL) count += 1
+    if (showArchived) count += 1
+    if (searchQuery.isNotBlank()) count += 1
+    return count
 }
 
 @Composable
 private fun FeedsTabScaffold(
     state: FeedsUiState,
     derived: FeedsListDerived,
+    filters: FeedsFilterController,
     viewModePresentation: FeedsViewModePresentation,
-    sortOrder: FeedSortOrder,
-    showFilterDrawer: Boolean,
-    hasActiveDrawer: Boolean,
-    showArchived: Boolean,
-    searchQuery: String,
+    activeFilterCount: Int,
     scrollState: ScrollState,
     gridState: LazyGridState,
-    onSelectViewMode: (ViewModeChange) -> Unit,
-    onSelectStatusFilter: (FeedStatusFilter) -> Unit,
-    onSelectTypeFilter: (FeedTypeFilter) -> Unit,
-    onSelectSortOrder: (FeedSortOrder) -> Unit,
-    onSearchQueryChange: (String) -> Unit,
-    onToggleFilterDrawer: () -> Unit,
-    onDismissFilterDrawer: () -> Unit,
-    onToggleShowArchived: () -> Unit,
-    onShowArchived: () -> Unit,
-    onClearFilters: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     RocheRefreshableTabScaffold(
@@ -269,52 +298,101 @@ private fun FeedsTabScaffold(
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "feeds_pull_to_refresh",
         header = {
-            FeedsTabHeaderBlock(
-                state = state,
-                derived = derived,
-                headerCountText =
-                    resolveFeedsHeaderCountText(state, derived, showArchived, searchQuery),
+            FeedsTopHeaderBar(
+                countBadgeText =
+                    resolveFeedsHeaderCountText(
+                        state,
+                        derived,
+                        filters.showArchived,
+                        filters.searchQuery,
+                    ),
+                sortOrder = filters.sortOrder,
+                showFilterDrawer = filters.showFilterDrawer,
+                activeFilterCount = activeFilterCount,
                 viewModePresentation = viewModePresentation,
-                sortOrder = sortOrder,
-                hasActiveDrawer = hasActiveDrawer,
-                onSelectViewMode = onSelectViewMode,
-                onSelectStatusFilter = onSelectStatusFilter,
-                onSelectTypeFilter = onSelectTypeFilter,
-                onSelectSortOrder = onSelectSortOrder,
-                onToggleFilterDrawer = onToggleFilterDrawer,
-                onAction = onAction,
+                showBackToHome = state.settings.isUnpinnedDestination(AppTab.FEEDS),
+                onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
+                onSelectSortOrder = filters.onSelectSortOrder,
+                onToggleFilterDrawer = filters.onToggleFilterDrawer,
+                onSelectViewMode = {
+                    onAction(MainAction.UpdateViewMode(viewModePresentation.scopeKey, it))
+                },
+                onOpenFeedLinks = { onAction(MainAction.OpenFeedLinksSheet()) },
             )
         },
+        subHeader = { FeedsSubHeaderSlot(derived, filters) },
         drawer = {
-            FeedsFilterDrawerSection(
-                visible = showFilterDrawer,
-                state = state,
-                archivedCount = state.archivedFeeds.size,
-                showArchived = showArchived,
-                searchQuery = searchQuery,
-                onSearchQueryChange = onSearchQueryChange,
-                onDismiss = onDismissFilterDrawer,
-                onToggleShowArchived = onToggleShowArchived,
-                onSelectTag = { tagName ->
-                    onDismissFilterDrawer()
-                    onAction(MainAction.FilterByTag(tagName))
-                },
+            FeedsFilterDrawerSlot(
+                state,
+                derived,
+                filters,
+                activeFilterCount,
+                onAction,
             )
         },
     ) {
         FeedsTabBodyContent(
-            state = state,
-            derived = derived,
-            viewConfig = viewModePresentation.config,
-            showArchived = showArchived,
-            searchQuery = searchQuery,
-            scrollState = scrollState,
-            gridState = gridState,
-            onShowArchived = onShowArchived,
-            onClearFilters = onClearFilters,
-            onAction = onAction,
+            state,
+            derived,
+            viewModePresentation.config,
+            filters.showArchived,
+            filters.searchQuery,
+            scrollState,
+            gridState,
+            filters.onShowArchived,
+            filters.onClearFilters,
+            onAction,
         )
     }
+}
+
+@Composable
+private fun FeedsSubHeaderSlot(
+    derived: FeedsListDerived,
+    filters: FeedsFilterController,
+) {
+    if (!filters.showFilterDrawer) {
+        FeedsActiveFiltersBar(
+            derived.effectiveStatusFilter,
+            derived.effectiveTypeFilter,
+            filters.showArchived,
+            filters.searchQuery,
+            onClearStatus = { filters.onSelectStatusFilter(FeedStatusFilter.ALL) },
+            onClearType = { filters.onSelectTypeFilter(FeedTypeFilter.ALL) },
+            onClearShowArchived = filters.onToggleShowArchived,
+            onClearSearch = { filters.onSearchQueryChange("") },
+            onResetAll = filters.onClearFilters,
+        )
+    }
+}
+
+@Composable
+private fun FeedsFilterDrawerSlot(
+    state: FeedsUiState,
+    derived: FeedsListDerived,
+    filters: FeedsFilterController,
+    activeFilterCount: Int,
+    onAction: (MainAction) -> Unit,
+) {
+    FeedsFilterDrawerSection(
+        visible = filters.showFilterDrawer,
+        state = state,
+        derived = derived,
+        archivedCount = state.archivedFeeds.size,
+        showArchived = filters.showArchived,
+        searchQuery = filters.searchQuery,
+        hasActiveFilters = activeFilterCount > 0,
+        onSearchQueryChange = filters.onSearchQueryChange,
+        onSelectStatus = filters.onSelectStatusFilter,
+        onSelectType = filters.onSelectTypeFilter,
+        onDismiss = filters.onDismissFilterDrawer,
+        onToggleShowArchived = filters.onToggleShowArchived,
+        onResetFilters = filters.onClearFilters,
+        onSelectTag = { tagName ->
+            filters.onDismissFilterDrawer()
+            onAction(MainAction.FilterByTag(tagName))
+        },
+    )
 }
 
 @Composable
@@ -360,41 +438,56 @@ private fun FeedsTabBodyContent(
 }
 
 @Composable
-private fun FeedsTabHeaderBlock(
-    state: FeedsUiState,
-    derived: FeedsListDerived,
-    headerCountText: String?,
-    viewModePresentation: FeedsViewModePresentation,
-    sortOrder: FeedSortOrder,
-    hasActiveDrawer: Boolean,
-    onSelectViewMode: (ViewModeChange) -> Unit,
-    onSelectStatusFilter: (FeedStatusFilter) -> Unit,
-    onSelectTypeFilter: (FeedTypeFilter) -> Unit,
-    onSelectSortOrder: (FeedSortOrder) -> Unit,
-    onToggleFilterDrawer: () -> Unit,
-    onAction: (MainAction) -> Unit,
+private fun FeedsActiveFiltersBar(
+    status: FeedStatusFilter,
+    type: FeedTypeFilter,
+    showArchived: Boolean,
+    searchQuery: String,
+    onClearStatus: () -> Unit,
+    onClearType: () -> Unit,
+    onClearShowArchived: () -> Unit,
+    onClearSearch: () -> Unit,
+    onResetAll: () -> Unit,
 ) {
-    FeedsTopHeaderBar(
-        countBadgeText = headerCountText,
-        sortOrder = sortOrder,
-        hasActiveDrawerFilter = hasActiveDrawer,
-        showBackToHome = state.settings.isUnpinnedDestination(AppTab.FEEDS),
-        onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-        onSelectSortOrder = onSelectSortOrder,
-        onToggleFilterDrawer = onToggleFilterDrawer,
-        onOpenFeedLinks = { onAction(MainAction.OpenFeedLinksSheet()) },
-    )
-    FeedsFilterControlBar(
-        availableStatuses = derived.availableStatusFilters,
-        selectedStatus = derived.effectiveStatusFilter,
-        failingCount = derived.failingCount,
-        availableTypes = derived.availableTypeFilters,
-        selectedType = derived.effectiveTypeFilter,
-        viewModePresentation = viewModePresentation,
-        onSelectViewMode = onSelectViewMode,
-        onSelectStatus = onSelectStatusFilter,
-        onSelectType = onSelectTypeFilter,
-    )
+    val chips = buildList {
+        if (status != FeedStatusFilter.ALL) {
+            add(
+                ActiveFilterChipSpec(
+                    label = status.label,
+                    testTag = "feeds_active_status_chip",
+                    onRemove = onClearStatus,
+                )
+            )
+        }
+        if (type != FeedTypeFilter.ALL) {
+            add(
+                ActiveFilterChipSpec(
+                    label = type.label,
+                    testTag = "feeds_active_type_chip",
+                    onRemove = onClearType,
+                )
+            )
+        }
+        if (showArchived) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "Paused included",
+                    testTag = "feeds_active_archived_chip",
+                    onRemove = onClearShowArchived,
+                )
+            )
+        }
+        if (searchQuery.isNotBlank()) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "\"${searchQuery.trim()}\"",
+                    testTag = "feeds_active_search_chip",
+                    onRemove = onClearSearch,
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(chips = chips, onResetAll = onResetAll)
 }
 
 private fun resolveFeedsHeaderCountText(
@@ -424,34 +517,40 @@ internal fun formatFeedsHeaderCount(
     }
 
 @Composable
-internal fun FeedsTopHeaderBar(
+private fun FeedsTopHeaderBar(
     countBadgeText: String?,
     sortOrder: FeedSortOrder,
-    hasActiveDrawerFilter: Boolean,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewModePresentation: FeedsViewModePresentation,
     showBackToHome: Boolean = false,
     onBackToHome: () -> Unit = {},
     onSelectSortOrder: (FeedSortOrder) -> Unit,
     onToggleFilterDrawer: () -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
     onOpenFeedLinks: () -> Unit = {},
 ) {
-    val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Feeds",
         badgeText = countBadgeText,
+        showCastButton = false,
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
         FeedsSortMenuButton(sortOrder = sortOrder, onSelectSortOrder = onSelectSortOrder)
-        FeedsBarToolButton(
+        RocheFilterFunnelButton(
+            expanded = showFilterDrawer,
+            activeCount = activeFilterCount,
             contentDescription = "Filter Feeds & Tags",
-            active = hasActiveDrawerFilter,
             onClick = onToggleFilterDrawer,
             modifier = Modifier.testTag("feeds_filter_btn"),
-        ) {
-            FilterFunnelIcon(
-                tint = if (hasActiveDrawerFilter) colors.accentBlue else colors.textSecondary,
-                size = 16.dp,
-            )
-        }
+        )
+        ViewModeMenuButton(
+            config = viewModePresentation.config,
+            defaultConfig = viewModePresentation.defaultConfig,
+            aspectBucket = CoverAspectBucket.SQUARE,
+            onViewModeChange = onSelectViewMode,
+            testTagPrefix = "feeds_view_mode",
+        )
         FeedsOverflowMenuButton(onOpenFeedLinks = onOpenFeedLinks)
     }
 }
@@ -486,68 +585,6 @@ private fun FeedsOverflowMenuButton(onOpenFeedLinks: () -> Unit) {
                 },
                 modifier = Modifier.testTag("feeds_linked_feeds_menu_item"),
             )
-        }
-    }
-}
-
-@Composable
-private fun FeedsFilterControlBar(
-    availableStatuses: List<FeedStatusFilter>,
-    selectedStatus: FeedStatusFilter,
-    failingCount: Int,
-    availableTypes: List<FeedTypeFilter>,
-    selectedType: FeedTypeFilter,
-    viewModePresentation: FeedsViewModePresentation,
-    onSelectViewMode: (ViewModeChange) -> Unit,
-    onSelectStatus: (FeedStatusFilter) -> Unit,
-    onSelectType: (FeedTypeFilter) -> Unit,
-) {
-    RocheFilterStripRow(
-        topPadding = 0.dp,
-        bottomPadding = 2.dp,
-        trailingAction = {
-            ViewModeMenuButton(
-                config = viewModePresentation.config,
-                defaultConfig = viewModePresentation.defaultConfig,
-                aspectBucket = CoverAspectBucket.SQUARE,
-                onViewModeChange = onSelectViewMode,
-                testTagPrefix = "feeds_view_mode",
-            )
-        },
-    ) {
-        availableStatuses.forEach { filter ->
-            val label =
-                if (filter == FeedStatusFilter.ERRORS) {
-                    "${filter.label} ($failingCount)"
-                } else {
-                    filter.label
-                }
-            RocheStripTab(
-                label = label,
-                selected = selectedStatus == filter,
-                warning = filter == FeedStatusFilter.ERRORS,
-                onClick = { onSelectStatus(filter) },
-                modifier = Modifier.testTag("feeds_filter_tab_${filter.name.lowercase()}"),
-            )
-        }
-    }
-    if (availableTypes.size > 2) {
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            availableTypes.forEach { typeFilter ->
-                RocheStripTab(
-                    label = typeFilter.label,
-                    selected = selectedType == typeFilter,
-                    onClick = { onSelectType(typeFilter) },
-                    modifier = Modifier.testTag("feeds_type_tab_${typeFilter.name.lowercase()}"),
-                )
-            }
         }
     }
 }
@@ -627,75 +664,41 @@ private fun FeedsBarToolButton(
 }
 
 @Composable
-internal fun FeedsFilterDrawerSection(
+private fun FeedsFilterDrawerSection(
     visible: Boolean,
     state: FeedsUiState,
-    archivedCount: Int,
-    showArchived: Boolean,
-    searchQuery: String = "",
-    onSearchQueryChange: (String) -> Unit = {},
-    onDismiss: () -> Unit,
-    onToggleShowArchived: () -> Unit,
-    onSelectTag: (String?) -> Unit,
-) {
-    PredictiveBackDrawerContainer(visible = visible, onDismiss = onDismiss) { drawerModifier ->
-        FeedsFilterDrawer(
-            tags = state.tags,
-            selectedTag = state.selectedTag,
-            archivedCount = archivedCount,
-            showArchived = showArchived,
-            searchQuery = searchQuery,
-            onSearchQueryChange = onSearchQueryChange,
-            onToggleShowArchived = onToggleShowArchived,
-            onSelectTag = onSelectTag,
-            modifier = drawerModifier,
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FeedsFilterDrawer(
-    tags: List<TagItem>,
-    selectedTag: String?,
+    derived: FeedsListDerived,
     archivedCount: Int,
     showArchived: Boolean,
     searchQuery: String,
+    hasActiveFilters: Boolean,
     onSearchQueryChange: (String) -> Unit,
+    onSelectStatus: (FeedStatusFilter) -> Unit,
+    onSelectType: (FeedTypeFilter) -> Unit,
+    onDismiss: () -> Unit,
     onToggleShowArchived: () -> Unit,
+    onResetFilters: () -> Unit,
     onSelectTag: (String?) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(max = MAX_FILTER_DRAWER_HEIGHT)
-                .verticalScroll(rememberScrollState())
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .testTag("feeds_filter_drawer"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = hasActiveFilters,
+        onResetFilters = onResetFilters,
+        onDismiss = onDismiss,
+        testTag = "feeds_filter_drawer",
     ) {
         FeedsDrawerSearchBar(
             query = searchQuery,
             onQueryChange = onSearchQueryChange,
             onClear = { onSearchQueryChange("") },
         )
+        FeedsDrawerStatusAndTypeSections(
+            derived = derived,
+            onSelectStatus = onSelectStatus,
+            onSelectType = onSelectType,
+        )
         if (archivedCount > 0) {
-            Text(
-                text = "VISIBILITY",
-                color = colors.textMuted,
-                fontWeight = FontWeight.Medium,
-                fontSize = 10.5.sp,
-                letterSpacing = 0.8.sp,
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            RocheFilterSection(title = "Visibility") {
                 FilterChipPill(
                     label = "Show paused ($archivedCount)",
                     selected = showArchived,
@@ -705,15 +708,52 @@ private fun FeedsFilterDrawer(
                 )
             }
         }
-        if (tags.isNotEmpty()) {
+        if (state.tags.isNotEmpty()) {
             FeedsDrawerTagFilterSection(
-                tags = tags,
-                selectedTag = selectedTag,
+                tags = state.tags,
+                selectedTag = state.selectedTag,
                 onSelectTag = onSelectTag,
             )
         }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Composable
+private fun FeedsDrawerStatusAndTypeSections(
+    derived: FeedsListDerived,
+    onSelectStatus: (FeedStatusFilter) -> Unit,
+    onSelectType: (FeedTypeFilter) -> Unit,
+) {
+    RocheFilterSection(title = "Status") {
+        derived.availableStatusFilters.forEach { filter ->
+            val label =
+                if (filter == FeedStatusFilter.ERRORS) {
+                    "${filter.label} (${derived.failingCount})"
+                } else {
+                    filter.label
+                }
+            FilterChipPill(
+                label = label,
+                selected = derived.effectiveStatusFilter == filter,
+                role = Role.RadioButton,
+                onClick = { onSelectStatus(filter) },
+                modifier = Modifier.testTag("feeds_filter_tab_${filter.name.lowercase()}"),
+            )
+        }
+    }
+    if (derived.availableTypeFilters.size > 2) {
+        RocheFilterSection(title = "Type") {
+            derived.availableTypeFilters.forEach { typeFilter ->
+                FilterChipPill(
+                    label = typeFilter.label,
+                    selected = derived.effectiveTypeFilter == typeFilter,
+                    role = Role.RadioButton,
+                    onClick = { onSelectType(typeFilter) },
+                    modifier = Modifier.testTag("feeds_type_tab_${typeFilter.name.lowercase()}"),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -853,15 +893,10 @@ private fun ActiveFeedsCardSection(
     refreshingFeedIds: Set<String>,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     RocheSurfaceCard {
         feeds.forEachIndexed { index, feed ->
             if (index > 0) {
-                HorizontalDivider(
-                    color = colors.border,
-                    thickness = 1.dp,
-                    modifier = Modifier.padding(start = 52.dp),
-                )
+                RocheHairlineDivider(modifier = Modifier.padding(start = 52.dp))
             }
             SubscribedFeedRow(
                 feed = feed,
@@ -895,11 +930,7 @@ private fun ArchivedFeedsCardSection(
         RocheSurfaceCard {
             feeds.forEachIndexed { index, feed ->
                 if (index > 0) {
-                    HorizontalDivider(
-                        color = colors.border,
-                        thickness = 1.dp,
-                        modifier = Modifier.padding(start = 52.dp),
-                    )
+                    RocheHairlineDivider(modifier = Modifier.padding(start = 52.dp))
                 }
                 ArchivedFeedRow(
                     feed = feed,

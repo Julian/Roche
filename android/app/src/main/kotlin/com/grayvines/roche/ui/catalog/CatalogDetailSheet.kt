@@ -72,7 +72,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.ScrollStateAutoLoadMoreEffect
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.WikipediaIcon
-import com.grayvines.roche.ui.diary.DiaryEditLogDialogHost
+import com.grayvines.roche.ui.diary.DiaryEditLogSheetHost
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -134,7 +134,7 @@ internal fun CatalogDetailBottomSheet(
         )
     }
     if (editingLog != null) {
-        DiaryEditLogDialogHost(
+        DiaryEditLogSheetHost(
             log = editingLog,
             onDismiss = { editingLogId = null },
             onAction = onAction,

@@ -627,23 +627,35 @@ internal fun ThemeAndFontPickers(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val isLight = state.settings.themeMode == ThemeMode.LIGHT
+    val themeMode = state.settings.themeMode
     val isSerif = state.settings.headlineFont == HeadlineFont.SERIF
+    val currentThemeLabel =
+        when (themeMode) {
+            ThemeMode.SYSTEM -> "Match System"
+            ThemeMode.DARK -> "Dark Ink"
+            ThemeMode.LIGHT -> "Paper Light"
+        }
 
     SegmentedSettingBlock(
         title = "Color Theme",
-        currentLabel = if (isLight) "Timberwolf Paper" else "Warm Charcoal Ink",
+        currentLabel = currentThemeLabel,
     ) {
         SegmentedOptionButton(
-            label = "Dark Ink",
-            selected = !isLight,
+            label = "Auto",
+            selected = themeMode == ThemeMode.SYSTEM,
+            onClick = { onAction(MainAction.SetThemeMode(ThemeMode.SYSTEM)) },
+            modifier = Modifier.testTag("theme_system_btn"),
+        )
+        SegmentedOptionButton(
+            label = "Dark",
+            selected = themeMode == ThemeMode.DARK,
             swatchColor = Color(DARK_INK_SWATCH),
             onClick = { onAction(MainAction.SetThemeMode(ThemeMode.DARK)) },
             modifier = Modifier.testTag("theme_dark_btn"),
         )
         SegmentedOptionButton(
-            label = "Paper Light",
-            selected = isLight,
+            label = "Light",
+            selected = themeMode == ThemeMode.LIGHT,
             swatchColor = Color(PAPER_LIGHT_SWATCH),
             onClick = { onAction(MainAction.SetThemeMode(ThemeMode.LIGHT)) },
             modifier = Modifier.testTag("theme_paper_btn"),
@@ -921,21 +933,26 @@ internal fun SettingsDrilldownRow(
 @Composable
 internal fun SettingsIconContainer(content: @Composable () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
+    val shape = RocheShapes.Small
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.size(34.dp)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape),
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape),
     ) {
         content()
     }
 }
 
 private fun buildAppearanceSummary(state: SettingsUiState): String {
-    val theme = if (state.settings.themeMode == ThemeMode.LIGHT) "Paper Light" else "Dark Ink"
+    val theme =
+        when (state.settings.themeMode) {
+            ThemeMode.SYSTEM -> "System"
+            ThemeMode.DARK -> "Dark Ink"
+            ThemeMode.LIGHT -> "Paper Light"
+        }
     val font = if (state.settings.headlineFont == HeadlineFont.SERIF) "Serif" else "Sans"
     val density = if (state.settings.ultraDenseRows) "Compact" else "Comfortable"
     return "$theme · $font · $density"
@@ -969,5 +986,5 @@ internal fun formatBoardsUnpinnedSubtitle(state: SettingsUiState): String {
     }
 }
 
-private const val DARK_INK_SWATCH = 0xFF141413
-private const val PAPER_LIGHT_SWATCH = 0xFFE4DFDA
+private const val DARK_INK_SWATCH = 0xFF111110
+private const val PAPER_LIGHT_SWATCH = 0xFFFAF8F4

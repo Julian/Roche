@@ -21,6 +21,7 @@ import com.grayvines.roche.ui.inbox.resolveInboxFormatFilters
 import com.grayvines.roche.ui.reader.shouldRestoreReaderScroll
 import com.grayvines.roche.ui.settings.updateBottomNavSlot
 import com.grayvines.roche.ui.shell.InboxUiState
+import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
@@ -206,6 +207,32 @@ class ReaderInboxRankUxTest {
             resolveAddFabAction(AppTab.QUEUE, queueState = explicitWantRead)
                 is MainAction.OpenAddSheet
         )
+    }
+
+    @Test
+    fun `resolveAddFabAction in Lists tab opens New List on overview and QuickLog inside a list`() {
+        val booksList =
+            sampleList(
+                id = "dyn-books",
+                slug = "kind:book",
+                title = "Books",
+                entryCount = 2,
+                role = CollectionRole.LIST,
+            )
+        val overviewState =
+            ListsUiState(
+                selectedCatalogCollectionId = null,
+                catalog = CatalogSnapshot(lists = listOf(booksList)),
+            )
+        assertEquals(
+            MainAction.OpenCreateListSheet,
+            resolveAddFabAction(AppTab.LISTS, listsState = overviewState),
+        )
+
+        val detailState = overviewState.copy(selectedCatalogCollectionId = booksList.collectionId)
+        val detailAction = resolveAddFabAction(AppTab.LISTS, listsState = detailState)
+        assertTrue(detailAction is MainAction.OpenQuickLogSheet)
+        assertEquals(EntryKind.BOOK, (detailAction as MainAction.OpenQuickLogSheet).prefillKind)
     }
 
     @Test

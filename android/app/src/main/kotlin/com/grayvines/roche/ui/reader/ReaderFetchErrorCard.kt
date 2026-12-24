@@ -122,9 +122,9 @@ internal fun ReaderFallbackPreviewImage(
                 modifier
                     .fillMaxWidth()
                     .aspectRatio(READER_FALLBACK_PREVIEW_ASPECT_RATIO)
-                    .clip(RocheShapes.Artwork)
+                    .clip(RocheShapes.Control)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.border, RocheShapes.Artwork)
+                    .border(0.75.dp, colors.border.copy(alpha = 0.7f), RocheShapes.Control)
                     .testTag(testTag),
         )
     }

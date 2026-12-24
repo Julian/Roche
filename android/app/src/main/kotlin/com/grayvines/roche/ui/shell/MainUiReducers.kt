@@ -253,6 +253,14 @@ private fun reduceCatalogSheetUiAction(
                     )
             )
         MainAction.CloseQuickLogSheet -> state.copy(activeModal = state.activeModal.clearQuickLog())
+        else -> reduceCatalogDialogUiAction(state, action)
+    }
+
+private fun reduceCatalogDialogUiAction(
+    state: TransientUiState,
+    action: MainAction.CatalogUi,
+): TransientUiState =
+    when (action) {
         is MainAction.OpenDrawNoteDialog ->
             state.copy(
                 activeModal =
@@ -260,6 +268,10 @@ private fun reduceCatalogSheetUiAction(
             )
         MainAction.CloseDrawNoteDialog ->
             state.copy(activeModal = state.activeModal.clearDrawNote())
+        MainAction.OpenCreateListSheet ->
+            state.copy(activeModal = ActiveModalSheet.CreateCustomList)
+        MainAction.CloseCreateListSheet ->
+            state.copy(activeModal = state.activeModal.clearCreateCustomList())
         else -> state
     }
 

@@ -424,14 +424,24 @@ class TopBarOverflowConsistencyTest {
             }
         }
 
-        val addBounds =
-            composeRule.onNodeWithTag("board_selector_add_chip").getUnclippedBoundsInRoot()
+        val filterBounds =
+            composeRule.onNodeWithTag("board_inline_filter_toggle").getUnclippedBoundsInRoot()
+        val viewModeBounds =
+            composeRule.onNodeWithTag("boards_view_mode_btn").getUnclippedBoundsInRoot()
         val optionsBounds =
             composeRule.onNodeWithTag("board_settings_btn").getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected Board options MoreDots to sit right of + Add button",
-            optionsBounds.left > addBounds.left,
+            "Expected ViewMode button right of Filter button",
+            viewModeBounds.left > filterBounds.left,
         )
+        assertTrue(
+            "Expected Board options MoreDots rightmost",
+            optionsBounds.left > viewModeBounds.left,
+        )
+
+        composeRule.onNodeWithTag("board_switcher_btn").performClick()
+        composeRule.onNodeWithTag("board_selector_add_chip").performClick()
+        assertTrue(dispatched.contains(MainAction.OpenAddBoardSheet))
 
         composeRule.onNodeWithTag("board_settings_btn").performClick()
         assertTrue(dispatched.contains(MainAction.OpenEditBoardSheet(board.id)))

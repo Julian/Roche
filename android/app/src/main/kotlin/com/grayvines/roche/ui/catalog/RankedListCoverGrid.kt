@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.catalog
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -42,6 +43,7 @@ import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.MainAction
 
@@ -313,19 +315,21 @@ private fun LazyGridScope.rankedGridItems(
         items = items,
         key = { item -> "${env.activeList.collectionId}_${item.entry.id}" },
     ) { item ->
-        RankedCoverGridTileHost(
-            item = item,
-            activeList = env.activeList,
-            canRankInList =
-                resolveRowCanRank(item, env.collectionState, env.activeList, env.canRankInList),
-            presentation = env.presentation,
-            readableIds = env.readableIds,
-            entryById = env.entryById,
-            subscribedFeedIds = env.subscribedFeedIds,
-            showQualityMeta = env.showQualityMeta,
-            onAction = env.onAction,
-            onOpenExternalUrl = env.onOpenExternalUrl,
-        )
+        Box(modifier = Modifier.rocheAnimateItem(this)) {
+            RankedCoverGridTileHost(
+                item = item,
+                activeList = env.activeList,
+                canRankInList =
+                    resolveRowCanRank(item, env.collectionState, env.activeList, env.canRankInList),
+                presentation = env.presentation,
+                readableIds = env.readableIds,
+                entryById = env.entryById,
+                subscribedFeedIds = env.subscribedFeedIds,
+                showQualityMeta = env.showQualityMeta,
+                onAction = env.onAction,
+                onOpenExternalUrl = env.onOpenExternalUrl,
+            )
+        }
     }
 }
 

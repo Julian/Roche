@@ -1,12 +1,18 @@
 package com.grayvines.roche.ui.components
 
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
@@ -26,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -49,32 +57,38 @@ internal val LocalHasLiveSyncProgressBanner = compositionLocalOf { false }
 internal fun RocheTabTopHeader(
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     badgeText: String? = null,
+    showCastButton: Boolean = true,
     onBackToHome: (() -> Unit)? = null,
     navigationAction: (@Composable () -> Unit)? = null,
     titleLeadingContent: (@Composable () -> Unit)? = null,
     titleTrailingAction: (@Composable () -> Unit)? = null,
+    titleSwitcher: RocheHeaderTitleSwitcher? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val castHeader = LocalCastHeaderController.current
+    val resolvedCastHeader = castHeader?.takeIf { showCastButton || it.isConnected }
     val resolvedNavAction =
         navigationAction ?: onBackToHome?.let { back -> { UnpinnedTabBackButton(onBack = back) } }
     val combinedContent: (@Composable RowScope.() -> Unit)? =
-        if (castHeader == null && content == null) {
+        if (resolvedCastHeader == null && content == null) {
             null
         } else {
             {
-                castHeader?.let { TopHeaderCastActionButton(it) }
+                resolvedCastHeader?.let { TopHeaderCastActionButton(it) }
                 content?.invoke(this)
             }
         }
     RocheTopHeader(
         title = title,
         modifier = modifier,
+        subtitle = subtitle,
         badgeText = badgeText,
         navigationAction = resolvedNavAction,
         titleLeadingContent = titleLeadingContent,
         titleTrailingAction = titleTrailingAction,
+        titleSwitcher = titleSwitcher,
         content = combinedContent,
     )
 }
@@ -112,7 +126,6 @@ internal fun RocheRefreshableTabScaffold(
     hideRefreshingIndicatorWhenBannerActive: Boolean = LocalHasLiveSyncProgressBanner.current,
     content: @Composable () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val pullState = rememberPullToRefreshState()
     val suppressRefreshingSpinner =
         rememberSuppressRefreshingSpinner(
@@ -127,7 +140,7 @@ internal fun RocheRefreshableTabScaffold(
         Column(modifier = Modifier.fillMaxWidth().zIndex(HEADER_Z_INDEX)) {
             header()
             subHeader?.invoke()
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            RocheHairlineDivider()
             drawer?.invoke()
         }
         PullToRefreshBox(
@@ -170,43 +183,82 @@ private fun rememberSuppressRefreshingSpinner(
     return hadLiveBannerForRefresh || isRefreshing && hideWhenBannerActive
 }
 
+private fun Modifier.blockPointerInputWhen(blocked: Boolean): Modifier =
+    if (!blocked) {
+        this
+    } else {
+        pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        }
+    }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PredictiveBackDrawerContainer(
     visible: Boolean,
     onDismiss: () -> Unit,
-    content: @Composable (Modifier) -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    var backProgress by remember { mutableFloatStateOf(0f) }
+    val backProgressState = remember { mutableFloatStateOf(0f) }
+    var isBackGestureActive by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
-        if (!visible) {
-            backProgress = 0f
+        if (visible) {
+            backProgressState.floatValue = 0f
+        } else {
+            isBackGestureActive = false
         }
     }
     PredictiveBackHandler(enabled = visible) { progress ->
+        isBackGestureActive = true
         try {
-            progress.collect { backEvent -> backProgress = backEvent.progress }
-            backProgress = 0f
+            progress.collect { backEvent -> backProgressState.floatValue = backEvent.progress }
             onDismiss()
         } catch (cancelled: CancellationException) {
-            backProgress = 0f
+            isBackGestureActive = false
+            backProgressState.floatValue = 0f
             throw cancelled
         }
     }
-    if (!visible) return
-    content(Modifier.predictiveBackDrawerGraphics(backProgress))
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = visible,
+        enter =
+            expandVertically(
+                animationSpec = motion.fastSpatialSpec(),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
+        exit =
+            shrinkVertically(
+                animationSpec = motion.fastSpatialSpec(),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
+    ) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .predictiveBackDrawerGraphics {
+                        if (visible && !isBackGestureActive) 0f else backProgressState.floatValue
+                    }
+                    .blockPointerInputWhen(blocked = !visible)
+        ) {
+            content()
+        }
+    }
 }
 
-internal fun Modifier.predictiveBackDrawerGraphics(progress: Float): Modifier {
-    val clamped = progress.coerceIn(MIN_PROGRESS, FULL_SCALE)
-    if (clamped <= MIN_PROGRESS) return this
-    return graphicsLayer {
+internal fun Modifier.predictiveBackDrawerGraphics(progressProvider: () -> Float): Modifier =
+    graphicsLayer {
+        val clamped = progressProvider().coerceIn(MIN_PROGRESS, FULL_SCALE)
         val scale = FULL_SCALE - clamped * DRAWER_BACK_MAX_SHRINK
         scaleX = scale
         scaleY = scale
         alpha = FULL_SCALE - clamped * DRAWER_BACK_MAX_FADE
         transformOrigin = TransformOrigin(DRAWER_ORIGIN_CENTER_X, MIN_PROGRESS)
     }
-}
 
 private const val HEADER_Z_INDEX = 1f
 private const val PULL_HIDDEN_EPSILON = 0.01f

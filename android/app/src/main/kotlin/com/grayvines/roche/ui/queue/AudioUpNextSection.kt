@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
@@ -244,17 +244,9 @@ internal fun AudioUpNextClearConfirmDialog(
 ) {
     val colors = LocalRocheColors.current
     val noun = if (episodeCount == 1) "episode" else "episodes"
-    AlertDialog(
+    RocheAlertDialog(
+        title = "Clear Audio Up Next?",
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = {
-            Text(
-                text = "Clear Audio Up Next?",
-                color = colors.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
         text = {
             Text(
                 text =

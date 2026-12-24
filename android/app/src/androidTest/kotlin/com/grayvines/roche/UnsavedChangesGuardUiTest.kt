@@ -19,7 +19,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
 import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
-import com.grayvines.roche.ui.diary.EditDiaryLogDialog
+import com.grayvines.roche.ui.diary.EditDiaryLogBottomSheet
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.RocheTheme
@@ -132,7 +132,7 @@ class UnsavedChangesGuardUiTest {
     }
 
     @Test
-    fun editDiaryLogDialogGuardsCancelBackAndPreservesDraftAcrossDeleteCancel() {
+    fun editDiaryLogBottomSheetGuardsScrimSwipeCancelBackAndPreservesDraftAcrossDeleteCancel() {
         var dismissed = false
         val log =
             DiaryEntryItem(
@@ -153,7 +153,7 @@ class UnsavedChangesGuardUiTest {
 
         composeRule.setContent {
             RocheTheme {
-                EditDiaryLogDialog(
+                EditDiaryLogBottomSheet(
                     log = log,
                     onDismiss = { dismissed = true },
                     onSave = { _, _, _ -> },
@@ -164,20 +164,35 @@ class UnsavedChangesGuardUiTest {
 
         composeRule.onNodeWithTag("diary_edit_notes_input").performTextReplacement("Edited note")
 
-        // Opening Delete confirmation and cancelling preserves dirty notes
-        composeRule.onNodeWithTag("diary_delete_btn").performClick()
-        composeRule.clickDisplayedDialogButton(composeRule.onNodeWithText("Cancel"))
+        // Opening Delete confirmation and cancelling preserves dirty notes without unmounting sheet
+        composeRule.onNodeWithTag("diary_delete_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("diary_delete_cancel_btn").performClick()
         composeRule.onNodeWithTag("diary_edit_notes_input").assertTextContains("Edited note")
+
+        // Tapping outside the bottom sheet (dimmed scrim) triggers confirmation
+        composeRule.onNode(isDialog()).performTouchInput { click(Offset(centerX, 24f)) }
+        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
+        assertFalse(dismissed)
+        composeRule.keepEditingChanges()
+
+        // Swiping down on the dirty sheet blocks dismissal and prompts
+        composeRule.onNodeWithTag("edit_diary_bottom_sheet").performTouchInput { swipeDown() }
+        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
+        assertFalse(dismissed)
+        composeRule.keepEditingChanges()
 
         // System Back while dirty prompts instead of silently closing
         composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(dismissed)
         composeRule.keepEditingChanges()
-        composeRule.onNodeWithTag("diary_edit_notes_input").assertTextContains("Edited note")
+        composeRule
+            .onNodeWithTag("diary_edit_notes_input")
+            .performScrollTo()
+            .assertTextContains("Edited note")
 
         // Cancel also prompts and Discard dismisses
-        composeRule.clickDisplayedDialogButton(composeRule.onNodeWithText("Cancel"))
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithTag("diary_edit_cancel_btn"))
         composeRule.confirmDiscardChanges()
         assertTrue(dismissed)
     }

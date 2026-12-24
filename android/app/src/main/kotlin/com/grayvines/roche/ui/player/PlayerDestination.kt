@@ -7,6 +7,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.ui.components.rememberLastNonNull
 import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.reader.resolveActivePlayerEntry
 import com.grayvines.roche.ui.reader.resolveActivePlayerFeed
@@ -56,6 +57,12 @@ internal fun PlayerDestination(
     )
 }
 
+private data class RetainedMiniPlayerSnapshot(
+    val entry: InboxEntry,
+    val playerState: PodcastPlayerState,
+    val castDeviceName: String?,
+)
+
 @Composable
 internal fun DockedMiniPlayerSlot(
     activeAudioEntryId: String,
@@ -63,6 +70,7 @@ internal fun DockedMiniPlayerSlot(
     playerStateFlow: StateFlow<PodcastPlayerState>,
     castDeviceName: String?,
     onAction: (MainAction) -> Unit,
+    isInteractive: Boolean = true,
 ) {
     val activeEntryFlow =
         remember(readerStateFlow, activeAudioEntryId) {
@@ -75,13 +83,24 @@ internal fun DockedMiniPlayerSlot(
             readerStateFlow.value.resolveActivePlayerEntry(activeAudioEntryId)
         }
     val entry by activeEntryFlow.collectAsStateWithLifecycle(initialValue = initialEntry)
-    val activeEntry = entry
-    if (activeEntry != null) {
-        val playerState by playerStateFlow.collectAsStateWithLifecycle()
+    val livePlayerState by playerStateFlow.collectAsStateWithLifecycle()
+    val liveSnapshot =
+        if (isInteractive && entry != null) {
+            RetainedMiniPlayerSnapshot(
+                entry = entry!!,
+                playerState = livePlayerState,
+                castDeviceName = castDeviceName,
+            )
+        } else {
+            null
+        }
+    val displayed = rememberLastNonNull(liveSnapshot)
+    if (displayed != null) {
         DockedMiniPlayer(
-            entry = activeEntry,
-            playerState = playerState,
-            castDeviceName = castDeviceName,
+            entry = displayed.entry,
+            playerState = displayed.playerState,
+            castDeviceName = displayed.castDeviceName,
+            isInteractive = isInteractive,
             onAction = onAction,
         )
     }

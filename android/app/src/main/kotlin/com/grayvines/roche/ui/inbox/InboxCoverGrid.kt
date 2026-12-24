@@ -60,10 +60,11 @@ import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.drawPodcastArtworkCanvas
 import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.rememberGridCoverState
 import com.grayvines.roche.ui.components.replaceAccessibilityTitle
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -100,15 +101,17 @@ internal fun InboxEntryCoverGrid(
         testTag = if (isCoverWall) "inbox_gallery_grid" else "inbox_cover_grid",
     ) {
         items(items = entries, key = { item -> item.id }) { entry ->
-            InboxCoverGridTileHost(
-                entry = entry,
-                isCoverWall = isCoverWall,
-                aspectRatio = aspectBucket.ratio,
-                showChannelName = showChannelName,
-                isPlayingAudio = entry.id == activeAudioEntryId,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-            )
+            Box(modifier = Modifier.rocheAnimateItem(this)) {
+                InboxCoverGridTileHost(
+                    entry = entry,
+                    isCoverWall = isCoverWall,
+                    aspectRatio = aspectBucket.ratio,
+                    showChannelName = showChannelName,
+                    isPlayingAudio = entry.id == activeAudioEntryId,
+                    onAction = onAction,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                )
+            }
         }
         if (state.isLoadingMore) {
             item(key = "inbox_grid_loading_more", span = { GridItemSpan(maxLineSpan) }) {
@@ -230,8 +233,8 @@ internal fun ReaderCoverBookplateTile(
     val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
     val effectiveAccessibility =
         replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
-    val painter =
-        rememberGridCoverPainter(
+    val imageState =
+        rememberGridCoverState(
             serverMediaId = entry.thumbnailMediaId,
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
@@ -245,7 +248,7 @@ internal fun ReaderCoverBookplateTile(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
+                .clip(RocheShapes.Control)
                 .coverTileInteraction(
                     testTag = testTag,
                     accessibilityLabel = effectiveAccessibility,
@@ -255,8 +258,9 @@ internal fun ReaderCoverBookplateTile(
     ) {
         CoverArtworkFrame(
             aspectRatio = aspectRatio,
-            painter = painter,
-            shape = RocheShapes.Card,
+            painter = imageState.painter,
+            skipFadeIn = imageState.skipFadeIn,
+            shape = RocheShapes.Control,
             contentScale = style.bookplateContentScale,
             fallbackContent = {
                 InboxGridArtworkFallback(entry = entry, displayTitle = deArrow.displayTitle)
@@ -288,8 +292,8 @@ internal fun ReaderCoverGalleryTile(
     val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
     val effectiveAccessibility =
         replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
-    val painter =
-        rememberGridCoverPainter(
+    val imageState =
+        rememberGridCoverState(
             serverMediaId = entry.thumbnailMediaId,
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
@@ -307,7 +311,8 @@ internal fun ReaderCoverGalleryTile(
 
     CoverArtworkFrame(
         aspectRatio = aspectRatio,
-        painter = painter,
+        painter = imageState.painter,
+        skipFadeIn = imageState.skipFadeIn,
         shape = GALLERY_TILE_SHAPE,
         contentScale = ContentScale.Crop,
         showBorderWhenLoaded = false,

@@ -1076,7 +1076,7 @@ private fun BoardVideoHeroThumbnailBox(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Artwork
+    val shape = RocheShapes.Control
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -1084,7 +1084,7 @@ private fun BoardVideoHeroThumbnailBox(
                 .aspectRatio(BOARD_PREVIEW_ASPECT_RATIO)
                 .clip(shape)
                 .background(BOARD_VIDEO_HERO_BG)
-                .border(1.dp, colors.border, shape)
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
@@ -1227,9 +1227,9 @@ private fun BoardFallbackPreviewImage(painter: androidx.compose.ui.graphics.pain
         modifier =
             Modifier.fillMaxWidth()
                 .aspectRatio(BOARD_PREVIEW_ASPECT_RATIO)
-                .clip(RocheShapes.Artwork)
+                .clip(RocheShapes.Control)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, RocheShapes.Artwork)
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), RocheShapes.Control)
                 .testTag("board_reader_fallback_preview_img"),
     )
 }

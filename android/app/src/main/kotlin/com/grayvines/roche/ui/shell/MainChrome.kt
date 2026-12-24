@@ -7,6 +7,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,21 +22,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,6 +63,7 @@ import com.grayvines.roche.ui.components.RocheBottomBar
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.SyncProgressBanner
 import com.grayvines.roche.ui.components.UndoOrStatusSnackbar
+import com.grayvines.roche.ui.components.rememberLastNonNull
 import com.grayvines.roche.ui.components.syncProgressAccentColor
 import com.grayvines.roche.ui.player.DockedMiniPlayerSlot
 import com.grayvines.roche.ui.player.DockedSmartTubeMiniBar
@@ -205,8 +210,7 @@ internal fun MainDestinationScaffold(
     }
 }
 
-private class SyncProgressHolder(var value: SyncProgressState)
-
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MainScaffoldContentBody(
     innerPadding: PaddingValues,
@@ -216,14 +220,8 @@ private fun MainScaffoldContentBody(
     onCancelSync: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val lastActiveSyncProgress = remember { SyncProgressHolder(syncProgress) }
-    SideEffect {
-        if (syncProgress.isActive) {
-            lastActiveSyncProgress.value = syncProgress
-        }
-    }
-    val displayedProgress =
-        if (syncProgress.isActive) syncProgress else lastActiveSyncProgress.value
+    val displayedProgress = rememberLastNonNull(syncProgress.takeIf { it.isActive }) ?: syncProgress
+    val motion = MaterialTheme.motionScheme
     CompositionLocalProvider(LocalHasLiveSyncProgressBanner provides showSyncProgressBanner) {
         Box(
             modifier =
@@ -235,8 +233,16 @@ private fun MainScaffoldContentBody(
             Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = showSyncProgressBanner,
-                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    enter =
+                        expandVertically(
+                            animationSpec = motion.fastSpatialSpec(),
+                            expandFrom = Alignment.Top,
+                        ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
+                    exit =
+                        shrinkVertically(
+                            animationSpec = motion.fastSpatialSpec(),
+                            shrinkTowards = Alignment.Top,
+                        ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
                 ) {
                     SyncProgressBanner(
                         progress = displayedProgress,
@@ -273,10 +279,10 @@ private fun MainFloatingActionButtons(
 ) {
     val addAction = rememberCurrentAddFabAction(activeTab, slices, showAddFab)
     val addLabel =
-        if (addAction is MainAction.OpenQuickLogSheet) {
-            "Log or Add Entry"
-        } else {
-            SAVE_FAB_DEFAULT_LABEL
+        when (addAction) {
+            MainAction.OpenCreateListSheet -> "Create New List"
+            is MainAction.OpenQuickLogSheet -> "Log or Add Entry"
+            else -> SAVE_FAB_DEFAULT_LABEL
         }
     FloatingOverlayButtonStack(
         showSearchFab = showSearchFab,
@@ -366,6 +372,30 @@ private fun GlobalSyncActivityBanner(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DockedChromeAnimatedSlot(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = visible,
+        enter =
+            expandVertically(
+                animationSpec = motion.fastSpatialSpec(),
+                expandFrom = Alignment.Bottom,
+            ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
+        exit =
+            shrinkVertically(
+                animationSpec = motion.fastSpatialSpec(),
+                shrinkTowards = Alignment.Bottom,
+            ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
+    ) {
+        content()
+    }
+}
+
 @Composable
 internal fun MainBottomBarChrome(
     shellState: ShellUiState,
@@ -379,18 +409,29 @@ internal fun MainBottomBarChrome(
     castDeviceName: String? = null,
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
 ) {
+    val displayedAudioId = rememberLastNonNull(activeAudioEntryId)
+    val displayedSmartTube = rememberLastNonNull(smartTubeState.takeIf { it.isCastingVideo })
     Column(modifier = modifier) {
-        if (smartTubeState.isCastingVideo) {
-            DockedSmartTubeMiniBar(smartTubeState = smartTubeState, onAction = onAction)
+        DockedChromeAnimatedSlot(visible = smartTubeState.isCastingVideo) {
+            if (displayedSmartTube != null) {
+                DockedSmartTubeMiniBar(
+                    smartTubeState = displayedSmartTube,
+                    onAction = onAction,
+                    isInteractive = smartTubeState.isCastingVideo,
+                )
+            }
         }
-        if (activeAudioEntryId != null) {
-            DockedMiniPlayerSlot(
-                activeAudioEntryId = activeAudioEntryId,
-                readerStateFlow = readerStateFlow,
-                playerStateFlow = playerStateFlow,
-                castDeviceName = castDeviceName,
-                onAction = onAction,
-            )
+        DockedChromeAnimatedSlot(visible = activeAudioEntryId != null) {
+            if (displayedAudioId != null) {
+                DockedMiniPlayerSlot(
+                    activeAudioEntryId = displayedAudioId,
+                    readerStateFlow = readerStateFlow,
+                    playerStateFlow = playerStateFlow,
+                    castDeviceName = castDeviceName,
+                    isInteractive = activeAudioEntryId != null,
+                    onAction = onAction,
+                )
+            }
         }
         RocheBottomBar(
             activeTab = activeTab,
@@ -401,6 +442,33 @@ internal fun MainBottomBarChrome(
     }
 }
 
+private data class RetainedSnackbarPayload(
+    val message: String,
+    val showUndo: Boolean,
+)
+
+@Composable
+private fun rememberRetainedSnackbarPayload(
+    undo: UndoActionEvent?,
+    banner: String?,
+): RetainedSnackbarPayload? {
+    val currentPayload =
+        when {
+            undo != null -> RetainedSnackbarPayload(message = undo.message, showUndo = true)
+            banner != null -> RetainedSnackbarPayload(message = banner, showUndo = false)
+            else -> null
+        }
+    return rememberLastNonNull(currentPayload)
+}
+
+private fun resolveSnackbarBottomPadding(chromeFlags: MainChromeFlags) =
+    when {
+        chromeFlags.showSearchFab && chromeFlags.showAddFab -> 140.dp
+        chromeFlags.hasFab -> 80.dp
+        else -> 14.dp
+    }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun MainSnackbarOverlay(
     shellState: ShellUiState,
@@ -412,8 +480,10 @@ internal fun MainSnackbarOverlay(
     val banner = shellState.statusBanner
     val hasModalOpen = shellState.hasOpenModalSheet
     val accessibilityManager = LocalAccessibilityManager.current
+    val hasMessage = undo != null || banner != null
+    val displayed = rememberRetainedSnackbarPayload(undo = undo, banner = banner)
     LaunchedEffect(undo, banner, shellState.messageSequence, hasModalOpen, accessibilityManager) {
-        if ((undo != null || banner != null) && !hasModalOpen) {
+        if (hasMessage && !hasModalOpen) {
             val baseTimeoutMs = resolveSnackbarAutoDismissMs(undo)
             val timeoutMs =
                 accessibilityManager?.calculateRecommendedTimeoutMillis(
@@ -427,20 +497,28 @@ internal fun MainSnackbarOverlay(
         }
     }
 
-    if (undo != null || banner != null) {
-        val bottomPadding =
-            when {
-                chromeFlags.showSearchFab && chromeFlags.showAddFab -> 138.dp
-                chromeFlags.hasFab -> 76.dp
-                else -> 14.dp
-            }
-        UndoOrStatusSnackbar(
-            message = undo?.message ?: banner.orEmpty(),
-            showUndo = undo != null,
-            onUndo = { onAction(MainAction.UndoLastArchive) },
-            onDismiss = { onAction(MainAction.DismissMessages) },
-            modifier = modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomPadding),
-        )
+    val motion = MaterialTheme.motionScheme
+    val bottomPadding = resolveSnackbarBottomPadding(chromeFlags)
+    AnimatedVisibility(
+        visible = hasMessage && displayed != null,
+        enter =
+            slideInVertically(
+                animationSpec = motion.fastSpatialSpec(),
+                initialOffsetY = { it / 2 },
+            ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
+        exit = fadeOut(animationSpec = motion.fastEffectsSpec()),
+        modifier = modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomPadding),
+    ) {
+        if (displayed != null) {
+            UndoOrStatusSnackbar(
+                message = displayed.message,
+                showUndo = displayed.showUndo,
+                onUndo = { onAction(MainAction.UndoLastArchive) },
+                onDismiss = { onAction(MainAction.DismissMessages) },
+                resetKey = shellState.messageSequence,
+                isInteractive = hasMessage,
+            )
+        }
     }
 }
 
@@ -471,16 +549,20 @@ internal fun FloatingOverlayButtonStack(
 @Composable
 internal fun SearchFloatingActionButton(onClick: () -> Unit) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Artwork
+    val haptic = LocalHapticFeedback.current
+    val shape = RocheShapes.Control
     FloatingActionButton(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            onClick()
+        },
         shape = shape,
         containerColor = colors.surfaceElevated,
         contentColor = colors.textPrimary,
         elevation =
             FloatingActionButtonDefaults.elevation(
-                defaultElevation = 2.dp,
-                pressedElevation = 4.dp,
+                defaultElevation = 3.dp,
+                pressedElevation = 6.dp,
             ),
         modifier =
             Modifier.size(48.dp)
@@ -488,7 +570,7 @@ internal fun SearchFloatingActionButton(onClick: () -> Unit) {
                 .semantics { contentDescription = "Search" }
                 .testTag("search_fab"),
     ) {
-        SearchIcon(tint = colors.textPrimary, size = 18.dp)
+        SearchIcon(tint = colors.textPrimary, size = 19.dp)
     }
 }
 
@@ -498,17 +580,26 @@ internal fun SaveFloatingActionButton(
     contentDescription: String = SAVE_FAB_DEFAULT_LABEL,
 ) {
     val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
     FloatingActionButton(
-        onClick = onClick,
-        shape = RocheShapes.Artwork,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            onClick()
+        },
+        shape = RocheShapes.Card,
         containerColor = colors.accentBlueFilled,
         contentColor = Color.White,
+        elevation =
+            FloatingActionButtonDefaults.elevation(
+                defaultElevation = 4.dp,
+                pressedElevation = 7.dp,
+            ),
         modifier =
-            Modifier.size(52.dp)
+            Modifier.size(56.dp)
                 .semantics { this.contentDescription = contentDescription }
                 .testTag("save_fab"),
     ) {
-        PlusIcon(tint = Color.White, size = 20.dp)
+        PlusIcon(tint = Color.White, size = 22.dp)
     }
 }
 
@@ -532,15 +623,15 @@ internal fun resolveAddFabAction(
     }
 
 private fun resolveListsFabAction(state: ListsUiState): MainAction {
+    val selectedId = state.selectedCatalogCollectionId ?: return MainAction.OpenCreateListSheet
     val activeList =
-        state.selectedCatalogCollectionId?.let { id ->
-            state.catalog.lists.firstOrNull { it.collectionId == id }
-        }
+        state.catalog.lists.firstOrNull { it.collectionId == selectedId }
+            ?: return MainAction.OpenQuickLogSheet(defaultToWant = false)
     val editable = isEditableManualUserList(activeList)
     return MainAction.OpenQuickLogSheet(
         defaultToWant = false,
-        targetCollectionId = activeList?.collectionId?.takeIf { editable },
-        targetCollectionTitle = activeList?.title?.takeIf { editable },
+        targetCollectionId = activeList.collectionId.takeIf { editable },
+        targetCollectionTitle = activeList.title.takeIf { editable },
         prefillKind = EntryKind.inferQuickLogKindForCollection(activeList),
     )
 }

@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -25,7 +24,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -34,7 +32,6 @@ internal const val DEFAULT_DISCARD_CHANGES_TITLE = "Discard unsaved changes?"
 internal const val DEFAULT_DISCARD_CHANGES_MESSAGE = "You have unsaved changes that will be lost."
 internal const val DISCARD_CHANGES_CONFIRM_LABEL = "Discard"
 internal const val DISCARD_CHANGES_KEEP_LABEL = "Keep Editing"
-internal const val FORM_CANCEL_LABEL = "Cancel"
 
 internal enum class SheetDismissDecision {
     DISMISS,
@@ -61,8 +58,10 @@ internal class UnsavedChangesTracker {
 
     fun setDirty(key: Any, dirty: Boolean) {
         if (dirty) {
-            if (isDiscarding) isDiscarding = false
-            if (dirtyKeys[key] != true) dirtyKeys[key] = true
+            if (dirtyKeys[key] != true) {
+                dirtyKeys[key] = true
+                if (isDiscarding) isDiscarding = false
+            }
         } else if (key in dirtyKeys) {
             dirtyKeys.remove(key)
         }
@@ -147,17 +146,27 @@ internal fun DiscardUnsavedChangesDialog(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private val EXPANDED_ONLY_SHEET_VALUES = setOf(SheetValue.Hidden, SheetValue.Expanded)
+
+@OptIn(ExperimentalMaterial3Api::class)
+private val ALL_SHEET_VALUES =
+    setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun rememberGuardedSheetState(
     hasUnsavedChanges: Boolean,
     showDiscardConfirm: Boolean,
+    skipPartiallyExpanded: Boolean,
     onRequestDiscardConfirm: () -> Unit,
 ) = run {
     val latestHasUnsaved by rememberUpdatedState(hasUnsavedChanges)
     val latestShowDiscardConfirm by rememberUpdatedState(showDiscardConfirm)
     val latestOnRequestDiscardConfirm by rememberUpdatedState(onRequestDiscardConfirm)
+    val enabledValues = if (skipPartiallyExpanded) EXPANDED_ONLY_SHEET_VALUES else ALL_SHEET_VALUES
     rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
+        enabledValues = enabledValues,
         confirmValueChange = { target ->
             val allow = shouldAllowSheetValueChange(target, latestHasUnsaved)
             if (!allow && !latestShowDiscardConfirm) {
@@ -226,7 +235,7 @@ private fun rememberSheetGuardController(
     val effectiveHasUnsaved = hasUnsavedChanges || tracker.hasAnyDirty
     val latestHasUnsaved by rememberUpdatedState(effectiveHasUnsaved)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    var showDiscardConfirm by rememberSaveable(guardKey) { mutableStateOf(false) }
+    var showDiscardConfirm by remember(guardKey) { mutableStateOf(false) }
     var pendingDiscardAction by remember(guardKey) { mutableStateOf<PendingDiscardAction?>(null) }
 
     LaunchedEffect(effectiveHasUnsaved) {
@@ -277,6 +286,7 @@ internal fun RocheFormModalBottomSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     guardKey: Any = Unit,
+    skipPartiallyExpanded: Boolean = true,
     sheetGesturesEnabled: Boolean = true,
     dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
     additionalBackHandlerEnabled: Boolean = false,
@@ -295,6 +305,7 @@ internal fun RocheFormModalBottomSheet(
         rememberGuardedSheetState(
             hasUnsavedChanges = controller.effectiveHasUnsaved,
             showDiscardConfirm = controller.showDiscardConfirm,
+            skipPartiallyExpanded = skipPartiallyExpanded,
             onRequestDiscardConfirm = controller.onRequestDiscardConfirm,
         )
     LaunchedEffect(controller.showDiscardConfirm, sheetState.currentValue) {
@@ -330,61 +341,6 @@ internal fun RocheFormModalBottomSheet(
             message = discardMessage,
             onKeepEditing = controller.onKeepEditing,
             onDiscard = controller.onConfirmDiscard,
-        )
-    }
-}
-
-@Composable
-internal fun RocheFormAlertDialog(
-    title: String,
-    hasUnsavedChanges: Boolean,
-    onDismiss: () -> Unit,
-    confirmButton: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-    guardKey: Any = Unit,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    cancelLabel: String = FORM_CANCEL_LABEL,
-    discardTitle: String = DEFAULT_DISCARD_CHANGES_TITLE,
-    discardMessage: String = DEFAULT_DISCARD_CHANGES_MESSAGE,
-    text: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalRocheColors.current
-    var showDiscardConfirm by rememberSaveable(guardKey) { mutableStateOf(false) }
-    LaunchedEffect(hasUnsavedChanges) {
-        if (!hasUnsavedChanges && showDiscardConfirm) {
-            showDiscardConfirm = false
-        }
-    }
-    val requestDismiss: () -> Unit = {
-        when (resolveDismissDecision(hasUnsavedChanges)) {
-            SheetDismissDecision.DISMISS -> onDismiss()
-            SheetDismissDecision.CONFIRM_DISCARD -> showDiscardConfirm = true
-        }
-    }
-
-    RocheAlertDialog(
-        title = title,
-        onDismissRequest = requestDismiss,
-        modifier = modifier,
-        containerColor = containerColor,
-        text = text,
-        confirmButton = confirmButton,
-        dismissButton = {
-            TextButton(onClick = requestDismiss) {
-                Text(cancelLabel, color = colors.textSecondary)
-            }
-        },
-    )
-
-    if (showDiscardConfirm) {
-        DiscardUnsavedChangesDialog(
-            title = discardTitle,
-            message = discardMessage,
-            onKeepEditing = { showDiscardConfirm = false },
-            onDiscard = {
-                showDiscardConfirm = false
-                onDismiss()
-            },
         )
     }
 }

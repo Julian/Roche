@@ -11,12 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -63,14 +64,17 @@ internal fun RocheModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val sheetContainerColor =
+        if (colors.isDark) MaterialTheme.colorScheme.surfaceContainerLow else colors.background
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = modifier.statusBarsPadding().padding(top = 24.dp),
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
         shape = RocheShapes.SheetTop,
         dragHandle = dragHandle,
-        containerColor = colors.surface,
+        containerColor = sheetContainerColor,
+        contentColor = colors.textPrimary,
         properties = properties,
         content = content,
     )
@@ -129,7 +133,7 @@ internal fun RocheSheetActionCardGroup(actions: List<RocheSheetActionSpec>) {
     RocheSurfaceCard {
         actions.forEachIndexed { idx, spec ->
             if (idx > 0) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                RocheHairlineDivider()
             }
             RocheSheetActionRow(
                 label = spec.label,
@@ -333,6 +337,7 @@ internal fun SheetActionFooter(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     cancelLabel: String = "Cancel",
+    cancelTestTag: String? = null,
     confirmEnabled: Boolean = true,
     confirmTestTag: String? = null,
 ) {
@@ -341,7 +346,8 @@ internal fun SheetActionFooter(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HeaderActionButton(label = cancelLabel, onClick = onCancel)
+        val cancelMod = if (cancelTestTag != null) Modifier.testTag(cancelTestTag) else Modifier
+        HeaderActionButton(label = cancelLabel, onClick = onCancel, modifier = cancelMod)
         Spacer(modifier = Modifier.size(8.dp))
         val confirmMod = if (confirmTestTag != null) Modifier.testTag(confirmTestTag) else Modifier
         HeaderActionButton(

@@ -2,6 +2,8 @@
 
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,10 +11,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.decode.DataSource
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Scale
@@ -76,7 +83,7 @@ fun SiteFaviconBadge(
     size: Dp = 28.dp,
 ) {
     val colors = LocalRocheColors.current
-    val shape = if (size >= 22.dp) RocheShapes.Small else RocheShapes.Pill
+    val shape = if (size >= 22.dp) RocheShapes.Micro else SMALL_FAVICON_SHAPE
     val painter = rememberFaviconPainter(faviconCandidates)
     val brandStyle =
         remember(domain, title, feedType) {
@@ -368,6 +375,78 @@ internal fun rememberFaviconPainter(candidates: List<String>): AsyncImagePainter
     return if (matchedSuccess) painter else null
 }
 
+@Immutable
+internal data class LoadedImageState(
+    val painter: Painter? = null,
+    val skipFadeIn: Boolean = false,
+    val isLoading: Boolean = false,
+)
+
+@Composable
+internal fun rememberImageFadeAlphaState(
+    key: Any?,
+    isLoaded: Boolean,
+    skipFadeIn: Boolean,
+): State<Float> {
+    val alphaAnim = remember(key) { Animatable(if (isLoaded && skipFadeIn) 1f else 0f) }
+    LaunchedEffect(key, isLoaded, skipFadeIn) {
+        when {
+            !isLoaded -> alphaAnim.snapTo(0f)
+            skipFadeIn -> alphaAnim.snapTo(1f)
+            alphaAnim.value < 1f ->
+                alphaAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = IMAGE_FADE_IN_MS),
+                )
+        }
+    }
+    return remember(alphaAnim, isLoaded, skipFadeIn) {
+        derivedStateOf {
+            when {
+                !isLoaded -> 0f
+                skipFadeIn -> 1f
+                else -> alphaAnim.value
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberShouldRenderImageFallback(
+    imageAlphaState: State<Float>,
+    isLoaded: Boolean,
+    skipFadeIn: Boolean,
+): Boolean {
+    val showFallback by
+        remember(imageAlphaState, isLoaded, skipFadeIn) {
+            derivedStateOf { !isLoaded || !skipFadeIn && imageAlphaState.value < 1f }
+        }
+    return showFallback
+}
+
+@Composable
+internal fun rememberEntryThumbnailState(
+    serverMediaId: String? = null,
+    thumbnailUrl: String? = null,
+    fallbackThumbnailUrl: String? = null,
+    secondaryFallbackThumbnailUrl: String? = null,
+    preferPrimaryPublicUrl: Boolean = false,
+    offlineItemId: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Medium,
+): LoadedImageState =
+    rememberEntryImageState(
+        serverMediaId = serverMediaId,
+        thumbnailUrl = thumbnailUrl,
+        fallbackThumbnailUrl = fallbackThumbnailUrl,
+        secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
+        preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+        offlineItemId = offlineItemId,
+        targetSizePx = TARGET_THUMBNAIL_PX,
+        contentScale = contentScale,
+        filterQuality = filterQuality,
+    )
+
 @Composable
 internal fun rememberEntryThumbnailPainter(
     serverMediaId: String? = null,
@@ -377,16 +456,39 @@ internal fun rememberEntryThumbnailPainter(
     preferPrimaryPublicUrl: Boolean = false,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
-    filterQuality: FilterQuality = FilterQuality.Low,
+    filterQuality: FilterQuality = FilterQuality.Medium,
 ): Painter? =
-    rememberEntryImagePainter(
+    rememberEntryThumbnailState(
+            serverMediaId = serverMediaId,
+            thumbnailUrl = thumbnailUrl,
+            fallbackThumbnailUrl = fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
+            preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+            offlineItemId = offlineItemId,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+        )
+        .painter
+
+@Composable
+internal fun rememberGridCoverState(
+    serverMediaId: String? = null,
+    thumbnailUrl: String? = null,
+    fallbackThumbnailUrl: String? = null,
+    secondaryFallbackThumbnailUrl: String? = null,
+    preferPrimaryPublicUrl: Boolean = false,
+    offlineItemId: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Medium,
+): LoadedImageState =
+    rememberEntryImageState(
         serverMediaId = serverMediaId,
         thumbnailUrl = thumbnailUrl,
         fallbackThumbnailUrl = fallbackThumbnailUrl,
         secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
         preferPrimaryPublicUrl = preferPrimaryPublicUrl,
         offlineItemId = offlineItemId,
-        targetSizePx = TARGET_THUMBNAIL_PX,
+        targetSizePx = TARGET_GRID_COVER_PX,
         contentScale = contentScale,
         filterQuality = filterQuality,
     )
@@ -402,20 +504,20 @@ internal fun rememberGridCoverPainter(
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Medium,
 ): Painter? =
-    rememberEntryImagePainter(
-        serverMediaId = serverMediaId,
-        thumbnailUrl = thumbnailUrl,
-        fallbackThumbnailUrl = fallbackThumbnailUrl,
-        secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
-        preferPrimaryPublicUrl = preferPrimaryPublicUrl,
-        offlineItemId = offlineItemId,
-        targetSizePx = TARGET_GRID_COVER_PX,
-        contentScale = contentScale,
-        filterQuality = filterQuality,
-    )
+    rememberGridCoverState(
+            serverMediaId = serverMediaId,
+            thumbnailUrl = thumbnailUrl,
+            fallbackThumbnailUrl = fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
+            preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+            offlineItemId = offlineItemId,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+        )
+        .painter
 
 @Composable
-private fun rememberEntryImagePainter(
+private fun rememberEntryImageState(
     serverMediaId: String?,
     thumbnailUrl: String?,
     fallbackThumbnailUrl: String?,
@@ -425,7 +527,7 @@ private fun rememberEntryImagePainter(
     targetSizePx: Int,
     contentScale: ContentScale,
     filterQuality: FilterQuality,
-): Painter? {
+): LoadedImageState {
     val models =
         remember(
             serverMediaId,
@@ -448,7 +550,7 @@ private fun rememberEntryImagePainter(
                 offlineItemId = offlineItemId,
             )
         }
-    return rememberFallbackImagePainter(
+    return rememberFallbackImageState(
         models = models,
         targetSizePx = targetSizePx,
         contentScale = contentScale,
@@ -463,7 +565,7 @@ internal fun rememberHighResImagePainter(
     secondaryFallbackKey: String? = null,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
-    filterQuality: FilterQuality = FilterQuality.Low,
+    filterQuality: FilterQuality = FilterQuality.Medium,
 ): Painter? {
     val models =
         remember(primaryKey, fallbackKey, secondaryFallbackKey, offlineItemId) {
@@ -472,12 +574,13 @@ internal fun rememberHighResImagePainter(
                 offlineItemId = offlineItemId,
             )
         }
-    return rememberFallbackImagePainter(
-        models = models,
-        targetSizePx = TARGET_INLINE_IMAGE_PX,
-        contentScale = contentScale,
-        filterQuality = filterQuality,
-    )
+    return rememberFallbackImageState(
+            models = models,
+            targetSizePx = TARGET_INLINE_IMAGE_PX,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+        )
+        .painter
 }
 
 @Composable
@@ -485,13 +588,32 @@ internal fun rememberFallbackImagePainter(
     models: List<RocheImageModel>,
     targetSizePx: Int = TARGET_THUMBNAIL_PX,
     contentScale: ContentScale = ContentScale.Crop,
-    filterQuality: FilterQuality = FilterQuality.Low,
-): Painter? {
-    if (models.isEmpty()) return null
-    val engine = LocalRocheImageEngine.current ?: return null
+    filterQuality: FilterQuality = FilterQuality.Medium,
+): Painter? =
+    rememberFallbackImageState(
+            models = models,
+            targetSizePx = targetSizePx,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+        )
+        .painter
+
+private data class RetainedLoadedImage(
+    val model: RocheImageModel,
+    val painter: Painter,
+)
+
+@Composable
+internal fun rememberFallbackImageState(
+    models: List<RocheImageModel>,
+    targetSizePx: Int = TARGET_THUMBNAIL_PX,
+    contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Medium,
+): LoadedImageState {
+    if (models.isEmpty()) return LoadedImageState()
+    val engine = LocalRocheImageEngine.current ?: return LoadedImageState()
     var modelIndex by remember(models, engine) { mutableIntStateOf(0) }
-    var retainedSuccess by
-        remember(engine) { mutableStateOf<Pair<RocheImageModel, Painter>?>(null) }
+    var retainedSuccess by remember(engine) { mutableStateOf<RetainedLoadedImage?>(null) }
     val currentModel = models[modelIndex.coerceIn(0, models.lastIndex)]
     val context = LocalPlatformContext.current
     val request =
@@ -511,16 +633,16 @@ internal fun rememberFallbackImagePainter(
             filterQuality = filterQuality,
         )
     val state by painter.state.collectAsState()
-    val matchedSuccessPainter =
-        (state as? AsyncImagePainter.State.Success)
-            ?.takeIf { it.result.request.data == currentModel }
-            ?.painter
+    val matchedSuccess =
+        (state as? AsyncImagePainter.State.Success)?.takeIf {
+            it.result.request.data == currentModel
+        }
     val matchedError =
         (state as? AsyncImagePainter.State.Error)?.result?.request?.data == currentModel
-    LaunchedEffect(matchedSuccessPainter, matchedError, modelIndex, currentModel, models) {
-        if (matchedSuccessPainter != null) {
-            retainedSuccess = currentModel to matchedSuccessPainter
-        } else if (retainedSuccess?.first !in models) {
+    LaunchedEffect(matchedSuccess, matchedError, modelIndex, currentModel, models) {
+        if (matchedSuccess != null) {
+            retainedSuccess = RetainedLoadedImage(currentModel, matchedSuccess.painter)
+        } else if (retainedSuccess?.model !in models) {
             retainedSuccess = null
         }
         if (matchedError) {
@@ -531,13 +653,21 @@ internal fun rememberFallbackImagePainter(
             }
         }
     }
+    val allFailed = matchedError && modelIndex >= models.lastIndex
     return when {
-        matchedSuccessPainter != null -> matchedSuccessPainter
-        retainedSuccess?.first in models -> retainedSuccess?.second
-        else -> null
+        matchedSuccess != null ->
+            LoadedImageState(
+                painter = matchedSuccess.painter,
+                skipFadeIn = matchedSuccess.result.dataSource == DataSource.MEMORY_CACHE,
+            )
+        retainedSuccess?.model in models ->
+            LoadedImageState(painter = retainedSuccess?.painter, skipFadeIn = true)
+        else -> LoadedImageState(isLoading = !allFailed)
     }
 }
 
+private const val IMAGE_FADE_IN_MS = 160
+private val SMALL_FAVICON_SHAPE = RoundedCornerShape(4.dp)
 private const val ARTICLE_SUN_ALPHA = 0.35f
 private const val ARTICLE_SUN_RADIUS = 0.11f
 private const val ARTICLE_SUN_CX = 0.32f

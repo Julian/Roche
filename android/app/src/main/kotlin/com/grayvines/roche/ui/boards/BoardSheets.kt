@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -237,6 +239,7 @@ private fun AddBoardSheetHeading() {
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 19.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.semantics { heading() },
         )
         Text(
             text = "Snapshot front pages that stay separate from your Feed Inbox.",
@@ -568,6 +571,7 @@ private fun EditBoardConfigFields(
             label = "Save Changes",
             style = if (hasChanges) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
             enabled = hasChanges,
+            fillWidth = true,
             onClick = onSaveChanges,
             modifier = Modifier.fillMaxWidth().testTag("edit_board_save_btn"),
         )

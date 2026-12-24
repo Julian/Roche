@@ -3,14 +3,16 @@
 package com.grayvines.roche.ui.diary
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -19,7 +21,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -48,31 +51,38 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
-import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
-import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
-import com.grayvines.roche.ui.components.RocheFilterStripRow
-import com.grayvines.roche.ui.components.RocheFormAlertDialog
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
-import com.grayvines.roche.ui.components.RocheSelectMenuItem
-import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheSegmentedOption
+import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
@@ -91,6 +101,7 @@ fun DiaryScreen(
 ) {
     val diary = state.diary
     var editingLogId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
     val editingLog =
         remember(editingLogId, diary.entries) {
             editingLogId?.let { id -> diary.entries.firstOrNull { it.id == id } }
@@ -111,17 +122,73 @@ fun DiaryScreen(
         }
     val isDiaryLoading = (state.isInitialLoading || !diary.isLoaded) && diary.entries.isEmpty()
 
+    DiaryTabScaffold(
+        state = state,
+        diary = diary,
+        viewPresentation = viewPresentation,
+        isDiaryLoading = isDiaryLoading,
+        showFilterDrawer = showFilterDrawer,
+        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+        onDismissFilterDrawer = { showFilterDrawer = false },
+        listState = listState,
+        gridState = gridState,
+        onAction = onAction,
+        onEditLog = { editingLogId = it.id },
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+    if (editingLog != null) {
+        DiaryEditLogSheetHost(
+            log = editingLog,
+            onDismiss = { editingLogId = null },
+            onAction = onAction,
+        )
+    }
+}
+
+@Composable
+private fun DiaryTabScaffold(
+    state: DiaryScreenUiState,
+    diary: DiaryUiState,
+    viewPresentation: CoverViewPresentation,
+    isDiaryLoading: Boolean,
+    showFilterDrawer: Boolean,
+    onToggleFilterDrawer: () -> Unit,
+    onDismissFilterDrawer: () -> Unit,
+    listState: LazyListState,
+    gridState: LazyGridState,
+    onAction: (MainAction) -> Unit,
+    onEditLog: (DiaryEntryItem) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "diary_pull_to_refresh",
         modifier = Modifier.testTag("diary_screen"),
         header = {
-            DiaryHeaderSection(
-                diary = diary,
-                viewPresentation = viewPresentation,
-                hideEmptyBadge = isDiaryLoading,
+            DiaryTopHeaderBar(
+                entryCountText = if (isDiaryLoading) null else diary.totalFilteredCount.toString(),
                 showBackToHome = state.settings.isUnpinnedDestination(AppTab.DIARY),
+                showFilterDrawer = showFilterDrawer,
+                activeFilterCount = resolveDiaryActiveFilterCount(diary),
+                viewPresentation = viewPresentation,
+                onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
+                onToggleFilterDrawer = onToggleFilterDrawer,
+                onSelectViewMode = { change ->
+                    onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, change))
+                },
+            )
+        },
+        subHeader = {
+            if (!showFilterDrawer) {
+                DiaryActiveFiltersBar(diary = diary, onAction = onAction)
+            }
+        },
+        drawer = {
+            DiaryFilterDrawer(
+                visible = showFilterDrawer,
+                diary = diary,
+                onDismiss = onDismissFilterDrawer,
                 onAction = onAction,
             )
         },
@@ -134,15 +201,8 @@ fun DiaryScreen(
             listState = listState,
             gridState = gridState,
             onAction = onAction,
-            onEditLog = { editingLogId = it.id },
+            onEditLog = onEditLog,
             onOpenExternalUrl = onOpenExternalUrl,
-        )
-    }
-    if (editingLog != null) {
-        DiaryEditLogDialogHost(
-            log = editingLog,
-            onDismiss = { editingLogId = null },
-            onAction = onAction,
         )
     }
 }
@@ -207,12 +267,12 @@ private fun clearDiaryFilters(diary: DiaryUiState, onAction: (MainAction) -> Uni
 }
 
 @Composable
-internal fun DiaryEditLogDialogHost(
+internal fun DiaryEditLogSheetHost(
     log: DiaryEntryItem,
     onDismiss: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    EditDiaryLogDialog(
+    EditDiaryLogBottomSheet(
         log = log,
         onDismiss = onDismiss,
         onSave = { status, notes, tsIso ->
@@ -234,223 +294,306 @@ internal fun DiaryEditLogDialogHost(
     )
 }
 
-@Composable
-private fun DiaryHeaderSection(
-    diary: DiaryUiState,
-    viewPresentation: CoverViewPresentation,
-    hideEmptyBadge: Boolean,
-    showBackToHome: Boolean,
-    onAction: (MainAction) -> Unit,
-) {
-    DiaryTopHeaderBar(
-        entryCountText = if (hideEmptyBadge) null else diary.totalFilteredCount.toString(),
-        showBackToHome = showBackToHome,
-        availableYears = diary.availableYears,
-        selectedYear = diary.yearFilter,
-        onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-        onSelectYear = { onAction(MainAction.SetDiaryYearFilter(it)) },
-    )
-    DiaryStatusFilterStrip(
-        selectedStatus = diary.statusFilter,
-        onSelectStatus = { onAction(MainAction.SetDiaryStatusFilter(it)) },
-        selectedKindFilter = diary.kindFilter,
-        nonSongKindCounts = diary.nonSongKindCounts,
-        hasSongLogs = diary.hasSongLogs,
-        onSelectKindFilter = { onAction(MainAction.SetDiaryKindFilter(it)) },
-        viewPresentation = viewPresentation,
-        onSelectViewMode = { change ->
-            onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, change))
-        },
-    )
+private fun resolveDiaryActiveFilterCount(diary: DiaryUiState): Int {
+    var count = 0
+    if (diary.statusFilter != null) count += 1
+    if (diary.kindFilter != DiaryKindFilter.DefaultNonSong) count += 1
+    if (diary.yearFilter != null) count += 1
+    return count
 }
 
 @Composable
 private fun DiaryTopHeaderBar(
     entryCountText: String?,
     showBackToHome: Boolean,
-    availableYears: List<String>,
-    selectedYear: String?,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewPresentation: CoverViewPresentation,
     onBackToHome: () -> Unit,
-    onSelectYear: (String?) -> Unit,
+    onToggleFilterDrawer: () -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
     RocheTabTopHeader(
         title = "Diary",
         badgeText = entryCountText,
         onBackToHome = onBackToHome.takeIf { showBackToHome },
     ) {
-        if (availableYears.size >= 2) {
-            DiaryYearDropdownButton(
-                years = availableYears,
-                selectedYear = selectedYear,
-                onSelectYear = onSelectYear,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DiaryYearDropdownButton(
-    years: List<String>,
-    selectedYear: String?,
-    onSelectYear: (String?) -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val activeLabel = selectedYear ?: "All Years"
-    Box {
-        HeaderActionButton(
-            label = "$activeLabel ▾",
-            contentDescription = "Filter by year: $activeLabel",
-            horizontalPadding = 10.dp,
-            onClick = { expanded = true },
-            modifier = Modifier.testTag("diary_year_picker_btn"),
+        RocheFilterFunnelButton(
+            expanded = showFilterDrawer,
+            activeCount = activeFilterCount,
+            contentDescription = "Filter diary",
+            onClick = onToggleFilterDrawer,
+            modifier = Modifier.testTag("diary_filter_btn"),
         )
-        RocheDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            RocheSelectMenuItem(
-                label = "All Years",
-                selected = selectedYear == null,
-                onClick = {
-                    expanded = false
-                    onSelectYear(null)
-                },
-                modifier = Modifier.testTag("diary_year_all"),
-            )
-            years.forEach { year ->
-                RocheSelectMenuItem(
-                    label = year,
-                    selected = selectedYear == year,
-                    onClick = {
-                        expanded = false
-                        onSelectYear(year)
-                    },
-                    modifier = Modifier.testTag("diary_year_$year"),
+        ViewModeMenuButton(
+            config = viewPresentation.config,
+            defaultConfig = viewPresentation.defaultConfig,
+            aspectBucket = viewPresentation.aspectBucket,
+            onViewModeChange = onSelectViewMode,
+            testTagPrefix = "diary_view_mode",
+        )
+    }
+}
+
+@Composable
+private fun DiaryActiveFiltersBar(
+    diary: DiaryUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val chips = buildList {
+        diary.statusFilter?.let { status ->
+            add(
+                ActiveFilterChipSpec(
+                    label = status.displayLabel,
+                    testTag = "diary_active_status_chip",
+                    onRemove = { onAction(MainAction.SetDiaryStatusFilter(null)) },
                 )
-            }
+            )
+        }
+        if (diary.kindFilter != DiaryKindFilter.DefaultNonSong) {
+            add(
+                ActiveFilterChipSpec(
+                    label = resolveDiaryKindChipLabel(diary.kindFilter),
+                    testTag = "diary_active_kind_chip",
+                    onRemove = {
+                        onAction(MainAction.SetDiaryKindFilter(DiaryKindFilter.DefaultNonSong))
+                    },
+                )
+            )
+        }
+        diary.yearFilter?.let { year ->
+            add(
+                ActiveFilterChipSpec(
+                    label = year,
+                    testTag = "diary_active_year_chip",
+                    onRemove = { onAction(MainAction.SetDiaryYearFilter(null)) },
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(
+        chips = chips,
+        onResetAll = {
+            onAction(MainAction.SetDiaryStatusFilter(null))
+            onAction(MainAction.SetDiaryYearFilter(null))
+            onAction(MainAction.SetDiaryKindFilter(DiaryKindFilter.DefaultNonSong))
+        },
+    )
+}
+
+@Composable
+private fun DiaryFilterDrawer(
+    visible: Boolean,
+    diary: DiaryUiState,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val showKindSection =
+        diary.hasSongLogs ||
+            diary.nonSongKindCounts.size >= 2 ||
+            diary.kindFilter != DiaryKindFilter.DefaultNonSong
+    val showYearSection = diary.availableYears.size >= 2 || diary.yearFilter != null
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = resolveDiaryActiveFilterCount(diary) > 0,
+        onResetFilters = {
+            onAction(MainAction.SetDiaryStatusFilter(null))
+            onAction(MainAction.SetDiaryYearFilter(null))
+            onAction(MainAction.SetDiaryKindFilter(DiaryKindFilter.DefaultNonSong))
+        },
+        onDismiss = onDismiss,
+        testTag = "diary_filter_drawer",
+    ) {
+        DiaryStatusFilterSection(
+            selectedStatus = diary.statusFilter,
+            onSelectStatus = { onAction(MainAction.SetDiaryStatusFilter(it)) },
+        )
+        if (showKindSection) {
+            DiaryKindFilterSection(
+                selectedKindFilter = diary.kindFilter,
+                nonSongKindCounts = diary.nonSongKindCounts,
+                hasSongLogs = diary.hasSongLogs,
+                onSelectKindFilter = { onAction(MainAction.SetDiaryKindFilter(it)) },
+            )
+        }
+        if (showYearSection) {
+            DiaryYearFilterSection(
+                years = diary.availableYears,
+                selectedYear = diary.yearFilter,
+                onSelectYear = { onAction(MainAction.SetDiaryYearFilter(it)) },
+            )
         }
     }
 }
 
 @Composable
-private fun DiaryStatusFilterStrip(
+private fun DiaryStatusFilterSection(
     selectedStatus: ConsumptionStatus?,
     onSelectStatus: (ConsumptionStatus?) -> Unit,
-    selectedKindFilter: DiaryKindFilter,
-    nonSongKindCounts: List<Pair<EntryKind, Int>>,
-    hasSongLogs: Boolean,
-    onSelectKindFilter: (DiaryKindFilter) -> Unit,
-    viewPresentation: CoverViewPresentation,
-    onSelectViewMode: (ViewModeChange) -> Unit,
 ) {
-    RocheFilterStripRow(
-        trailingAction = {
-            ViewModeMenuButton(
-                config = viewPresentation.config,
-                defaultConfig = viewPresentation.defaultConfig,
-                aspectBucket = viewPresentation.aspectBucket,
-                onViewModeChange = onSelectViewMode,
-                testTagPrefix = "diary_view_mode",
-            )
-        }
-    ) {
-        RocheStripTab(
-            label = "Finished",
-            selected = selectedStatus == ConsumptionStatus.CONSUMED,
-            onClick = { onSelectStatus(ConsumptionStatus.CONSUMED) },
-            modifier = Modifier.testTag("diary_filter_consumed"),
-        )
-        RocheStripTab(
-            label = "Started",
-            selected = selectedStatus == ConsumptionStatus.STARTED,
-            onClick = { onSelectStatus(ConsumptionStatus.STARTED) },
-            modifier = Modifier.testTag("diary_filter_started"),
-        )
-        RocheStripTab(
-            label = "Skipped",
-            selected = selectedStatus == ConsumptionStatus.ABANDONED,
-            onClick = { onSelectStatus(ConsumptionStatus.ABANDONED) },
-            modifier = Modifier.testTag("diary_filter_abandoned"),
-        )
-        RocheStripTab(
+    RocheFilterSection(title = "Status") {
+        FilterChipPill(
             label = "All",
             selected = selectedStatus == null,
+            role = Role.RadioButton,
             onClick = { onSelectStatus(null) },
             modifier = Modifier.testTag("diary_filter_all"),
         )
-    }
-    val showKindBar =
-        hasSongLogs ||
-            nonSongKindCounts.size >= 2 ||
-            selectedKindFilter != DiaryKindFilter.DefaultNonSong
-    if (showKindBar) {
-        DiaryKindFilterStrip(
-            selectedKindFilter = selectedKindFilter,
-            nonSongKindCounts = nonSongKindCounts,
-            hasSongLogs = hasSongLogs,
-            onSelectKindFilter = onSelectKindFilter,
+        FilterChipPill(
+            label = "Finished",
+            selected = selectedStatus == ConsumptionStatus.CONSUMED,
+            role = Role.RadioButton,
+            onClick = {
+                val next =
+                    if (selectedStatus == ConsumptionStatus.CONSUMED) {
+                        null
+                    } else {
+                        ConsumptionStatus.CONSUMED
+                    }
+                onSelectStatus(next)
+            },
+            modifier = Modifier.testTag("diary_filter_consumed"),
+        )
+        FilterChipPill(
+            label = "Started",
+            selected = selectedStatus == ConsumptionStatus.STARTED,
+            role = Role.RadioButton,
+            onClick = {
+                val next =
+                    if (selectedStatus == ConsumptionStatus.STARTED) {
+                        null
+                    } else {
+                        ConsumptionStatus.STARTED
+                    }
+                onSelectStatus(next)
+            },
+            modifier = Modifier.testTag("diary_filter_started"),
+        )
+        FilterChipPill(
+            label = "Skipped",
+            selected = selectedStatus == ConsumptionStatus.ABANDONED,
+            role = Role.RadioButton,
+            onClick = {
+                val next =
+                    if (selectedStatus == ConsumptionStatus.ABANDONED) {
+                        null
+                    } else {
+                        ConsumptionStatus.ABANDONED
+                    }
+                onSelectStatus(next)
+            },
+            modifier = Modifier.testTag("diary_filter_abandoned"),
         )
     }
 }
 
+private fun resolveDiaryKindChipLabel(filter: DiaryKindFilter): String =
+    when (filter) {
+        DiaryKindFilter.DefaultNonSong -> "Type"
+        DiaryKindFilter.All -> "All Types"
+        is DiaryKindFilter.Only ->
+            if (filter.kind == EntryKind.SONG) "Songs" else filter.kind.displayLabel
+    }
+
 @Composable
-private fun DiaryKindFilterStrip(
+private fun DiaryKindFilterSection(
     selectedKindFilter: DiaryKindFilter,
     nonSongKindCounts: List<Pair<EntryKind, Int>>,
     hasSongLogs: Boolean,
     onSelectKindFilter: (DiaryKindFilter) -> Unit,
 ) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RocheStripTab(
+    val missingSelectedKind =
+        (selectedKindFilter as? DiaryKindFilter.Only)?.kind?.takeIf { kind ->
+            kind != EntryKind.SONG && nonSongKindCounts.none { it.first == kind }
+        }
+    RocheFilterSection(title = "Media Type") {
+        FilterChipPill(
             label = if (hasSongLogs) "Diary (excl. songs)" else "All Types",
             selected = selectedKindFilter == DiaryKindFilter.DefaultNonSong,
+            role = Role.RadioButton,
             onClick = { onSelectKindFilter(DiaryKindFilter.DefaultNonSong) },
             modifier = Modifier.testTag("diary_kind_default"),
         )
         nonSongKindCounts.forEach { (kind, count) ->
-            val target = DiaryKindFilter.Only(kind)
-            RocheStripTab(
-                label = "${kind.displayLabel} ($count)",
-                selected = selectedKindFilter == target,
-                onClick = { onSelectKindFilter(target) },
-                modifier = Modifier.testTag("diary_kind_${kind.wireValue}"),
+            DiaryToggleKindChip(
+                label = "${kind.displayLabel} (${formatIntegerCount(count)})",
+                target = DiaryKindFilter.Only(kind),
+                selectedKindFilter = selectedKindFilter,
+                testTag = "diary_kind_${kind.wireValue}",
+                onSelectKindFilter = onSelectKindFilter,
             )
         }
-        val missingSelectedKind =
-            (selectedKindFilter as? DiaryKindFilter.Only)?.kind?.takeIf { kind ->
-                kind != EntryKind.SONG && nonSongKindCounts.none { it.first == kind }
-            }
         if (missingSelectedKind != null) {
-            val target = DiaryKindFilter.Only(missingSelectedKind)
-            RocheStripTab(
+            DiaryToggleKindChip(
                 label = "${missingSelectedKind.displayLabel} (0)",
-                selected = true,
-                onClick = { onSelectKindFilter(target) },
-                modifier = Modifier.testTag("diary_kind_${missingSelectedKind.wireValue}"),
+                target = DiaryKindFilter.Only(missingSelectedKind),
+                selectedKindFilter = selectedKindFilter,
+                testTag = "diary_kind_${missingSelectedKind.wireValue}",
+                onSelectKindFilter = onSelectKindFilter,
             )
         }
         if (hasSongLogs || selectedKindFilter == DiaryKindFilter.Only(EntryKind.SONG)) {
-            val target = DiaryKindFilter.Only(EntryKind.SONG)
-            RocheStripTab(
+            DiaryToggleKindChip(
                 label = "Songs",
-                selected = selectedKindFilter == target,
-                onClick = { onSelectKindFilter(target) },
-                modifier = Modifier.testTag("diary_kind_song"),
+                target = DiaryKindFilter.Only(EntryKind.SONG),
+                selectedKindFilter = selectedKindFilter,
+                testTag = "diary_kind_song",
+                onSelectKindFilter = onSelectKindFilter,
             )
         }
         if (hasSongLogs || selectedKindFilter == DiaryKindFilter.All) {
-            RocheStripTab(
+            DiaryToggleKindChip(
                 label = "All (incl. songs)",
-                selected = selectedKindFilter == DiaryKindFilter.All,
-                onClick = { onSelectKindFilter(DiaryKindFilter.All) },
-                modifier = Modifier.testTag("diary_kind_all"),
+                target = DiaryKindFilter.All,
+                selectedKindFilter = selectedKindFilter,
+                testTag = "diary_kind_all",
+                onSelectKindFilter = onSelectKindFilter,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiaryToggleKindChip(
+    label: String,
+    target: DiaryKindFilter,
+    selectedKindFilter: DiaryKindFilter,
+    testTag: String,
+    onSelectKindFilter: (DiaryKindFilter) -> Unit,
+) {
+    val isSelected = selectedKindFilter == target
+    FilterChipPill(
+        label = label,
+        selected = isSelected,
+        role = Role.RadioButton,
+        onClick = {
+            onSelectKindFilter(if (isSelected) DiaryKindFilter.DefaultNonSong else target)
+        },
+        modifier = Modifier.testTag(testTag),
+    )
+}
+
+@Composable
+private fun DiaryYearFilterSection(
+    years: List<String>,
+    selectedYear: String?,
+    onSelectYear: (String?) -> Unit,
+) {
+    RocheFilterSection(title = "Year") {
+        FilterChipPill(
+            label = "All Years",
+            selected = selectedYear == null,
+            role = Role.RadioButton,
+            onClick = { onSelectYear(null) },
+            modifier = Modifier.testTag("diary_year_all"),
+        )
+        years.forEach { year ->
+            FilterChipPill(
+                label = year,
+                selected = selectedYear == year,
+                role = Role.RadioButton,
+                onClick = { onSelectYear(if (selectedYear == year) null else year) },
+                modifier = Modifier.testTag("diary_year_$year"),
             )
         }
     }
@@ -519,14 +662,16 @@ private fun DiaryDaysList(
                 items = dayGroup.entries,
                 key = { diary -> diary.id },
             ) { diary ->
-                DiaryFlatLogRow(
-                    diary = diary,
-                    readableEntryIds = state.readableEntryIds,
-                    subscribedFeedIds = state.subscribedFeedIds,
-                    onAction = onAction,
-                    onEditLog = onEditLog,
-                    onOpenExternalUrl = onOpenExternalUrl,
-                )
+                Box(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+                    DiaryFlatLogRow(
+                        diary = diary,
+                        readableEntryIds = state.readableEntryIds,
+                        subscribedFeedIds = state.subscribedFeedIds,
+                        onAction = onAction,
+                        onEditLog = onEditLog,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                    )
+                }
             }
         }
         if (isLoadingMore) {
@@ -546,7 +691,6 @@ private fun DiaryFlatLogRow(
     onEditLog: (DiaryEntryItem) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
         resolveCatalogEntryOpenAction(
@@ -565,7 +709,7 @@ private fun DiaryFlatLogRow(
         )
     Column(modifier = Modifier.fillMaxWidth()) {
         DiaryLogRow(diary = diary, onOpen = onOpen, onEdit = { onEditLog(diary) })
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        RocheHairlineDivider(inset = 14.dp)
     }
 }
 
@@ -602,7 +746,7 @@ private fun DiaryDaySectionHeader(label: String, count: Int, isFirstGroup: Boole
                 )
             }
         }
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        RocheHairlineDivider()
     }
 }
 
@@ -690,7 +834,7 @@ internal fun hasDiaryEditUnsavedChanges(
         notesText.trim() != initialNotes.trim()
 
 @Composable
-internal fun EditDiaryLogDialog(
+internal fun EditDiaryLogBottomSheet(
     log: DiaryEntryItem,
     onDismiss: () -> Unit,
     onSave: (status: ConsumptionStatus, notes: String, tsIso: String?) -> Unit,
@@ -704,15 +848,6 @@ internal fun EditDiaryLogDialog(
     var notesText by rememberSaveable(log.id) { mutableStateOf(initialNotes) }
     var confirmingDelete by rememberSaveable(log.id) { mutableStateOf(false) }
 
-    if (confirmingDelete) {
-        DeleteDiaryConfirmDialog(
-            log = log,
-            onDismiss = { confirmingDelete = false },
-            onDelete = onDelete,
-        )
-        return
-    }
-
     val cleanDate = dateText.trim()
     val isDateValid = remember(cleanDate) { parseIsoDateOrNull(cleanDate) != null }
     val hasUnsavedChanges =
@@ -725,37 +860,91 @@ internal fun EditDiaryLogDialog(
             notesText = notesText,
         )
     val deArrow = rememberDeArrowUi(log.url, log.title, log.thumbnailUrl)
-    RocheFormAlertDialog(
-        title = "Edit Diary Entry",
+    RocheFormModalBottomSheet(
         hasUnsavedChanges = hasUnsavedChanges,
         guardKey = log.id,
         onDismiss = onDismiss,
-        text = {
-            EditDiaryDialogFields(
-                title = deArrow.displayTitle,
-                status = status,
-                dateText = dateText,
-                isDateValid = isDateValid,
-                notesText = notesText,
-                onStatusChange = { status = it },
-                onDateChange = { dateText = it },
-                onNotesChange = { notesText = it },
-                onRequestDelete = { confirmingDelete = true },
-            )
-        },
-        confirmButton = {
-            TextButton(
-                enabled = isDateValid,
-                onClick = {
-                    val nextTs = if (cleanDate != initialDate) "${cleanDate}T12:00:00Z" else null
-                    onSave(status, notesText.trim(), nextTs)
-                },
-                modifier = Modifier.testTag("diary_edit_save_btn"),
-            ) {
-                Text("Save")
-            }
-        },
-    )
+    ) { guard ->
+        EditDiarySheetBody(
+            title = deArrow.displayTitle,
+            status = status,
+            dateText = dateText,
+            isDateValid = isDateValid,
+            notesText = notesText,
+            onStatusChange = { status = it },
+            onDateChange = { dateText = it },
+            onNotesChange = { notesText = it },
+            onRequestDelete = { confirmingDelete = true },
+            onCancel = guard.requestDismiss,
+            onSave = {
+                val nextTs = if (cleanDate != initialDate) "${cleanDate}T12:00:00Z" else null
+                onSave(status, notesText.trim(), nextTs)
+            },
+        )
+    }
+
+    if (confirmingDelete) {
+        DeleteDiaryConfirmDialog(
+            log = log,
+            onDismiss = { confirmingDelete = false },
+            onDelete = onDelete,
+        )
+    }
+}
+
+@Composable
+private fun EditDiarySheetBody(
+    title: String,
+    status: ConsumptionStatus,
+    dateText: String,
+    isDateValid: Boolean,
+    notesText: String,
+    onStatusChange: (ConsumptionStatus) -> Unit,
+    onDateChange: (String) -> Unit,
+    onNotesChange: (String) -> Unit,
+    onRequestDelete: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .testTag("edit_diary_bottom_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Edit Diary Entry",
+            color = colors.textPrimary,
+            fontFamily = currentHeadlineFontFamily(),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.semantics { heading() },
+        )
+        EditDiarySheetFields(
+            title = title,
+            status = status,
+            dateText = dateText,
+            isDateValid = isDateValid,
+            notesText = notesText,
+            onStatusChange = onStatusChange,
+            onDateChange = onDateChange,
+            onNotesChange = onNotesChange,
+            onRequestDelete = onRequestDelete,
+        )
+        SheetActionFooter(
+            confirmLabel = "Save",
+            confirmEnabled = isDateValid,
+            cancelTestTag = "diary_edit_cancel_btn",
+            confirmTestTag = "diary_edit_save_btn",
+            onCancel = onCancel,
+            onConfirm = onSave,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+    }
 }
 
 @Composable
@@ -785,13 +974,18 @@ private fun DeleteDiaryConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("diary_delete_cancel_btn"),
+            ) {
+                Text("Cancel", color = colors.textSecondary)
+            }
         },
     )
 }
 
 @Composable
-private fun EditDiaryDialogFields(
+private fun EditDiarySheetFields(
     title: String,
     status: ConsumptionStatus,
     dateText: String,
@@ -812,12 +1006,13 @@ private fun EditDiaryDialogFields(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
             ConsumptionStatus.entries.forEach { option ->
-                RocheStripTab(
+                RocheSegmentedOption(
                     label = option.displayLabel,
                     selected = status == option,
                     onClick = { onStatusChange(option) },
+                    modifier = Modifier.weight(1f).testTag("diary_edit_status_${option.wireValue}"),
                 )
             }
         }

@@ -224,7 +224,9 @@ class MainScreenTest {
         composeRule.onNodeWithTag("settings_unpinned_tab_settings").assertDoesNotExist()
 
         composeRule.onNodeWithTag("settings_appearance_row").performScrollTo().performClick()
+        composeRule.onNodeWithTag("theme_system_btn").assertExists()
         composeRule.onNodeWithTag("theme_dark_btn").assertExists()
+        composeRule.onNodeWithTag("theme_paper_btn").assertExists()
         composeRule.onNodeWithTag("collection_draws_home_toggle").performScrollTo().assertExists()
         composeRule.onNodeWithTag("settings_subpage_back_btn").performClick()
 
@@ -296,6 +298,7 @@ class MainScreenTest {
         composeRule.onNodeWithText("← Search").assertExists()
         composeRule.onNodeWithTag("reader_typography_btn").performClick()
         composeRule.onNodeWithTag("reader_typography_drawer").assertExists()
+        composeRule.onNodeWithTag("reader_theme_system_btn").assertExists()
         composeRule.onNodeWithText("SECTIONS (1)").assertExists()
         composeRule
             .onNode(

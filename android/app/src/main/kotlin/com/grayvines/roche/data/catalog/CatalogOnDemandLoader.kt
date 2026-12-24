@@ -170,7 +170,8 @@ private data class SmallStatusConfig(
     val isWantQueue: Boolean,
     val defaultStatus: ListStatusFilter,
     val effectiveStatus: ListStatusFilter,
-    val isExpandingToAll: Boolean,
+    val includeUnengaged: Boolean,
+    val poolFilterStatus: ListStatusFilter?,
     val statusNarrowsPool: Boolean,
 )
 
@@ -187,14 +188,20 @@ private suspend fun resolveSmallStatusConfig(
     val defaultStatus =
         if (isWantQueue) ListStatusFilter.ALL else defaultListStatusFilter(spec, hasGenerator)
     val effectiveStatus = if (isWantQueue) ListStatusFilter.ALL else statusFilter ?: defaultStatus
-    val isExpandingToAll =
-        defaultStatus == ListStatusFilter.ENGAGED && effectiveStatus == ListStatusFilter.ALL
+    val includeUnengaged = defaultStatus == ListStatusFilter.ENGAGED && effectiveStatus.includeNew
+    val poolFilterStatus =
+        if (defaultStatus == ListStatusFilter.ENGAGED) {
+            effectiveStatus.engagedPoolFilter()
+        } else {
+            effectiveStatus
+        }
     return SmallStatusConfig(
         isWantQueue = isWantQueue,
         defaultStatus = defaultStatus,
         effectiveStatus = effectiveStatus,
-        isExpandingToAll = isExpandingToAll,
-        statusNarrowsPool = effectiveStatus != defaultStatus && !isExpandingToAll,
+        includeUnengaged = includeUnengaged,
+        poolFilterStatus = poolFilterStatus,
+        statusNarrowsPool = poolFilterStatus != defaultStatus,
     )
 }
 
@@ -214,7 +221,7 @@ private suspend fun loadSmallCollectionPage(
     val ranked = loadSmallCollectionRanked(dao, spec, epScoreCache)
     val poolEntries =
         if (cfg.isWantQueue) ranked.sortedWith(WANT_ADDED_AT_DESC_COMPARATOR) else ranked
-    val needsUnengagedRows = cfg.isExpandingToAll && tierFilter == null
+    val needsUnengagedRows = cfg.includeUnengaged && tierFilter == null
     val unengagedAll =
         if (needsUnengagedRows) loadSmallUnengagedEntries(dao, spec, comparedJson) else emptyList()
     val unengagedCount =
@@ -257,7 +264,9 @@ private suspend fun loadSmallComparedJson(
     epScoreCache: EpScoreCache?,
 ): String? {
     val needsCompared =
-        defaultStatus == ListStatusFilter.ENGAGED || effectiveStatus == ListStatusFilter.ENGAGED
+        defaultStatus == ListStatusFilter.ENGAGED ||
+            effectiveStatus == ListStatusFilter.ENGAGED ||
+            effectiveStatus.includeNew
     if (!needsCompared) return null
     return encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
 }
@@ -268,12 +277,13 @@ private suspend fun filterSmallPoolByStatus(
     cfg: SmallStatusConfig,
     comparedJson: String?,
 ): List<RankedCatalogEntry> {
+    val poolStatus = cfg.poolFilterStatus ?: return emptyList()
     if (!cfg.statusNarrowsPool) return poolEntries
     val allowed =
         filterEntryIdsByStatusChunked(
             dao = dao,
             ids = poolEntries.map { it.entry.id },
-            status = cfg.effectiveStatus,
+            status = poolStatus,
             comparedJson = comparedJson,
         )
     return poolEntries.filter { it.entry.id in allowed }

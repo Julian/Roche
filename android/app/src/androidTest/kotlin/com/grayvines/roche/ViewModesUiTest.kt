@@ -313,17 +313,19 @@ class ViewModesUiTest {
         composeRule.onNodeWithTag("feeds_gallery_grid").assertDoesNotExist()
         composeRule.onNodeWithText("Systems Blog").assertExists()
 
-        // ViewModeMenuButton sits in the filter strip below top header buttons without overlap.
+        // ViewModeMenuButton sits cleanly right of Filter button in top bar without overlap.
         val filterBounds = composeRule.onNodeWithTag("feeds_filter_btn").getUnclippedBoundsInRoot()
         val viewModeBounds =
             composeRule.onNodeWithTag("feeds_view_mode_btn").getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected feeds_view_mode_btn below header filter button without overlap",
-            viewModeBounds.top >= filterBounds.bottom - 1.dp,
+            "Expected feeds_view_mode_btn right of header filter button without overlap",
+            viewModeBounds.left >= filterBounds.right - 1.dp,
         )
 
-        // Switching to Podcast defaults to GALLERY (pure square artwork, zero caption below).
+        // Switching to Podcast via unified filter drawer defaults to GALLERY (pure square artwork).
+        composeRule.onNodeWithTag("feeds_filter_btn").performClick()
         composeRule.onNodeWithTag("feeds_type_tab_podcast").performClick()
+        composeRule.onNodeWithTag("feeds_filter_btn").performClick()
         composeRule.onNodeWithTag("feeds_gallery_grid").assertExists()
         composeRule.onNodeWithTag("feeds_cover_grid").assertDoesNotExist()
         val podTile = composeRule.onNodeWithTag("feed_tile_feed-pod")
@@ -331,7 +333,9 @@ class ViewModesUiTest {
         assertSingleTalkBackTileNode(podTile, expectedSubstring = "Podcast: Oxide and Friends")
 
         // Switching to YouTube defaults to GRID (artwork + visible channel caption below).
+        composeRule.onNodeWithTag("feeds_filter_btn").performClick()
         composeRule.onNodeWithTag("feeds_type_tab_youtube").performClick()
+        composeRule.onNodeWithTag("feeds_filter_btn").performClick()
         composeRule.onNodeWithTag("feeds_cover_grid").assertExists()
         composeRule.onNodeWithTag("feeds_gallery_grid").assertDoesNotExist()
         val ytTile = composeRule.onNodeWithTag("feed_tile_feed-yt")
@@ -459,7 +463,9 @@ class ViewModesUiTest {
         composeRule.onNodeWithTag("starred_list").assertExists()
 
         // Selecting a visual chip (Albums) defaults straight to GRID without any override.
-        composeRule.onNodeWithTag("starred_filter_album").performScrollTo().performClick()
+        composeRule.onNodeWithTag("starred_filter_btn").performClick()
+        composeRule.onNodeWithTag("starred_filter_album").performClick()
+        composeRule.onNodeWithTag("starred_filter_btn").performClick()
         composeRule.onNodeWithTag("starred_cover_grid").assertExists()
         composeRule.onNodeWithTag("starred_list").assertDoesNotExist()
         assertSquareTileHasCaptionBelow(

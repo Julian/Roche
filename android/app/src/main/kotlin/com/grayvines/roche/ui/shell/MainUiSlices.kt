@@ -60,7 +60,7 @@ data class ShellUiState(
     val undoEvent: UndoActionEvent? = null,
     val statusBanner: String? = null,
     val messageSequence: Long = 0L,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val headlineFont: HeadlineFont = HeadlineFont.SERIF,
     val readerFontScale: Float = Settings.DEFAULT_READER_FONT_SCALE,
     val bottomNavTabs: List<AppTab> = AppTab.defaultSideTabs,
@@ -125,6 +125,7 @@ data class InboxUiState(
     val batchDismissSummary: InboxBatchDismissSummary? = null,
     val unscopedBatchDismissSummary: InboxBatchDismissSummary? = null,
     val batchDismissSummaryByTag: Map<String, InboxBatchDismissSummary> = emptyMap(),
+    val inboxUnreadCount: Int? = null,
     val settings: Settings = Settings(),
 )
 

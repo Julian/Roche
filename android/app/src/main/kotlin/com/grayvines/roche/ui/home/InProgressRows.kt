@@ -8,7 +8,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,7 +51,6 @@ import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
@@ -223,7 +221,6 @@ internal fun InProgressReaderRow(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .height(IntrinsicSize.Min)
                 .heightIn(min = 52.dp)
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
@@ -233,24 +230,27 @@ internal fun InProgressReaderRow(
                     onLongClickLabel = "More entry actions",
                 )
                 .semantics { role = Role.Button }
-                .padding(start = if (hasThumbSource) 0.dp else 12.dp, end = 4.dp)
+                .padding(start = 12.dp, end = 4.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (hasThumbSource) {
             EntryLandscapeThumbnail(
                 entry = entry,
                 width = 76.dp,
-                minHeight = 52.dp,
+                height = 54.dp,
+                cornerRadius = RocheCornerRadius.Small,
+                showBorder = true,
                 showDurationBadge = false,
                 deArrow = deArrow,
+                modifier = Modifier.padding(vertical = 8.dp),
             )
         }
         InProgressReaderMetaColumn(
             entry = entry,
             displayTitle = deArrow.displayTitle,
-            modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
         )
         InProgressReaderActions(
             entry = entry,
@@ -474,22 +474,10 @@ private fun StartedCatalogSubtitleDetails(item: DiaryEntryItem) {
             buildList {
                     val base = formatDiaryEntrySubtitle(item)
                     if (base.isNotBlank()) add(base)
-                    if (item.dateLabel.isNotBlank()) add("Started ${item.dateLabel}")
+                    if (item.dateLabel.isNotBlank()) add(item.dateLabel)
                 }
                 .joinToString(" · ")
         }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RocheMetaPill(text = "Started", textColor = colors.accentBlue)
-        RocheMetaPill(
-            text = item.kind.displayLabel,
-            textColor = colors.textSecondary,
-            backgroundColor = colors.surfaceElevated,
-            borderColor = colors.border,
-        )
-    }
     if (subtitle.isNotBlank()) {
         Text(
             text = subtitle,

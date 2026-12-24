@@ -25,11 +25,11 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -38,11 +38,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -337,25 +337,62 @@ internal fun RocheCoverLazyGrid(
     }
 }
 
+private data class CoverArtworkBorders(
+    val shared: Modifier,
+    val fallbackOnly: Modifier,
+    val loadedOnly: Modifier,
+)
+
+private fun resolveCoverArtworkBorders(
+    showBorderWhenLoaded: Boolean,
+    showBorderWhenFallback: Boolean,
+    borderStroke: Color,
+    shape: Shape,
+): CoverArtworkBorders {
+    val borderMod = Modifier.border(0.75.dp, borderStroke, shape)
+    return CoverArtworkBorders(
+        shared = if (showBorderWhenLoaded && showBorderWhenFallback) borderMod else Modifier,
+        fallbackOnly = if (!showBorderWhenLoaded && showBorderWhenFallback) borderMod else Modifier,
+        loadedOnly = if (showBorderWhenLoaded && !showBorderWhenFallback) borderMod else Modifier,
+    )
+}
+
 @Composable
 internal fun CoverArtworkFrame(
     aspectRatio: Float,
     painter: Painter?,
     fallbackContent: @Composable BoxScope.() -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = RocheShapes.Card,
+    shape: Shape = RocheShapes.Control,
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment = Alignment.Center,
     showBorderWhenLoaded: Boolean = true,
     showBorderWhenFallback: Boolean = true,
     artworkAlpha: Float = 1f,
+    skipFadeIn: Boolean = false,
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     val isPainterLoaded = painter != null
-    val shouldDrawBorder = if (isPainterLoaded) showBorderWhenLoaded else showBorderWhenFallback
-    val borderMod = if (shouldDrawBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
-    val contentAlphaMod = if (artworkAlpha < 1f) Modifier.alpha(artworkAlpha) else Modifier
+    val imageAlphaState =
+        rememberImageFadeAlphaState(
+            key = Unit,
+            isLoaded = isPainterLoaded,
+            skipFadeIn = skipFadeIn,
+        )
+    val showFallback =
+        rememberShouldRenderImageFallback(
+            imageAlphaState = imageAlphaState,
+            isLoaded = isPainterLoaded,
+            skipFadeIn = skipFadeIn,
+        )
+    val borders =
+        resolveCoverArtworkBorders(
+            showBorderWhenLoaded = showBorderWhenLoaded,
+            showBorderWhenFallback = showBorderWhenFallback,
+            borderStroke = colors.border.copy(alpha = 0.7f),
+            shape = shape,
+        )
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -364,26 +401,58 @@ internal fun CoverArtworkFrame(
                 .aspectRatio(aspectRatio)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .then(borderMod),
+                .then(borders.shared),
     ) {
-        if (painter != null && isPainterLoaded) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = contentScale,
-                alignment = alignment,
-                modifier = Modifier.fillMaxSize().then(contentAlphaMod),
-            )
-        } else if (artworkAlpha < 1f) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize().alpha(artworkAlpha),
-                content = fallbackContent,
-            )
-        } else {
-            fallbackContent()
-        }
+        CoverArtworkLayers(
+            painter = painter,
+            showFallback = showFallback,
+            imageAlphaState = imageAlphaState,
+            artworkAlpha = artworkAlpha,
+            contentScale = contentScale,
+            alignment = alignment,
+            borders = borders,
+            content = fallbackContent,
+        )
         overlayContent?.invoke(this)
+    }
+}
+
+@Composable
+private fun CoverArtworkLayers(
+    painter: Painter?,
+    showFallback: Boolean,
+    imageAlphaState: State<Float>,
+    artworkAlpha: Float,
+    contentScale: ContentScale,
+    alignment: Alignment,
+    borders: CoverArtworkBorders,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (showFallback) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        alpha = ((1f - imageAlphaState.value) * artworkAlpha).coerceIn(0f, 1f)
+                    }
+                    .then(borders.fallbackOnly),
+            content = content,
+        )
+    }
+    if (painter != null) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = contentScale,
+            alignment = alignment,
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (artworkAlpha * imageAlphaState.value).coerceIn(0f, 1f)
+                    }
+                    .then(borders.loadedOnly),
+        )
     }
 }
 
@@ -624,11 +693,7 @@ internal fun GalleryEditorialSectionHeader(
             maxLines = 1,
             modifier = Modifier.clearAndSetSemantics {},
         )
-        HorizontalDivider(
-            color = colors.border,
-            thickness = 1.dp,
-            modifier = Modifier.weight(1f),
-        )
+        RocheHairlineDivider(modifier = Modifier.weight(1f))
     }
 }
 

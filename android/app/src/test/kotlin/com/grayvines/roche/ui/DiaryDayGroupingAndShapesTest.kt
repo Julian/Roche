@@ -116,7 +116,7 @@ class DiaryDayGroupingAndShapesTest {
     }
 
     @Test
-    fun `editorial corner radius scale stays crisp understated and monotonic`() {
+    fun `corner radius scale stays monotonic and uses native Android proportions`() {
         assertEquals(EXPECTED_MICRO_DP, RocheCornerRadius.Micro)
         assertEquals(EXPECTED_SMALL_DP, RocheCornerRadius.Small)
         assertEquals(EXPECTED_CONTROL_DP, RocheCornerRadius.Control)
@@ -139,7 +139,8 @@ class DiaryDayGroupingAndShapesTest {
 
     @Test
     fun `RocheShapes and RocheMaterialShapes stay wired to RocheCornerRadius tokens`() {
-        assertEquals(RoundedCornerShape(RocheCornerRadius.Micro), RocheShapes.Pill)
+        assertEquals(RoundedCornerShape(percent = EXPECTED_PILL_PERCENT), RocheShapes.Pill)
+        assertEquals(RoundedCornerShape(RocheCornerRadius.Micro), RocheShapes.Micro)
         assertEquals(RoundedCornerShape(RocheCornerRadius.Small), RocheShapes.Small)
         assertEquals(RoundedCornerShape(RocheCornerRadius.Control), RocheShapes.Control)
         assertEquals(RoundedCornerShape(RocheCornerRadius.Card), RocheShapes.Card)
@@ -183,12 +184,13 @@ class DiaryDayGroupingAndShapesTest {
 
     private companion object {
         val FIXED_TODAY: LocalDate = LocalDate.of(2026, 12, 5)
-        val EXPECTED_MICRO_DP = 2.dp
-        val EXPECTED_SMALL_DP = 3.dp
-        val EXPECTED_CONTROL_DP = 4.dp
-        val EXPECTED_CARD_DP = 5.dp
-        val EXPECTED_ARTWORK_DP = 6.dp
-        val EXPECTED_SHEET_DP = 8.dp
+        const val EXPECTED_PILL_PERCENT = 50
+        val EXPECTED_MICRO_DP = 6.dp
+        val EXPECTED_SMALL_DP = 10.dp
+        val EXPECTED_CONTROL_DP = 12.dp
+        val EXPECTED_CARD_DP = 16.dp
+        val EXPECTED_ARTWORK_DP = 20.dp
+        val EXPECTED_SHEET_DP = 28.dp
         const val DEFAULT_MONTH_KEY = "2026-12"
         const val FALLBACK_MONTH_KEY = "2026-09"
     }

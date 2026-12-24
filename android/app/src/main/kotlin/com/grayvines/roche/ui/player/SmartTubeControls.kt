@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -79,6 +81,7 @@ fun DockedSmartTubeMiniBar(
     smartTubeState: SmartTubeUiState,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
+    isInteractive: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     val playback = smartTubeState.playback
@@ -86,43 +89,51 @@ fun DockedSmartTubeMiniBar(
     val rawTitle = playback.title.ifBlank { "YouTube Video" }
     val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
     val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
-    Column(
+    Surface(
+        color = colors.surfaceElevated,
+        contentColor = colors.textPrimary,
+        shadowElevation = 4.dp,
         modifier =
             modifier
                 .fillMaxWidth()
-                .background(colors.surfaceElevated)
-                .clickable(onClickLabel = "Open TV remote") {
+                .clickable(enabled = isInteractive, onClickLabel = "Open TV remote") {
                     onAction(MainAction.OpenSmartTubeRemote)
                 }
                 .semantics { role = Role.Button }
-                .testTag("docked_smarttube_mini_bar")
+                .testTag("docked_smarttube_mini_bar"),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(colors.border)) {
-            Box(
-                modifier =
-                    Modifier.fillMaxWidth(playback.progressFraction.coerceIn(0.02f, 1f))
-                        .height(2.dp)
-                        .background(colors.accentVerdigris)
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SmartTubeVideoThumbnail(
-                deArrow = deArrow,
-                width = 56.dp,
-                height = 32.dp,
-                fallbackIconSize = 18.dp,
-            )
-            SmartTubeMiniBarMetaColumn(
-                displayTitle = deArrow.displayTitle,
-                playback = playback,
-                tvName = tvName,
-                modifier = Modifier.weight(1f),
-            )
-            SmartTubeMiniBarActions(playback = playback, onAction = onAction)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(colors.border)) {
+                Box(
+                    modifier =
+                        Modifier.fillMaxWidth(playback.progressFraction.coerceIn(0.02f, 1f))
+                            .height(2.dp)
+                            .background(colors.accentVerdigris)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SmartTubeVideoThumbnail(
+                    deArrow = deArrow,
+                    width = 56.dp,
+                    height = 32.dp,
+                    fallbackIconSize = 18.dp,
+                )
+                SmartTubeMiniBarMetaColumn(
+                    displayTitle = deArrow.displayTitle,
+                    playback = playback,
+                    tvName = tvName,
+                    modifier = Modifier.weight(1f),
+                )
+                SmartTubeMiniBarActions(
+                    playback = playback,
+                    enabled = isInteractive,
+                    onAction = { if (isInteractive) onAction(it) },
+                )
+            }
         }
     }
 }
@@ -141,14 +152,14 @@ private fun SmartTubeVideoThumbnail(
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
         )
-    val shape = RocheShapes.Small
+    val shape = RocheShapes.Micro
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             Modifier.size(width = width, height = height)
                 .clip(shape)
                 .background(colors.background)
-                .border(1.dp, colors.border, shape),
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape),
     ) {
         if (painter != null) {
             Image(
@@ -199,6 +210,7 @@ private fun SmartTubeMiniBarMetaColumn(
 @Composable
 private fun SmartTubeMiniBarActions(
     playback: SmartTubePlaybackState,
+    enabled: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -209,6 +221,7 @@ private fun SmartTubeMiniBarActions(
         SmartTubePlayPauseCircle(
             isPlaying = playback.isPlaying,
             isBuffering = playback.isBuffering,
+            enabled = enabled,
             onClick = { onAction(MainAction.SmartTubeTogglePlayPause) },
             modifier = Modifier.testTag("smarttube_mini_play_pause_btn"),
         )
@@ -216,6 +229,7 @@ private fun SmartTubeMiniBarActions(
             contentDescription = "Stop TV video",
             onClick = { onAction(MainAction.SmartTubeStop) },
             outlined = false,
+            enabled = enabled,
             modifier = Modifier.testTag("smarttube_mini_stop_btn"),
         ) {
             Text(
@@ -459,6 +473,7 @@ private fun SmartTubePlayPauseCircle(
     isBuffering: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     circleSizeDp: Int = 34,
 ) {
     val colors = LocalRocheColors.current
@@ -468,9 +483,12 @@ private fun SmartTubePlayPauseCircle(
             modifier
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .clickable(onClick = onClick)
+                .clickable(enabled = enabled, onClick = onClick)
                 .semantics {
                     role = Role.Button
+                    if (!enabled) {
+                        disabled()
+                    }
                     contentDescription =
                         when {
                             isBuffering -> "Buffering on TV"

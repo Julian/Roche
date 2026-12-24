@@ -100,6 +100,29 @@
     {story.is_favorite ? '★' : '☆'}
   </button>
 
+  {#if thumbImg.hasImage && thumbImg.activeSrc}
+    {#key thumbImg.activeSrc}
+      {@const expectedSrc = thumbImg.activeSrc}
+      <a
+        class="board-row-thumb"
+        href={readerHref}
+        tabindex="-1"
+        aria-hidden="true"
+        onclick={() => onOpenStory(story)}
+      >
+        <img
+          src={expectedSrc}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable="false"
+          referrerpolicy="no-referrer"
+          onerror={() => thumbImg.handleError(expectedSrc)}
+        />
+      </a>
+    {/key}
+  {/if}
+
   <div class="board-body">
     <div class="board-title-line">
       <a
@@ -181,29 +204,6 @@
     {/if}
   </div>
 
-  {#if thumbImg.hasImage && thumbImg.activeSrc}
-    {#key thumbImg.activeSrc}
-      {@const expectedSrc = thumbImg.activeSrc}
-      <a
-        class="board-row-thumb"
-        href={readerHref}
-        tabindex="-1"
-        aria-hidden="true"
-        onclick={() => onOpenStory(story)}
-      >
-        <img
-          src={expectedSrc}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable="false"
-          referrerpolicy="no-referrer"
-          onerror={() => thumbImg.handleError(expectedSrc)}
-        />
-      </a>
-    {/key}
-  {/if}
-
   <div class="inbox-controls inbox-controls-subtle">
     {#if viewMode === 'dismissed'}
       <button
@@ -258,7 +258,7 @@
   .board-rank-col {
     width: 1.85rem;
     flex-shrink: 0;
-    text-align: right;
+    text-align: end;
     font-family: var(--mono);
     font-size: 0.82rem;
     color: var(--ink-faint);
@@ -280,11 +280,12 @@
   .board-title-line {
     display: block;
     line-height: 1.5;
+    overflow-wrap: break-word;
   }
 
   .board-title-line .badge,
   .board-title-line .board-feed-pill {
-    margin-left: 0.35rem;
+    margin-inline-start: 0.35rem;
     vertical-align: middle;
   }
 
@@ -315,7 +316,8 @@
 
   .board-row-thumb {
     flex: 0 0 auto;
-    align-self: center;
+    align-self: flex-start;
+    margin-top: 0.14rem;
     width: 6.5rem;
     aspect-ratio: 16 / 10;
     border-radius: 2px;
@@ -423,23 +425,41 @@
 
   @media (max-width: 600px) {
     li.board-row {
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: 1.55rem auto minmax(0, 1fr);
       gap: 0.35rem 0.5rem;
+      align-items: start;
     }
-    li.board-row .board-body {
-      flex: 1 1 8rem;
-    }
-    .board-row-thumb {
-      width: 4.5rem;
-      align-self: flex-start;
-    }
-    li.board-row .inbox-controls {
-      flex-basis: 100%;
-      padding-left: 2.1rem;
+    li.board-row:has(> .board-row-thumb) {
+      grid-template-columns: 1.55rem auto 4.5rem minmax(0, 1fr);
     }
     .board-rank-col {
       width: 1.55rem;
       font-size: 0.8rem;
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .inbox-star-btn {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .board-row-thumb {
+      width: 4.5rem;
+      grid-column: 3;
+      grid-row: 1;
+    }
+    li.board-row .board-body {
+      grid-column: 3;
+      grid-row: 1;
+      min-width: 0;
+    }
+    li.board-row:has(> .board-row-thumb) .board-body {
+      grid-column: 4;
+    }
+    li.board-row .inbox-controls {
+      grid-column: 2 / -1;
+      grid-row: 2;
+      padding-inline-start: 0;
     }
   }
 </style>

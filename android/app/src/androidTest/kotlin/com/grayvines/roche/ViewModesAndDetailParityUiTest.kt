@@ -9,7 +9,6 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -209,7 +208,9 @@ class ViewModesAndDetailParityUiTest {
         }
 
         composeRule.onNodeWithTag("starred_list").assertExists()
-        composeRule.onNodeWithTag("starred_filter_podcasts").performScrollTo().performClick()
+        composeRule.onNodeWithTag("starred_filter_btn").performClick()
+        composeRule.onNodeWithTag("starred_filter_podcasts").performClick()
+        composeRule.onNodeWithTag("starred_filter_btn").performClick()
         composeRule.onNodeWithTag("starred_gallery_grid").assertExists()
         composeRule.onNodeWithTag("starred_cover_grid").assertDoesNotExist()
         composeRule.onNodeWithTag("starred_list").assertDoesNotExist()

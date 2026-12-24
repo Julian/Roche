@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +48,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheDropdownMenu
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
@@ -58,6 +58,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.OfflineUiState
@@ -173,35 +174,38 @@ private fun OfflineVaultListBody(
     listState: LazyListState,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 4.dp, bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
     ) {
         if (downloadingOnly.isNotEmpty()) {
-            items(items = downloadingOnly, key = { "dl_${it.id}" }) { entry ->
-                OfflineVaultEntryRow(
-                    entry = entry,
-                    cachedBytes = null,
-                    isDownloading = true,
-                    isPlayedOrRead = isPlayedOrReadOfflineEntry(entry),
-                    onOpen = { onAction(MainAction.OpenReader(entry.id)) },
-                    onRemove = {},
-                )
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
+            items(items = downloadingOnly, key = { it.id }) { entry ->
+                Column(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+                    OfflineVaultEntryRow(
+                        entry = entry,
+                        cachedBytes = null,
+                        isDownloading = true,
+                        isPlayedOrRead = isPlayedOrReadOfflineEntry(entry),
+                        onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+                        onRemove = {},
+                    )
+                    RocheHairlineDivider()
+                }
             }
         }
         items(items = offlineEntries, key = { it.id }) { entry ->
-            OfflineVaultEntryRow(
-                entry = entry,
-                cachedBytes = state.offlineBytesByEntryId[entry.id],
-                isDownloading = entry.id in state.inFlightOfflineEntryIds,
-                isPlayedOrRead = isPlayedOrReadOfflineEntry(entry),
-                onOpen = { onAction(MainAction.OpenReader(entry.id)) },
-                onRemove = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
-            )
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            Column(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+                OfflineVaultEntryRow(
+                    entry = entry,
+                    cachedBytes = state.offlineBytesByEntryId[entry.id],
+                    isDownloading = entry.id in state.inFlightOfflineEntryIds,
+                    isPlayedOrRead = isPlayedOrReadOfflineEntry(entry),
+                    onOpen = { onAction(MainAction.OpenReader(entry.id)) },
+                    onRemove = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
+                )
+                RocheHairlineDivider()
+            }
         }
     }
 }

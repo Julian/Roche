@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -19,10 +21,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,8 +35,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -42,6 +54,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +70,7 @@ import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.resolveDefaultGridColumns
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 
 @Composable
@@ -93,15 +107,15 @@ private fun ViewModeOptionIcon(
 @Composable
 internal fun RocheFilterStripRow(
     modifier: Modifier = Modifier,
-    topPadding: Dp = 2.dp,
-    bottomPadding: Dp = 2.dp,
-    startPadding: Dp = 12.dp,
+    topPadding: Dp = 0.dp,
+    bottomPadding: Dp = 0.dp,
+    startPadding: Dp = 10.dp,
     endPadding: Dp? = null,
     scrollState: ScrollState = rememberScrollState(),
     trailingAction: (@Composable () -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val resolvedEndPadding = endPadding ?: if (trailingAction != null) 4.dp else 12.dp
+    val resolvedEndPadding = endPadding ?: if (trailingAction != null) 4.dp else 10.dp
     Row(
         modifier =
             modifier
@@ -124,6 +138,175 @@ internal fun RocheFilterStripRow(
     }
 }
 
+private const val DROPDOWN_ACTIVE_BG_ALPHA = 0.14f
+private const val DROPDOWN_ACTIVE_BORDER_ALPHA = 0.45f
+
+private data class FilterDropdownChipPalette(
+    val background: State<Color>,
+    val border: State<Color>,
+    val foreground: Color,
+)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun rememberFilterDropdownChipPalette(active: Boolean): FilterDropdownChipPalette {
+    val colors = LocalRocheColors.current
+    val motion = MaterialTheme.motionScheme
+    val bgState =
+        animateColorAsState(
+            targetValue =
+                if (active) {
+                    colors.accentBlue.copy(alpha = DROPDOWN_ACTIVE_BG_ALPHA)
+                } else {
+                    colors.surfaceElevated
+                },
+            animationSpec = motion.fastEffectsSpec(),
+            label = "filter_dropdown_bg",
+        )
+    val borderState =
+        animateColorAsState(
+            targetValue =
+                if (active) {
+                    colors.accentBlue.copy(alpha = DROPDOWN_ACTIVE_BORDER_ALPHA)
+                } else {
+                    colors.border
+                },
+            animationSpec = motion.fastEffectsSpec(),
+            label = "filter_dropdown_border",
+        )
+    return FilterDropdownChipPalette(
+        background = bgState,
+        border = borderState,
+        foreground = if (active) colors.accentBlue else colors.textSecondary,
+    )
+}
+
+private fun Modifier.drawDropdownChipSurface(
+    bgProvider: () -> Color,
+    borderProvider: () -> Color,
+): Modifier = drawBehind {
+    val stroke = 0.75.dp.toPx()
+    val half = stroke * 0.5f
+    val radius = RocheCornerRadius.Small.toPx()
+    drawRoundRect(color = bgProvider(), cornerRadius = CornerRadius(radius, radius))
+    drawRoundRect(
+        color = borderProvider(),
+        topLeft = Offset(half, half),
+        size = Size(size.width - stroke, size.height - stroke),
+        cornerRadius = CornerRadius(radius, radius),
+        style = Stroke(width = stroke),
+    )
+}
+
+/**
+ * Compact single-line dropdown trigger (`10.dp` corners, `48.dp` minimum touch target) used inside
+ * forms and toolbars.
+ */
+@Composable
+internal fun RocheFilterDropdownChip(
+    label: String,
+    active: Boolean,
+    contentDescription: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val palette = rememberFilterDropdownChipPalette(active)
+    val shape = RocheShapes.Small
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .minimumInteractiveComponentSize()
+                .clip(shape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    onExpandedChange(!expanded)
+                }
+                .semantics {
+                    role = Role.DropdownList
+                    this.contentDescription = contentDescription
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier =
+                Modifier.heightIn(min = 32.dp)
+                    .clip(shape)
+                    .drawDropdownChipSurface(
+                        bgProvider = { palette.background.value },
+                        borderProvider = { palette.border.value },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .clearAndSetSemantics {},
+        ) {
+            Text(
+                text = label,
+                color = palette.foreground,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = "▾",
+                color = palette.foreground,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+        RocheDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun ViewModeTriggerButton(
+    config: ViewModeConfig,
+    expanded: Boolean,
+    buttonDescription: String,
+    testTagPrefix: String,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
+    val shape = RocheShapes.Small
+    val bg = if (expanded) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+    val iconTint = if (expanded) colors.accentBlue else colors.textSecondary
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(shape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    onToggle()
+                }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = buttonDescription
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                }
+                .testTag("${testTagPrefix}_btn"),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(36.dp).clip(shape).background(bg).clearAndSetSemantics {},
+        ) {
+            ViewModeIcon(config = config, tint = iconTint, size = 16.dp)
+        }
+    }
+}
+
 /**
  * Compact icon button (`48.dp` touch target) displaying the active view mode icon and opening a
  * crisp [RocheDropdownMenu] with `List` / `Grid` choices plus live per-view `Columns` stepper (`−`
@@ -140,7 +323,6 @@ internal fun ViewModeMenuButton(
     expandedOverride: Boolean? = null,
     onExpandedOverrideChange: ((Boolean) -> Unit)? = null,
 ) {
-    val colors = LocalRocheColors.current
     val density = LocalDensity.current
     val paneWidthDp =
         LocalContentPaneWidthDp.current
@@ -155,32 +337,17 @@ internal fun ViewModeMenuButton(
     var localExpanded by rememberSaveable(testTagPrefix) { mutableStateOf(false) }
     val expanded = expandedOverride ?: localExpanded
     val setExpanded: (Boolean) -> Unit = onExpandedOverrideChange ?: { localExpanded = it }
-    val shape = RocheShapes.Control
-    val bg = if (expanded) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val iconTint = if (expanded) colors.accentBlue else colors.textSecondary
     val buttonDescription =
         buildViewModeButtonDescription(config = config, effectiveColumns = effectiveColumns)
 
     Box(modifier = modifier) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(shape)
-                    .clickable { setExpanded(true) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = buttonDescription
-                    }
-                    .testTag("${testTagPrefix}_btn"),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(32.dp).clip(shape).background(bg).clearAndSetSemantics {},
-            ) {
-                ViewModeIcon(config = config, tint = iconTint, size = 16.dp)
-            }
-        }
+        ViewModeTriggerButton(
+            config = config,
+            expanded = expanded,
+            buttonDescription = buttonDescription,
+            testTagPrefix = testTagPrefix,
+            onToggle = { setExpanded(!expanded) },
+        )
         RocheDropdownMenu(
             expanded = expanded,
             onDismissRequest = { setExpanded(false) },
@@ -229,11 +396,7 @@ private fun ViewModeDropdownContent(
         )
     }
     if (config.mode == DisplayViewMode.GRID) {
-        HorizontalDivider(
-            color = colors.border,
-            thickness = 1.dp,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
+        RocheHairlineDivider(modifier = Modifier.padding(vertical = 4.dp))
         GridColumnsStepperRow(
             effectiveColumns = effectiveColumns,
             testTagPrefix = testTagPrefix,

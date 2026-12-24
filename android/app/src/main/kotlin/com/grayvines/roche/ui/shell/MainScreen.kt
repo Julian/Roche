@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
@@ -17,10 +17,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
@@ -186,7 +185,7 @@ private fun MainScreenBody(
     val topKey = activeBackStack.last()
     val chromeFlags = computeChromeFlags(topKey)
     val activeTabForBar = resolveBarTab(topKey, shellState)
-    var chromeBottomPx by remember { mutableIntStateOf(0) }
+    val chromeBottomPxState = remember { mutableIntStateOf(0) }
     val onSelectTab =
         rememberBottomBarTabSelectHandler(
             activeTab = activeTabForBar,
@@ -211,7 +210,7 @@ private fun MainScreenBody(
             smartTubeStateProvider = stateEnv.smartTubeStateProvider,
             chromeFlags = chromeFlags,
             activeTabForBar = activeTabForBar,
-            onChromeBottomHeightChange = { chromeBottomPx = it },
+            onChromeBottomHeightChange = { chromeBottomPxState.intValue = it },
             onSelectTab = onSelectTab,
             onAction = callbacks.onAction,
         ) {
@@ -220,7 +219,7 @@ private fun MainScreenBody(
         MainPositionedSnackbar(
             shellState = shellState,
             chromeFlags = chromeFlags,
-            chromeBottomPx = chromeBottomPx,
+            chromeBottomPxProvider = { chromeBottomPxState.intValue },
             onAction = callbacks.onAction,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -231,16 +230,16 @@ private fun MainScreenBody(
 private fun MainPositionedSnackbar(
     shellState: ShellUiState,
     chromeFlags: MainChromeFlags,
-    chromeBottomPx: Int,
+    chromeBottomPxProvider: () -> Int,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val snackbarOffset =
-        if (chromeFlags.showChrome) with(LocalDensity.current) { chromeBottomPx.toDp() } else 0.dp
     val snackbarMod =
         modifier
             .then(if (!chromeFlags.showChrome) Modifier.navigationBarsPadding() else Modifier)
-            .padding(bottom = snackbarOffset)
+            .offset {
+                IntOffset(0, if (chromeFlags.showChrome) -chromeBottomPxProvider() else 0)
+            }
             .imePadding()
     MainSnackbarOverlay(shellState, chromeFlags, onAction, modifier = snackbarMod)
 }

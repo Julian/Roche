@@ -10,6 +10,7 @@ import com.grayvines.roche.data.boards.createOrReactivateBoardInTx
 import com.grayvines.roche.data.boards.promoteBoardItemInTx
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.feeds.resolveDiscoveryFeedType
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.setItemReadAt
@@ -24,9 +25,10 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.home.buildInProgressMetaSuffix
-import com.grayvines.roche.ui.inbox.AddSheetSelectionState
 import com.grayvines.roche.ui.inbox.buildInboxEntryMetaText
-import com.grayvines.roche.ui.inbox.resolveAddSheetUrlChange
+import com.grayvines.roche.ui.inbox.detectAutoSubscribeFeedType
+import com.grayvines.roche.ui.inbox.resolveAddSheetModeForUrl
+import com.grayvines.roche.ui.inbox.resolveEffectiveAddFeedType
 import com.grayvines.roche.ui.queue.buildWantMetaLine
 import com.grayvines.roche.ui.reader.resolveReaderEndCardModel
 import com.grayvines.roche.ui.shell.AddSheetMode
@@ -270,30 +272,99 @@ class YoutubeQueueAndUiRoutingTest {
     }
 
     @Test
-    fun `AddUrlOrFeedBottomSheet resets auto-selected YouTube feed type on non-YouTube URL`() {
-        val autoYt =
-            resolveAddSheetUrlChange(
+    fun `AddUrlOrFeedBottomSheet detects YouTube, arXiv, and respects Treat as Podcast`() {
+        // Channel handle switches mode to SUBSCRIBE_FEED and detects YouTube
+        assertEquals(
+            AddSheetMode.SUBSCRIBE_FEED,
+            resolveAddSheetModeForUrl(
                 nextUrl = "@Veritasium",
-                current = AddSheetSelectionState(AddSheetMode.WANT_TO_READ, FeedType.RSS, false),
-            )
-        assertEquals(AddSheetMode.SUBSCRIBE_FEED, autoYt.mode)
-        assertEquals(FeedType.YOUTUBE, autoYt.feedType)
-        assertFalse(autoYt.feedTypeManuallyPicked)
+                currentMode = AddSheetMode.WANT_TO_READ,
+                initialMode = AddSheetMode.WANT_TO_READ,
+                modeManuallyPicked = false,
+            ),
+        )
+        assertEquals(FeedType.YOUTUBE, detectAutoSubscribeFeedType("@Veritasium"))
+        assertEquals(
+            FeedType.YOUTUBE,
+            resolveEffectiveAddFeedType("@Veritasium", treatAsPodcast = true),
+        )
 
-        val resetToRss =
-            resolveAddSheetUrlChange(
-                nextUrl = "https://blog.example.com/feed.xml",
-                current = autoYt,
-            )
-        assertEquals(FeedType.RSS, resetToRss.feedType)
+        // YouTube watch URL stays in Queue when queuing, but detects YouTube if subscribing
+        assertEquals(
+            AddSheetMode.WANT_TO_READ,
+            resolveAddSheetModeForUrl(
+                nextUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                currentMode = AddSheetMode.WANT_TO_READ,
+                initialMode = AddSheetMode.WANT_TO_READ,
+                modeManuallyPicked = false,
+            ),
+        )
+        assertEquals(
+            FeedType.YOUTUBE,
+            resolveEffectiveAddFeedType(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                treatAsPodcast = true,
+            ),
+        )
 
-        val manualYt =
-            resolveAddSheetUrlChange(
-                nextUrl = "https://blog.example.com/feed.xml",
-                current =
-                    AddSheetSelectionState(AddSheetMode.SUBSCRIBE_FEED, FeedType.YOUTUBE, true),
-            )
-        assertEquals(FeedType.YOUTUBE, manualYt.feedType)
+        // arXiv feed detects ARXIV even if Treat as Podcast was toggled
+        assertEquals(
+            FeedType.ARXIV,
+            resolveEffectiveAddFeedType(
+                "https://rss.arxiv.org/rss/cs.AI",
+                treatAsPodcast = true,
+            ),
+        )
+
+        // Regular blog/RSS URL respects Treat as Podcast toggle
+        assertEquals(
+            FeedType.RSS,
+            resolveEffectiveAddFeedType(
+                "https://blog.example.com/feed.xml",
+                treatAsPodcast = false,
+            ),
+        )
+        assertEquals(
+            FeedType.PODCAST,
+            resolveEffectiveAddFeedType(
+                "https://blog.example.com/feed.xml",
+                treatAsPodcast = true,
+            ),
+        )
+
+        // Clearing an auto-switched URL reverts mode back to initialMode
+        assertEquals(
+            AddSheetMode.WANT_TO_READ,
+            resolveAddSheetModeForUrl(
+                nextUrl = "",
+                currentMode = AddSheetMode.SUBSCRIBE_FEED,
+                initialMode = AddSheetMode.WANT_TO_READ,
+                modeManuallyPicked = false,
+            ),
+        )
+
+        // FeedDiscovery never overrides inferred youtube or arxiv with podcast
+        assertEquals(
+            FeedType.YOUTUBE.wireValue,
+            resolveDiscoveryFeedType(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC123",
+                FeedType.PODCAST.wireValue,
+            ),
+        )
+        assertEquals(
+            FeedType.ARXIV.wireValue,
+            resolveDiscoveryFeedType(
+                "https://rss.arxiv.org/rss/cs.AI",
+                FeedType.PODCAST.wireValue,
+            ),
+        )
+        assertEquals(
+            FeedType.PODCAST.wireValue,
+            resolveDiscoveryFeedType(
+                "https://feeds.example.com/podcast.xml",
+                FeedType.PODCAST.wireValue,
+            ),
+        )
     }
 
     private fun buildBoardVideoItem(boardId: String): BoardItemView =

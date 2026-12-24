@@ -56,7 +56,8 @@ import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.rememberGridCoverState
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -128,22 +129,24 @@ private fun LazyGridScope.feedCoverGridItems(
 ) {
     items(items = feeds, key = { feed -> feed.id }) { feed ->
         val isRefreshing = feed.id in refreshingFeedIds
-        if (isCoverWall) {
-            FeedGalleryTile(
-                feed = feed,
-                isArchived = isArchivedSection || feed.isArchived,
-                isRefreshing = isRefreshing,
-                onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
-                onLongClick = { onAction(MainAction.OpenFeedContextSheet(feed.id)) },
-            )
-        } else {
-            FeedBookplateGridTile(
-                feed = feed,
-                isArchived = isArchivedSection || feed.isArchived,
-                isRefreshing = isRefreshing,
-                onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
-                onLongClick = { onAction(MainAction.OpenFeedContextSheet(feed.id)) },
-            )
+        Box(modifier = Modifier.rocheAnimateItem(this)) {
+            if (isCoverWall) {
+                FeedGalleryTile(
+                    feed = feed,
+                    isArchived = isArchivedSection || feed.isArchived,
+                    isRefreshing = isRefreshing,
+                    onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
+                    onLongClick = { onAction(MainAction.OpenFeedContextSheet(feed.id)) },
+                )
+            } else {
+                FeedBookplateGridTile(
+                    feed = feed,
+                    isArchived = isArchivedSection || feed.isArchived,
+                    isRefreshing = isRefreshing,
+                    onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
+                    onLongClick = { onAction(MainAction.OpenFeedContextSheet(feed.id)) },
+                )
+            }
         }
     }
 }
@@ -158,8 +161,8 @@ private fun FeedBookplateGridTile(
 ) {
     val cleanTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     val fullCoverUrl = remember(feed.feedType, feed.thumbnailUrl) { resolveFeedFullCoverUrl(feed) }
-    val painter =
-        rememberGridCoverPainter(thumbnailUrl = fullCoverUrl, contentScale = ContentScale.Crop)
+    val imageState =
+        rememberGridCoverState(thumbnailUrl = fullCoverUrl, contentScale = ContentScale.Crop)
     val alignment =
         if (feed.feedType == FeedType.YOUTUBE) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
     val accessibilityLabel =
@@ -170,7 +173,7 @@ private fun FeedBookplateGridTile(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
+                .clip(RocheShapes.Control)
                 .coverTileInteraction(
                     testTag = testTag,
                     accessibilityLabel = accessibilityLabel,
@@ -181,8 +184,9 @@ private fun FeedBookplateGridTile(
     ) {
         CoverArtworkFrame(
             aspectRatio = CoverAspectBucket.SQUARE.ratio,
-            painter = painter,
-            shape = RocheShapes.Card,
+            painter = imageState.painter,
+            skipFadeIn = imageState.skipFadeIn,
+            shape = RocheShapes.Control,
             alignment = alignment,
             modifier = if (isArchived) Modifier.alpha(ARCHIVED_TILE_ALPHA) else Modifier,
             fallbackContent = { FeedGridFaviconPlate(feed = feed, cleanTitle = cleanTitle) },
@@ -292,8 +296,8 @@ private fun FeedGalleryTile(
 ) {
     val cleanTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     val fullCoverUrl = remember(feed.feedType, feed.thumbnailUrl) { resolveFeedFullCoverUrl(feed) }
-    val painter =
-        rememberGridCoverPainter(thumbnailUrl = fullCoverUrl, contentScale = ContentScale.Crop)
+    val imageState =
+        rememberGridCoverState(thumbnailUrl = fullCoverUrl, contentScale = ContentScale.Crop)
     val alignment =
         if (feed.feedType == FeedType.YOUTUBE) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
     val accessibilityLabel =
@@ -302,7 +306,8 @@ private fun FeedGalleryTile(
 
     CoverArtworkFrame(
         aspectRatio = CoverAspectBucket.SQUARE.ratio,
-        painter = painter,
+        painter = imageState.painter,
+        skipFadeIn = imageState.skipFadeIn,
         shape = GALLERY_TILE_SHAPE,
         contentScale = ContentScale.Crop,
         alignment = alignment,

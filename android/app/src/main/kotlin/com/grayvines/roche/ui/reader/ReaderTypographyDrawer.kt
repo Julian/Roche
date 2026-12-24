@@ -61,13 +61,13 @@ internal fun ReaderTypographySection(
     onAction: (MainAction) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
-    PredictiveBackDrawerContainer(visible = visible, onDismiss = onDismiss) { drawerModifier ->
+    PredictiveBackDrawerContainer(visible = visible, onDismiss = onDismiss) {
         ReaderTypographyDrawer(
             headings = parsedState.outlineHeadings,
             settings = settings,
             isPdf = isPdf,
             onAction = onAction,
-            modifier = drawerModifier,
+            modifier = Modifier,
             onJumpToSection = { headingIndex ->
                 onDismiss()
                 parsedState.orderedHeadingBlockIndices.getOrNull(headingIndex)?.let { blockIdx ->
@@ -141,6 +141,12 @@ private fun ReaderThemeSwitch(
     onAction: (MainAction) -> Unit,
 ) {
     RocheSegmentedTrack(innerPadding = 2.dp, spacing = 0.dp) {
+        RocheCompactSegmentedOption(
+            label = "Auto",
+            selected = currentTheme == ThemeMode.SYSTEM,
+            onClick = { onAction(MainAction.SetThemeMode(ThemeMode.SYSTEM)) },
+            modifier = Modifier.testTag("reader_theme_system_btn"),
+        )
         RocheCompactSegmentedOption(
             label = "Dark",
             selected = currentTheme == ThemeMode.DARK,

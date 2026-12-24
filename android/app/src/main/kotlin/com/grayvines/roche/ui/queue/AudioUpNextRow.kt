@@ -161,7 +161,7 @@ internal fun AudioUpNextEpisodeRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AudioUpNextPositionBadge(position, isActive, isAudioPlaying)
-        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Small)
+        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Micro)
         AudioUpNextTitleColumn(entry.title, subtitle, isActive, Modifier.weight(1f))
         if (canReorder && dragState != null) {
             QueueDragGripHandle(entry.id, isDragging, dragState)

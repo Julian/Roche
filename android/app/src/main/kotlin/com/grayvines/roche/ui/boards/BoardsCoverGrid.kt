@@ -49,6 +49,7 @@ import com.grayvines.roche.ui.components.CoverArtworkFrame
 import com.grayvines.roche.ui.components.CoverStatusDot
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LoadedImageState
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
@@ -58,8 +59,9 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.rememberGridCoverState
 import com.grayvines.roche.ui.components.replaceAccessibilityTitle
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -180,12 +182,14 @@ private fun LazyGridScope.boardCoverGridBody(
                 items = stream.items,
                 key = { item -> "${item.boardId}:${item.externalId}" },
             ) { item ->
-                BoardCoverGridTileHost(
-                    boardId = activeBoard.id,
-                    item = item,
-                    isCoverWall = isCoverWall,
-                    onAction = onAction,
-                )
+                Box(modifier = Modifier.rocheAnimateItem(this)) {
+                    BoardCoverGridTileHost(
+                        boardId = activeBoard.id,
+                        item = item,
+                        isCoverWall = isCoverWall,
+                        onAction = onAction,
+                    )
+                }
             }
         }
     }
@@ -223,8 +227,8 @@ private fun BoardCoverGridTileHost(
 ) {
     val previewThumb = rememberBoardPreviewThumbnail(item.url, item.thumbnailUrl)
     val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
-    val painter =
-        rememberGridCoverPainter(
+    val imageState =
+        rememberGridCoverState(
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
@@ -243,7 +247,7 @@ private fun BoardCoverGridTileHost(
         BoardCoverGalleryTile(
             item = item,
             displayTitle = deArrow.displayTitle,
-            painter = painter,
+            imageState = imageState,
             testTag = testTag,
             accessibilityLabel = accessibilityLabel,
             onClick = onOpen,
@@ -253,7 +257,7 @@ private fun BoardCoverGridTileHost(
         BoardCoverBookplateTile(
             item = item,
             displayTitle = deArrow.displayTitle,
-            painter = painter,
+            imageState = imageState,
             testTag = testTag,
             accessibilityLabel = accessibilityLabel,
             onClick = onOpen,
@@ -266,7 +270,7 @@ private fun BoardCoverGridTileHost(
 private fun BoardCoverBookplateTile(
     item: BoardItemView,
     displayTitle: String,
-    painter: androidx.compose.ui.graphics.painter.Painter?,
+    imageState: LoadedImageState,
     testTag: String,
     accessibilityLabel: String,
     onClick: () -> Unit,
@@ -276,7 +280,7 @@ private fun BoardCoverBookplateTile(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
+                .clip(RocheShapes.Control)
                 .coverTileInteraction(
                     testTag = testTag,
                     accessibilityLabel = accessibilityLabel,
@@ -287,8 +291,9 @@ private fun BoardCoverBookplateTile(
     ) {
         CoverArtworkFrame(
             aspectRatio = CoverAspectBucket.LANDSCAPE.ratio,
-            painter = painter,
-            shape = RocheShapes.Card,
+            painter = imageState.painter,
+            skipFadeIn = imageState.skipFadeIn,
+            shape = RocheShapes.Control,
             contentScale = ContentScale.Crop,
             fallbackContent = {
                 GridMonogramArtworkFallback(
@@ -308,7 +313,7 @@ private fun BoardCoverBookplateTile(
 private fun BoardCoverGalleryTile(
     item: BoardItemView,
     displayTitle: String,
-    painter: androidx.compose.ui.graphics.painter.Painter?,
+    imageState: LoadedImageState,
     testTag: String,
     accessibilityLabel: String,
     onClick: () -> Unit,
@@ -326,7 +331,8 @@ private fun BoardCoverGalleryTile(
         }
     CoverArtworkFrame(
         aspectRatio = CoverAspectBucket.LANDSCAPE.ratio,
-        painter = painter,
+        painter = imageState.painter,
+        skipFadeIn = imageState.skipFadeIn,
         shape = GALLERY_TILE_SHAPE,
         contentScale = ContentScale.Crop,
         showBorderWhenLoaded = false,

@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -53,6 +51,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -80,24 +79,30 @@ import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.boardsViewModeScopeKey
 import com.grayvines.roche.model.defaultBoardsViewConfig
 import com.grayvines.roche.model.resolveViewModeConfig
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.FilterChipPill
-import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LoadedImageState
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
-import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
+import com.grayvines.roche.ui.components.RocheHairlineDivider
+import com.grayvines.roche.ui.components.RocheHeaderTitleSwitcher
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheMetaPillLabel
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
-import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabLoadingState
@@ -107,7 +112,9 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberEntryThumbnailState
+import com.grayvines.roche.ui.components.rememberImageFadeAlphaState
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -117,6 +124,20 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private const val BOARD_FRESHNESS_TICK_MS = 60_000L
+
+private fun countActiveBoardFilters(
+    streamFilter: BoardStreamFilter,
+    filterQuery: String,
+): Int {
+    var count = 0
+    if (streamFilter != BoardStreamFilter.ACTIVE) {
+        count++
+    }
+    if (filterQuery.isNotBlank()) {
+        count++
+    }
+    return count
+}
 
 @Composable
 fun BoardsTabContent(
@@ -137,93 +158,122 @@ fun BoardsTabContent(
             state.settings.viewModeOverrides,
             defaultViewConfig,
         )
+    var showFilterDrawer by rememberSaveable(activeBoard?.id) { mutableStateOf(false) }
+    val freshnessTick = rememberBoardFreshnessTick(activeBoard?.id)
+    val activeFilterCount = countActiveBoardFilters(state.streamFilter, state.filterQuery)
+    BoardsTabScaffold(
+        state = state,
+        activeBoard = activeBoard,
+        stream = stream,
+        isRefreshing = isRefreshing,
+        viewConfig = viewConfig,
+        defaultViewConfig = defaultViewConfig,
+        showFilterDrawer = showFilterDrawer,
+        freshnessTick = freshnessTick,
+        activeFilterCount = activeFilterCount,
+        listState = listState,
+        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+        onDismissFilterDrawer = { showFilterDrawer = false },
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
 
+@Composable
+private fun BoardsTabScaffold(
+    state: BoardsUiState,
+    activeBoard: BoardSummary?,
+    stream: VisibleBoardStream,
+    isRefreshing: Boolean,
+    viewConfig: ViewModeConfig,
+    defaultViewConfig: ViewModeConfig,
+    showFilterDrawer: Boolean,
+    freshnessTick: Int,
+    activeFilterCount: Int,
+    listState: LazyListState,
+    onToggleFilterDrawer: () -> Unit,
+    onDismissFilterDrawer: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     RocheRefreshableTabScaffold(
         isRefreshing = isRefreshing,
         onRefresh = { triggerBoardTabRefresh(activeBoard, onAction) },
         pullToRefreshTestTag = "boards_pull_to_refresh",
         header = {
-            BoardsTabHeaderHost(
-                state = state,
-                activeBoard = activeBoard,
-                stream = stream,
+            BoardsTopHeaderBar(
+                state,
+                activeBoard,
+                stream.activeCount,
+                freshnessTick,
+                showFilterDrawer,
+                activeFilterCount,
+                viewConfig,
+                defaultViewConfig,
+                onToggleFilterDrawer = onToggleFilterDrawer,
                 onAction = onAction,
             )
         },
-        subHeader =
-            activeBoard?.let { board ->
+        subHeader = activeBoard?.let { { BoardsSubHeaderSlot(showFilterDrawer, state, onAction) } },
+        drawer =
+            activeBoard?.let {
                 {
-                    BoardsTabSubHeaderHost(
-                        state = state,
-                        activeBoard = board,
-                        stream = stream,
-                        viewConfig = viewConfig,
-                        defaultViewConfig = defaultViewConfig,
+                    BoardsDrawerSlot(
+                        showFilterDrawer,
+                        stream,
+                        state,
+                        activeFilterCount,
+                        onDismiss = onDismissFilterDrawer,
                         onAction = onAction,
                     )
                 }
             },
     ) {
         BoardsScreenBody(
-            state = state,
-            activeBoard = activeBoard,
-            stream = stream,
-            viewConfig = viewConfig,
-            listState = listState,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
+            state,
+            activeBoard,
+            stream,
+            viewConfig,
+            listState,
+            onAction,
+            onOpenExternalUrl,
         )
     }
 }
 
 @Composable
-private fun BoardsTabHeaderHost(
-    state: BoardsUiState,
-    activeBoard: BoardSummary?,
+private fun BoardsDrawerSlot(
+    visible: Boolean,
     stream: VisibleBoardStream,
+    state: BoardsUiState,
+    activeFilterCount: Int,
+    onDismiss: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
-    BoardsTopHeaderBar(
-        activeBoard = activeBoard,
-        activeStoryCount = stream.activeCount,
-        showBackToHome = state.settings.isUnpinnedDestination(AppTab.BOARDS),
-        onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
-        onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
-        onOpenBoardSettings =
-            activeBoard?.let { board -> { onAction(MainAction.OpenEditBoardSheet(board.id)) } },
+    BoardsFilterDrawer(
+        visible = visible,
+        stream = stream,
+        streamFilter = state.streamFilter,
+        filterQuery = state.filterQuery,
+        hasActiveFilters = activeFilterCount > 0,
+        onDismiss = onDismiss,
+        onAction = onAction,
     )
 }
 
 @Composable
-private fun BoardsTabSubHeaderHost(
+private fun BoardsSubHeaderSlot(
+    showFilterDrawer: Boolean,
     state: BoardsUiState,
-    activeBoard: BoardSummary,
-    stream: VisibleBoardStream,
-    viewConfig: ViewModeConfig,
-    defaultViewConfig: ViewModeConfig,
     onAction: (MainAction) -> Unit,
 ) {
-    val freshnessTick = rememberBoardFreshnessTick(activeBoard.id)
-    var showBoardSearchBar by rememberSaveable(activeBoard.id) { mutableStateOf(false) }
-    val isSearchBarOpen = showBoardSearchBar || state.filterQuery.isNotBlank()
-    BoardsSubHeaderSection(
-        boards = state.boards,
-        activeBoard = activeBoard,
-        stream = stream,
-        streamFilter = state.streamFilter,
-        filterQuery = state.filterQuery,
-        freshnessTick = freshnessTick,
-        isSearchBarOpen = isSearchBarOpen,
-        viewConfig = viewConfig,
-        defaultViewConfig = defaultViewConfig,
-        onToggleSearchBar = {
-            showBoardSearchBar = !isSearchBarOpen
-            if (isSearchBarOpen && state.filterQuery.isNotBlank()) {
-                onAction(MainAction.UpdateBoardFilterQuery(""))
-            }
-        },
-        onAction = onAction,
-    )
+    if (!showFilterDrawer) {
+        BoardsActiveFiltersBar(
+            streamFilter = state.streamFilter,
+            filterQuery = state.filterQuery,
+            onAction = onAction,
+        )
+    }
 }
 
 @Composable
@@ -289,214 +339,273 @@ private fun triggerBoardTabRefresh(
     onAction(action)
 }
 
+private fun formatBoardSwitcherLabel(board: BoardSummary): String {
+    val prefix =
+        when {
+            board.isPaused -> "⏸ "
+            board.hasPollError -> "⚠ "
+            else -> ""
+        }
+    return "$prefix${stripInlineMathDelimiters(board.title)}"
+}
+
+private fun formatBoardSwitcherAccessibilityLabel(board: BoardSummary): String {
+    val cleanTitle = stripInlineMathDelimiters(board.title).ifBlank { "Board" }
+    val statusSuffix =
+        when {
+            board.isPaused -> ", paused"
+            board.hasPollError -> ", sync error"
+            else -> ""
+        }
+    return "Switch board: $cleanTitle$statusSuffix"
+}
+
+@Composable
+private fun rememberBoardTitleSwitcher(
+    boards: List<BoardSummary>,
+    activeBoard: BoardSummary?,
+    onSelectBoard: (String) -> Unit,
+    onAddBoard: () -> Unit,
+): RocheHeaderTitleSwitcher? {
+    var switcherExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(activeBoard == null) {
+        if (activeBoard == null) {
+            switcherExpanded = false
+        }
+    }
+    if (activeBoard == null) return null
+    val accessibilityDesc =
+        remember(activeBoard.title, activeBoard.isPaused, activeBoard.hasPollError) {
+            formatBoardSwitcherAccessibilityLabel(activeBoard)
+        }
+    return RocheHeaderTitleSwitcher(
+        contentDescription = accessibilityDesc,
+        testTag = "board_switcher_btn",
+        expanded = switcherExpanded,
+        onExpandedChange = { switcherExpanded = it },
+        menuContent = {
+            boards.forEach { board ->
+                val label =
+                    remember(board.title, board.isPaused, board.hasPollError) {
+                        formatBoardSwitcherLabel(board)
+                    }
+                RocheSelectMenuItem(
+                    label = label,
+                    selected = board.id == activeBoard.id,
+                    onClick = {
+                        switcherExpanded = false
+                        onSelectBoard(board.id)
+                    },
+                    modifier = Modifier.testTag("board_chip_${board.id}"),
+                )
+            }
+            RocheHairlineDivider(modifier = Modifier.padding(vertical = 2.dp))
+            RocheSelectMenuItem(
+                label = "+ Add Board",
+                selected = false,
+                onClick = {
+                    switcherExpanded = false
+                    onAddBoard()
+                },
+                modifier = Modifier.testTag("board_selector_add_chip"),
+            )
+        },
+    )
+}
+
 @Composable
 private fun BoardsTopHeaderBar(
+    state: BoardsUiState,
     activeBoard: BoardSummary?,
     activeStoryCount: Int,
-    showBackToHome: Boolean,
-    onBackToHome: () -> Unit,
-    onAddBoard: () -> Unit,
-    onOpenBoardSettings: (() -> Unit)?,
+    freshnessTick: Int,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewConfig: ViewModeConfig,
+    defaultViewConfig: ViewModeConfig,
+    onToggleFilterDrawer: () -> Unit,
+    onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    RocheTabTopHeader(
-        title = "Boards",
-        badgeText = activeBoard?.let { activeStoryCount.toString() },
-        onBackToHome = onBackToHome.takeIf { showBackToHome },
-    ) {
-        HeaderActionButton(
-            label = "+ Add",
-            horizontalPadding = 10.dp,
-            onClick = onAddBoard,
-            modifier = Modifier.testTag("board_selector_add_chip"),
-        )
-        if (onOpenBoardSettings != null) {
-            RocheIconActionButton(
-                contentDescription = "Board settings",
-                outlined = false,
-                onClick = onOpenBoardSettings,
-                modifier = Modifier.testTag("board_settings_btn"),
-            ) {
-                MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
+    val headerTitle =
+        activeBoard?.let { board ->
+            remember(board.title, board.isPaused, board.hasPollError) {
+                formatBoardSwitcherLabel(board).ifBlank { "Boards" }
             }
+        } ?: "Boards"
+    val freshnessLabel = activeBoard?.let { board ->
+        remember(board.isPaused, board.snapshotFetchedAt, board.lastPolledAt, freshnessTick) {
+            formatBoardFreshnessLabel(board)
         }
+    }
+    val titleSwitcher =
+        rememberBoardTitleSwitcher(
+            boards = state.boards,
+            activeBoard = activeBoard,
+            onSelectBoard = { onAction(MainAction.SelectBoard(it)) },
+            onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
+        )
+    val showBackToHome = state.settings.isUnpinnedDestination(AppTab.BOARDS)
+    val onBackToHomeAction: (() -> Unit)? =
+        if (showBackToHome) {
+            { onAction(MainAction.SelectTab(AppTab.HOME)) }
+        } else {
+            null
+        }
+    RocheTabTopHeader(
+        title = headerTitle,
+        subtitle = freshnessLabel,
+        badgeText = activeBoard?.let { activeStoryCount.toString() },
+        showCastButton = activeBoard == null,
+        onBackToHome = onBackToHomeAction,
+        titleSwitcher = titleSwitcher,
+    ) {
+        BoardsTopHeaderActions(
+            activeBoard = activeBoard,
+            showFilterDrawer = showFilterDrawer,
+            activeFilterCount = activeFilterCount,
+            viewConfig = viewConfig,
+            defaultViewConfig = defaultViewConfig,
+            onToggleFilterDrawer = onToggleFilterDrawer,
+            onAction = onAction,
+        )
     }
 }
 
 @Composable
-private fun BoardsSubHeaderSection(
-    boards: List<BoardSummary>,
-    activeBoard: BoardSummary,
-    stream: VisibleBoardStream,
-    streamFilter: BoardStreamFilter,
-    filterQuery: String,
-    freshnessTick: Int,
-    isSearchBarOpen: Boolean,
+private fun BoardsTopHeaderActions(
+    activeBoard: BoardSummary?,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
     viewConfig: ViewModeConfig,
     defaultViewConfig: ViewModeConfig,
-    onToggleSearchBar: () -> Unit,
+    onToggleFilterDrawer: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val scopeKey = remember(activeBoard.id) { boardsViewModeScopeKey(activeBoard.id) }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        BoardSelectorStrip(
-            boards = boards,
-            activeBoardId = activeBoard.id,
-            onSelectBoard = { onAction(MainAction.SelectBoard(it)) },
-        )
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-        BoardStreamControlBar(
-            activeBoard = activeBoard,
-            stream = stream,
-            streamFilter = streamFilter,
-            freshnessTick = freshnessTick,
-            isSearchActive = isSearchBarOpen,
-            viewConfig = viewConfig,
-            defaultViewConfig = defaultViewConfig,
-            onSelectFilter = { onAction(MainAction.SelectBoardStreamFilter(it)) },
-            onToggleSearch = onToggleSearchBar,
-            onViewModeChange = { change ->
-                onAction(MainAction.UpdateViewMode(scopeKey = scopeKey, change = change))
-            },
-        )
-        if (isSearchBarOpen) {
-            BoardInlineFilterBar(
-                query = filterQuery,
-                onQueryChange = { onAction(MainAction.UpdateBoardFilterQuery(it)) },
-                onClear = { onAction(MainAction.UpdateBoardFilterQuery("")) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun BoardSelectorStrip(
-    boards: List<BoardSummary>,
-    activeBoardId: String,
-    onSelectBoard: (String) -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        boards.forEach { board ->
-            val prefix =
-                when {
-                    board.isPaused -> "⏸ "
-                    board.hasPollError -> "⚠ "
-                    else -> ""
-                }
-            val cleanTitle = remember(board.title) { stripInlineMathDelimiters(board.title) }
-            FilterChipPill(
-                label = "$prefix$cleanTitle",
-                selected = board.id == activeBoardId,
-                onClick = { onSelectBoard(board.id) },
-                modifier = Modifier.testTag("board_chip_${board.id}"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun BoardStreamControlBar(
-    activeBoard: BoardSummary,
-    stream: VisibleBoardStream,
-    streamFilter: BoardStreamFilter,
-    freshnessTick: Int,
-    isSearchActive: Boolean,
-    viewConfig: ViewModeConfig,
-    defaultViewConfig: ViewModeConfig,
-    onSelectFilter: (BoardStreamFilter) -> Unit,
-    onToggleSearch: () -> Unit,
-    onViewModeChange: (com.grayvines.roche.model.ViewModeChange) -> Unit,
-) {
-    val dismissedLabel =
-        if (stream.dismissedCount > 0) "Dismissed (${stream.dismissedCount})" else "Dismissed"
-    RocheFilterStripRow(
-        endPadding = 6.dp,
-        trailingAction = {
-            BoardStreamFreshnessAction(
-                activeBoard = activeBoard,
-                freshnessTick = freshnessTick,
-                isSearchActive = isSearchActive,
-                viewConfig = viewConfig,
-                defaultViewConfig = defaultViewConfig,
-                onToggleSearch = onToggleSearch,
-                onViewModeChange = onViewModeChange,
-            )
-        },
-    ) {
-        RocheStripTab(
-            label = "Active",
-            selected = streamFilter == BoardStreamFilter.ACTIVE,
-            onClick = { onSelectFilter(BoardStreamFilter.ACTIVE) },
-            modifier = Modifier.testTag("board_filter_active"),
-        )
-        RocheStripTab(
-            label = dismissedLabel,
-            selected = streamFilter == BoardStreamFilter.DISMISSED,
-            onClick = { onSelectFilter(BoardStreamFilter.DISMISSED) },
-            modifier = Modifier.testTag("board_filter_dismissed"),
-        )
-    }
-}
-
-@Composable
-private fun BoardStreamFreshnessAction(
-    activeBoard: BoardSummary,
-    freshnessTick: Int,
-    isSearchActive: Boolean,
-    viewConfig: ViewModeConfig,
-    defaultViewConfig: ViewModeConfig,
-    onToggleSearch: () -> Unit,
-    onViewModeChange: (com.grayvines.roche.model.ViewModeChange) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val freshnessLabel =
-        remember(
-            activeBoard.isPaused,
-            activeBoard.snapshotFetchedAt,
-            activeBoard.lastPolledAt,
-            freshnessTick,
-        ) {
-            formatBoardFreshnessLabel(activeBoard)
-        }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = freshnessLabel,
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        RocheIconActionButton(
-            contentDescription =
-                if (isSearchActive) "Close story filter" else "Filter loaded stories",
-            outlined = false,
-            onClick = onToggleSearch,
+    if (activeBoard != null) {
+        RocheFilterFunnelButton(
+            expanded = showFilterDrawer,
+            activeCount = activeFilterCount,
+            contentDescription = "Filter board stories",
+            onClick = onToggleFilterDrawer,
             modifier = Modifier.testTag("board_inline_filter_toggle"),
-        ) {
-            FilterFunnelIcon(
-                tint = if (isSearchActive) colors.accentBlue else colors.textSecondary,
-                size = 15.dp,
-            )
-        }
+        )
         ViewModeMenuButton(
             config = viewConfig,
             defaultConfig = defaultViewConfig,
             aspectBucket = CoverAspectBucket.LANDSCAPE,
-            onViewModeChange = onViewModeChange,
+            onViewModeChange = { change ->
+                onAction(
+                    MainAction.UpdateViewMode(
+                        scopeKey = boardsViewModeScopeKey(activeBoard.id),
+                        change = change,
+                    )
+                )
+            },
             testTagPrefix = "boards_view_mode",
         )
+        RocheIconActionButton(
+            contentDescription = "Board settings",
+            outlined = false,
+            onClick = { onAction(MainAction.OpenEditBoardSheet(activeBoard.id)) },
+            modifier = Modifier.testTag("board_settings_btn"),
+        ) {
+            MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
+        }
+    } else {
+        HeaderActionButton(
+            label = "+ Add",
+            horizontalPadding = 10.dp,
+            onClick = { onAction(MainAction.OpenAddBoardSheet) },
+            modifier = Modifier.testTag("board_selector_add_chip"),
+        )
+    }
+}
+
+@Composable
+private fun BoardsActiveFiltersBar(
+    streamFilter: BoardStreamFilter,
+    filterQuery: String,
+    onAction: (MainAction) -> Unit,
+) {
+    val chips = buildList {
+        if (streamFilter != BoardStreamFilter.ACTIVE) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "Dismissed",
+                    testTag = "board_active_status_chip",
+                    onRemove = {
+                        onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.ACTIVE))
+                    },
+                )
+            )
+        }
+        if (filterQuery.isNotBlank()) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "\"${filterQuery.trim()}\"",
+                    testTag = "board_active_query_chip",
+                    onRemove = { onAction(MainAction.UpdateBoardFilterQuery("")) },
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(
+        chips = chips,
+        onResetAll = {
+            onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.ACTIVE))
+            onAction(MainAction.UpdateBoardFilterQuery(""))
+        },
+    )
+}
+
+@Composable
+private fun BoardsFilterDrawer(
+    visible: Boolean,
+    stream: VisibleBoardStream,
+    streamFilter: BoardStreamFilter,
+    filterQuery: String,
+    hasActiveFilters: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val dismissedLabel =
+        if (stream.dismissedCount > 0) "Dismissed (${stream.dismissedCount})" else "Dismissed"
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = hasActiveFilters,
+        onResetFilters = {
+            onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.ACTIVE))
+            onAction(MainAction.UpdateBoardFilterQuery(""))
+        },
+        onDismiss = onDismiss,
+        testTag = "board_filter_drawer",
+    ) {
+        BoardInlineFilterBar(
+            query = filterQuery,
+            onQueryChange = { onAction(MainAction.UpdateBoardFilterQuery(it)) },
+            onClear = { onAction(MainAction.UpdateBoardFilterQuery("")) },
+        )
+        RocheFilterSection(title = "Stories") {
+            FilterChipPill(
+                label = "Active",
+                selected = streamFilter == BoardStreamFilter.ACTIVE,
+                role = Role.RadioButton,
+                onClick = {
+                    onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.ACTIVE))
+                },
+                modifier = Modifier.testTag("board_filter_active"),
+            )
+            FilterChipPill(
+                label = dismissedLabel,
+                selected = streamFilter == BoardStreamFilter.DISMISSED,
+                role = Role.RadioButton,
+                onClick = {
+                    onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
+                },
+                modifier = Modifier.testTag("board_filter_dismissed"),
+            )
+        }
     }
 }
 
@@ -507,7 +616,7 @@ private fun BoardInlineFilterBar(
     onClear: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -648,34 +757,36 @@ private fun LazyListScope.boardStoryListItems(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     items(items = items, key = { item -> "${item.boardId}:${item.externalId}" }) { item ->
-        BoardStoryRowItem(
-            item = item,
-            swipeToDismissEnabled = swipeEnabled,
-            ultraDense = ultraDense,
-            onOpenReader = {
-                val linkedEntryId = item.linkedEntryId
-                if (item.isInFeed && !linkedEntryId.isNullOrBlank()) {
-                    if (!item.isSeen) {
-                        onAction(MainAction.MarkBoardItemSeen(boardId, item.externalId))
+        Column(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+            BoardStoryRowItem(
+                item = item,
+                swipeToDismissEnabled = swipeEnabled,
+                ultraDense = ultraDense,
+                onOpenReader = {
+                    val linkedEntryId = item.linkedEntryId
+                    if (item.isInFeed && !linkedEntryId.isNullOrBlank()) {
+                        if (!item.isSeen) {
+                            onAction(MainAction.MarkBoardItemSeen(boardId, item.externalId))
+                        }
+                        onAction(MainAction.OpenReader(linkedEntryId))
+                    } else {
+                        onAction(MainAction.OpenBoardReader(boardId, item.externalId, item))
                     }
-                    onAction(MainAction.OpenReader(linkedEntryId))
-                } else {
-                    onAction(MainAction.OpenBoardReader(boardId, item.externalId, item))
-                }
-            },
-            onOpenComments = onOpenExternalUrl,
-            onToggleStar = {
-                onAction(MainAction.ToggleBoardItemStar(boardId, item.externalId, item))
-            },
-            onToggleQueue = {
-                onAction(MainAction.ToggleBoardItemQueue(boardId, item.externalId, item))
-            },
-            onToggleDismiss = { dispatchBoardDismissToggle(boardId, item, onAction) },
-            onOpenContextSheet = {
-                onAction(MainAction.OpenBoardStoryContextSheet(boardId, item.externalId, item))
-            },
-        )
-        HorizontalDivider(color = dividerColor, thickness = 1.dp)
+                },
+                onOpenComments = onOpenExternalUrl,
+                onToggleStar = {
+                    onAction(MainAction.ToggleBoardItemStar(boardId, item.externalId, item))
+                },
+                onToggleQueue = {
+                    onAction(MainAction.ToggleBoardItemQueue(boardId, item.externalId, item))
+                },
+                onToggleDismiss = { dispatchBoardDismissToggle(boardId, item, onAction) },
+                onOpenContextSheet = {
+                    onAction(MainAction.OpenBoardStoryContextSheet(boardId, item.externalId, item))
+                },
+            )
+            RocheHairlineDivider(inset = 14.dp)
+        }
     }
 }
 
@@ -836,6 +947,7 @@ private fun BoardsOnboardingEmptyState(
                 HeaderActionButton(
                     label = "+ Add Board",
                     style = RocheButtonStyle.PRIMARY,
+                    fillWidth = true,
                     onClick = { onAction(MainAction.OpenAddBoardSheet) },
                     modifier = Modifier.fillMaxWidth().testTag("boards_empty_add_btn"),
                 )
@@ -1115,8 +1227,8 @@ private fun BoardStoryRowSurface(
 ) {
     val previewThumb = rememberBoardPreviewThumbnail(item.url, item.thumbnailUrl)
     val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
-    val thumbPainter =
-        rememberEntryThumbnailPainter(
+    val thumbState =
+        rememberEntryThumbnailState(
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
@@ -1136,19 +1248,19 @@ private fun BoardStoryRowSurface(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BoardStoryRankGutter(rank = item.rank, isUnseen = !item.isSeen && !item.isFinished)
-            BoardStoryTitleBlock(
-                item = item,
-                deArrow = deArrow,
-                ultraDense = ultraDense,
-                modifier = Modifier.weight(1f),
-            )
-            thumbPainter?.let {
+            if (thumbState.painter != null || thumbState.isLoading) {
                 BoardStoryCollapsibleThumbnail(
-                    painter = it,
+                    imageState = thumbState,
                     ultraDense = ultraDense,
                     externalId = item.externalId,
                 )
             }
+            BoardStoryTitleBlock(
+                item = item,
+                deArrow = deArrow,
+                ultraDense = ultraDense,
+                modifier = Modifier.weight(1f).padding(end = 4.dp),
+            )
         }
         BoardStoryActionsBar(
             item = item,
@@ -1197,7 +1309,7 @@ private fun Modifier.boardStoryRowContainer(
 
 @Composable
 private fun BoardStoryCollapsibleThumbnail(
-    painter: androidx.compose.ui.graphics.painter.Painter,
+    imageState: LoadedImageState,
     ultraDense: Boolean,
     externalId: String,
 ) {
@@ -1205,18 +1317,30 @@ private fun BoardStoryCollapsibleThumbnail(
     val shape = RocheShapes.Small
     val width = if (ultraDense) 68.dp else 84.dp
     val height = if (ultraDense) 46.dp else 56.dp
-    Image(
-        painter = painter,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
+    val imageAlphaState =
+        rememberImageFadeAlphaState(
+            key = externalId,
+            isLoaded = imageState.painter != null,
+            skipFadeIn = imageState.skipFadeIn,
+        )
+    Box(
         modifier =
-            Modifier.padding(top = 2.dp, end = 4.dp)
+            Modifier.padding(top = 2.dp)
                 .size(width = width, height = height)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-                .testTag("board_story_thumb_$externalId"),
-    )
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape)
+                .testTag("board_story_thumb_$externalId")
+    ) {
+        imageState.painter?.let { loadedPainter ->
+            Image(
+                painter = loadedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlphaState.value },
+            )
+        }
+    }
 }
 
 @Composable
