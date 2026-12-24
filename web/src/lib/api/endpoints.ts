@@ -84,6 +84,8 @@ import type {
   ReorderAudioQueueRequest,
   ResolveAddListEntryRequest,
   ResolveAddListEntryResponse,
+  RestoreBatchRequest,
+  RestoreBatchResponse,
   RichSearchPayload,
   SaveItemRequest,
   SaveItemResponse,
@@ -236,8 +238,13 @@ export const endpoints = {
     markNew(id: string): Promise<ItemDetail> {
       return api.post<ItemDetail>(`/api/v1/items/${enc(id)}/mark-new`);
     },
-    dismissBatch(body: ArchiveBatchRequest): Promise<ArchiveBatchResponse> {
-      return api.post<ArchiveBatchResponse>('/api/v1/items/dismiss-batch', body);
+    dismissBatch(body: ArchiveBatchRequest, signal?: AbortSignal): Promise<ArchiveBatchResponse> {
+      return signal
+        ? api.post<ArchiveBatchResponse>('/api/v1/items/dismiss-batch', body, { signal })
+        : api.post<ArchiveBatchResponse>('/api/v1/items/dismiss-batch', body);
+    },
+    restoreBatch(body: RestoreBatchRequest): Promise<RestoreBatchResponse> {
+      return api.post<RestoreBatchResponse>('/api/v1/items/restore-batch', body);
     },
     addTag(itemId: string, body: AddItemTagRequest): Promise<ItemDetail> {
       return api.post<ItemDetail>(`/api/v1/items/${enc(itemId)}/tags`, body);

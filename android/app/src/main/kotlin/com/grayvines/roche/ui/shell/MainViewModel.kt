@@ -582,9 +582,12 @@ internal constructor(
     internal fun peekCachedEntry(entryId: String): InboxEntry? =
         repository.domainStreams.recentEntries.get(entryId)
 
-    internal suspend fun cleanupRemovedEntries(removedIds: Set<String>) {
+    internal suspend fun cleanupRemovedEntries(
+        removedIds: Set<String>,
+        evictFromAudioQueue: Boolean = true,
+    ) {
         repository.domainStreams.recentEntries.removeAll(removedIds)
-        cleanupRemovedEntriesForHost(this, removedIds)
+        cleanupRemovedEntriesForHost(this, removedIds, evictFromAudioQueue = evictFromAudioQueue)
     }
 
     internal suspend fun exportOpmlXml(): Result<String> = repository.feeds.exportOpml()

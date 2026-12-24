@@ -4,8 +4,25 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  requireTypedText?: string;
+  requireTypedLabel?: string;
+  requireTypedInputMode?: 'numeric' | 'text';
   triggerEl?: HTMLElement | null;
   fallbackFocusEl?: HTMLElement | null;
+}
+
+export function normalizeTypedConfirmation(value: string): string {
+  return value.replace(/[\s,]+/g, '').trim();
+}
+
+export function matchesTypedConfirmation(
+  typedValue: string,
+  requiredText: string | undefined,
+): boolean {
+  if (!requiredText) return true;
+  const normalizedRequired = normalizeTypedConfirmation(requiredText);
+  if (!normalizedRequired) return true;
+  return normalizeTypedConfirmation(typedValue) === normalizedRequired;
 }
 
 class ConfirmDialogStore {

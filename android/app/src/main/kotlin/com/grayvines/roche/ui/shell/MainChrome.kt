@@ -72,9 +72,17 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private const val SAVE_FAB_DEFAULT_LABEL = "Save URL or Feed"
-private const val STATUS_SNACKBAR_AUTO_DISMISS_MS = 4_000L
-private const val UNDO_SNACKBAR_AUTO_DISMISS_MS = 7_000L
+internal const val STATUS_SNACKBAR_AUTO_DISMISS_MS = 4_000L
+internal const val UNDO_SNACKBAR_AUTO_DISMISS_MS = 7_000L
+internal const val BATCH_UNDO_SNACKBAR_AUTO_DISMISS_MS = 15_000L
 private const val GLOBAL_SYNC_PROGRESS_ANIM_MS = 220
+
+internal fun resolveSnackbarAutoDismissMs(undo: UndoActionEvent?): Long =
+    when (undo?.kind) {
+        is UndoActionKind.RestoreBatchArchive -> BATCH_UNDO_SNACKBAR_AUTO_DISMISS_MS
+        null -> STATUS_SNACKBAR_AUTO_DISMISS_MS
+        else -> UNDO_SNACKBAR_AUTO_DISMISS_MS
+    }
 
 internal data class MainChromeFlags(
     val showChrome: Boolean,
@@ -406,12 +414,7 @@ internal fun MainSnackbarOverlay(
     val accessibilityManager = LocalAccessibilityManager.current
     LaunchedEffect(undo, banner, shellState.messageSequence, hasModalOpen, accessibilityManager) {
         if ((undo != null || banner != null) && !hasModalOpen) {
-            val baseTimeoutMs =
-                if (undo != null) {
-                    UNDO_SNACKBAR_AUTO_DISMISS_MS
-                } else {
-                    STATUS_SNACKBAR_AUTO_DISMISS_MS
-                }
+            val baseTimeoutMs = resolveSnackbarAutoDismissMs(undo)
             val timeoutMs =
                 accessibilityManager?.calculateRecommendedTimeoutMillis(
                     originalTimeoutMillis = baseTimeoutMs,

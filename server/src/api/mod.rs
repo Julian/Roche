@@ -49,6 +49,7 @@ use crate::service::RocheService;
 const API_PAIR_BODY_LIMIT: usize = 16 * 1024;
 const API_STANDARD_BODY_LIMIT: usize = 64 * 1024;
 const API_REPAIR_BODY_LIMIT: usize = 256 * 1024;
+const API_BATCH_BODY_LIMIT: usize = 512 * 1024;
 const API_OPML_BODY_LIMIT: usize = 16 * 1024 * 1024;
 const API_LARGE_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const API_ANTENNAPOD_BODY_LIMIT: usize = 512 * 1024 * 1024;
@@ -127,9 +128,17 @@ impl ApiRoutes {
             API_STANDARD_BODY_LIMIT,
         );
 
+        let batch_routes = Self::with_body_limit(
+            Router::new()
+                .route("/api/v1/items/dismiss-batch", post(items::items_archive_batch))
+                .route("/api/v1/items/restore-batch", post(items::items_restore_batch)),
+            API_BATCH_BODY_LIMIT,
+        );
+
         let standard_protected = Self::with_request_timeout(
             Self::with_auth(
-                Self::with_body_limit(Self::standard_protected_routes(), API_STANDARD_BODY_LIMIT),
+                Self::with_body_limit(Self::standard_protected_routes(), API_STANDARD_BODY_LIMIT)
+                    .merge(batch_routes),
                 Arc::clone(&service),
             ),
             STANDARD_REQUEST_TIMEOUT,
@@ -276,7 +285,6 @@ impl ApiRoutes {
             // Items
             .route("/api/v1/items/inbox", get(views::inbox_page_get))
             .route("/api/v1/items/save", post(items::items_save))
-            .route("/api/v1/items/dismiss-batch", post(items::items_archive_batch))
             .route("/api/v1/items/{id}", get(items::items_get).patch(items::items_update))
             .route("/api/v1/items/{id}/finish", post(views::item_finish_post))
             .route("/api/v1/items/{id}/unfinish", post(views::item_unfinish_post))

@@ -483,6 +483,22 @@ impl From<Option<Option<UtcDateTime>>> for ReadAtPatch {
     }
 }
 
+/// Maximum number of item IDs processed in a single batch dismiss or batch restore request.
+pub const MAX_BATCH_DISMISS_IDS: usize = 5_000;
+
+/// Maximum allowed `older_than_days` cutoff for batch dismiss (~100 years).
+pub const MAX_BATCH_DISMISS_OLDER_THAN_DAYS: u32 = 36_500;
+
+/// Options controlling batch dismiss age filtering and dry-run preview mode.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveBatchOptions {
+    /// When set, restrict batch dismiss to entries whose effective date
+    /// (`published_at`, falling back to `created_at`) is strictly older than this many days.
+    pub older_than_days: Option<u32>,
+    /// When `true`, compute counts read-only without mutating any rows.
+    pub dry_run: bool,
+}
+
 /// Domain sum type replacing `(item_ids, feed_id, all_unread: bool)` for batch-archiving items.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveBatchScope {

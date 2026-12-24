@@ -382,16 +382,14 @@ internal suspend fun observeActiveEpisodeNotesForHost(host: MainViewModel) {
         }
 }
 
-internal suspend fun cleanupRemovedEntriesForHost(host: MainViewModel, removedIds: Set<String>) {
+internal suspend fun cleanupRemovedEntriesForHost(
+    host: MainViewModel,
+    removedIds: Set<String>,
+    evictFromAudioQueue: Boolean = true,
+) {
     if (removedIds.isEmpty()) return
-    val currentQueue = host.repository.audioQueue.getQueueEntryIds()
-    if (currentQueue.any { it in removedIds }) {
-        for (removedId in removedIds) {
-            if (removedId in currentQueue) {
-                host.repository.audioQueue.remove(removedId)
-            }
-        }
-        host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
+    if (evictFromAudioQueue) {
+        evictRemovedEntriesFromAudioQueue(host, removedIds)
     }
     val clearingActivePlayer = host.playerController.state.value.currentEntryId in removedIds
     if (clearingActivePlayer) {
@@ -402,6 +400,19 @@ internal suspend fun cleanupRemovedEntriesForHost(host: MainViewModel, removedId
     host.updateActiveModal { modal ->
         modal.clearForRemovedEntries(removedIds, clearingActivePlayer)
     }
+}
+
+private suspend fun evictRemovedEntriesFromAudioQueue(
+    host: MainViewModel,
+    removedIds: Set<String>,
+) {
+    val currentQueue = host.repository.audioQueue.getQueueEntryIds()
+    val toRemove = removedIds.filter { it in currentQueue }
+    if (toRemove.isEmpty()) return
+    for (removedId in toRemove) {
+        host.repository.audioQueue.remove(removedId)
+    }
+    host.playbackOrchestrator.syncActivePlayerQueueState(host.playerController)
 }
 
 internal fun shouldCancelFeedScopeFilterFallback(action: MainAction.Ui): Boolean =

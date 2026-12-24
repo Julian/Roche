@@ -2021,8 +2021,8 @@ impl<'a> SimulcastRepo<'a> {
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::domain::{
-        ArchiveBatchScope, AudioQueuePlacement, ContentType, EntryKind, FeedType, InboxState,
-        ItemStatus, ItemStatusFilter,
+        ArchiveBatchOptions, ArchiveBatchScope, AudioQueuePlacement, ContentType, EntryKind,
+        FeedType, InboxState, ItemStatus, ItemStatusFilter,
     };
     use url::Url;
 
@@ -2593,8 +2593,14 @@ mod tests {
         assert_eq!(db.items().get(&yt_id).await.unwrap().unwrap().status, ItemStatus::Unread);
 
         // 6. Batch dismiss AllUnread only mutates primary representative (count == 1)
-        let archived_count = db.items().archive_batch(&ArchiveBatchScope::AllUnread).await.unwrap();
-        assert_eq!(archived_count, 1);
+        let batch_outcome = db
+            .items()
+            .archive_batch(&ArchiveBatchScope::AllUnread, ArchiveBatchOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(batch_outcome.archived_count, 1);
+        assert_eq!(batch_outcome.archived_ids, vec![pod_id.clone()]);
+        assert_eq!(batch_outcome.protected_count, 0);
         let yt_raw: InboxState =
             sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
                 .bind(&yt_id)

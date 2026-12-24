@@ -48,6 +48,9 @@ import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
+import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.media.isExtractableArticleUrl
 import com.grayvines.roche.model.ContentType
@@ -74,6 +77,7 @@ import com.grayvines.roche.ui.components.SheetUnsavedGuardScope
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
 import com.grayvines.roche.ui.components.TrackUnsavedChanges
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.shell.AddSheetMode
@@ -672,6 +676,7 @@ fun FeedContextBottomSheet(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    batchDismissSummary: InboxBatchDismissSummary? = null,
     availableTags: List<String> = emptyList(),
     defaultVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     isBackfilling: Boolean = false,
@@ -685,6 +690,7 @@ fun FeedContextBottomSheet(
     ) { guard ->
         FeedContextSheetBody(
             feed = feed,
+            batchDismissSummary = batchDismissSummary,
             guard = guard,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -700,6 +706,7 @@ fun FeedContextBottomSheet(
 @Composable
 private fun FeedContextSheetBody(
     feed: FeedItem,
+    batchDismissSummary: InboxBatchDismissSummary?,
     guard: SheetUnsavedGuardScope,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -746,6 +753,7 @@ private fun FeedContextSheetBody(
         HorizontalDivider(color = colors.border, thickness = 1.dp)
         FeedContextActionsList(
             feed = feed,
+            batchDismissSummary = batchDismissSummary,
             isBackfilling = isBackfilling,
             hasMoreBackfill = hasMoreBackfill,
             isBackfillEnabled = isBackfillEnabled,
@@ -1139,6 +1147,7 @@ internal fun FeedContextActionsList(
     feed: FeedItem,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    batchDismissSummary: InboxBatchDismissSummary? = null,
     isBackfilling: Boolean = false,
     hasMoreBackfill: Boolean = true,
     isBackfillEnabled: Boolean = !isBackfilling && hasMoreBackfill,
@@ -1148,65 +1157,87 @@ internal fun FeedContextActionsList(
     },
 ) {
     val colors = LocalRocheColors.current
+    val effectiveSummary =
+        batchDismissSummary ?: InboxBatchDismissSummary(dismissibleCount = feed.unreadCount)
     var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
-    var confirmArchiveUnread by rememberSaveable(feed.id) { mutableStateOf(false) }
+    var pendingDismissConfirm by
+        rememberSaveable(feed.id, stateSaver = pendingBatchDismissConfirmSaver) {
+            mutableStateOf(null)
+        }
     val feedActions =
         buildFeedPrimaryActions(
             feed = feed,
+            dismissSummary = effectiveSummary,
             isBackfilling = isBackfilling,
             hasMoreBackfill = hasMoreBackfill,
             isBackfillEnabled = isBackfillEnabled,
             disabledTextColor = colors.textSecondary,
-            onRequestArchiveUnread = { confirmArchiveUnread = true },
+            onRequestBatchDismiss = { days ->
+                pendingDismissConfirm = effectiveSummary.toPendingConfirm(days)
+            },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
             onDismissAndAction = onDismissAndAction,
         )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         RocheSheetActionCardGroup(feedActions)
-        RocheSheetActionCardGroup(
-            listOf(
-                RocheSheetActionSpec(
-                    label = "Unsubscribe from Feed",
-                    textColor = colors.accentIndianRed,
-                    onClick = { confirmDeleteFeed = true },
-                    modifier = Modifier.testTag("delete_feed_${feed.id}"),
-                )
-            )
-        )
+        FeedUnsubscribeActionCard(feedId = feed.id, onClick = { confirmDeleteFeed = true })
     }
     FeedContextConfirmDialogs(
         feed = feed,
-        confirmArchiveUnread = confirmArchiveUnread,
+        pendingDismissConfirm = pendingDismissConfirm,
         confirmDeleteFeed = confirmDeleteFeed,
-        onDismissArchiveUnread = { confirmArchiveUnread = false },
+        onDismissArchiveUnread = { pendingDismissConfirm = null },
         onDismissDeleteFeed = { confirmDeleteFeed = false },
         onAction = onAction,
     )
 }
 
 @Composable
+private fun FeedUnsubscribeActionCard(feedId: String, onClick: () -> Unit) {
+    val colors = LocalRocheColors.current
+    RocheSheetActionCardGroup(
+        listOf(
+            RocheSheetActionSpec(
+                label = "Unsubscribe from Feed",
+                textColor = colors.accentIndianRed,
+                onClick = onClick,
+                modifier = Modifier.testTag("delete_feed_$feedId"),
+            )
+        )
+    )
+}
+
+@Composable
 private fun FeedContextConfirmDialogs(
     feed: FeedItem,
-    confirmArchiveUnread: Boolean,
+    pendingDismissConfirm: PendingBatchDismissConfirm?,
     confirmDeleteFeed: Boolean,
     onDismissArchiveUnread: () -> Unit,
     onDismissDeleteFeed: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
-    if (confirmArchiveUnread) {
-        val noun = if (feed.unreadCount == 1) "entry" else "entries"
-        DestructiveConfirmDialog(
-            title = "Dismiss ${feed.unreadCount} new $noun?",
-            message =
-                "This clears ${feed.unreadCount} new $noun in \"$cleanFeedTitle\" from New without logging them as Finished.",
-            confirmLabel = "Dismiss All",
+    pendingDismissConfirm?.let { confirm ->
+        val copy = buildBatchDismissDialogCopy(confirm, cleanFeedTitle)
+        BulkDismissConfirmDialog(
+            count = confirm.count,
+            protectedCount = confirm.protectedCount,
+            title = copy.title,
+            message = copy.message,
+            confirmLabel = copy.confirmLabel,
             confirmTestTag = "confirm_archive_feed_unread_${feed.id}",
             onDismiss = onDismissArchiveUnread,
             onConfirm = {
                 onDismissArchiveUnread()
-                onAction(MainAction.ArchiveFeedUnread(feed.id))
+                onAction(
+                    MainAction.ArchiveFeedUnread(
+                        feedId = feed.id,
+                        olderThanDays = confirm.olderThanDays,
+                        cutoffIso = confirm.cutoffIso,
+                        expectedMaxCount = confirm.count,
+                    )
+                )
             },
         )
     }
@@ -1228,11 +1259,12 @@ private fun FeedContextConfirmDialogs(
 
 private fun buildFeedPrimaryActions(
     feed: FeedItem,
+    dismissSummary: InboxBatchDismissSummary,
     isBackfilling: Boolean,
     hasMoreBackfill: Boolean,
     isBackfillEnabled: Boolean,
     disabledTextColor: Color,
-    onRequestArchiveUnread: () -> Unit,
+    onRequestBatchDismiss: (Int?) -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
@@ -1243,15 +1275,7 @@ private fun buildFeedPrimaryActions(
             onClick = { onAction(MainAction.FilterByFeed(feed.id)) },
         )
     )
-    if (feed.unreadCount > 0) {
-        add(
-            RocheSheetActionSpec(
-                label = "Dismiss All New in Feed (${feed.unreadCount})",
-                onClick = onRequestArchiveUnread,
-                modifier = Modifier.testTag("feed_archive_unread_btn"),
-            )
-        )
-    }
+    addFeedBatchDismissActions(dismissSummary, onRequestBatchDismiss)
     if (!feed.isPaused) {
         add(
             RocheSheetActionSpec(
@@ -1274,6 +1298,41 @@ private fun buildFeedPrimaryActions(
         )
     }
     addFeedUtilityActions(feed = feed, onAction = onAction, onOpenExternalUrl = onOpenExternalUrl)
+}
+
+private fun MutableList<RocheSheetActionSpec>.addFeedBatchDismissActions(
+    summary: InboxBatchDismissSummary,
+    onRequestBatchDismiss: (Int?) -> Unit,
+) {
+    if (summary.olderThan7DaysCount > 0) {
+        add(
+            RocheSheetActionSpec(
+                label =
+                    "Dismiss Older Than 7 Days (${formatIntegerCount(summary.olderThan7DaysCount)})",
+                onClick = { onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_7_DAYS) },
+                modifier = Modifier.testTag("feed_archive_older_7d_btn"),
+            )
+        )
+    }
+    if (summary.olderThan30DaysCount > 0) {
+        add(
+            RocheSheetActionSpec(
+                label =
+                    "Dismiss Older Than 30 Days (${formatIntegerCount(summary.olderThan30DaysCount)})",
+                onClick = { onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_30_DAYS) },
+                modifier = Modifier.testTag("feed_archive_older_30d_btn"),
+            )
+        )
+    }
+    if (summary.dismissibleCount > 0) {
+        add(
+            RocheSheetActionSpec(
+                label = "Dismiss All New in Feed (${formatIntegerCount(summary.dismissibleCount)})",
+                onClick = { onRequestBatchDismiss(null) },
+                modifier = Modifier.testTag("feed_archive_unread_btn"),
+            )
+        )
+    }
 }
 
 private fun MutableList<RocheSheetActionSpec>.addFeedUtilityActions(

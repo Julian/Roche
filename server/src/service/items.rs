@@ -10,8 +10,14 @@ use super::{
 };
 use crate::{
     content::{classify_url, document::fetch_arxiv_html5},
-    db::{ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput, Media, Tag},
-    domain::{ArchiveBatchScope, ContentType, ItemStatus, ProgressSource, ReadAtPatch},
+    db::{
+        ArchiveBatchOutcome, ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput,
+        Media, Tag,
+    },
+    domain::{
+        ArchiveBatchOptions, ArchiveBatchScope, ContentType, ItemStatus,
+        MAX_BATCH_DISMISS_OLDER_THAN_DAYS, ProgressSource, ReadAtPatch,
+    },
     util::{
         clock::now_utc,
         media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
@@ -396,16 +402,31 @@ impl ItemService<'_> {
         item_ids: &[String],
         feed_id: Option<&str>,
         all_unread: bool,
-    ) -> Result<u64, AppError> {
+        options: ArchiveBatchOptions,
+    ) -> Result<ArchiveBatchOutcome, AppError> {
         let Some(scope) = ArchiveBatchScope::from_request(item_ids, feed_id, all_unread) else {
             return Err(AppError::bad_request(
                 "Specify non-empty item_ids, feed_id, or all_unread: true",
             ));
         };
+        if let Some(days) = options.older_than_days
+            && !(1..=MAX_BATCH_DISMISS_OLDER_THAN_DAYS).contains(&days)
+        {
+            return Err(AppError::bad_request(format!(
+                "older_than_days must be between 1 and {MAX_BATCH_DISMISS_OLDER_THAN_DAYS}"
+            )));
+        }
         if let Some(fid) = scope.feed_id() {
             let _ = self.service.feeds().get(fid).await?;
         }
-        Ok(self.service.db.items().archive_batch(&scope).await?)
+        Ok(self.service.db.items().archive_batch(&scope, options).await?)
+    }
+
+    pub async fn restore_batch(&self, item_ids: &[String]) -> Result<u64, AppError> {
+        if item_ids.iter().all(|s| s.trim().is_empty()) {
+            return Err(AppError::bad_request("Specify non-empty item_ids"));
+        }
+        Ok(self.service.db.items().restore_batch(item_ids).await?)
     }
 
     pub async fn unarchive(&self, id: &str) -> Result<ItemDetail, AppError> {

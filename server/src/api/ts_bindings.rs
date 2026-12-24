@@ -36,8 +36,8 @@ use super::{
     dearrow::DeArrowBrandingRequest,
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
-        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
-        SaveItemResponse, UpdateItemRequest,
+        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, RestoreBatchRequest,
+        RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UpdateItemRequest,
     },
     simulcast::{
         EntryLinksResponse, FeedLinkMutationRequest, FeedLinksResponse, LinkCandidateItem,
@@ -129,7 +129,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const MIN_K = {min_k};\n\
          export const MAX_K_DEFAULT = {max_k};\n\
          export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n\
-         export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n",
+         export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n\
+         export const MAX_BATCH_DISMISS_IDS = {max_batch_dismiss_ids};\n",
         wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
         wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
         wtw_slug = want_to_watch_videos_slug,
@@ -139,6 +140,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         max_k = roche_core::ranking::MAX_K_DEFAULT,
         max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
         max_dearrow_batch = roche_core::dearrow::MAX_DEARROW_BATCH_VIDEO_IDS,
+        max_batch_dismiss_ids = roche_core::domain::MAX_BATCH_DISMISS_IDS,
     );
 
     // --- Domain Enums ---
@@ -211,6 +213,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<UpdateItemRequest>(&cfg, &mut bundle);
     push_decl::<ArchiveBatchRequest>(&cfg, &mut bundle);
     push_decl::<ArchiveBatchResponse>(&cfg, &mut bundle);
+    push_decl::<RestoreBatchRequest>(&cfg, &mut bundle);
+    push_decl::<RestoreBatchResponse>(&cfg, &mut bundle);
     push_decl::<AddItemTagRequest>(&cfg, &mut bundle);
 
     // --- Synced Audio Queue ---

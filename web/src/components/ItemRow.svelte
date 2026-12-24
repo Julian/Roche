@@ -357,7 +357,7 @@
             type="button"
             class="btn btn-small btn-ghost"
             title="Play next in Up Next"
-            aria-label={`Play ${ctrl.plainTitle} next`}
+            aria-label={`Play Next: ${ctrl.plainTitle}`}
             disabled={busyAudioQueue}
             onclick={() => void handlePlayNext()}
           >

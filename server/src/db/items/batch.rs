@@ -1,50 +1,193 @@
 use std::collections::HashSet;
 
-use sqlx::QueryBuilder;
+use roche_core::{UtcDateTime, time::duration_days};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::ItemRepo;
 use crate::{
     db::{
-        DbResult as Result,
-        entries_core::{IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_UNREAD_INBOX_ENTRY_SQL},
-        query_util::{fetch_chunked_scalar_with_builder, push_bound_id_list},
+        DbError, DbResult as Result,
+        entries_core::{
+            IS_GROUP_CONSUMED_SQL_E, IS_GROUP_DISMISSED_SQL_E,
+            IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
+            IS_UNREAD_INBOX_ENTRY_SQL,
+        },
+        query_util::{
+            exec_chunked_by_ids, fetch_chunked_scalar_with_builder, fetch_chunked_with_builder,
+            push_bound_id_list,
+        },
     },
-    domain::ArchiveBatchScope,
+    domain::{
+        ArchiveBatchOptions, ArchiveBatchScope, MAX_BATCH_DISMISS_IDS,
+        MAX_BATCH_DISMISS_OLDER_THAN_DAYS,
+    },
 };
 
-impl ItemRepo<'_> {
-    #[allow(clippy::too_many_lines)]
-    pub async fn archive_batch(&self, scope: &ArchiveBatchScope) -> Result<u64> {
-        const MAX_BATCH_IDS: usize = 5_000;
+const EFFECTIVE_ITEM_TIMESTAMP_SQL_E: &str = "COALESCE(
+    strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.published_at), '')),
+    strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.created_at), ''))
+)";
 
-        let candidate_ids: Vec<String> = match scope {
-            ArchiveBatchScope::Items { item_ids, feed_id } => {
-                let mut unique_ids = Vec::new();
-                let mut seen = HashSet::new();
-                for raw_id in item_ids {
-                    let trimmed = raw_id.trim();
-                    if !trimmed.is_empty() && seen.insert(trimmed) {
-                        unique_ids.push(trimmed);
-                        if unique_ids.len() >= MAX_BATCH_IDS {
-                            break;
-                        }
-                    }
-                }
-                if unique_ids.is_empty() {
-                    return Ok(0);
-                }
-                let mut conn = self.pool.acquire().await?;
-                let feed_id_owned = feed_id.clone();
-                fetch_chunked_scalar_with_builder(&mut conn, &unique_ids, |chunk| {
-                    let mut qb = QueryBuilder::new(
-                        "SELECT es.entry_id FROM entry_state es
-                         JOIN entries e ON e.id = es.entry_id
-                         WHERE e.merged_into_id IS NULL AND ",
-                    );
-                    qb.push(IS_UNREAD_INBOX_ENTRY_SQL).push(" AND es.entry_id IN (");
+/// Outcome returned by [`ItemRepo::archive_batch`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchiveBatchOutcome {
+    /// Deterministic IDs dismissed (or exact candidate IDs up to [`MAX_BATCH_DISMISS_IDS`] when
+    /// `dry_run` is `true`).
+    pub archived_ids: Vec<String>,
+    /// Count of dismissed items (or eligible items up to [`MAX_BATCH_DISMISS_IDS`] on `dry_run`).
+    pub archived_count: u64,
+    /// Count of otherwise-eligible unread items in scope skipped due to batch-dismiss protection.
+    pub protected_count: u64,
+    /// Count of additional eligible unread items beyond the per-request [`MAX_BATCH_DISMISS_IDS`] cap.
+    pub remaining_count: u64,
+}
+
+#[derive(Debug, Default)]
+struct ResolvedBatchCandidates {
+    candidate_ids: Vec<String>,
+    total_eligible_count: u64,
+    protected_count: u64,
+}
+
+#[derive(Clone, Copy)]
+enum UnboundedBatchScope<'a> {
+    Feed(&'a str),
+    AllUnread,
+}
+
+fn normalize_batch_item_ids(item_ids: &[String]) -> Result<Vec<String>> {
+    let mut unique_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_id in item_ids {
+        let trimmed = raw_id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            if unique_ids.len() >= MAX_BATCH_DISMISS_IDS {
+                return Err(DbError::InvalidInput(format!(
+                    "Too many item_ids (maximum {MAX_BATCH_DISMISS_IDS})"
+                )));
+            }
+            unique_ids.push(trimmed.to_owned());
+        }
+    }
+    Ok(unique_ids)
+}
+
+fn validate_older_than_days(older_than_days: Option<u32>) -> Result<Option<u32>> {
+    match older_than_days {
+        None => Ok(None),
+        Some(days) if !(1..=MAX_BATCH_DISMISS_OLDER_THAN_DAYS).contains(&days) => {
+            Err(DbError::InvalidInput(format!(
+                "older_than_days must be between 1 and {MAX_BATCH_DISMISS_OLDER_THAN_DAYS}"
+            )))
+        }
+        Some(days) => Ok(Some(days)),
+    }
+}
+
+fn push_batch_base_from_where(
+    qb: &mut QueryBuilder<Sqlite>,
+    older_than_cutoff: Option<UtcDateTime>,
+) {
+    qb.push(
+        " FROM entry_state es
+         JOIN entries e ON e.id = es.entry_id
+         WHERE e.merged_into_id IS NULL AND ",
+    )
+    .push(IS_UNREAD_INBOX_ENTRY_SQL);
+    if let Some(cutoff_ts) = older_than_cutoff {
+        qb.push(" AND ")
+            .push(EFFECTIVE_ITEM_TIMESTAMP_SQL_E)
+            .push(" < strftime('%Y-%m-%dT%H:%M:%fZ', ")
+            .push_bind(cutoff_ts)
+            .push(")");
+    }
+}
+
+fn push_unbounded_scope_where(
+    qb: &mut QueryBuilder<Sqlite>,
+    scope: UnboundedBatchScope<'_>,
+    older_than_cutoff: Option<UtcDateTime>,
+) {
+    push_batch_base_from_where(qb, older_than_cutoff);
+    match scope {
+        UnboundedBatchScope::Feed(feed_id) => {
+            qb.push(
+                " AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ",
+            )
+            .push_bind(feed_id.to_owned())
+            .push(")");
+        }
+        UnboundedBatchScope::AllUnread => {
+            qb.push(" AND NOT ").push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E).push(
+                " AND EXISTS (
+                    SELECT 1 FROM collection_entries ce
+                    JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                    WHERE ce.entry_id = es.entry_id
+                      AND fs.show_in_inbox = 1
+                )",
+            );
+        }
+    }
+}
+
+async fn resolve_unbounded_scope_in_conn(
+    conn: &mut SqliteConnection,
+    scope: UnboundedBatchScope<'_>,
+    older_than_cutoff: Option<UtcDateTime>,
+) -> Result<ResolvedBatchCandidates> {
+    let mut counts_qb = QueryBuilder::new("SELECT COUNT(*), COALESCE(SUM(CASE WHEN ");
+    counts_qb.push(IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E).push(" THEN 1 ELSE 0 END), 0)");
+    push_unbounded_scope_where(&mut counts_qb, scope, older_than_cutoff);
+    let (total_i64, protected_i64): (i64, i64) =
+        counts_qb.build_query_as().fetch_one(&mut *conn).await?;
+    let total_count = u64::try_from(total_i64).unwrap_or(0);
+    let protected_count = u64::try_from(protected_i64).unwrap_or(0);
+    let total_eligible_count = total_count.saturating_sub(protected_count);
+
+    if total_eligible_count == 0 {
+        return Ok(ResolvedBatchCandidates {
+            candidate_ids: Vec::new(),
+            total_eligible_count: 0,
+            protected_count,
+        });
+    }
+
+    let max_batch = i64::try_from(MAX_BATCH_DISMISS_IDS).unwrap_or(5_000);
+    let mut ids_qb = QueryBuilder::new("SELECT es.entry_id");
+    push_unbounded_scope_where(&mut ids_qb, scope, older_than_cutoff);
+    ids_qb
+        .push(" AND NOT ")
+        .push(IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E)
+        .push(" ORDER BY ")
+        .push(EFFECTIVE_ITEM_TIMESTAMP_SQL_E)
+        .push(" ASC, e.id ASC LIMIT ")
+        .push_bind(max_batch);
+    let candidate_ids: Vec<String> = ids_qb.build_query_scalar().fetch_all(&mut *conn).await?;
+
+    Ok(ResolvedBatchCandidates { candidate_ids, total_eligible_count, protected_count })
+}
+
+async fn resolve_batch_candidates_and_counts_in_conn(
+    conn: &mut SqliteConnection,
+    scope: &ArchiveBatchScope,
+    normalized_items: Option<&[String]>,
+    older_than_cutoff: Option<UtcDateTime>,
+) -> Result<ResolvedBatchCandidates> {
+    match scope {
+        ArchiveBatchScope::Items { feed_id, .. } => {
+            let unique_ids = normalized_items.unwrap_or(&[]);
+            if unique_ids.is_empty() {
+                return Ok(ResolvedBatchCandidates::default());
+            }
+            let rows: Vec<(String, i64)> =
+                fetch_chunked_with_builder(conn, unique_ids, |chunk| {
+                    let mut qb = QueryBuilder::new("SELECT es.entry_id, CASE WHEN ");
+                    qb.push(IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E).push(" THEN 1 ELSE 0 END");
+                    push_batch_base_from_where(&mut qb, older_than_cutoff);
+                    qb.push(" AND es.entry_id IN (");
                     push_bound_id_list(&mut qb, chunk);
                     qb.push(")");
-                    if let Some(ref fid) = feed_id_owned {
+                    if let Some(fid) = feed_id {
                         qb.push(
                             " AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ",
                         )
@@ -53,58 +196,155 @@ impl ItemRepo<'_> {
                     }
                     qb
                 })
-                .await?
+                .await?;
+            let mut candidate_ids = Vec::new();
+            let mut protected_count = 0u64;
+            for (entry_id, is_protected) in rows {
+                if is_protected != 0 {
+                    protected_count = protected_count.saturating_add(1);
+                } else {
+                    candidate_ids.push(entry_id);
+                }
             }
-            ArchiveBatchScope::Feed { feed_id } => {
-                let max_batch = i64::try_from(MAX_BATCH_IDS).unwrap_or(5_000);
-                let mut qb = QueryBuilder::new(
-                    "SELECT es.entry_id FROM entry_state es
-                     JOIN entries e ON e.id = es.entry_id
-                     WHERE e.merged_into_id IS NULL AND ",
-                );
-                qb.push(IS_UNREAD_INBOX_ENTRY_SQL)
-                    .push(
-                        " AND EXISTS (SELECT 1 FROM collection_entries ce WHERE ce.entry_id = es.entry_id AND ce.collection_id = ",
-                    )
-                    .push_bind(feed_id)
-                    .push(") LIMIT ")
-                    .push_bind(max_batch);
-                qb.build_query_scalar().fetch_all(self.pool).await?
-            }
-            ArchiveBatchScope::AllUnread => {
-                let max_batch = i64::try_from(MAX_BATCH_IDS).unwrap_or(5_000);
-                let mut qb = QueryBuilder::new(
-                    "SELECT es.entry_id FROM entry_state es
-                     JOIN entries e ON e.id = es.entry_id
-                     WHERE e.merged_into_id IS NULL AND ",
-                );
-                qb.push(IS_UNREAD_INBOX_ENTRY_SQL)
-                    .push(" AND NOT ")
-                    .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
-                    .push(
-                        " AND EXISTS (
-                            SELECT 1 FROM collection_entries ce
-                            JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                            WHERE ce.entry_id = es.entry_id
-                              AND fs.show_in_inbox = 1
-                        ) LIMIT ",
-                    )
-                    .push_bind(max_batch);
-                qb.build_query_scalar().fetch_all(self.pool).await?
-            }
-        };
+            let total_eligible_count = u64::try_from(candidate_ids.len()).unwrap_or(u64::MAX);
+            Ok(ResolvedBatchCandidates { candidate_ids, total_eligible_count, protected_count })
+        }
+        ArchiveBatchScope::Feed { feed_id } => {
+            resolve_unbounded_scope_in_conn(
+                conn,
+                UnboundedBatchScope::Feed(feed_id),
+                older_than_cutoff,
+            )
+            .await
+        }
+        ArchiveBatchScope::AllUnread => {
+            resolve_unbounded_scope_in_conn(conn, UnboundedBatchScope::AllUnread, older_than_cutoff)
+                .await
+        }
+    }
+}
 
-        if candidate_ids.is_empty() {
-            return Ok(0);
+async fn collect_dismissed_linked_siblings_in_conn(
+    conn: &mut SqliteConnection,
+    entry_ids: &[String],
+) -> std::result::Result<Vec<String>, sqlx::Error> {
+    let mut siblings = fetch_chunked_scalar_with_builder(conn, entry_ids, |chunk| {
+        let mut qb = QueryBuilder::new(
+            "SELECT DISTINCT e.id
+             FROM entry_links el
+             JOIN entries e ON e.id = el.entry_b_id
+             JOIN entry_state es ON es.entry_id = e.id
+             WHERE el.status = 'linked'
+               AND el.entry_a_id IN (",
+        );
+        push_bound_id_list(&mut qb, chunk);
+        qb.push(
+            ") AND e.merged_into_id IS NULL
+               AND es.inbox_state = 'dismissed'
+               AND NOT ",
+        )
+        .push(IS_GROUP_CONSUMED_SQL_E);
+        qb
+    })
+    .await?;
+
+    let reverse = fetch_chunked_scalar_with_builder(conn, entry_ids, |chunk| {
+        let mut qb = QueryBuilder::new(
+            "SELECT DISTINCT e.id
+             FROM entry_links el
+             JOIN entries e ON e.id = el.entry_a_id
+             JOIN entry_state es ON es.entry_id = e.id
+             WHERE el.status = 'linked'
+               AND el.entry_b_id IN (",
+        );
+        push_bound_id_list(&mut qb, chunk);
+        qb.push(
+            ") AND e.merged_into_id IS NULL
+               AND es.inbox_state = 'dismissed'
+               AND NOT ",
+        )
+        .push(IS_GROUP_CONSUMED_SQL_E);
+        qb
+    })
+    .await?;
+
+    siblings.extend(reverse);
+    Ok(siblings)
+}
+
+impl ItemRepo<'_> {
+    /// Batch-dismisses unread inbox items within `scope`, automatically protecting in-progress,
+    /// actively started, and Audio Up Next items (including via live 1-hop `'linked'` simulcast
+    /// siblings).
+    ///
+    /// For `Feed` and `AllUnread` scopes, eligible candidates are selected deterministically
+    /// oldest-first up to [`MAX_BATCH_DISMISS_IDS`], with any excess reported in `remaining_count`.
+    /// When `options.dry_run` is `true`, computes exact counts and deterministic candidate
+    /// `archived_ids` inside a read-only WAL snapshot without acquiring the write lock or mutating
+    /// any rows.
+    pub async fn archive_batch(
+        &self,
+        scope: &ArchiveBatchScope,
+        options: ArchiveBatchOptions,
+    ) -> Result<ArchiveBatchOutcome> {
+        let valid_days = validate_older_than_days(options.older_than_days)?;
+        let normalized_items = match scope {
+            ArchiveBatchScope::Items { item_ids, .. } => Some(normalize_batch_item_ids(item_ids)?),
+            ArchiveBatchScope::Feed { .. } | ArchiveBatchScope::AllUnread => None,
+        };
+        if normalized_items.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(ArchiveBatchOutcome::default());
         }
 
-        let now = crate::util::clock::now_utc();
+        if options.dry_run {
+            let cutoff = valid_days
+                .map(|d| crate::util::clock::now_utc().saturating_sub(duration_days(i64::from(d))));
+            let mut rtx = crate::db::begin_read(self.pool).await?;
+            let resolved = resolve_batch_candidates_and_counts_in_conn(
+                rtx.conn(),
+                scope,
+                normalized_items.as_deref(),
+                cutoff,
+            )
+            .await?;
+            rtx.commit().await?;
+            let archived_count = u64::try_from(resolved.candidate_ids.len()).unwrap_or(u64::MAX);
+            return Ok(ArchiveBatchOutcome {
+                archived_ids: resolved.candidate_ids,
+                archived_count,
+                protected_count: resolved.protected_count,
+                remaining_count: resolved.total_eligible_count.saturating_sub(archived_count),
+            });
+        }
+
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let now = crate::util::clock::now_utc();
+        let cutoff = valid_days.map(|d| now.saturating_sub(duration_days(i64::from(d))));
+        let resolved = resolve_batch_candidates_and_counts_in_conn(
+            tx.conn(),
+            scope,
+            normalized_items.as_deref(),
+            cutoff,
+        )
+        .await?;
+
+        if resolved.candidate_ids.is_empty() {
+            tx.rollback().await?;
+            return Ok(ArchiveBatchOutcome {
+                archived_ids: Vec::new(),
+                archived_count: 0,
+                protected_count: resolved.protected_count,
+                remaining_count: 0,
+            });
+        }
+
         let state_hlc = tx.next_hlc().await?;
 
         // Batch Dismiss strictly moves New feed items to Dismissed; it never logs `'consumed'`.
-        let archived_ids: Vec<String> =
-            fetch_chunked_scalar_with_builder(tx.conn(), &candidate_ids, |chunk| {
+        // Candidates and counts were resolved inside this same `WriteTx`, so protection,
+        // consumption, group dismissal, and scope membership are atomic with zero TOCTOU.
+        let updated_ids: HashSet<String> =
+            fetch_chunked_scalar_with_builder(tx.conn(), &resolved.candidate_ids, |chunk| {
                 let mut qb = QueryBuilder::new(
                     "UPDATE entry_state SET inbox_state = 'dismissed', read_at = NULL, interaction_updated_at = ",
                 );
@@ -118,25 +358,90 @@ impl ItemRepo<'_> {
                 qb.push(") RETURNING entry_id");
                 qb
             })
-            .await?;
+            .await?
+            .into_iter()
+            .collect();
 
-        let queued_archived_ids: Vec<String> =
-            fetch_chunked_scalar_with_builder(tx.conn(), &archived_ids, |chunk| {
+        tx.commit().await?;
+        let archived_ids: Vec<String> =
+            resolved.candidate_ids.into_iter().filter(|id| updated_ids.contains(id)).collect();
+        let archived_count = u64::try_from(archived_ids.len()).unwrap_or(u64::MAX);
+        Ok(ArchiveBatchOutcome {
+            archived_ids,
+            archived_count,
+            protected_count: resolved.protected_count,
+            remaining_count: resolved.total_eligible_count.saturating_sub(archived_count),
+        })
+    }
+
+    /// Restores previously dismissed live, unconsumed inbox items (including dismissed live 1-hop
+    /// `'linked'` simulcast siblings) back to `unread` with a fresh HLC timestamp, preserving
+    /// `progress` and never deleting `'consumed'` logs.
+    ///
+    /// Intentionally does not clear explicit `board_item_states.dismissed_at` because
+    /// [`Self::archive_batch`] never writes board dismissals.
+    pub async fn restore_batch(&self, item_ids: &[String]) -> Result<u64> {
+        let unique_ids = normalize_batch_item_ids(item_ids)?;
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let matched_requested: Vec<String> =
+            fetch_chunked_scalar_with_builder(tx.conn(), &unique_ids, |chunk| {
                 let mut qb = QueryBuilder::new(
-                    "SELECT entry_id FROM collection_entries WHERE collection_id = ",
+                    "SELECT es.entry_id
+                     FROM entry_state es
+                     JOIN entries e ON e.id = es.entry_id
+                     WHERE e.merged_into_id IS NULL
+                       AND es.inbox_state IN ('unread', 'dismissed')
+                       AND NOT ",
                 );
-                qb.push_bind(roche_core::identity::UP_NEXT_COLLECTION_ID)
-                    .push(" AND entry_id IN (");
+                qb.push(IS_GROUP_CONSUMED_SQL_E)
+                    .push(" AND ")
+                    .push(IS_GROUP_DISMISSED_SQL_E)
+                    .push(" AND es.entry_id IN (");
                 push_bound_id_list(&mut qb, chunk);
                 qb.push(")");
                 qb
             })
             .await?;
-        for qid in queued_archived_ids {
-            let _ = crate::db::remove_entry_from_audio_queue_in_tx(&mut tx, &qid, now).await?;
+
+        if matched_requested.is_empty() {
+            tx.rollback().await?;
+            return Ok(0);
+        }
+
+        let dismissed_siblings =
+            collect_dismissed_linked_siblings_in_conn(tx.conn(), &matched_requested).await?;
+        let mut target_set: HashSet<String> = matched_requested.iter().cloned().collect();
+        target_set.extend(dismissed_siblings);
+        let target_ids: Vec<String> = target_set.into_iter().collect();
+
+        let now = crate::util::clock::now_utc();
+        let state_hlc = tx.next_hlc().await?;
+        let updated = exec_chunked_by_ids(tx.conn(), &target_ids, |chunk| {
+            let mut qb = QueryBuilder::new(
+                "UPDATE entry_state SET inbox_state = 'unread', read_at = NULL, interaction_updated_at = ",
+            );
+            qb.push_bind(now)
+                .push(", updated_at = ")
+                .push_bind(now)
+                .push(", hlc = ")
+                .push_bind(state_hlc.clone())
+                .push(" WHERE inbox_state = 'dismissed' AND entry_id IN (");
+            push_bound_id_list(&mut qb, chunk);
+            qb.push(")");
+            qb
+        })
+        .await?;
+
+        if updated == 0 {
+            tx.rollback().await?;
+            return Ok(0);
         }
 
         tx.commit().await?;
-        Ok(u64::try_from(archived_ids.len()).unwrap_or(u64::MAX))
+        Ok(u64::try_from(matched_requested.len()).unwrap_or(u64::MAX))
     }
 }

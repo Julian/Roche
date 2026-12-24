@@ -212,6 +212,12 @@ internal suspend fun loadFeedContextModalDataFromDao(
 ): FeedContextModalData = dao.executeInReadTransaction {
     val feedRow = dao.getFeedById(feedId)
     val unreadCount = if (feedRow != null) dao.getUnarchivedItemIdsForFeed(feedId).size else 0
+    val dismissSummary =
+        if (feedRow != null) {
+            queryFeedBatchDismissSummary(dao, feedId)
+        } else {
+            InboxBatchDismissSummary()
+        }
     val feed = feedRow?.toDomainFeedItem(unreadCount = unreadCount)
     val tags =
         dao.getAllTags()
@@ -219,5 +225,9 @@ internal suspend fun loadFeedContextModalDataFromDao(
             .sortedWith(
                 compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
             )
-    FeedContextModalData(feed = feed, tags = tags)
+    FeedContextModalData(
+        feed = feed,
+        tags = tags,
+        batchDismissSummary = dismissSummary,
+    )
 }

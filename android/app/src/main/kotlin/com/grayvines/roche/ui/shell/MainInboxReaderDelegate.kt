@@ -4,14 +4,16 @@ import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.ArchiveStateSnapshot
+import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
+import com.grayvines.roche.data.BatchDismissOutcome
 import com.grayvines.roche.data.SaveUrlResult
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.model.InboxFilter
-import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
@@ -96,6 +98,7 @@ internal class MainInboxReaderDelegate(
             is MainAction.UnlinkEntryPair ->
                 performUnlinkEntryPair(action.entryId, action.targetEntryId)
             is MainAction.SplitEntryFromGroup -> performSplitEntryFromGroup(action.entryId)
+            is MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries(action)
             else -> executeCoreEntryMutation(action)
         }
     }
@@ -104,7 +107,6 @@ internal class MainInboxReaderDelegate(
         when (action) {
             is MainAction.ToggleArchive -> performToggleArchive(action.entry)
             MainAction.UndoLastArchive -> performUndoArchive()
-            MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries()
             is MainAction.ToggleStar -> performToggleStar(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
@@ -127,6 +129,7 @@ internal class MainInboxReaderDelegate(
                     showInInbox = action.showInInbox,
                 )
             is MainAction.DeleteEntry -> performDeleteEntry(action.entryId)
+            is MainAction.ArchiveVisibleEntries,
             is MainAction.LinkEntries,
             is MainAction.UnlinkEntryPair,
             is MainAction.SplitEntryFromGroup -> Unit
@@ -365,51 +368,39 @@ internal class MainInboxReaderDelegate(
             }
     }
 
-    private suspend fun performArchiveVisibleEntries() {
+    private suspend fun performArchiveVisibleEntries(action: MainAction.ArchiveVisibleEntries) {
         val local = host.currentTransientState()
         val nav = host.navController.current()
-        val selectedTag = nav.selectedTag
         val selectedFeedId = nav.selectedFeedId
-        val effectiveFilter = local.effectiveInboxFilter(selectedFeedId)
-        val effectiveFormatFilter = local.effectiveInboxFormatFilter(selectedFeedId)
-        val searchQuery = searchFeature.state.value.searchQuery
+        val searchState = searchFeature.state.value
+        val activeSearchQuery = if (searchState.isSearchOpen) searchState.searchQuery else ""
         val newIds =
             host.repository.inbox.findMatchingUnreadIds(
-                filter = effectiveFilter,
-                formatFilter = effectiveFormatFilter,
+                filter = local.effectiveInboxFilter(selectedFeedId),
+                formatFilter = local.effectiveInboxFormatFilter(selectedFeedId),
                 selectedFeedId = selectedFeedId,
-                selectedTag = selectedTag,
-                searchQuery = searchQuery,
+                selectedTag = nav.selectedTag,
+                searchQuery = activeSearchQuery,
                 optimisticFavorites = local.optimisticFavorites,
+                olderThanDays = action.olderThanDays,
+                cutoffIso = action.cutoffIso,
             )
-        if (newIds.isEmpty()) return
-        val snapshots =
-            host.repository.inbox.archiveBatchWithSnapshots(
-                entryIds = newIds,
-                feedId = selectedFeedId,
-                allUnread =
-                    selectedFeedId == null &&
-                        selectedTag == null &&
-                        searchQuery.isBlank() &&
-                        effectiveFilter == InboxFilter.UNREAD &&
-                        effectiveFormatFilter == InboxFormatFilter.ALL,
-            )
-        if (snapshots.isEmpty()) return
-        val dismissedIds = buildSet {
-            for (snap in snapshots) {
-                add(snap.itemId)
-                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(snap.itemId))
+        val outcome =
+            when {
+                newIds.isEmpty() -> BatchDismissOutcome()
+                action.expectedMaxCount != null && newIds.size > action.expectedMaxCount ->
+                    BatchDismissOutcome(abortedNewItemsArrived = true)
+                else ->
+                    host.repository.inbox.archiveBatchWithOutcome(
+                        entryIds = newIds,
+                        expectedMaxCount = action.expectedMaxCount,
+                    )
             }
+        if (outcome.abortedNewItemsArrived) {
+            host.showStatusMessage(BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE)
+        } else if (outcome.snapshots.isNotEmpty()) {
+            finishArchiveVisibleEntries(host, outcome.snapshots, action.olderThanDays)
         }
-        host.cleanupRemovedEntries(dismissedIds)
-        val dismissedCount = snapshots.size
-        val noun = entryCountNoun(dismissedCount)
-        host.showUndoAction(
-            UndoActionEvent(
-                message = "Dismissed $dismissedCount $noun",
-                kind = UndoActionKind.RestoreBatchArchive(snapshots),
-            )
-        )
     }
 
     private suspend fun performSaveUrl(
@@ -572,6 +563,29 @@ internal class MainInboxReaderDelegate(
     }
 }
 
+internal suspend fun finishArchiveVisibleEntries(
+    host: MainViewModel,
+    snapshots: List<ArchiveStateSnapshot>,
+    olderThanDays: Int?,
+) {
+    val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
+    val linkedSiblingIds =
+        host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+    host.cleanupRemovedEntries(
+        removedIds = dismissedItemIds + linkedSiblingIds,
+        evictFromAudioQueue = false,
+    )
+    val dismissedCount = snapshots.size
+    val noun = entryCountNoun(dismissedCount)
+    val suffix = olderThanDays?.let { " older than $it days" }.orEmpty()
+    host.showUndoAction(
+        UndoActionEvent(
+            message = "Dismissed ${formatIntegerCount(dismissedCount)} $noun$suffix",
+            kind = UndoActionKind.RestoreBatchArchive(snapshots),
+        )
+    )
+}
+
 internal class OptimisticStarCoordinator(private val host: MainViewModel) {
     private val inFlightCounts = mutableMapOf<String, Int>()
     private val latestTargets = mutableMapOf<String, Boolean>()
@@ -654,8 +668,14 @@ internal suspend fun executeUndoKind(
             host.showStatusMessage("Restored entry")
         }
         is UndoActionKind.RestoreBatchArchive -> {
-            host.repository.inbox.restoreArchiveSnapshots(kind.batchSnapshots)
-            host.showStatusMessage("Restored ${kind.batchSnapshots.size} entries")
+            val restoredCount = host.repository.inbox.restoreArchiveSnapshots(kind.batchSnapshots)
+            val msg =
+                if (restoredCount > 0) {
+                    "Restored ${formatIntegerCount(restoredCount)} ${entryCountNoun(restoredCount)}"
+                } else {
+                    "No dismissed entries to restore"
+                }
+            host.showStatusMessage(msg)
         }
         is UndoActionKind.RestoreCollectionEntry -> {
             restoreCollectionEntry(host, kind)

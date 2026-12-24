@@ -183,12 +183,6 @@ interface InboxDao {
         limit: Int,
     ): List<String>
 
-    @Query(VISIBLE_STARRED_UNREAD_INBOX_IDS_SQL)
-    suspend fun getVisibleStarredUnreadInboxIds(
-        formatMode: String = "all",
-        limit: Int,
-    ): List<String>
-
     @Query(VISIBLE_FINISHED_INBOX_IDS_SQL)
     suspend fun getVisibleFinishedInboxIds(
         formatMode: String = "all",
@@ -208,6 +202,68 @@ interface InboxDao {
         tagName: String,
         statusMode: String = "all",
         formatMode: String = "all",
+        limit: Int,
+    ): List<String>
+
+    @Query(VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL)
+    suspend fun getVisibleUnreadBatchDismissSummary(
+        formatMode: String = "all",
+        cutoff7dIso: String,
+        cutoff30dIso: String,
+    ): BatchDismissSummaryRow
+
+    @Query(VISIBLE_STARRED_BATCH_DISMISS_SUMMARY_SQL)
+    suspend fun getVisibleStarredBatchDismissSummary(
+        formatMode: String = "all",
+        cutoff7dIso: String,
+        cutoff30dIso: String,
+    ): BatchDismissSummaryRow
+
+    @Query(FEED_SCOPED_BATCH_DISMISS_SUMMARY_SQL)
+    suspend fun getFeedScopedBatchDismissSummary(
+        feedId: String,
+        starredOnly: Boolean = false,
+        formatMode: String = "all",
+        cutoff7dIso: String,
+        cutoff30dIso: String,
+    ): BatchDismissSummaryRow
+
+    @Query(TAG_SCOPED_BATCH_DISMISS_SUMMARY_SQL)
+    suspend fun getTagScopedBatchDismissSummary(
+        tagName: String,
+        starredOnly: Boolean = false,
+        formatMode: String = "all",
+        cutoff7dIso: String,
+        cutoff30dIso: String,
+    ): BatchDismissSummaryRow
+
+    @Query(BATCH_DISMISSIBLE_UNREAD_INBOX_IDS_SQL)
+    suspend fun getBatchDismissibleUnreadInboxIds(
+        formatMode: String = "all",
+        cutoffIso: String? = null,
+        limit: Int,
+    ): List<String>
+
+    @Query(BATCH_DISMISSIBLE_STARRED_INBOX_IDS_SQL)
+    suspend fun getBatchDismissibleStarredInboxIds(
+        formatMode: String = "all",
+        cutoffIso: String? = null,
+        limit: Int,
+    ): List<String>
+
+    @Query(FEED_SCOPED_BATCH_DISMISSIBLE_IDS_SQL)
+    suspend fun getFeedScopedBatchDismissibleIds(
+        feedId: String,
+        formatMode: String = "all",
+        cutoffIso: String? = null,
+        limit: Int,
+    ): List<String>
+
+    @Query(TAG_SCOPED_BATCH_DISMISSIBLE_IDS_SQL)
+    suspend fun getTagScopedBatchDismissibleIds(
+        tagName: String,
+        formatMode: String = "all",
+        cutoffIso: String? = null,
         limit: Int,
     ): List<String>
 
@@ -340,22 +396,14 @@ interface InboxDao {
             "FROM entries e " +
             "INNER JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
-            "AND NOT $IS_GROUP_DISMISSED_ES_EXPR AND NOT $IS_FINISHED_EXPR"
+            "WHERE e.id IN (:entryIds) " +
+            "AND e.mergedIntoId IS NULL " +
+            "AND es.inboxState = 'unread' " +
+            "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+            "AND NOT $IS_FINISHED_EXPR " +
+            "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR"
     )
-    suspend fun getUnarchivedItemStates(): List<ItemStateRow>
-
-    @Query(
-        "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
-            "INNER JOIN entries fe ON fe.id = fs.collectionId AND fe.mergedIntoId IS NULL " +
-            "INNER JOIN entry_state es ON es.entryId = ce.entryId " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
-            "WHERE fs.showInInbox = 1 AND e.mergedIntoId IS NULL " +
-            "AND es.inboxState = 'unread' AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-            "AND NOT $IS_FINISHED_EXPR AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR"
-    )
-    suspend fun getUnarchivedInboxItemIds(): List<String>
+    suspend fun getUnarchivedItemStatesByIds(entryIds: List<String>): List<ItemStateRow>
 
     @Query(
         "SELECT e.id FROM collection_entries ce " +
@@ -369,6 +417,9 @@ interface InboxDao {
             "AND NOT $IS_FINISHED_EXPR"
     )
     suspend fun getUnarchivedItemIdsForFeed(feedId: String): List<String>
+
+    @Query("SELECT e.id FROM entries e WHERE e.id IN (:entryIds) AND $IS_FINISHED_EXPR")
+    suspend fun getFinishedEntryIdsIn(entryIds: List<String>): List<String>
 
     @Query(
         "SELECT sub.id FROM (" +
@@ -538,4 +589,13 @@ data class EntryContentSyncMetaRow(
 data class EntryContentHtmlRow(
     val entryId: String,
     val contentHtml: String?,
+)
+
+data class BatchDismissSummaryRow(
+    val dismissibleCount: Int = 0,
+    val olderThan7DaysCount: Int = 0,
+    val olderThan30DaysCount: Int = 0,
+    val protectedCount: Int = 0,
+    val protectedOlderThan7DaysCount: Int = 0,
+    val protectedOlderThan30DaysCount: Int = 0,
 )

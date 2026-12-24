@@ -88,7 +88,14 @@ internal data class EntryContextModalData(
 internal data class FeedContextModalData(
     val feed: FeedItem? = null,
     val tags: List<TagItem> = emptyList(),
-)
+    val batchDismissSummary: InboxBatchDismissSummary = InboxBatchDismissSummary(),
+) {
+    val dismissibleUnreadCount: Int
+        get() = batchDismissSummary.dismissibleCount
+
+    val protectedUnreadCount: Int
+        get() = batchDismissSummary.protectedCount
+}
 
 /**
  * Narrow, per-domain reactive SQL streams backed by `table_revisions`. Every stream observes ONLY

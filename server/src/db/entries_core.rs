@@ -1,9 +1,11 @@
 use roche_core::UtcDateTime;
-use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
+use roche_core::identity::{UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID};
 use sqlx::SqliteConnection;
 
 use super::{CatalogRepo, DbResult, tx::WriteTx};
-use crate::domain::{ContentType, EntryKind, InboxState};
+use crate::domain::{
+    ContentType, EntryKind, IN_PROGRESS_MIN_PROGRESS, InboxState, READER_AUTO_READ_THRESHOLD,
+};
 
 macro_rules! is_live_item_sql {
     ($entry_alias:literal, $es_alias:literal, $ec_alias:literal) => {
@@ -624,6 +626,157 @@ pub const IS_IN_ANY_WANT_QUEUE_SQL_I: &str = in_any_want_queue_sql!("i.id");
 pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
 /// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for linked sibling alias `e_sib`.
 pub const IS_IN_ANY_WANT_QUEUE_SQL_SIB: &str = in_any_want_queue_sql!("e_sib.id");
+
+macro_rules! up_next_collection_id_literal {
+    () => {
+        "3864ff37-5ed3-5256-9380-f85ff8054f1c"
+    };
+}
+
+macro_rules! in_progress_min_progress_sql_literal {
+    () => {
+        "0.03"
+    };
+}
+
+macro_rules! reader_auto_read_threshold_sql_literal {
+    () => {
+        "0.98"
+    };
+}
+
+// Compile-time guarantees that SQL literal constants never drift from `roche_core` domain/identity
+// constants.
+const _: () = {
+    let expected = UP_NEXT_COLLECTION_ID.as_bytes();
+    let literal = up_next_collection_id_literal!().as_bytes();
+    assert!(
+        expected.len() == literal.len(),
+        "up_next_collection_id_literal! must match roche_core::identity::UP_NEXT_COLLECTION_ID"
+    );
+    let mut i = 0;
+    while i < expected.len() {
+        assert!(
+            expected[i] == literal[i],
+            "up_next_collection_id_literal! must match roche_core::identity::UP_NEXT_COLLECTION_ID"
+        );
+        i += 1;
+    }
+
+    assert!(
+        IN_PROGRESS_MIN_PROGRESS.to_bits() == 0.03_f64.to_bits(),
+        "in_progress_min_progress_sql_literal! must match roche_core::domain::IN_PROGRESS_MIN_PROGRESS"
+    );
+    assert!(
+        READER_AUTO_READ_THRESHOLD.to_bits() == 0.98_f64.to_bits(),
+        "reader_auto_read_threshold_sql_literal! must match roche_core::domain::READER_AUTO_READ_THRESHOLD"
+    );
+};
+
+macro_rules! is_in_progress_fraction_sql {
+    ($es_alias:literal) => {
+        concat!(
+            "(COALESCE(",
+            $es_alias,
+            ".progress, 0.0) >= ",
+            in_progress_min_progress_sql_literal!(),
+            " AND COALESCE(",
+            $es_alias,
+            ".progress, 0.0) < ",
+            reader_auto_read_threshold_sql_literal!(),
+            ")"
+        )
+    };
+}
+
+macro_rules! has_active_started_log_sql {
+    ($entry_id_expr:literal, $cl_alias:literal, $sup_alias:literal) => {
+        concat!(
+            "EXISTS (
+                SELECT 1 FROM consumption_log ",
+            $cl_alias,
+            " WHERE ",
+            $cl_alias,
+            ".entry_id = ",
+            $entry_id_expr,
+            " AND ",
+            $cl_alias,
+            ".status = 'started'
+              AND NOT EXISTS (
+                  SELECT 1 FROM consumption_log ",
+            $sup_alias,
+            "
+                  WHERE ",
+            $sup_alias,
+            ".entry_id = ",
+            $cl_alias,
+            ".entry_id
+                    AND ",
+            $sup_alias,
+            ".status IN ('consumed', 'abandoned')
+                    AND strftime('%Y-%m-%dT%H:%M:%fZ', ",
+            $sup_alias,
+            ".ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', ",
+            $cl_alias,
+            ".ts)
+              )
+            )"
+        )
+    };
+}
+
+macro_rules! in_up_next_queue_sql {
+    ($entry_expr:literal, $ce_alias:literal) => {
+        concat!(
+            "EXISTS (
+                SELECT 1 FROM collection_entries ",
+            $ce_alias,
+            " WHERE ",
+            $ce_alias,
+            ".collection_id = '",
+            up_next_collection_id_literal!(),
+            "' AND ",
+            $ce_alias,
+            ".entry_id = ",
+            $entry_expr,
+            "
+            )"
+        )
+    };
+}
+
+/// Canonical SQL predicate checking whether an entry (aliased as `e`, joined to `entry_state es`)
+/// is protected from batch dismiss:
+/// - In progress (`IN_PROGRESS_MIN_PROGRESS <= progress < READER_AUTO_READ_THRESHOLD`) on self or
+///   any live 1-hop `'linked'` simulcast sibling,
+/// - Has an active `'started'` log (not superseded by `'consumed'` or `'abandoned'`) on self or
+///   any live 1-hop `'linked'` simulcast sibling, or
+/// - Belongs to Audio Up Next (`UP_NEXT_COLLECTION_ID`) on self or any live 1-hop `'linked'`
+///   simulcast sibling.
+pub const IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E: &str = concat!(
+    "(",
+    is_in_progress_fraction_sql!("es"),
+    " OR ",
+    has_active_started_log_sql!("e.id", "cl_ps", "cl_ps_sup"),
+    " OR ",
+    in_up_next_queue_sql!("e.id", "ce_up"),
+    " OR ",
+    exists_linked_live_sibling_sql!(
+        "e.id",
+        "e_sib",
+        "LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+        concat!(
+            "(",
+            is_in_progress_fraction_sql!("es_sib"),
+            " OR ",
+            has_active_started_log_sql!("e_sib.id", "cl_ps_sib", "cl_ps_sib_sup"),
+            " OR ",
+            in_up_next_queue_sql!("e_sib.id", "ce_up_sib"),
+            ")"
+        )
+    ),
+    ")"
+);
 
 /// Resolves the target Want queue collection ID for a reader entry, ensuring `"want:videos"`
 /// exists for `EntryKind::Video` and defaulting to `WANT_TO_READ_COLLECTION_ID` (`want:read`)
@@ -1461,7 +1614,12 @@ mod tests {
 
     #[test]
     fn engagement_sql_constants_share_album_track_clause_and_balance_parens() {
-        for sql in [IS_CONSUMED_ENTRY_SQL, IS_ENGAGED_ENTRY_SQL, IS_STARTED_ONLY_ENTRY_SQL] {
+        for sql in [
+            IS_CONSUMED_ENTRY_SQL,
+            IS_ENGAGED_ENTRY_SQL,
+            IS_STARTED_ONLY_ENTRY_SQL,
+            IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E,
+        ] {
             let mut depth = 0i32;
             for ch in sql.chars() {
                 match ch {
@@ -1480,6 +1638,25 @@ mod tests {
         assert!(IS_ENGAGED_ENTRY_SQL.contains(album_clause));
         assert!(IS_STARTED_ONLY_ENTRY_SQL.contains(album_clause));
         assert!(IS_STARTED_ONLY_ENTRY_SQL.contains(IS_CONSUMED_ENTRY_SQL));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn batch_dismiss_protection_sql_matches_core_constants() {
+        let up_next_quoted = format!("'{UP_NEXT_COLLECTION_ID}'");
+        assert!(IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E.contains(&up_next_quoted));
+
+        let min_lit: f64 = in_progress_min_progress_sql_literal!().parse().unwrap();
+        let auto_lit: f64 = reader_auto_read_threshold_sql_literal!().parse().unwrap();
+        assert_eq!(min_lit.to_bits(), IN_PROGRESS_MIN_PROGRESS.to_bits());
+        assert_eq!(auto_lit.to_bits(), READER_AUTO_READ_THRESHOLD.to_bits());
+        assert!(
+            IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E.contains(in_progress_min_progress_sql_literal!())
+        );
+        assert!(
+            IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E
+                .contains(reader_auto_read_threshold_sql_literal!())
+        );
     }
 
     #[test]

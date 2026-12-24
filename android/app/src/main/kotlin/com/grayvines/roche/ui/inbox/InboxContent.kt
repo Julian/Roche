@@ -37,7 +37,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +67,9 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
+import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
@@ -96,7 +98,6 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
-import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -853,22 +854,18 @@ private fun InboxHeaderSection(
 ) {
     val hasScopeFilter = selectedFeedId != null || selectedTag != null
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
-    val unarchivedCount = entries.count { it.isNew }
-    var showArchiveAllConfirm by rememberSaveable { mutableStateOf(false) }
+    val dismissSummary =
+        resolveInboxBatchDismissSummary(state, entries, selectedFeedId, selectedTag)
+    var pendingConfirm by
+        rememberSaveable(stateSaver = pendingBatchDismissConfirmSaver) { mutableStateOf(null) }
     val title = resolveInboxHeaderTitle(state, selectedFeedId, selectedTag)
     val badgeText =
         if (state.isInitialLoading && entries.isEmpty()) null else formatIntegerCount(entries.size)
-    val onBackToHome =
-        if (!hasScopeFilter && state.settings.isUnpinnedDestination(AppTab.INBOX)) {
-            { onAction(MainAction.SelectTab(AppTab.HOME)) }
-        } else {
-            null
-        }
 
     RocheTabTopHeader(
         title = title,
         badgeText = badgeText,
-        onBackToHome = onBackToHome,
+        onBackToHome = resolveInboxBackToHomeAction(hasScopeFilter, state, onAction),
         navigationAction = resolveInboxScopeBackAction(hasScopeFilter, onAction),
         titleLeadingContent = resolveInboxHeaderLeadingBadge(selectedFeed, title),
     ) {
@@ -876,29 +873,42 @@ private fun InboxHeaderSection(
             state = state,
             selectedFeedId = selectedFeedId,
             selectedTag = selectedTag,
-            unarchivedCount = unarchivedCount,
+            dismissSummary = dismissSummary,
             showTagFilterDrawer = showTagFilterDrawer,
             onToggleTagDrawer = onToggleTagDrawer,
             onOpenFeedSettings =
                 selectedFeedId?.let { id -> { onAction(MainAction.OpenFeedContextSheet(id)) } },
-            onShowArchiveConfirm = { showArchiveAllConfirm = true },
+            onRequestBatchDismiss = { days ->
+                pendingConfirm = dismissSummary.toPendingConfirm(days)
+            },
         )
     }
     if (selectedFeed != null && !selectedFeed.showInInbox) {
         ScopedFeedHiddenIndicator(feedId = selectedFeed.id)
     }
-    if (showArchiveAllConfirm) {
+    pendingConfirm?.let { confirm ->
         ArchiveAllConfirmDialog(
-            unarchivedCount = unarchivedCount,
+            confirm = confirm,
             scopeTitle = title,
-            onDismiss = { showArchiveAllConfirm = false },
-            onConfirm = {
-                showArchiveAllConfirm = false
-                onAction(MainAction.ArchiveVisibleEntries)
+            onDismiss = { pendingConfirm = null },
+            onConfirmAction = { action ->
+                pendingConfirm = null
+                onAction(action)
             },
         )
     }
 }
+
+private fun resolveInboxBackToHomeAction(
+    hasScopeFilter: Boolean,
+    state: InboxUiState,
+    onAction: (MainAction) -> Unit,
+): (() -> Unit)? =
+    if (!hasScopeFilter && state.settings.isUnpinnedDestination(AppTab.INBOX)) {
+        { onAction(MainAction.SelectTab(AppTab.HOME)) }
+    } else {
+        null
+    }
 
 private fun resolveInboxHeaderLeadingBadge(
     selectedFeed: FeedItem?,
@@ -1015,17 +1025,17 @@ internal fun InboxHeaderActions(
     state: InboxUiState,
     selectedFeedId: String? = null,
     selectedTag: String?,
-    unarchivedCount: Int,
+    dismissSummary: InboxBatchDismissSummary,
     showTagFilterDrawer: Boolean,
     onToggleTagDrawer: () -> Unit,
     onOpenFeedSettings: (() -> Unit)? = null,
-    onShowArchiveConfirm: () -> Unit,
+    onRequestBatchDismiss: (Int?) -> Unit,
 ) {
     val slots =
         resolveInboxHeaderActionSlots(
             hasTags = state.tags.isNotEmpty(),
             hasScopedFeedSettings = selectedFeedId != null && onOpenFeedSettings != null,
-            unarchivedCount = unarchivedCount,
+            unarchivedCount = dismissSummary.dismissibleCount,
         )
     slots.forEach { slot ->
         when (slot) {
@@ -1037,7 +1047,10 @@ internal fun InboxHeaderActions(
             InboxHeaderActionSlot.FEED_SETTINGS ->
                 InboxScopedFeedSettingsButton(onClick = requireNotNull(onOpenFeedSettings))
             InboxHeaderActionSlot.OVERFLOW_MENU ->
-                InboxOverflowMenuButton(onShowArchiveConfirm = onShowArchiveConfirm)
+                InboxOverflowMenuButton(
+                    dismissSummary = dismissSummary,
+                    onRequestBatchDismiss = onRequestBatchDismiss,
+                )
         }
     }
 }
@@ -1072,9 +1085,14 @@ private fun InboxScopedFeedSettingsButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun InboxOverflowMenuButton(onShowArchiveConfirm: () -> Unit) {
+private fun InboxOverflowMenuButton(
+    dismissSummary: InboxBatchDismissSummary,
+    onRequestBatchDismiss: (Int?) -> Unit,
+) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    val hasOlder7d = dismissSummary.olderThan7DaysCount > 0
+    val hasOlder30d = dismissSummary.olderThan30DaysCount > 0
     Box {
         RocheIconActionButton(
             contentDescription = "More inbox actions",
@@ -1088,16 +1106,61 @@ private fun InboxOverflowMenuButton(onShowArchiveConfirm: () -> Unit) {
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
+            if (hasOlder7d) {
+                InboxOlderThanMenuItem(
+                    days = BATCH_DISMISS_OLDER_THAN_7_DAYS,
+                    count = dismissSummary.olderThan7DaysCount,
+                    testTag = "archive_older_7d_btn",
+                    onClick = {
+                        menuExpanded = false
+                        onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_7_DAYS)
+                    },
+                )
+            }
+            if (hasOlder30d) {
+                InboxOlderThanMenuItem(
+                    days = BATCH_DISMISS_OLDER_THAN_30_DAYS,
+                    count = dismissSummary.olderThan30DaysCount,
+                    testTag = "archive_older_30d_btn",
+                    onClick = {
+                        menuExpanded = false
+                        onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_30_DAYS)
+                    },
+                )
+            }
+            if (hasOlder7d || hasOlder30d) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+            }
             DropdownMenuItem(
                 text = { Text("Dismiss All", color = colors.accentIndianRed) },
                 onClick = {
                     menuExpanded = false
-                    onShowArchiveConfirm()
+                    onRequestBatchDismiss(null)
                 },
                 modifier = Modifier.testTag("archive_all_btn"),
             )
         }
     }
+}
+
+@Composable
+private fun InboxOlderThanMenuItem(
+    days: Int,
+    count: Int,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    DropdownMenuItem(
+        text = {
+            Text(
+                "Dismiss Older Than $days Days (${formatIntegerCount(count)})",
+                color = colors.textPrimary,
+            )
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1147,34 +1210,28 @@ private fun InboxTagFilterDrawer(
 
 @Composable
 private fun ArchiveAllConfirmDialog(
-    unarchivedCount: Int,
+    confirm: PendingBatchDismissConfirm,
     scopeTitle: String,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+    onConfirmAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val noun = if (unarchivedCount == 1) "entry" else "entries"
-    RocheAlertDialog(
-        title = "Dismiss $unarchivedCount new $noun?",
-        onDismissRequest = onDismiss,
-        text = {
-            Text(
-                text =
-                    "This clears $unarchivedCount visible new $noun in \"$scopeTitle\" from New without logging them as Finished.",
-                color = colors.textSecondary,
-                fontSize = 14.sp,
+    val copy = buildBatchDismissDialogCopy(confirm, scopeTitle)
+    BulkDismissConfirmDialog(
+        count = confirm.count,
+        protectedCount = confirm.protectedCount,
+        title = copy.title,
+        message = copy.message,
+        confirmLabel = copy.confirmLabel,
+        confirmTestTag = "confirm_archive_all_btn",
+        onDismiss = onDismiss,
+        onConfirm = {
+            onConfirmAction(
+                MainAction.ArchiveVisibleEntries(
+                    olderThanDays = confirm.olderThanDays,
+                    cutoffIso = confirm.cutoffIso,
+                    expectedMaxCount = confirm.count,
+                )
             )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                modifier = Modifier.testTag("confirm_archive_all_btn"),
-            ) {
-                Text("Dismiss All", color = colors.accentIndianRed)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
         },
     )
 }

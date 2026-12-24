@@ -70,4 +70,28 @@ describe('ToastStore', () => {
     vi.advanceTimersByTime(2_000);
     expect(toast.items).toEqual([]);
   });
+
+  it('preserves custom durationMs when scheduleDismiss is called without an explicit delay', () => {
+    const id = toast.show('Dismissed 12 items', {
+      durationMs: 15_000,
+      onUndo: vi.fn(),
+    });
+    expect(toast.items[0]?.durationMs).toBe(15_000);
+
+    // Simulates hover/focus pause followed by mouseleave/focusout calling scheduleDismiss(id)
+    vi.advanceTimersByTime(5_000);
+    toast.pause(id);
+    vi.advanceTimersByTime(20_000);
+    expect(toast.items.map((t) => t.id)).toEqual([id]);
+
+    toast.scheduleDismiss(id);
+    vi.advanceTimersByTime(7_000);
+    expect(toast.items.map((t) => t.id)).toEqual([id]);
+
+    vi.advanceTimersByTime(7_999);
+    expect(toast.items.map((t) => t.id)).toEqual([id]);
+
+    vi.advanceTimersByTime(1);
+    expect(toast.items).toEqual([]);
+  });
 });

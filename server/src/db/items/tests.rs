@@ -4,8 +4,8 @@ use url::Url;
 
 use super::*;
 use crate::db::{
-    ArchiveBatchScope, ConsumptionStatus, ContentType, Db, FeedType, ItemStatus, MediaType,
-    ReadAtPatch,
+    ArchiveBatchOptions, ArchiveBatchScope, ConsumptionStatus, ContentType, Db, DbError, FeedType,
+    ItemStatus, MediaType, ReadAtPatch,
 };
 use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 
@@ -424,8 +424,10 @@ async fn test_default_published_sort_and_archive_batch() {
             .unwrap();
     let scope =
         ArchiveBatchScope::from_request(&["   ".to_string()], Some(&feed.id), true).unwrap();
-    let archived = items.archive_batch(&scope).await.unwrap();
-    assert_eq!(archived, 2);
+    let archived = items.archive_batch(&scope, ArchiveBatchOptions::default()).await.unwrap();
+    assert_eq!(archived.archived_count, 2);
+    assert_eq!(archived.archived_ids.len(), 2);
+    assert_eq!(archived.protected_count, 0);
     assert_eq!(items.count_unread().await.unwrap(), 0);
     let still_in_wtr = items.get(&huge_item.id).await.unwrap().unwrap();
     assert!(still_in_wtr.in_want_to_read);
@@ -845,7 +847,10 @@ async fn test_new_finished_dismissed_triage_semantics() {
 
     // 7. Batch Dismiss clears only remaining New items (D), never logs consumed, preserves Finished (C)
     let scope = ArchiveBatchScope::from_request(&[], Some(&feed.id), true).unwrap();
-    assert_eq!(items.archive_batch(&scope).await.unwrap(), 1);
+    let batch_d = items.archive_batch(&scope, ArchiveBatchOptions::default()).await.unwrap();
+    assert_eq!(batch_d.archived_count, 1);
+    assert_eq!(batch_d.archived_ids, vec![item_d.id.clone()]);
+    assert_eq!(batch_d.protected_count, 0);
     assert_eq!(
         items.get(&item_d.id).await.unwrap().unwrap().triage_state(),
         EntryTriageState::Dismissed
@@ -1326,21 +1331,51 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
     assert!(search_res.inbox_items.iter().any(|i| i.id == b1.id));
 
     // 6. ArchiveBatchScope::AllUnread dismisses visible + shared, NEVER hidden-only item B1
-    let dismissed_all = db.items().archive_batch(&ArchiveBatchScope::AllUnread).await.unwrap();
-    assert_eq!(dismissed_all, 2);
+    let dismissed_all = db
+        .items()
+        .archive_batch(&ArchiveBatchScope::AllUnread, ArchiveBatchOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(dismissed_all.archived_count, 2);
+    assert_eq!(dismissed_all.protected_count, 0);
     assert_eq!(db.items().get(&a1.id).await.unwrap().unwrap().status, ItemStatus::Archived);
     assert_eq!(db.items().get(&shared.id).await.unwrap().unwrap().status, ItemStatus::Archived);
     assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Unread);
     assert_eq!(db.items().count_unread().await.unwrap(), 0);
     assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 1);
 
-    // 7. ArchiveBatchScope::Feed { feed_id: hidden_feed.id } DOES dismiss hidden feed's unread items
-    let dismissed_hidden = db
+    // 7. ArchiveBatchScope::Feed { feed_id: hidden_feed.id } protects in-progress B1 first,
+    //    then dismisses it once progress is reset below IN_PROGRESS_MIN_PROGRESS.
+    let protected_hidden = db
         .items()
-        .archive_batch(&ArchiveBatchScope::Feed { feed_id: hidden_feed.id.clone() })
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: hidden_feed.id.clone() },
+            ArchiveBatchOptions::default(),
+        )
         .await
         .unwrap();
-    assert_eq!(dismissed_hidden, 1);
+    assert_eq!(protected_hidden.archived_count, 0);
+    assert_eq!(protected_hidden.archived_ids, Vec::<String>::new());
+    assert_eq!(protected_hidden.protected_count, 1);
+    assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+
+    assert!(
+        db.items()
+            .update_with_source(&b1.id, None, None, Some(0.0), ReadAtPatch::Unchanged, None)
+            .await
+            .unwrap()
+    );
+    let dismissed_hidden = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: hidden_feed.id.clone() },
+            ArchiveBatchOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dismissed_hidden.archived_count, 1);
+    assert_eq!(dismissed_hidden.archived_ids, vec![b1.id.clone()]);
+    assert_eq!(dismissed_hidden.protected_count, 0);
     assert_eq!(db.items().get(&b1.id).await.unwrap().unwrap().status, ItemStatus::Archived);
     assert_eq!(db.feeds().get(&hidden_feed.id).await.unwrap().unwrap().unread_count, 0);
 
@@ -1498,4 +1533,1025 @@ async fn test_manual_resave_with_content_html_clears_fetch_error() {
         extract_fetch_error_from_value(Some(&after.metadata)).is_none(),
         "re-saving manual item with content_html must clear fetch_error"
     );
+}
+
+#[tokio::test]
+async fn test_archive_batch_protects_in_progress_started_up_next_and_simulcast_siblings() {
+    use roche_core::{
+        domain::{AudioQueuePlacement, ProgressSource},
+        simulcast::EntryLinkOrigin,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    let rss_url = Url::parse("https://protect-rss.example.com/feed.xml").unwrap();
+    let rss_feed =
+        db.feeds().create(FeedType::Rss, &rss_url, Some("Protect RSS"), None).await.unwrap();
+    let pod_url = Url::parse("https://protect-pod.example.com/feed.xml").unwrap();
+    let pod_feed =
+        db.feeds().create(FeedType::Podcast, &pod_url, Some("Protect Pod"), None).await.unwrap();
+    let yt_url = Url::parse("https://protect-yt.example.com/feed.xml").unwrap();
+    let yt_feed =
+        db.feeds().create(FeedType::Youtube, &yt_url, Some("Protect YT"), None).await.unwrap();
+
+    // 1. Unprotected items: plain unread and tiny progress (0.02 < IN_PROGRESS_MIN_PROGRESS)
+    let plain_url = Url::parse("https://protect-rss.example.com/plain").unwrap();
+    let plain = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Plain Unread",
+            url: &plain_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let slight_url = Url::parse("https://protect-rss.example.com/slight").unwrap();
+    let slight = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Slight Scroll",
+            url: &slight_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &slight.id,
+                None,
+                None,
+                Some(0.02),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    // 2. Protected self: progress = 0.25, exact boundary progress = 0.03, active started log,
+    //    and abandoned-then-restarted log; plus unprotected started-then-abandoned log.
+    let in_prog_url = Url::parse("https://protect-rss.example.com/in-progress").unwrap();
+    let in_prog = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Quarter Read",
+            url: &in_prog_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &in_prog.id,
+                None,
+                None,
+                Some(0.25),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    let boundary_url = Url::parse("https://protect-rss.example.com/boundary").unwrap();
+    let boundary = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Boundary 3%",
+            url: &boundary_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &boundary.id,
+                None,
+                None,
+                Some(0.03),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    let started_url = Url::parse("https://protect-rss.example.com/started").unwrap();
+    let started = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Started Only",
+            url: &started_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let t1 = UtcDateTime::parse_rfc3339("2026-04-01T10:00:00Z").unwrap();
+    let t2 = UtcDateTime::parse_rfc3339("2026-04-01T11:00:00Z").unwrap();
+    let t3 = UtcDateTime::parse_rfc3339("2026-04-01T12:00:00Z").unwrap();
+    db.catalog()
+        .log_consumption(&started.id, ConsumptionStatus::Started, None, Some(t1))
+        .await
+        .unwrap();
+
+    let restarted_url = Url::parse("https://protect-rss.example.com/restarted").unwrap();
+    let restarted = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Abandoned Then Restarted",
+            url: &restarted_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&restarted.id, ConsumptionStatus::Started, None, Some(t1))
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&restarted.id, ConsumptionStatus::Abandoned, None, Some(t2))
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&restarted.id, ConsumptionStatus::Started, None, Some(t3))
+        .await
+        .unwrap();
+
+    let abandoned_url = Url::parse("https://protect-rss.example.com/abandoned").unwrap();
+    let abandoned = items
+        .create(&NewItem {
+            feed_id: Some(&rss_feed.id),
+            title: "Started Then Abandoned",
+            url: &abandoned_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&abandoned.id, ConsumptionStatus::Started, None, Some(t1))
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&abandoned.id, ConsumptionStatus::Abandoned, None, Some(t2))
+        .await
+        .unwrap();
+
+    // 3. Protected self: Audio Up Next queued podcast episode
+    let ep_queued_url = Url::parse("https://protect-pod.example.com/ep-queued").unwrap();
+    let ep_queued = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Queued Episode",
+            url: &ep_queued_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
+         VALUES ('enclosure:ep-queued', ?, 'audio', 'https://protect-pod.example.com/ep-queued.mp3', 1200)",
+    )
+    .bind(&ep_queued.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.audio_queue()
+        .add_to_audio_queue(&ep_queued.id, AudioQueuePlacement::End, None)
+        .await
+        .unwrap();
+
+    // 4. Protected via live 1-hop linked sibling:
+    //    a) Podcast primary (progress=0) linked to YouTube sibling with progress=0.35
+    let ep_sib_prog_url = Url::parse("https://protect-pod.example.com/ep-sib-prog").unwrap();
+    let ep_sib_prog = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Simulcast Ep Prog",
+            url: &ep_sib_prog_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    let yt_sib_prog_url = Url::parse("https://www.youtube.com/watch?v=sibprog1234").unwrap();
+    let yt_sib_prog = items
+        .create(&NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Simulcast YT Prog",
+            url: &yt_sib_prog_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.simulcast()
+        .link_entries(&ep_sib_prog.id, &yt_sib_prog.id, EntryLinkOrigin::Manual, None)
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &yt_sib_prog.id,
+                None,
+                None,
+                Some(0.35),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Video),
+            )
+            .await
+            .unwrap()
+    );
+
+    //    b) YouTube video linked to Podcast episode that is in Audio Up Next
+    let ep_sib_queue_url = Url::parse("https://protect-pod.example.com/ep-sib-queue").unwrap();
+    let ep_sib_queue = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Simulcast Ep Queue",
+            url: &ep_sib_queue_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_media (id, entry_id, media_type, remote_url, duration)
+         VALUES ('enclosure:ep-sib-queue', ?, 'audio', 'https://protect-pod.example.com/ep-sib-queue.mp3', 1500)",
+    )
+    .bind(&ep_sib_queue.id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let yt_sib_queue_url = Url::parse("https://www.youtube.com/watch?v=sibqueu1234").unwrap();
+    let yt_sib_queue = items
+        .create(&NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Simulcast YT Queue",
+            url: &yt_sib_queue_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.simulcast()
+        .link_entries(&ep_sib_queue.id, &yt_sib_queue.id, EntryLinkOrigin::Manual, None)
+        .await
+        .unwrap();
+    db.audio_queue()
+        .add_to_audio_queue(&ep_sib_queue.id, AudioQueuePlacement::End, None)
+        .await
+        .unwrap();
+
+    //    c) Podcast primary linked to YouTube sibling with an active 'started' log
+    let ep_sib_start_url = Url::parse("https://protect-pod.example.com/ep-sib-start").unwrap();
+    let ep_sib_start = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Simulcast Ep Start",
+            url: &ep_sib_start_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    let yt_sib_start_url = Url::parse("https://www.youtube.com/watch?v=sibstrt1234").unwrap();
+    let yt_sib_start = items
+        .create(&NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Simulcast YT Start",
+            url: &yt_sib_start_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.simulcast()
+        .link_entries(&ep_sib_start.id, &yt_sib_start.id, EntryLinkOrigin::Manual, None)
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&yt_sib_start.id, ConsumptionStatus::Started, None, Some(t1))
+        .await
+        .unwrap();
+
+    // Dry-run across AllUnread:
+    // Eligible (3): plain, slight, abandoned
+    // Protected (8): in_prog, boundary, started, restarted, ep_queued, ep_sib_prog, ep_sib_queue, ep_sib_start
+    // (yt_sib_* are shadowed in Global Inbox by their podcast primaries)
+    let before_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let before_hlc: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    let dry_all = items
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { older_than_days: None, dry_run: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry_all.archived_count, 3);
+    assert_eq!(dry_all.protected_count, 8);
+    assert_eq!(dry_all.remaining_count, 0);
+    let dry_set: std::collections::HashSet<&str> =
+        dry_all.archived_ids.iter().map(String::as_str).collect();
+    assert_eq!(
+        dry_set,
+        std::collections::HashSet::from([
+            plain.id.as_str(),
+            slight.id.as_str(),
+            abandoned.id.as_str()
+        ]),
+        "dry_run must return exact deterministic candidate IDs"
+    );
+
+    let after_dry_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let after_dry_hlc: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(after_dry_seq, before_seq, "dry_run must perform zero DB mutations");
+    assert_eq!(after_dry_hlc, before_hlc, "dry_run must not advance sync HLC");
+
+    // Feed scope on YouTube feed also protects yt_sib_queue (queued via podcast sibling!)
+    // and yt_sib_prog (progress=0.35) and yt_sib_start (started log).
+    // A 0-row archive_batch must roll back without advancing sync_clock.last_hlc.
+    let yt_feed_outcome = items
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: yt_feed.id.clone() },
+            ArchiveBatchOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(yt_feed_outcome.archived_count, 0);
+    assert_eq!(yt_feed_outcome.archived_ids, Vec::<String>::new());
+    assert_eq!(yt_feed_outcome.protected_count, 3);
+    assert_eq!(yt_feed_outcome.remaining_count, 0);
+    let after_noop_hlc: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(after_noop_hlc, before_hlc, "0-row archive_batch must not bump sync_clock.last_hlc");
+
+    // Items scope protects protected items explicitly passed by ID too
+    let items_scope_outcome = items
+        .archive_batch(
+            &ArchiveBatchScope::Items {
+                item_ids: vec![in_prog.id.clone(), ep_queued.id.clone(), yt_sib_queue.id.clone()],
+                feed_id: None,
+            },
+            ArchiveBatchOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(items_scope_outcome.archived_count, 0);
+    assert_eq!(items_scope_outcome.archived_ids, Vec::<String>::new());
+    assert_eq!(items_scope_outcome.protected_count, 3);
+    assert_eq!(items_scope_outcome.remaining_count, 0);
+
+    // Real AllUnread batch dismisses only the 3 unprotected items in the exact same order as dry_run
+    let real_all = items
+        .archive_batch(&ArchiveBatchScope::AllUnread, ArchiveBatchOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(real_all.archived_count, 3);
+    assert_eq!(real_all.protected_count, 8);
+    assert_eq!(real_all.remaining_count, 0);
+    assert_eq!(real_all.archived_ids, dry_all.archived_ids);
+
+    // Verify all 8 protected items remain Unread, and Audio Up Next still holds both queued eps
+    for pid in [
+        &in_prog.id,
+        &boundary.id,
+        &started.id,
+        &restarted.id,
+        &ep_queued.id,
+        &ep_sib_prog.id,
+        &ep_sib_queue.id,
+        &ep_sib_start.id,
+    ] {
+        assert_eq!(items.get(pid).await.unwrap().unwrap().status, ItemStatus::Unread);
+    }
+    let queue_ids: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert!(queue_ids.contains(&ep_queued.id));
+    assert!(queue_ids.contains(&ep_sib_queue.id));
+}
+
+#[tokio::test]
+async fn test_archive_batch_older_than_days_and_restore_batch_semantics() {
+    use roche_core::{domain::ProgressSource, hlc::compare_hlc, time::duration_days};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    let feed_url = Url::parse("https://age-restore.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Age & Restore"), None).await.unwrap();
+
+    let now = UtcDateTime::now();
+    let old_pub = now - duration_days(20);
+    let fresh_pub = now - duration_days(2);
+
+    // Old unprotected item with tiny scroll progress (0.02) to verify restore preserves progress
+    let old_url = Url::parse("https://age-restore.example.com/old").unwrap();
+    let old_item = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Post",
+            url: &old_url,
+            author: None,
+            published_at: Some(old_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &old_item.id,
+                None,
+                None,
+                Some(0.02),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Old item with NULL published_at whose created_at is backdated > 7 days
+    let old_null_pub_url = Url::parse("https://age-restore.example.com/old-null-pub").unwrap();
+    let old_null_pub = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Null Published",
+            url: &old_null_pub_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET created_at = ? WHERE id = ?")
+        .bind(old_pub)
+        .bind(&old_null_pub.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Old item with empty-string published_at ('') whose created_at is backdated > 7 days
+    let old_empty_pub_url = Url::parse("https://age-restore.example.com/old-empty-pub").unwrap();
+    let old_empty_pub = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Empty Published",
+            url: &old_empty_pub_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = '', created_at = ? WHERE id = ?")
+        .bind(old_pub)
+        .bind(&old_empty_pub.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Non-UTC +05:00 offset timestamps straddling the 7-day UTC cutoff:
+    // - offset_old is (now - 7d - 2h) formatted in +05:00 (lexically looks +3h AFTER cutoff,
+    //   but normalized UTC is strictly BEFORE cutoff -> MUST be dismissed!)
+    // - offset_new is (now - 7d + 2h) formatted in +05:00 -> MUST stay unread!
+    let offset_old_utc = now - duration_days(7) - SignedDuration::from_hours(2);
+    let offset_old_raw =
+        (offset_old_utc + SignedDuration::from_hours(5)).format_utc("%Y-%m-%dT%H:%M:%S+05:00");
+    let offset_old_url = Url::parse("https://age-restore.example.com/offset-old").unwrap();
+    let offset_old = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Offset Old +05:00",
+            url: &offset_old_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = ? WHERE id = ?")
+        .bind(&offset_old_raw)
+        .bind(&offset_old.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let offset_new_utc = now - duration_days(7) + SignedDuration::from_hours(2);
+    let offset_new_raw =
+        (offset_new_utc + SignedDuration::from_hours(5)).format_utc("%Y-%m-%dT%H:%M:%S+05:00");
+    let offset_new_url = Url::parse("https://age-restore.example.com/offset-new").unwrap();
+    let offset_new = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Offset New +05:00",
+            url: &offset_new_url,
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = ? WHERE id = ?")
+        .bind(&offset_new_raw)
+        .bind(&offset_new.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Old protected item (in progress) -> counted in protected_count for older_than_days=7
+    let old_prot_url = Url::parse("https://age-restore.example.com/old-prot").unwrap();
+    let old_prot = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Protected",
+            url: &old_prot_url,
+            author: None,
+            published_at: Some(old_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &old_prot.id,
+                None,
+                None,
+                Some(0.50),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Fresh item (2 days old) AND fresh protected item (2 days old, progress=0.40)
+    let fresh_url = Url::parse("https://age-restore.example.com/fresh").unwrap();
+    let fresh_item = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Fresh Post",
+            url: &fresh_url,
+            author: None,
+            published_at: Some(fresh_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let fresh_prot_url = Url::parse("https://age-restore.example.com/fresh-prot").unwrap();
+    let fresh_prot = items
+        .create(&NewItem {
+            feed_id: Some(&feed.id),
+            title: "Fresh Protected",
+            url: &fresh_prot_url,
+            author: None,
+            published_at: Some(fresh_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        items
+            .update_with_source(
+                &fresh_prot.id,
+                None,
+                None,
+                Some(0.40),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Invalid older_than_days rejected with InvalidInput
+    assert!(matches!(
+        items
+            .archive_batch(
+                &ArchiveBatchScope::AllUnread,
+                ArchiveBatchOptions { older_than_days: Some(0), dry_run: false },
+            )
+            .await,
+        Err(DbError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        items
+            .archive_batch(
+                &ArchiveBatchScope::AllUnread,
+                ArchiveBatchOptions { older_than_days: Some(36_501), dry_run: false },
+            )
+            .await,
+        Err(DbError::InvalidInput(_))
+    ));
+
+    // older_than_days = 7 dismisses ONLY old_item, old_null_pub, old_empty_pub, and offset_old,
+    // skips old_prot (protected_count=1), and leaves fresh_item, fresh_prot, and offset_new
+    // untouched (fresh_prot NOT counted in protected_count!).
+    let outcome = items
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: feed.id.clone() },
+            ArchiveBatchOptions { older_than_days: Some(7), dry_run: false },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.archived_count, 4);
+    assert_eq!(outcome.protected_count, 1);
+    assert_eq!(outcome.remaining_count, 0);
+    let dismissed_set: std::collections::HashSet<&str> =
+        outcome.archived_ids.iter().map(String::as_str).collect();
+    assert_eq!(
+        dismissed_set,
+        std::collections::HashSet::from([
+            old_item.id.as_str(),
+            old_null_pub.id.as_str(),
+            old_empty_pub.id.as_str(),
+            offset_old.id.as_str(),
+        ])
+    );
+    assert_eq!(items.get(&fresh_item.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    assert_eq!(items.get(&offset_new.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    assert_eq!(items.get(&old_prot.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+
+    let dismiss_hlc: String = sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+        .bind(&old_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // Mark old_null_pub as finished (adds 'consumed' log) before restore_batch
+    items.finish_reader_item(&old_null_pub.id, Some("Done")).await.unwrap();
+
+    // Restore batch with dismissed old_item, now-consumed old_null_pub, unread fresh_item, and duplicate ID
+    let restored = items
+        .restore_batch(&[
+            format!("  {}  ", old_item.id),
+            old_item.id.clone(),
+            old_null_pub.id.clone(),
+            fresh_item.id.clone(),
+            "non-existent-id".to_owned(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(restored, 1, "only dismissed non-consumed item must be restored");
+
+    let restored_old = items.get(&old_item.id).await.unwrap().unwrap();
+    assert_eq!(restored_old.status, ItemStatus::Unread);
+    assert_eq!(restored_old.inbox_state, InboxState::Unread);
+    assert!(restored_old.read_at.is_none());
+    assert!(
+        (restored_old.read_progress - 0.02).abs() < f64::EPSILON,
+        "restore_batch must preserve existing progress"
+    );
+
+    let restore_hlc: String = sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+        .bind(&old_item.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        compare_hlc(&restore_hlc, &dismiss_hlc).is_gt(),
+        "restore HLC ({restore_hlc}) must strictly dominate dismiss HLC ({dismiss_hlc})"
+    );
+
+    // Consumed item was skipped and retains its 'consumed' log
+    let still_finished = items.get(&old_null_pub.id).await.unwrap().unwrap();
+    assert!(still_finished.is_finished);
+    let consumed_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",
+    )
+    .bind(&old_null_pub.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(consumed_count, 1, "restore_batch must never delete consumed logs");
+
+    // restore_batch skips inbox_state = 'none' (Want-to-Read) and merged_into_id IS NOT NULL,
+    // and does NOT bump sync_clock.last_hlc on a 0-row no-op.
+    let wtr_url = Url::parse("https://age-restore.example.com/want-only").unwrap();
+    let (wtr_item, _) = items.save_manual_with_tags(&wtr_url, "Manual WTR", &[]).await.unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&old_item.id)
+        .bind(&old_empty_pub.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let hlc_before_noop: String =
+        sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let noop_restored = items
+        .restore_batch(&[wtr_item.id.clone(), old_empty_pub.id.clone(), fresh_item.id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(noop_restored, 0);
+    let hlc_after_noop: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        hlc_after_noop, hlc_before_noop,
+        "0-row restore_batch must not advance sync_clock.last_hlc"
+    );
+    let wtr_inbox: InboxState =
+        sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
+            .bind(&wtr_item.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(wtr_inbox, InboxState::None);
+    let merged_inbox: InboxState =
+        sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
+            .bind(&old_empty_pub.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(merged_inbox, InboxState::Dismissed);
+}
+
+#[tokio::test]
+async fn test_restore_batch_simulcast_group_symmetry_and_zero_row_noop() {
+    use roche_core::{hlc::compare_hlc, simulcast::EntryLinkOrigin};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let items = db.items();
+
+    let pod_url = Url::parse("https://sim-restore-pod.example.com/feed.xml").unwrap();
+    let pod_feed = db
+        .feeds()
+        .create(FeedType::Podcast, &pod_url, Some("Sim Restore Pod"), None)
+        .await
+        .unwrap();
+    let yt_url = Url::parse("https://sim-restore-yt.example.com/feed.xml").unwrap();
+    let yt_feed =
+        db.feeds().create(FeedType::Youtube, &yt_url, Some("Sim Restore YT"), None).await.unwrap();
+
+    // Pair A: both siblings dismissed -> restore_batch(&[pod_a]) restores BOTH so pod_a is Unread
+    let pod_a = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Sim Pair A Pod",
+            url: &Url::parse("https://sim-restore-pod.example.com/ep-a").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    let yt_a = items
+        .create(&NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Sim Pair A YT",
+            url: &Url::parse("https://www.youtube.com/watch?v=simrsta1234").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.simulcast().link_entries(&pod_a.id, &yt_a.id, EntryLinkOrigin::Manual, None).await.unwrap();
+    assert!(items.dismiss(&pod_a.id).await.unwrap());
+    assert!(items.dismiss(&yt_a.id).await.unwrap());
+    let dismiss_hlc_yt_a: String =
+        sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+            .bind(&yt_a.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    let restored_a = items.restore_batch(std::slice::from_ref(&pod_a.id)).await.unwrap();
+    assert_eq!(restored_a, 1);
+    assert_eq!(items.get(&pod_a.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    assert_eq!(items.get(&yt_a.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    let restored_hlc_yt_a: String =
+        sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+            .bind(&yt_a.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(compare_hlc(&restored_hlc_yt_a, &dismiss_hlc_yt_a).is_gt());
+
+    // Pair B: primary raw 'unread' + sibling raw 'dismissed' -> primary projects as Archived;
+    // restore_batch(&[pod_b]) restores yt_b, returns 1, and pod_b becomes genuinely Unread!
+    let pod_b = items
+        .create(&NewItem {
+            feed_id: Some(&pod_feed.id),
+            title: "Sim Pair B Pod",
+            url: &Url::parse("https://sim-restore-pod.example.com/ep-b").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Audio,
+        })
+        .await
+        .unwrap();
+    let yt_b = items
+        .create(&NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Sim Pair B YT",
+            url: &Url::parse("https://www.youtube.com/watch?v=simrstb1234").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.simulcast().link_entries(&pod_b.id, &yt_b.id, EntryLinkOrigin::Manual, None).await.unwrap();
+    assert!(items.dismiss(&yt_b.id).await.unwrap());
+    let pod_b_raw: InboxState =
+        sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
+            .bind(&pod_b.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(pod_b_raw, InboxState::Unread);
+    assert_eq!(items.get(&pod_b.id).await.unwrap().unwrap().status, ItemStatus::Archived);
+
+    let restored_b = items.restore_batch(std::slice::from_ref(&pod_b.id)).await.unwrap();
+    assert_eq!(restored_b, 1);
+    assert_eq!(items.get(&pod_b.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    let yt_b_raw: InboxState =
+        sqlx::query_scalar("SELECT inbox_state FROM entry_state WHERE entry_id = ?")
+            .bind(&yt_b.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(yt_b_raw, InboxState::Unread);
+
+    // Repeating restore_batch on already-unread group is a 0-row no-op without HLC bump
+    let hlc_before: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(items.restore_batch(std::slice::from_ref(&pod_b.id)).await.unwrap(), 0);
+    let hlc_after: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(hlc_after, hlc_before);
+}
+
+#[tokio::test]
+async fn test_archive_batch_oldest_first_cap_remaining_count_and_id_limit() {
+    use roche_core::domain::MAX_BATCH_DISMISS_IDS;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://cap-order.example.com/feed.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Cap Order Feed"), None).await.unwrap();
+
+    let total_items = MAX_BATCH_DISMISS_IDS + 2;
+    let base_ts = UtcDateTime::from_ymd_hms(2020, 1, 1, 0, 0, 0).unwrap();
+    let mut tx = db.pool().begin().await.unwrap();
+    for idx in 0..total_items {
+        let id = format!("cap-item-{idx:04}");
+        let ts = base_ts + SignedDuration::from_mins(i64::try_from(idx).unwrap());
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at, hlc)
+             VALUES (?, 'article', ?, ?, ?, ?, '000000000000001-0001-local')",
+        )
+        .bind(&id)
+        .bind(&id)
+        .bind(ts)
+        .bind(ts)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_state (entry_id, inbox_state, progress, updated_at, hlc)
+             VALUES (?, 'unread', 0.0, ?, '000000000000001-0001-local')",
+        )
+        .bind(&id)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+             VALUES (?, ?, ?, '000000000000001-0001-local')",
+        )
+        .bind(&feed.id)
+        .bind(&id)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let items = db.items();
+    let scope = ArchiveBatchScope::Feed { feed_id: feed.id.clone() };
+
+    // 1. dry_run returns deterministic oldest-first 5,000 IDs + remaining_count == 2 with zero mutations
+    let dry = items
+        .archive_batch(&scope, ArchiveBatchOptions { older_than_days: None, dry_run: true })
+        .await
+        .unwrap();
+    assert_eq!(dry.archived_count, u64::try_from(MAX_BATCH_DISMISS_IDS).unwrap());
+    assert_eq!(dry.archived_ids.len(), MAX_BATCH_DISMISS_IDS);
+    assert_eq!(dry.remaining_count, 2);
+    assert_eq!(dry.protected_count, 0);
+    assert_eq!(dry.archived_ids.first().map(String::as_str), Some("cap-item-0000"));
+    assert_eq!(dry.archived_ids.last().map(String::as_str), Some("cap-item-4999"));
+
+    // 2. Real dismiss dismisses the exact same 5,000 oldest items, leaving remaining_count == 2
+    let first = items.archive_batch(&scope, ArchiveBatchOptions::default()).await.unwrap();
+    assert_eq!(first.archived_count, u64::try_from(MAX_BATCH_DISMISS_IDS).unwrap());
+    assert_eq!(first.remaining_count, 2);
+    assert_eq!(first.archived_ids, dry.archived_ids);
+
+    // 3. Second dismiss clears the remaining 2 newest items
+    let second = items.archive_batch(&scope, ArchiveBatchOptions::default()).await.unwrap();
+    assert_eq!(second.archived_count, 2);
+    assert_eq!(second.remaining_count, 0);
+    assert_eq!(second.archived_ids, vec!["cap-item-5000".to_owned(), "cap-item-5001".to_owned()]);
+
+    // 4. Explicit item_ids exceeding MAX_BATCH_DISMISS_IDS rejected with InvalidInput on both APIs
+    let too_many_unique: Vec<String> =
+        (0..=MAX_BATCH_DISMISS_IDS).map(|i| format!("over-{i:05}")).collect();
+    assert!(matches!(
+        items
+            .archive_batch(
+                &ArchiveBatchScope::Items { item_ids: too_many_unique.clone(), feed_id: None },
+                ArchiveBatchOptions::default(),
+            )
+            .await,
+        Err(DbError::InvalidInput(_))
+    ));
+    assert!(matches!(items.restore_batch(&too_many_unique).await, Err(DbError::InvalidInput(_))));
+
+    // Duplicates that collapse to <= MAX_BATCH_DISMISS_IDS unique IDs are accepted cleanly
+    let dup_valid: Vec<String> =
+        (0..(MAX_BATCH_DISMISS_IDS + 50)).map(|i| format!("cap-item-{:04}", i % 10)).collect();
+    assert_eq!(items.restore_batch(&dup_valid).await.unwrap(), 10);
 }

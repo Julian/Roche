@@ -285,7 +285,7 @@ class RankBoardAndGate5UiLogicTest {
                 }
             assertEquals(listOf("i-match"), searched.searchResults.map(InboxEntry::id))
 
-            viewModel.dispatch(MainAction.ArchiveVisibleEntries)
+            viewModel.dispatch(MainAction.ArchiveVisibleEntries())
             viewModel.inboxState.first { state ->
                 state.visibleEntries.map(InboxEntry::id) == listOf("i-other")
             }

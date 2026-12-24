@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     db::Media,
-    domain::{ItemStatus, ProgressSource},
+    domain::{ArchiveBatchOptions, ItemStatus, ProgressSource},
     service::{ItemDetail, RocheService},
 };
 
@@ -37,12 +37,33 @@ pub(super) struct ArchiveBatchRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     all_unread: bool,
+    #[cfg_attr(test, ts(optional = nullable))]
+    older_than_days: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
+    dry_run: bool,
 }
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ArchiveBatchResponse {
     archived_count: u64,
+    archived_ids: Vec<String>,
+    protected_count: u64,
+    remaining_count: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct RestoreBatchRequest {
+    #[serde(default)]
+    item_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct RestoreBatchResponse {
+    restored_count: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,11 +153,29 @@ pub(super) async fn items_archive_batch(
     State(service): State<Arc<RocheService>>,
     ProblemJson(req): ProblemJson<ArchiveBatchRequest>,
 ) -> Result<Json<ArchiveBatchResponse>, ApiError> {
-    let archived_count = service
+    let outcome = service
         .items()
-        .archive_batch(&req.item_ids, req.feed_id.as_deref(), req.all_unread)
+        .archive_batch(
+            &req.item_ids,
+            req.feed_id.as_deref(),
+            req.all_unread,
+            ArchiveBatchOptions { older_than_days: req.older_than_days, dry_run: req.dry_run },
+        )
         .await?;
-    Ok(Json(ArchiveBatchResponse { archived_count }))
+    Ok(Json(ArchiveBatchResponse {
+        archived_count: outcome.archived_count,
+        archived_ids: outcome.archived_ids,
+        protected_count: outcome.protected_count,
+        remaining_count: outcome.remaining_count,
+    }))
+}
+
+pub(super) async fn items_restore_batch(
+    State(service): State<Arc<RocheService>>,
+    ProblemJson(req): ProblemJson<RestoreBatchRequest>,
+) -> Result<Json<RestoreBatchResponse>, ApiError> {
+    let restored_count = service.items().restore_batch(&req.item_ids).await?;
+    Ok(Json(RestoreBatchResponse { restored_count }))
 }
 
 pub(super) async fn items_unarchive(

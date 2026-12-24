@@ -3,6 +3,8 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.ArchiveStateSnapshot
+import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
@@ -15,6 +17,7 @@ import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.settings.AntennaPodImportCoordinator
 import com.grayvines.roche.ui.settings.ConfigSaveFeedback
 import com.grayvines.roche.ui.settings.SettingsFeatureModel
@@ -81,7 +84,7 @@ internal class MainSyncFeedDelegate(
             is MainAction.UpdateFeedUrl -> performUpdateFeedUrl(action.feedId, action.newUrl)
             is MainAction.FeedSettingsAction -> executeFeedSettingsAction(action)
             is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
-            is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action.feedId)
+            is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action)
             is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
             is MainAction.DeleteFeed -> performDeleteFeed(action.feedId)
         }
@@ -252,25 +255,44 @@ internal class MainSyncFeedDelegate(
         }
     }
 
-    private suspend fun performArchiveFeedUnread(feedId: String) {
-        val newIds = host.repository.domainStreams.dao.getUnarchivedItemIdsForFeed(feedId)
-        if (newIds.isEmpty()) return
-        val snapshots =
-            host.repository.inbox.archiveBatchWithSnapshots(
-                entryIds = newIds,
-                feedId = feedId,
+    private suspend fun performArchiveFeedUnread(action: MainAction.ArchiveFeedUnread) {
+        val outcome =
+            host.repository.inbox.archiveBatchWithOutcome(
+                entryIds = emptyList(),
+                feedId = action.feedId,
                 allUnread = false,
+                olderThanDays = action.olderThanDays,
+                cutoffIso = action.cutoffIso,
+                expectedMaxCount = action.expectedMaxCount,
             )
-        if (snapshots.isEmpty()) return
-        val dismissedIds = buildSet {
-            for (snap in snapshots) {
-                add(snap.itemId)
-                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(snap.itemId))
+        if (outcome.abortedNewItemsArrived) {
+            host.updateTransient {
+                it.copy(
+                    activeModal = it.activeModal.clearFeedContext(),
+                    undoEvent = null,
+                    statusBanner = BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE,
+                    messageSequence = it.messageSequence + 1,
+                )
             }
+        } else if (outcome.snapshots.isNotEmpty()) {
+            finishArchiveFeedUnread(outcome.snapshots, action.olderThanDays)
         }
-        host.cleanupRemovedEntries(dismissedIds)
+    }
+
+    private suspend fun finishArchiveFeedUnread(
+        snapshots: List<ArchiveStateSnapshot>,
+        olderThanDays: Int?,
+    ) {
+        val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
+        val linkedSiblingIds =
+            host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+        host.cleanupRemovedEntries(
+            removedIds = dismissedItemIds + linkedSiblingIds,
+            evictFromAudioQueue = false,
+        )
         val count = snapshots.size
         val noun = entryCountNoun(count)
+        val suffix = olderThanDays?.let { " older than $it days" }.orEmpty()
         host.updateTransient {
             it.copy(
                 activeModal = it.activeModal.clearFeedContext(),
@@ -278,7 +300,7 @@ internal class MainSyncFeedDelegate(
                 messageSequence = it.messageSequence + 1,
                 undoEvent =
                     UndoActionEvent(
-                        message = "Dismissed $count $noun in feed",
+                        message = "Dismissed ${formatIntegerCount(count)} $noun$suffix in feed",
                         kind = UndoActionKind.RestoreBatchArchive(snapshots),
                     ),
             )
