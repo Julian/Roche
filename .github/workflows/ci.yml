@@ -235,11 +235,11 @@ jobs:
       - name: Prefetch Gradle distribution, plugins, and dependencies
         run: |
           extra_flags=""
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5; do
             ./android/gradlew -p android --no-configuration-cache prefetchDependencies $extra_flags && break
-            test "$attempt" -lt 3 || exit 1
-            extra_flags="--refresh-dependencies"
-            sleep 5
+            test "$attempt" -lt 5 || exit 1
+            extra_flags="--refresh-dependencies --stacktrace"
+            sleep $((attempt * 10))
           done
       - name: Formatting, detekt, lint, unit tests, release and test builds
         env:

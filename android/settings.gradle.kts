@@ -7,6 +7,9 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        // Google's GCS Maven Central mirror avoids transient Fastly/Sonatype blips on cold CI runs;
+        // mavenCentral() remains right behind it for any brand-new artifacts not yet mirrored.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal() // spotless is only published here
     }
@@ -22,6 +25,7 @@ dependencyResolutionManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
     }
 }
