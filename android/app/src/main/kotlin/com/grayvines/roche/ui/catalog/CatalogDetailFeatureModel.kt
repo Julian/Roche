@@ -20,6 +20,7 @@ import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.ModalUiState
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -93,7 +94,10 @@ private data class DetailStackTarget(
     val previousEntryId: String? = null,
 )
 
-internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
+internal class CatalogDetailFeatureModel(
+    private val catalog: CatalogStore,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
     private val _loadedState = MutableStateFlow(CatalogDetailLoadedState())
     val loadedState: StateFlow<CatalogDetailLoadedState> = _loadedState.asStateFlow()
 
@@ -135,7 +139,7 @@ internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
                         }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     private suspend fun refreshDetailSheet(entryId: String, previousEntryId: String?) {
@@ -150,7 +154,7 @@ internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
             .getOrNull()
         if (loaded != null) {
             val parsed =
-                withContext(Dispatchers.Default) {
+                withContext(computationDispatcher) {
                     parseCatalogDetailMetadata(loaded.entry, loaded.artistLibraryAlbums)
                 }
             _loadedState.value = CatalogDetailLoadedState(detail = loaded, parsedMetadata = parsed)
@@ -182,7 +186,7 @@ internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
                     }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeContextMembership(
@@ -212,7 +216,7 @@ internal class CatalogDetailFeatureModel(private val catalog: CatalogStore) {
                     }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
 }
 
 internal fun parseCatalogDetailMetadata(

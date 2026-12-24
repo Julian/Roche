@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
@@ -46,7 +47,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -98,6 +98,7 @@ internal constructor(
             clockMs = clockMs,
         ),
     private val mutationDebounceMs: Long = DEFAULT_MUTATION_DEBOUNCE_MS,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) : LocalMutationNotifier {
     private val dao = database.dao()
     private val syncMutex = Mutex()
@@ -140,12 +141,12 @@ internal constructor(
             }
         }
     private val autoDownloadJob =
-        CoalescedBackgroundJob(Dispatchers.Default) {
+        CoalescedBackgroundJob(dispatchers.default) {
             autoDownloadEpisodesBestEffort()
             true
         }
     private val cooperativePollJob =
-        CoalescedBackgroundJob(Dispatchers.Default) {
+        CoalescedBackgroundJob(dispatchers.default) {
             runBackgroundCooperativePollPass()
             true
         }
@@ -229,7 +230,7 @@ internal constructor(
 
     private suspend fun <T> runCancellableLocked(block: suspend (runToken: Long) -> T): T =
         withSyncIndicator {
-            withContext(Dispatchers.Default) {
+            withContext(dispatchers.default) {
                 syncMutex.withLock { runTrackedCancellableScope(block) }
             }
         }

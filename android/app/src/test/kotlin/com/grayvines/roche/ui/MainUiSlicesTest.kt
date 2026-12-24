@@ -17,6 +17,7 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -67,15 +69,19 @@ import org.junit.jupiter.api.io.TempDir
 class MainUiSlicesTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var envOrNull: TestRocheEnv? = null
     private val createdViewModels = mutableListOf<MainViewModel>()
 
     private val env: TestRocheEnv
         get() =
             envOrNull
-                ?: TestRocheEnv(tempDir, "main_ui_slices_test.preferences_pb").also {
-                    envOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "main_ui_slices_test.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
 
     private fun createViewModel(
         initialSavedNavigationState: SavedNavigationUiState? = null,
@@ -91,7 +97,8 @@ class MainUiSlicesTest {
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach
@@ -209,10 +216,8 @@ class MainUiSlicesTest {
                 items = listOf("item-1" to "unread", "item-2" to "unread", "item-3" to "archived"),
             )
             val vm = createViewModel()
-            val shellJob =
-                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.shellState.collect {} }
-            val settingsJob =
-                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.settingsState.collect {} }
+            val shellJob = backgroundScope.launch(testDispatcher) { vm.shellState.collect {} }
+            val settingsJob = backgroundScope.launch(testDispatcher) { vm.settingsState.collect {} }
 
             val loaded = vm.shellState.first { !it.isInitialLoading && it.inboxUnreadCount == 2 }
             assertFalse(loaded.isInitialLoading)
@@ -289,6 +294,7 @@ class MainUiSlicesTest {
                     settings = env.settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
                     beforeDomainLoad = { gate.await() },
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val coldVm =
                 MainViewModel(repository = gatedRepo, settingsRepository = env.settings)
@@ -336,10 +342,8 @@ class MainUiSlicesTest {
                 it.copy(serverUrl = "https://roche.example.ts.net", bearerToken = "secret-tok-123")
             }
             val vm = createViewModel()
-            val settingsJob =
-                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.settingsState.collect {} }
-            val modalJob =
-                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.modalState.collect {} }
+            val settingsJob = backgroundScope.launch(testDispatcher) { vm.settingsState.collect {} }
+            val modalJob = backgroundScope.launch(testDispatcher) { vm.modalState.collect {} }
 
             val settings = vm.settingsState.first { it.hasBearerToken && it.feeds.size == 1 }
             val modal = vm.modalState.first { it.hasBearerToken }
@@ -369,6 +373,7 @@ class MainUiSlicesTest {
                     settings = env.settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
                     beforeDomainLoad = { gate.await() },
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val vm =
                 MainViewModel(
@@ -384,8 +389,7 @@ class MainUiSlicesTest {
             )
 
             gate.complete(Unit)
-            val readerJob =
-                backgroundScope.launch(UnconfinedTestDispatcher()) { vm.readerState.collect {} }
+            val readerJob = backgroundScope.launch(testDispatcher) { vm.readerState.collect {} }
             val settledReader =
                 vm.readerState.first {
                     it.activeReaderEntry?.id == "rdr-1" && !it.isReaderHydrating
@@ -405,8 +409,7 @@ class MainUiSlicesTest {
             items = listOf("u-1" to "unread", "a-1" to "archived"),
         )
         val vm = createViewModel()
-        val inboxJob =
-            backgroundScope.launch(UnconfinedTestDispatcher()) { vm.inboxState.collect {} }
+        val inboxJob = backgroundScope.launch(testDispatcher) { vm.inboxState.collect {} }
 
         val unread = vm.inboxState.first { it.visibleEntries.map { e -> e.id } == listOf("u-1") }
         assertFalse(unread.isInitialLoading)
@@ -601,19 +604,24 @@ class MainUiSlicesTest {
 class MainUiSlicesLifecycleTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var envOrNull: TestRocheEnv? = null
     private val createdViewModels = mutableListOf<MainViewModel>()
 
     private val env: TestRocheEnv
         get() =
             envOrNull
-                ?: TestRocheEnv(tempDir, "main_ui_slices_lifecycle_test.preferences_pb").also {
-                    envOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "main_ui_slices_lifecycle_test.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach

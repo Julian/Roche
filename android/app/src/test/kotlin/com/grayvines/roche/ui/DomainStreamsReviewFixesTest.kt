@@ -22,6 +22,7 @@ import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.data.toEnabledDrawsStamp
 import com.grayvines.roche.data.toEntryContextModalStamp
 import com.grayvines.roche.data.toFeedsStamp
@@ -46,6 +47,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -63,19 +65,24 @@ import org.junit.jupiter.api.io.TempDir
 class DomainStreamsReviewFixesTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private val createdViewModels = mutableListOf<MainViewModel>()
     private var envOrNull: TestRocheEnv? = null
 
     private val env: TestRocheEnv
         get() =
             envOrNull
-                ?: TestRocheEnv(tempDir, "domain_streams_review_fixes.preferences_pb").also {
-                    envOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "domain_streams_review_fixes.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach
@@ -100,10 +107,10 @@ class DomainStreamsReviewFixesTest {
             val (wtr1, wtr2, bookIds) = seedComparisonFixture()
             val vm = createViewModel()
             vm.dispatch(MainAction.OpenWantQueue(WANT_TO_READ_COLLECTION_ID))
-            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
-            val queueJob = launch(UnconfinedTestDispatcher()) { vm.queueState.collect {} }
-            val diaryJob = launch(UnconfinedTestDispatcher()) { vm.diaryState.collect {} }
-            val modalJob = launch(UnconfinedTestDispatcher()) { vm.modalState.collect {} }
+            val homeJob = launch(testDispatcher) { vm.homeState.collect {} }
+            val queueJob = launch(testDispatcher) { vm.queueState.collect {} }
+            val diaryJob = launch(testDispatcher) { vm.diaryState.collect {} }
+            val modalJob = launch(testDispatcher) { vm.modalState.collect {} }
             try {
                 vm.homeState.first {
                     !it.isInitialLoading && it.catalog.wantToReadPreview.size == 2
@@ -291,7 +298,7 @@ class DomainStreamsReviewFixesTest {
                 )
             )
             val vm = createViewModel()
-            val modalJob = launch(UnconfinedTestDispatcher()) { vm.modalState.collect {} }
+            val modalJob = launch(testDispatcher) { vm.modalState.collect {} }
             try {
                 vm.dispatch(MainAction.OpenContextSheet("art-hn"))
                 vm.modalState.first { it.entryById["art-hn"] != null }
@@ -338,7 +345,7 @@ class DomainStreamsReviewFixesTest {
             )
         }
         val vm = createViewModel()
-        val searchJob = launch(UnconfinedTestDispatcher()) { vm.searchState.collect {} }
+        val searchJob = launch(testDispatcher) { vm.searchState.collect {} }
         try {
             vm.dispatch(MainAction.OpenSearch)
             val loaded =
@@ -462,8 +469,8 @@ class DomainStreamsReviewFixesTest {
             catalog.prewarmEpInBackgroundIfNeeded()
 
             val vm = createViewModel()
-            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
-            val queueJob = launch(UnconfinedTestDispatcher()) { vm.queueState.collect {} }
+            val homeJob = launch(testDispatcher) { vm.homeState.collect {} }
+            val queueJob = launch(testDispatcher) { vm.queueState.collect {} }
             try {
                 val initialHome =
                     vm.homeState.first {
@@ -544,7 +551,7 @@ class DomainStreamsReviewFixesTest {
             val catalog = env.repository.catalog
             catalog.prewarmEpInBackgroundIfNeeded()
             val vm = createViewModel()
-            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
+            val homeJob = launch(testDispatcher) { vm.homeState.collect {} }
             try {
                 vm.homeState.first { !it.isInitialLoading }
                 val loadsBefore = env.repository.domainStreams.homeLoadCount.get()
@@ -619,7 +626,7 @@ class DomainStreamsReviewFixesTest {
             catalog.prewarmEpInBackgroundIfNeeded()
 
             val vm = createViewModel()
-            val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
+            val homeJob = launch(testDispatcher) { vm.homeState.collect {} }
             try {
                 val loaded =
                     vm.homeState.first {

@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSeeder
@@ -80,6 +81,7 @@ internal constructor(
     val boards: BoardRepository,
     val audioQueue: AudioQueueStore,
     val simulcast: SimulcastRepository,
+    internal val dispatchers: RocheDispatchers = RocheDispatchers.Default,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
 ) {
     private val prewarmedAlbumKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
@@ -122,6 +124,7 @@ internal constructor(
         val clockMs: () -> Long,
         val serverConnectivity: ServerConnectivityState,
         val localPeerIdProvider: suspend () -> String,
+        val dispatchers: RocheDispatchers = RocheDispatchers.Default,
         val beforeDomainLoad: (suspend () -> Unit)? = null,
     )
 
@@ -153,6 +156,7 @@ internal constructor(
                     isVpnActive = networkTierProvider::isVpnTransportActive,
                     clockMs = clockMs,
                 ),
+            dispatchers: RocheDispatchers = RocheDispatchers.Default,
             beforeDomainLoad: (suspend () -> Unit)? = null,
         ): RocheRepository {
             val inputs =
@@ -169,6 +173,7 @@ internal constructor(
                     clockMs = clockMs,
                     serverConnectivity = serverConnectivity,
                     localPeerIdProvider = settings::currentLocalPeerId,
+                    dispatchers = dispatchers,
                     beforeDomainLoad = beforeDomainLoad,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
@@ -204,6 +209,7 @@ internal constructor(
                     backgroundScope = inputs.backgroundScope,
                     clockMs = inputs.clockMs,
                     serverConnectivity = inputs.serverConnectivity,
+                    dispatchers = inputs.dispatchers,
                 )
             val catalog =
                 CatalogStore(
@@ -215,16 +221,10 @@ internal constructor(
             return CoreGraph(offlineCache, boardRegistry, sync, catalog)
         }
 
-        private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
-            val domainStreams = DomainStreams(core.catalog, core.sync, inputs.beforeDomainLoad)
-            val inbox =
-                InboxRepository(
-                    catalog = core.catalog,
-                    offlineCacheManager = core.offlineCache,
-                    localPeerIdProvider = inputs.localPeerIdProvider,
-                    mutationNotifier = core.sync,
-                    cacheDir = inputs.cacheDir,
-                )
+        private fun createFeedAndBoardRepositories(
+            inputs: GraphInputs,
+            core: CoreGraph,
+        ): Pair<FeedRepository, BoardRepository> {
             val feeds =
                 FeedRepository(
                     serverApi = inputs.serverApi,
@@ -236,6 +236,7 @@ internal constructor(
                     mutationNotifier = core.sync,
                     cacheDir = inputs.cacheDir,
                     backgroundScope = inputs.backgroundScope,
+                    dispatchers = inputs.dispatchers,
                 )
             val boards =
                 BoardRepository(
@@ -245,7 +246,29 @@ internal constructor(
                     boardAdapterRegistry = core.boardRegistry,
                     syncManager = core.sync,
                     feedRepository = feeds,
+                    dispatchers = inputs.dispatchers,
                 )
+            return feeds to boards
+        }
+
+        private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
+            val domainStreams =
+                DomainStreams(
+                    catalog = core.catalog,
+                    syncManager = core.sync,
+                    beforeDomainLoad = inputs.beforeDomainLoad,
+                    dispatchers = inputs.dispatchers,
+                )
+            val inbox =
+                InboxRepository(
+                    catalog = core.catalog,
+                    offlineCacheManager = core.offlineCache,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                    cacheDir = inputs.cacheDir,
+                    dispatchers = inputs.dispatchers,
+                )
+            val (feeds, boards) = createFeedAndBoardRepositories(inputs, core)
             val audioQueue = AudioQueueStore(core.catalog, inputs.localPeerIdProvider, core.sync)
             val simulcast =
                 SimulcastRepository(
@@ -265,6 +288,7 @@ internal constructor(
                 boards = boards,
                 audioQueue = audioQueue,
                 simulcast = simulcast,
+                dispatchers = inputs.dispatchers,
                 albumStreamingResolver = inputs.albumStreamingResolver,
             )
         }

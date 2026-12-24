@@ -16,6 +16,7 @@ import com.grayvines.roche.data.missingFeedError
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -65,6 +66,7 @@ internal class YoutubeBackfillCoordinator(
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
     private val clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     suspend fun backfillYoutubeFeed(
         feedId: String,
@@ -72,7 +74,7 @@ internal class YoutubeBackfillCoordinator(
         maxPages: Int = DEFAULT_YT_BACKFILL_MAX_PAGES,
         skipKnownPages: Boolean = true,
     ): YoutubeBackfillResult =
-        withContext(Dispatchers.Default) {
+        withContext(computationDispatcher) {
             require(maxPages > 0) { "maxPages must be positive" }
             val dao = database.dao()
             val feed = dao.getFeedById(feedId) ?: missingFeedError(feedId)

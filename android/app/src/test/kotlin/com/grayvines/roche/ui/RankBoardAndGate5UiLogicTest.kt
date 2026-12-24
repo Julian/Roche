@@ -16,6 +16,7 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.tailnetServerApi
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.media.MAX_BITMAP_DIMENSION_PX
 import com.grayvines.roche.media.MAX_CONCURRENT_IMAGE_LOADS
 import com.grayvines.roche.media.MediaStorageLayout
@@ -57,6 +58,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -76,15 +78,19 @@ import org.junit.jupiter.api.io.TempDir
 class RankBoardAndGate5UiLogicTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var testEnvOrNull: TestRocheEnv? = null
     private var viewModelOrNull: MainViewModel? = null
 
     private val testEnv: TestRocheEnv
         get() =
             testEnvOrNull
-                ?: TestRocheEnv(tempDir, "gate5_settings.preferences_pb").also {
-                    testEnvOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "gate5_settings.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { testEnvOrNull = it }
 
     private val database: RocheDatabase
         get() = testEnv.database
@@ -104,7 +110,8 @@ class RankBoardAndGate5UiLogicTest {
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach
@@ -712,6 +719,7 @@ class RankBoardAndGate5UiLogicTest {
                 settings = settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
                 beforeDomainLoad = { snapshotGate.await() },
+                dispatchers = testDispatchers(testDispatcher),
             )
         val recreatedVm =
             MainViewModel(
@@ -769,6 +777,7 @@ class RankBoardAndGate5UiLogicTest {
                 database = database,
                 settings = settings,
                 transport = { HttpResponse(statusCode = 200, body = "{}") },
+                dispatchers = testDispatchers(testDispatcher),
             )
         val staleVm =
             MainViewModel(

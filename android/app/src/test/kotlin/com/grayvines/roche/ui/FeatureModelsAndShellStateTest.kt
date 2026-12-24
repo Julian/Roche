@@ -14,6 +14,7 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
@@ -51,6 +52,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -68,15 +70,19 @@ import org.junit.jupiter.api.io.TempDir
 class FeatureModelsAndShellStateTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var envOrNull: TestRocheEnv? = null
     private var viewModelOrNull: MainViewModel? = null
 
     private val env: TestRocheEnv
         get() =
             envOrNull
-                ?: TestRocheEnv(tempDir, "feature_models_test.preferences_pb").also {
-                    envOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "feature_models_test.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
 
     private val viewModel: MainViewModel
         get() =
@@ -86,7 +92,8 @@ class FeatureModelsAndShellStateTest {
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach

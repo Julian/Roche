@@ -14,6 +14,7 @@ import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.shell.MainAction
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -94,7 +95,10 @@ private data class BrowseCatalogQueryKey(
     val limit: Int,
 )
 
-internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) {
+internal class CatalogCollectionFeatureModel(
+    private val catalog: CatalogStore,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
     private val activeStatusOverride = MutableStateFlow<Pair<String, ListStatusFilter?>?>(null)
     private val activeTierOverride = MutableStateFlow<Pair<String, Char?>?>(null)
     private val activeKindOverride = MutableStateFlow<Pair<String, EntryKind?>?>(null)
@@ -153,7 +157,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                     }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     /** Cold flow loading Starred catalog page ONLY while Starred destination is subscribed. */
@@ -175,7 +179,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                 refreshStarredCollection(rev, params)
                 _starredCollectionState.value
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     /** Cold flow loading the active Want queue page ONLY while Queue destination is subscribed. */
@@ -204,7 +208,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                     }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     /** Cold flow loading blank catalog browse ONLY while Search is open with blank query. */
@@ -240,7 +244,7 @@ internal class CatalogCollectionFeatureModel(private val catalog: CatalogStore) 
                         }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     fun setCollectionStatusFilter(collectionId: String?, status: ListStatusFilter?) {

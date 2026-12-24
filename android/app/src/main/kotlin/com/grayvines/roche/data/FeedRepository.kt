@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.normalizeTagName
@@ -41,7 +42,6 @@ import com.grayvines.roche.model.normalized
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +69,7 @@ internal constructor(
     private val cacheDir: File? = null,
     private val backgroundScope: CoroutineScope? = null,
     private val sharedPdfCacheStore: SharedPdfCacheStore = SharedPdfCacheStore(cacheDir),
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
@@ -78,6 +79,7 @@ internal constructor(
             publicWebFetcher = publicWebFetcher,
             localPeerIdProvider = settings::currentLocalPeerId,
             mutationNotifier = mutationNotifier,
+            computationDispatcher = dispatchers.default,
         )
     private val wantToReadContext =
         WantToReadEnrichmentContext(
@@ -178,7 +180,7 @@ internal constructor(
         }
 
     internal suspend fun importOpml(opmlXml: String): Result<Int> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 importOpmlCore(
                     database = database,
@@ -192,7 +194,7 @@ internal constructor(
         }
 
     internal suspend fun exportOpml(): Result<String> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 exportOpmlCore(
                     dao = dao,
@@ -204,14 +206,14 @@ internal constructor(
         }
 
     internal suspend fun previewAntennaPodImport(backupFile: File): Result<AntennaPodImportReport> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 previewAntennaPodBackup(database = database, backupFile = backupFile)
             }
         }
 
     internal suspend fun importAntennaPodBackup(backupFile: File): Result<AntennaPodImportReport> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 catalog.ensureSystemSeeded()
                 val outcome =
@@ -350,7 +352,7 @@ internal constructor(
     }
 
     suspend fun refreshFeed(feedId: String): Result<String> = syncManager.withSyncIndicator {
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 catalog.ensureSystemSeeded()
                 val currentSettings = settings.settings.first()
@@ -395,7 +397,7 @@ internal constructor(
         )
 
     suspend fun deleteFeed(feedId: String): Result<String> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 deleteFeedLocally(
                     database = database,
@@ -411,7 +413,7 @@ internal constructor(
         entryId: String,
         forceRefresh: Boolean = false,
     ): Result<CatalogEnrichOutcome> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val cleanId = entryId.trim()
                 if (cleanId.isEmpty()) {
@@ -447,7 +449,7 @@ internal constructor(
         awaitPdfCacheCopy: Boolean = false,
         allowOverwriteExistingPdf: Boolean = false,
     ): SaveUrlResult =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             saveWantToReadUrl(
                 context = wantToReadContext,
                 inputUrl = inputUrl,
@@ -466,7 +468,7 @@ internal constructor(
         feedType: FeedType? = null,
         showInInbox: Boolean? = null,
     ): Result<SaveUrlResult> = syncManager.withSyncIndicator {
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val isYtInput = isYoutubeFeedInput(inputUrl)
                 if (feedType == FeedType.YOUTUBE) {

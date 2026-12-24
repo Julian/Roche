@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -27,6 +28,7 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,6 +104,7 @@ fun mockRepository(
     backgroundScope: CoroutineScope? = null,
     albumStreamingResolver: AlbumStreamingResolver? = null,
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
+    dispatchers: RocheDispatchers = RocheDispatchers.Default,
     beforeDomainLoad: (suspend () -> Unit)? = null,
 ): RocheRepository =
     RocheRepository.create(
@@ -114,8 +117,12 @@ fun mockRepository(
         backgroundScope = backgroundScope,
         albumStreamingResolver = albumStreamingResolver,
         maxOfflineCacheBytes = maxOfflineCacheBytes,
+        dispatchers = dispatchers,
         beforeDomainLoad = beforeDomainLoad,
     )
+
+fun testDispatchers(dispatcher: CoroutineDispatcher): RocheDispatchers =
+    RocheDispatchers(default = dispatcher, io = Dispatchers.IO)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 fun TestScope.collectInBackground(flow: Flow<*>): Job =
@@ -135,7 +142,12 @@ class ManagedTestDatabase(allowMainThreadQueries: Boolean = false) : AutoCloseab
     }
 }
 
-class TestRocheEnv(tempDir: File, prefsFileName: String = "test_settings.preferences_pb") {
+class TestRocheEnv(
+    tempDir: File,
+    prefsFileName: String = "test_settings.preferences_pb",
+    val dispatchers: RocheDispatchers = RocheDispatchers.Default,
+    prewarmSettings: Boolean = true,
+) {
     private val managedDb = ManagedTestDatabase()
     val database: RocheDatabase
         get() = managedDb.database
@@ -153,7 +165,14 @@ class TestRocheEnv(tempDir: File, prefsFileName: String = "test_settings.prefere
             database = database,
             settings = settings,
             transport = { HttpResponse(statusCode = 200, body = "{}") },
+            dispatchers = dispatchers,
         )
+
+    init {
+        if (prewarmSettings) {
+            runBlocking { settings.prewarm() }
+        }
+    }
 
     suspend fun seedDefaultData() {
         val dao = database.dao()

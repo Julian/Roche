@@ -155,9 +155,18 @@ internal constructor(
         DiaryFeatureModel(
             catalog = repository.catalog,
             beforeDiaryLoad = repository.domainStreams.beforeDomainLoad,
+            computationDispatcher = repository.dispatchers.default,
         )
-    private val catalogCollectionFeature = CatalogCollectionFeatureModel(repository.catalog)
-    private val catalogDetailFeature = CatalogDetailFeatureModel(repository.catalog)
+    private val catalogCollectionFeature =
+        CatalogCollectionFeatureModel(
+            catalog = repository.catalog,
+            computationDispatcher = repository.dispatchers.default,
+        )
+    private val catalogDetailFeature =
+        CatalogDetailFeatureModel(
+            catalog = repository.catalog,
+            computationDispatcher = repository.dispatchers.default,
+        )
     internal val searchFeature =
         SearchFeatureModel(
             scope = viewModelScope,
@@ -208,6 +217,7 @@ internal constructor(
             transientState = transientState,
             inboxFeedsFeature = inboxFeedsFeature,
             stopTimeoutMillis = sliceStopTimeoutMillis,
+            computationDispatcher = repository.dispatchers.default,
         )
 
     private val homeController = HomeDestinationController(destinationEnv, drawLauncherFeature)
