@@ -183,13 +183,15 @@ private fun AlbumDetailHero(
 internal fun AlbumHeroCoverButton(
     entry: CatalogEntryItem,
     onClick: () -> Unit,
+    primaryThumbnailUrl: String? = entry.thumbnailUrl,
+    fallbackThumbnailUrl: String? = null,
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Artwork
     val painter =
         rememberHighResImagePainter(
-            primaryKey = entry.thumbnailUrl,
-            fallbackKey = null,
+            primaryKey = primaryThumbnailUrl,
+            fallbackKey = fallbackThumbnailUrl,
             filterQuality = FilterQuality.Medium,
         )
     val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }

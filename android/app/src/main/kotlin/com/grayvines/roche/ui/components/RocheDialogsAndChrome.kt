@@ -80,9 +80,13 @@ internal fun RocheSelectMenuItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fontSize: TextUnit = TextUnit.Unspecified,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     DropdownMenuItem(
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
         text = {
             Text(
                 text = if (selected) "✓ $label" else label,

@@ -166,6 +166,9 @@ private fun buildLinkedSources(
             duration = opened.duration,
             isCurrent = true,
             linkOrigin = null,
+            thumbnailUrl = opened.effectiveThumbnailUrl,
+            feedThumbnailUrl = opened.feedThumbnailUrl,
+            faviconCandidates = opened.faviconCandidates,
         )
     )
     for (sib in siblings) {
@@ -183,6 +186,9 @@ private fun buildLinkedSources(
                 duration = e.duration,
                 isCurrent = false,
                 linkOrigin = sib.linkOrigin,
+                thumbnailUrl = e.effectiveThumbnailUrl,
+                feedThumbnailUrl = e.feedThumbnailUrl,
+                faviconCandidates = e.faviconCandidates,
             )
         )
     }

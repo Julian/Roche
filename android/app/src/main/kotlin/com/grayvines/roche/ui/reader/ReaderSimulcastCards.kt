@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.ui.reader
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -36,18 +39,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderLinkedSource
 import com.grayvines.roche.model.ReaderSimulcastBundle
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -313,8 +321,14 @@ private fun LinkedSourceSheetRow(
     onOpenExternalUrl: (String) -> Unit,
     onUnlink: (() -> Unit)?,
 ) {
-    val colors = LocalRocheColors.current
-    val deArrow = rememberDeArrowUi(source.url, source.title, null)
+    val baseThumb =
+        resolveSimulcastBaseThumbnail(
+            thumbnailUrl = source.thumbnailUrl,
+            feedThumbnailUrl = source.feedThumbnailUrl,
+            entryKind = source.entryKind,
+            feedType = source.feedType,
+        )
+    val deArrow = rememberDeArrowUi(source.url, source.title, baseThumb)
     val cleanTitle =
         remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
@@ -329,47 +343,144 @@ private fun LinkedSourceSheetRow(
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
+            SimulcastRowLeadingThumbnail(
+                deArrow = deArrow,
+                entryKind = source.entryKind,
+                feedType = source.feedType,
+                faviconCandidates = source.faviconCandidates,
+                url = source.url,
+                feedTitle = cleanFeed.ifBlank { cleanTitle },
+                offlineItemId = source.entryId,
+            )
+            SimulcastRowTextColumn(
+                cleanTitle = cleanTitle,
+                meta = meta,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = cleanTitle,
-                    color = colors.textPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = meta,
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (source.url.isNotBlank()) {
-                HeaderActionButton(
-                    label = "Open ↗",
-                    contentDescription = "Open $cleanTitle",
-                    style = RocheButtonStyle.SECONDARY,
-                    onClick = { onOpenExternalUrl(source.url) },
-                )
-            }
-            if (onUnlink != null) {
-                HeaderActionButton(
-                    label = "Unlink",
-                    contentDescription = "Unlink $cleanTitle",
-                    style = RocheButtonStyle.SECONDARY,
-                    onClick = onUnlink,
-                    modifier = Modifier.testTag("unlink_source_btn_${source.entryId}"),
-                )
-            }
+            )
+            LinkedSourceRowActions(
+                source = source,
+                cleanTitle = cleanTitle,
+                onOpenExternalUrl = onOpenExternalUrl,
+                onUnlink = onUnlink,
+            )
         }
+    }
+}
+
+internal fun resolveSimulcastBaseThumbnail(
+    thumbnailUrl: String?,
+    feedThumbnailUrl: String?,
+    entryKind: EntryKind,
+    feedType: FeedType?,
+): String? {
+    val direct = thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() && !isNonThumbnailUrl(it) }
+    if (direct != null) return direct
+    return feedThumbnailUrl?.trim()?.takeIf {
+        it.isNotEmpty() &&
+            !isNonThumbnailUrl(it) &&
+            (entryKind == EntryKind.PODCAST_EPISODE || feedType == FeedType.PODCAST)
+    }
+}
+
+@Composable
+internal fun SimulcastRowTextColumn(
+    cleanTitle: String,
+    meta: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = cleanTitle,
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (meta.isNotBlank()) {
+            Text(
+                text = meta,
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinkedSourceRowActions(
+    source: ReaderLinkedSource,
+    cleanTitle: String,
+    onOpenExternalUrl: (String) -> Unit,
+    onUnlink: (() -> Unit)?,
+) {
+    if (source.url.isNotBlank()) {
+        HeaderActionButton(
+            label = "Open ↗",
+            contentDescription = "Open $cleanTitle",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = { onOpenExternalUrl(source.url) },
+        )
+    }
+    if (onUnlink != null) {
+        HeaderActionButton(
+            label = "Unlink",
+            contentDescription = "Unlink $cleanTitle",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onUnlink,
+            modifier = Modifier.testTag("unlink_source_btn_${source.entryId}"),
+        )
+    }
+}
+
+@Composable
+internal fun SimulcastRowLeadingThumbnail(
+    deArrow: DeArrowUiResult,
+    entryKind: EntryKind,
+    feedType: FeedType?,
+    faviconCandidates: List<String>,
+    url: String?,
+    feedTitle: String,
+    offlineItemId: String? = null,
+) {
+    val colors = LocalRocheColors.current
+    val painter =
+        rememberEntryThumbnailPainter(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            offlineItemId = offlineItemId,
+        )
+    val isSquareAudio = entryKind == EntryKind.PODCAST_EPISODE || feedType == FeedType.PODCAST
+    if (painter != null) {
+        val shape = RocheShapes.Small
+        val width = if (isSquareAudio) 36.dp else 48.dp
+        val height = if (isSquareAudio) 36.dp else 32.dp
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier =
+                Modifier.size(width = width, height = height)
+                    .clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, shape),
+        )
+    } else {
+        val domain = remember(url) { url?.let(::extractCleanDomain).orEmpty() }
+        SiteFaviconBadge(
+            faviconCandidates = faviconCandidates,
+            domain = domain,
+            title = feedTitle,
+            feedType = feedType,
+            size = 28.dp,
+        )
     }
 }
 

@@ -74,6 +74,51 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         response.body
     }
 
+    internal suspend fun fetchHtmlHeadPrefix(
+        url: String,
+        maxBytes: Int = DEFAULT_HTML_HEAD_PREFIX_BYTES,
+    ): Result<HtmlHeadPrefix?> = runSuspendCatching {
+        val trimmed = url.trim()
+        require(trimmed.length <= MAX_PUBLIC_PREVIEW_URL_LEN) {
+            "Preview URL exceeds maximum length ($MAX_PUBLIC_PREVIEW_URL_LEN)"
+        }
+        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val boundedMax = maxBytes.coerceIn(1, MAX_PUBLIC_HTML_BYTES)
+        val response =
+            transport.execute(
+                HttpRequest(
+                    method = METHOD_GET_PUBLIC,
+                    url = trimmed,
+                    headers =
+                        mapOf(
+                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
+                            HEADER_ACCEPT to PUBLIC_HTML_HEAD_PREFIX_ACCEPT,
+                            HEADER_ACCEPT_ENCODING to ENCODING_IDENTITY,
+                        ),
+                    requirePublicIp = true,
+                    maxResponseBytes = boundedMax,
+                    truncateToMaxResponseBytes = true,
+                    htmlHeadPrefixOnly = true,
+                )
+            )
+        ensureExternalSuccess(response)
+        val contentType = response.headerValue(HEADER_CONTENT_TYPE_PUBLIC)
+        val rawBodyBytes = response.bodyBytes
+        val body = response.body
+        val rejected =
+            !isAllowedHtmlHeadContentType(contentType) ||
+                rawBodyBytes != null && looksLikeBinaryPrefix(rawBodyBytes) ||
+                looksLikeBinaryDecodedHtml(body)
+        if (rejected) {
+            null
+        } else {
+            HtmlHeadPrefix(
+                html = body,
+                finalUrl = response.finalUrl?.takeIf { it.isNotBlank() } ?: trimmed,
+            )
+        }
+    }
+
     internal suspend fun fetchJson(
         url: String,
         headers: Map<String, String> = emptyMap(),
@@ -321,6 +366,8 @@ private const val METHOD_GET_PUBLIC = "GET"
 private const val METHOD_POST_PUBLIC = "POST"
 internal const val MAX_PUBLIC_FEED_BYTES = 50 * 1024 * 1024
 internal const val MAX_PUBLIC_HTML_BYTES = 5 * 1024 * 1024
+internal const val DEFAULT_HTML_HEAD_PREFIX_BYTES = 131_072
+internal const val MAX_PUBLIC_PREVIEW_URL_LEN = 2_048
 internal const val MAX_PUBLIC_JSON_BYTES = 5 * 1024 * 1024
 internal const val MAX_PUBLIC_PDF_BYTES = 25 * 1024 * 1024
 private const val MIN_PDF_BYTES = 5
@@ -329,6 +376,8 @@ private const val PUBLIC_FEED_ACCEPT =
     "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"
 private const val PUBLIC_HTML_ACCEPT =
     "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8"
+private const val PUBLIC_HTML_HEAD_PREFIX_ACCEPT =
+    "text/html, application/xhtml+xml;q=0.9, */*;q=0.1"
 private const val PUBLIC_JSON_ACCEPT = "application/json, */*;q=0.5"
 private const val PUBLIC_IMAGE_ACCEPT =
     "image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8"

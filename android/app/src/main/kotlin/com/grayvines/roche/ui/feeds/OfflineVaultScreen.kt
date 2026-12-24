@@ -42,8 +42,11 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.ui.components.DeArrowUiResult
+import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -60,6 +63,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.OfflineUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @Composable
@@ -332,21 +336,45 @@ private fun OfflineVaultEntryRow(
     onRemove: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val effectiveThumb =
+        remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, effectiveThumb)
+    val isAudioEntry =
+        entry.isPlayableAudio ||
+            entry.isPodcastEpisode ||
+            entry.contentType == com.grayvines.roche.model.ContentType.AUDIO
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .clickable(onClick = onOpen)
                 .semantics { role = Role.Button }
-                .padding(vertical = 12.dp)
+                .padding(vertical = 10.dp)
                 .testTag("offline_row_${entry.id}"),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (isAudioEntry) {
+            PodcastArtworkBox(
+                entry = entry,
+                size = 44.dp,
+                cornerRadius = RocheCornerRadius.Small,
+            )
+        } else {
+            EntryLandscapeThumbnail(
+                entry = entry,
+                width = 76.dp,
+                height = 50.dp,
+                cornerRadius = RocheCornerRadius.Small,
+                showBorder = true,
+                deArrow = deArrow,
+            )
+        }
         OfflineVaultMetaColumn(
             entry = entry,
+            deArrow = deArrow,
             cachedBytes = cachedBytes,
             isPlayedOrRead = isPlayedOrRead,
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            modifier = Modifier.weight(1f),
         )
         if (isDownloading) {
             CircularProgressIndicator(
@@ -367,12 +395,12 @@ private fun OfflineVaultEntryRow(
 @Composable
 private fun OfflineVaultMetaColumn(
     entry: InboxEntry,
+    deArrow: DeArrowUiResult,
     cachedBytes: Long?,
     isPlayedOrRead: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val deArrow = rememberDeArrowUi(entry.url, entry.title, null)
     val sizePart =
         cachedBytes?.takeIf { it > 0L }?.let { " · ${formatHumanByteSize(it)}" }.orEmpty()
     val playedLabel =

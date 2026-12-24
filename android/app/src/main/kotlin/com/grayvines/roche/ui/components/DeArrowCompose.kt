@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.youtubeThumbnailUrlForVideoId
 import com.grayvines.roche.data.dearrow.DeArrowRepository
 import com.grayvines.roche.data.dearrow.DeArrowVideoState
 import com.grayvines.roche.model.InboxEntry
@@ -45,8 +46,8 @@ internal fun rememberDeArrowUi(
     val enabled by
         repo?.enabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val videoId =
-        remember(enabled, url) {
-            if (enabled && !url.isNullOrBlank() && url.contains("youtu", ignoreCase = true)) {
+        remember(url) {
+            if (!url.isNullOrBlank() && url.contains("youtu", ignoreCase = true)) {
                 dearrowExtractVideoId(url)
             } else {
                 null
@@ -82,9 +83,9 @@ internal fun rememberDeArrowUiByVideoId(
     val enabled by
         repo?.enabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val validId =
-        remember(enabled, videoId) {
+        remember(videoId) {
             val clean = videoId?.trim()
-            if (enabled && !clean.isNullOrEmpty() && dearrowIsValidVideoId(clean)) clean else null
+            if (!clean.isNullOrEmpty() && dearrowIsValidVideoId(clean)) clean else null
         }
     return rememberDeArrowUiForVideoId(
         repo = repo,
@@ -109,8 +110,8 @@ private fun rememberDeArrowUiForVideoId(
         }
     }
     return if (repo == null || !enabled || videoId == null) {
-        remember(originalTitle, originalThumbnailUrl) {
-            inactiveDeArrowUiResult(originalTitle, originalThumbnailUrl)
+        remember(videoId, originalTitle, originalThumbnailUrl) {
+            inactiveDeArrowUiResult(videoId, originalTitle, originalThumbnailUrl)
         }
     } else {
         rememberActiveDeArrowUi(
@@ -122,15 +123,25 @@ private fun rememberDeArrowUiForVideoId(
     }
 }
 
-private fun inactiveDeArrowUiResult(
+internal fun inactiveDeArrowUiResult(
+    videoId: String?,
     originalTitle: String,
     originalThumbnailUrl: String?,
-): DeArrowUiResult =
-    DeArrowUiResult(
+): DeArrowUiResult {
+    val cleanOriginal = originalThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val ytFallback = youtubeThumbnailUrlForVideoId(videoId)
+    val primaryThumb = cleanOriginal ?: ytFallback
+    val fallbackThumb =
+        if (cleanOriginal != null && ytFallback != null && cleanOriginal != ytFallback) {
+            ytFallback
+        } else {
+            null
+        }
+    return DeArrowUiResult(
         videoId = null,
         displayTitle = originalTitle,
-        primaryThumbnailUrl = originalThumbnailUrl,
-        fallbackThumbnailUrl = null,
+        primaryThumbnailUrl = primaryThumb,
+        fallbackThumbnailUrl = fallbackThumb,
         hasTitleOverride = false,
         hasThumbnailOverride = false,
         isDeArrowThumbnail = false,
@@ -138,6 +149,7 @@ private fun inactiveDeArrowUiResult(
         isShowingOriginal = false,
         onToggleShowOriginal = null,
     )
+}
 
 @Composable
 private fun rememberActiveDeArrowUi(

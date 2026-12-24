@@ -1,6 +1,8 @@
 <script lang="ts">
   import { endpoints } from '../../lib/api/endpoints';
+  import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import type { ReaderFetchErrorNotice } from '../../lib/utils/readerFetchError';
+  import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
 
   interface Props {
     contentHtml: string | null;
@@ -8,6 +10,8 @@
     pdfMediaId: string | null;
     pdfIframeLoaded: boolean;
     titlePlain: string;
+    thumbnailUrl?: string | null;
+    fallbackThumbnailUrl?: string | null;
     hasVideoSrc: boolean;
     isVideo: boolean;
     fetchErrorNotice: ReaderFetchErrorNotice | null;
@@ -25,6 +29,8 @@
     pdfMediaId,
     pdfIframeLoaded,
     titlePlain,
+    thumbnailUrl = null,
+    fallbackThumbnailUrl = null,
     hasVideoSrc,
     isVideo,
     fetchErrorNotice,
@@ -35,7 +41,53 @@
     onRetryFetch,
     proseEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
+
+  const leadImg = createFallbackImageState({
+    getSrc: () => thumbnailUrl,
+    getFallbackSrc: () => fallbackThumbnailUrl,
+    sanitize: safeUsableArtworkUrl,
+  });
 </script>
+
+{#snippet fallbackLeadPreview()}
+  {#if leadImg.hasImage && leadImg.activeSrc}
+    {#key leadImg.activeSrc}
+      {@const expectedSrc = leadImg.activeSrc}
+      <figure class="reader-fallback-preview">
+        {#if itemHref}
+          <a
+            class="reader-fallback-preview-link"
+            href={itemHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            tabindex="-1"
+            aria-hidden="true"
+          >
+            <img
+              class="reader-fallback-preview-img"
+              src={expectedSrc}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              referrerpolicy="no-referrer"
+              onerror={() => leadImg.handleError(expectedSrc)}
+            />
+          </a>
+        {:else}
+          <img
+            class="reader-fallback-preview-img"
+            src={expectedSrc}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerpolicy="no-referrer"
+            onerror={() => leadImg.handleError(expectedSrc)}
+          />
+        {/if}
+      </figure>
+    {/key}
+  {/if}
+{/snippet}
 
 <div class="reader-pdf-workspace">
   {#if contentHtml}
@@ -49,6 +101,7 @@
   {:else if !pdfMediaId && !hasVideoSrc}
     {#if !isVideo && fetchErrorNotice}
       <section class="reader-fetch-fallback" aria-label="Article fetch error">
+        {@render fallbackLeadPreview()}
         <div class="fallback-kicker">{fetchErrorNotice.kicker}</div>
         <p class="fallback-msg">{fetchErrorNotice.message}</p>
         <div class="flex-row">
@@ -74,6 +127,13 @@
             </button>
           {/if}
         </div>
+      </section>
+    {:else if !isVideo && leadImg.hasImage}
+      <section class="reader-fetch-fallback reader-preview-fallback" aria-label="Article preview">
+        {@render fallbackLeadPreview()}
+        <p class="fallback-msg mb-0">
+          No extracted text available. Open the original link above to read.
+        </p>
       </section>
     {:else}
       <p class="empty">
@@ -124,6 +184,31 @@
     margin: 0 0 0.85rem;
     color: var(--ink-soft);
     font-size: 0.94rem;
+  }
+
+  .reader-preview-fallback {
+    border-left-color: var(--rule);
+  }
+
+  .reader-fallback-preview {
+    margin: 0 0 0.95rem;
+    max-width: 28rem;
+  }
+
+  .reader-fallback-preview-link {
+    display: block;
+    text-decoration: none;
+  }
+
+  .reader-fallback-preview-img {
+    display: block;
+    width: 100%;
+    max-height: 18rem;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
   }
 
   .reader-pdf-frame {

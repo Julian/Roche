@@ -12,6 +12,7 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.sanitizeHttpUrl
+import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.local.BoardEntity
@@ -138,8 +139,14 @@ private fun hydrateBoardItemView(
 ): BoardItemView {
     val linkedId = dedup.resolveLinkedEntryId(board.adapterType, item.url, item.externalId)
     val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
+    val resolvedThumb =
+        resolveBoardItemTier1Thumbnail(
+            url = item.url,
+            linkedEntryThumbnailUrl = linkedId?.let { dedup.thumbnailUrlByEntryId[it] },
+        ) ?: item.thumbnailUrl
     return item.copy(
         boardId = board.id,
+        thumbnailUrl = resolvedThumb,
         seenAt = if (state != null) state.seenAt else item.seenAt,
         dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
         linkedEntryId = linkedId,
@@ -173,38 +180,88 @@ internal suspend fun loadBoardItemReaderContent(
         resolveBoardItemForAction(dao, adapterRegistry, board, externalId, fallbackItem)
             ?: return null
     val discussions = resolveBoardItemDiscussions(dao, board, item)
-
     if (item.isSelfPost) {
-        val html = item.selfTextHtml?.takeIf { it.isNotBlank() }
-        return BoardReaderContent(
-            boardId = board.id,
-            externalId = item.externalId,
-            item = item,
-            contentHtml = html,
-            contentText = item.summary,
-            isSelfPost = true,
-            extractionFailed = html.isNullOrBlank(),
-            linkedEntryId = item.linkedEntryId,
-            discussions = discussions,
-        )
+        return buildSelfPostBoardReaderContent(board.id, item, discussions)
     }
-
-    val linkedContent = item.linkedEntryId?.let { dao.getEntryContentById(it) }
+    val linkedEntryId = item.linkedEntryId
+    val linkedContent = linkedEntryId?.let { dao.getEntryContentById(it) }
     val linkedHtml = linkedContent?.contentHtml?.takeIf { it.isNotBlank() }
-    if (linkedHtml != null) {
-        return BoardReaderContent(
+    if (linkedEntryId != null && linkedHtml != null) {
+        return buildLinkedBoardReaderContent(
+            dao = dao,
             boardId = board.id,
-            externalId = item.externalId,
             item = item,
-            contentHtml = linkedHtml,
-            contentText = linkedContent.contentText,
-            isSelfPost = false,
-            extractionFailed = false,
-            linkedEntryId = item.linkedEntryId,
+            linkedEntryId = linkedEntryId,
+            linkedHtml = linkedHtml,
+            linkedContentText = linkedContent.contentText,
             discussions = discussions,
         )
     }
+    return buildFetchedBoardReaderContent(
+        publicWebFetcher = publicWebFetcher,
+        readerCache = readerCache,
+        boardId = board.id,
+        item = item,
+        discussions = discussions,
+        forceRefresh = forceRefresh,
+    )
+}
 
+private fun buildSelfPostBoardReaderContent(
+    boardId: String,
+    item: BoardItemView,
+    discussions: List<DiscussionLink>,
+): BoardReaderContent {
+    val html = item.selfTextHtml?.takeIf { it.isNotBlank() }
+    return BoardReaderContent(
+        boardId = boardId,
+        externalId = item.externalId,
+        item = item,
+        contentHtml = html,
+        contentText = item.summary,
+        isSelfPost = true,
+        extractionFailed = html.isNullOrBlank(),
+        linkedEntryId = item.linkedEntryId,
+        discussions = discussions,
+    )
+}
+
+private suspend fun buildLinkedBoardReaderContent(
+    dao: RocheDao,
+    boardId: String,
+    item: BoardItemView,
+    linkedEntryId: String,
+    linkedHtml: String,
+    linkedContentText: String?,
+    discussions: List<DiscussionLink>,
+): BoardReaderContent {
+    val linkedThumb =
+        resolveBoardItemTier1Thumbnail(
+            url = item.url,
+            linkedEntryThumbnailUrl = dao.getEntryById(linkedEntryId)?.thumbnailUrl,
+        ) ?: item.thumbnailUrl
+    return BoardReaderContent(
+        boardId = boardId,
+        externalId = item.externalId,
+        item = item,
+        contentHtml = linkedHtml,
+        contentText = linkedContentText,
+        extractedThumbnailUrl = linkedThumb,
+        isSelfPost = false,
+        extractionFailed = false,
+        linkedEntryId = linkedEntryId,
+        discussions = discussions,
+    )
+}
+
+private suspend fun buildFetchedBoardReaderContent(
+    publicWebFetcher: PublicWebFetcher,
+    readerCache: BoardReaderHtmlCache,
+    boardId: String,
+    item: BoardItemView,
+    discussions: List<DiscussionLink>,
+    forceRefresh: Boolean,
+): BoardReaderContent {
     val fetchResult =
         fetchOrGetCachedSnapshot(
             publicWebFetcher = publicWebFetcher,
@@ -213,8 +270,12 @@ internal suspend fun loadBoardItemReaderContent(
             forceRefresh = forceRefresh,
         )
     val extracted = fetchResult.snapshot
+    val resolvedThumb =
+        validateUsablePreviewThumbnail(extracted?.thumbnailUrl)
+            ?: validateUsablePreviewThumbnail(item.thumbnailUrl)
+            ?: youtubeThumbnailUrl(item.url)
     return BoardReaderContent(
-        boardId = board.id,
+        boardId = boardId,
         externalId = item.externalId,
         item = item,
         contentHtml = extracted?.contentHtml,
@@ -223,7 +284,7 @@ internal suspend fun loadBoardItemReaderContent(
         extractedAuthor =
             extracted?.authors?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: extracted?.author,
         extractedSummary = extracted?.summary,
-        extractedThumbnailUrl = extracted?.thumbnailUrl,
+        extractedThumbnailUrl = resolvedThumb,
         isSelfPost = false,
         extractionFailed = extracted?.contentHtml.isNullOrBlank(),
         fetchError = fetchResult.fetchError,

@@ -761,4 +761,313 @@ mod tests {
         assert_eq!(dismiss_json["outcome"]["replacement_item"]["title_html"], expected_title_html);
         assert_eq!(dismiss_json["outcome"]["replacement_item"]["author"], "bob");
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn boards_tier1_and_tier2_thumbnails_flow_across_items_reader_dismiss_and_promote() {
+        #[derive(Clone)]
+        struct ThumbnailFlowFetcher;
+
+        impl FeedFetcher for ThumbnailFlowFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed")))
+            }
+
+            fn fetch_html(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                let res = match url.as_str() {
+                    "https://reader-warm.example.com/article" => Ok(Some(
+                        concat!(
+                            "<html><head><title>Warm Story</title>",
+                            r#"<meta property="og:image" content="https://cdn.example.com/reader-warm.jpg">"#,
+                            "</head><body><article><p>Substantial article body for reader extraction.</p></article></body></html>",
+                        )
+                        .to_owned(),
+                    )),
+                    "https://preview-only.example.com/blocked" => Err(
+                        crate::content::HttpFetchError::BotChallenge {
+                            status: reqwest::StatusCode::FORBIDDEN,
+                            provider: Some("Cloudflare".to_owned()),
+                        }
+                        .into(),
+                    ),
+                    _ => Ok(None),
+                };
+                std::future::ready(res)
+            }
+
+            fn fetch_html_head_prefix(
+                &self,
+                url: &Url,
+                _max_bytes: usize,
+            ) -> impl std::future::Future<
+                Output = anyhow::Result<Option<crate::content::HtmlHeadPrefix>>,
+            > + Send {
+                let mk = |html: &str| crate::content::HtmlHeadPrefix {
+                    html: html.to_owned(),
+                    final_url: url.clone(),
+                };
+                let res = match url.as_str() {
+                    "https://preview-only.example.com/blocked" => Ok(Some(mk(
+                        r#"<html><head><meta property="og:image" content="http://cdn.example.com/p.jpg"><meta property="og:image:secure_url" content="https://cdn.example.com/p.jpg"></head></html>"#,
+                    ))),
+                    "https://backfill.example.com/next" => Ok(Some(mk(
+                        r#"<html><head><meta name="twitter:image:src" content="https://cdn.example.com/backfill.webp"></head></html>"#,
+                    ))),
+                    _ => Ok(None),
+                };
+                std::future::ready(res)
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "boards-thumbs-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, ThumbnailFlowFetcher);
+
+        // Seed two permanent library entries: one with a valid thumbnail, one with an unsafe private thumbnail
+        let linked_good = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Linked Good Story",
+                url: &Url::parse("https://linked.example.com/good").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: crate::db::ContentType::Article,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("https://cdn.example.com/linked-good.jpg")
+            .bind(&linked_good.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let linked_bad = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Linked Unsafe Story",
+                url: &Url::parse("https://linked.example.com/bad").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: crate::db::ContentType::Article,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET thumbnail_url = ? WHERE id = ?")
+            .bind("http://127.0.0.1/internal.png")
+            .bind(&linked_bad.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, Some("HN Thumbs"), None, 30).await.unwrap();
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![
+                        sample_board_candidate(
+                            "7001",
+                            1,
+                            "Linked Good Story",
+                            "https://linked.example.com/good",
+                            "alice",
+                        ),
+                        sample_board_candidate(
+                            "7002",
+                            2,
+                            "Linked Unsafe Story",
+                            "https://linked.example.com/bad",
+                            "bob",
+                        ),
+                        sample_board_candidate(
+                            "7003",
+                            3,
+                            "YouTube Talk",
+                            "https://youtu.be/dQw4w9WgXcQ?t=12",
+                            "carol",
+                        ),
+                        sample_board_candidate(
+                            "7004",
+                            4,
+                            "Preview Only Story",
+                            "https://preview-only.example.com/blocked",
+                            "dave",
+                        ),
+                        sample_board_candidate(
+                            "7005",
+                            5,
+                            "Reader Warm Story",
+                            "https://reader-warm.example.com/article",
+                            "erin",
+                        ),
+                        sample_board_candidate(
+                            "7006",
+                            6,
+                            "Backfill Story",
+                            "https://backfill.example.com/next",
+                            "frank",
+                        ),
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        // 1. Tier 1: initial board items list gets linked_good thumbnail, drops unsafe private
+        //    thumbnail, and computes deterministic YouTube thumbnail with zero extra fetches.
+        let (status, initial) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items?per_page=5", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let items = initial["items"].as_array().unwrap();
+        assert_eq!(items[0]["thumbnail_url"], "https://cdn.example.com/linked-good.jpg");
+        assert!(items[1]["thumbnail_url"].is_null());
+        assert_eq!(items[2]["thumbnail_url"], "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
+        assert!(items[3]["thumbnail_url"].is_null());
+        assert!(items[4]["thumbnail_url"].is_null());
+
+        // 2. YouTube board item open_reader fallback still exposes deterministic thumbnail_url
+        let (yt_reader_status, yt_reader) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items/7003/reader-view", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(yt_reader_status, StatusCode::OK);
+        assert_eq!(yt_reader["view"]["fallback_reason"], "video");
+        assert_eq!(
+            yt_reader["view"]["thumbnail_url"],
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        );
+        assert_eq!(
+            yt_reader["view"]["item"]["thumbnail_url"],
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        );
+
+        // 3. Tier 2: POST /api/v1/boards/previews resolves preview-only & backfill stories
+        let (prev_status, prev_json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/boards/previews",
+            Some(&auth),
+            Some(json!({
+                "urls": [
+                    "https://preview-only.example.com/blocked",
+                    "https://backfill.example.com/next"
+                ]
+            })),
+        )
+        .await;
+        assert_eq!(prev_status, StatusCode::OK);
+        assert_eq!(
+            prev_json["previews"]["https://preview-only.example.com/blocked"],
+            "https://cdn.example.com/p.jpg"
+        );
+        assert_eq!(
+            prev_json["previews"]["https://backfill.example.com/next"],
+            "https://cdn.example.com/backfill.webp"
+        );
+
+        // 4. Subsequent board list reads Tier 2 cache read-only, and reader fallback keeps cached thumb
+        let (_, after_prev) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items?per_page=5", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(after_prev["items"][3]["thumbnail_url"], "https://cdn.example.com/p.jpg");
+
+        let (blocked_reader_status, blocked_reader) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items/7004/reader-view", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(blocked_reader_status, StatusCode::OK);
+        assert_eq!(blocked_reader["view"]["fallback_reason"], "bot_challenge");
+        assert_eq!(blocked_reader["view"]["thumbnail_url"], "https://cdn.example.com/p.jpg");
+
+        // 5. Opening full reader for 7005 warms caches so board items immediately show its thumbnail
+        let (warm_status, warm_reader) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items/7005/reader-view", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(warm_status, StatusCode::OK);
+        assert_eq!(warm_reader["view"]["thumbnail_url"], "https://cdn.example.com/reader-warm.jpg");
+
+        let (_, after_warm) = send_json(
+            &app,
+            "GET",
+            &format!("/api/v1/boards/{}/items?per_page=5", board.id),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(
+            after_warm["items"][4]["thumbnail_url"],
+            "https://cdn.example.com/reader-warm.jpg"
+        );
+
+        // 6. Promoting 7004 (never successfully extracted in reader, only in Tier 2 cache) inherits
+        //    the cached preview thumbnail into the new permanent entry immediately!
+        let (prom_status, prom_json) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/boards/{}/items/7004/promote-view", board.id),
+            Some(&auth),
+            Some(json!({ "action": "queue" })),
+        )
+        .await;
+        assert_eq!(prom_status, StatusCode::OK);
+        assert_eq!(prom_json["result"]["item"]["thumbnail_url"], "https://cdn.example.com/p.jpg");
+        assert_eq!(
+            prom_json["result"]["board_item"]["thumbnail_url"],
+            "https://cdn.example.com/p.jpg"
+        );
+
+        // 7. Dismissing 7001 with backfill preserves Tier 2 cached thumbnail on replacement item 7006
+        let (dismiss_status, dismiss_json) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/boards/{}/items/7001/dismiss-view", board.id),
+            Some(&auth),
+            Some(json!({ "backfill_offset": 4 })),
+        )
+        .await;
+        assert_eq!(dismiss_status, StatusCode::OK);
+        assert_eq!(dismiss_json["outcome"]["replacement_item"]["external_id"], "7006");
+        assert_eq!(
+            dismiss_json["outcome"]["replacement_item"]["thumbnail_url"],
+            "https://cdn.example.com/backfill.webp"
+        );
+    }
 }

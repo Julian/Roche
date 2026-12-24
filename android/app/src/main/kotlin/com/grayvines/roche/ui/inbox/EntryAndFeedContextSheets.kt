@@ -63,8 +63,12 @@ import com.grayvines.roche.model.isSimulcastLinkable
 import com.grayvines.roche.model.podcastSettings
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
+import com.grayvines.roche.ui.components.DeArrowUiResult
+import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
+import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -83,6 +87,7 @@ import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.net.URI
 import kotlinx.coroutines.delay
@@ -216,10 +221,11 @@ private fun ContextSheetHeaderAndTags(
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            ContextSheetLeadingThumbnail(entry = entry, deArrow = deArrow)
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text =
                         remember(deArrow.displayTitle) {
@@ -232,28 +238,7 @@ private fun ContextSheetHeaderAndTags(
                     fontWeight = FontWeight.Normal,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                val cleanFeedTitle =
-                    remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SiteFaviconBadge(
-                        faviconCandidates = entry.faviconCandidates,
-                        domain = entry.displayDomain,
-                        title = cleanFeedTitle,
-                        size = 14.dp,
-                    )
-                    Text(
-                        text = "$cleanFeedTitle · ${entry.url}",
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
+                ContextSheetSourceMetaRow(entry = entry)
             }
             CompactStarAndArchiveButtons(
                 entry = entry,
@@ -266,6 +251,54 @@ private fun ContextSheetHeaderAndTags(
             entry = entry,
             allTags = allTags,
             onAction = onAction,
+        )
+    }
+}
+
+@Composable
+private fun ContextSheetLeadingThumbnail(entry: InboxEntry, deArrow: DeArrowUiResult) {
+    val isAudioEntry =
+        entry.isPlayableAudio || entry.isPodcastEpisode || entry.contentType == ContentType.AUDIO
+    val showLandscapeThumb =
+        !isAudioEntry &&
+            (entry.hasThumbnailSource() || !deArrow.primaryThumbnailUrl.isNullOrBlank())
+    if (isAudioEntry) {
+        PodcastArtworkBox(entry = entry, size = 48.dp, cornerRadius = RocheCornerRadius.Small)
+    } else if (showLandscapeThumb) {
+        EntryLandscapeThumbnail(
+            entry = entry,
+            width = 72.dp,
+            height = 48.dp,
+            cornerRadius = RocheCornerRadius.Small,
+            showBorder = true,
+            showDurationBadge = false,
+            deArrow = deArrow,
+        )
+    }
+}
+
+@Composable
+private fun ContextSheetSourceMetaRow(entry: InboxEntry) {
+    val colors = LocalRocheColors.current
+    val cleanFeedTitle = remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SiteFaviconBadge(
+            faviconCandidates = entry.faviconCandidates,
+            domain = entry.displayDomain,
+            title = cleanFeedTitle,
+            size = 14.dp,
+        )
+        Text(
+            text = "$cleanFeedTitle · ${entry.url}",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
@@ -806,12 +839,10 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        SiteFaviconBadge(
-            faviconCandidates = feed.faviconCandidates,
-            domain = feed.displayDomain,
-            title = cleanFeedTitle,
-            feedType = feed.feedType,
-            size = 28.dp,
+        FeedListAvatar(
+            feed = feed,
+            coverSize = 40.dp,
+            fallbackFaviconSize = 28.dp,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(

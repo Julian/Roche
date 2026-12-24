@@ -111,6 +111,8 @@ pub struct BoardItemView {
     pub comment_count: Option<i64>,
     pub summary: Option<String>,
     pub self_text_html: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
     pub fetched_at: UtcDateTime,
     pub is_seen: bool,
     pub seen_at: Option<UtcDateTime>,
@@ -255,6 +257,7 @@ pub(super) struct EntryStatusFlags {
     pub(super) feed_url: Option<String>,
     pub(super) feed_site_url: Option<String>,
     pub(super) feed_thumbnail_url: Option<String>,
+    pub(super) entry_thumbnail_url: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]

@@ -39,6 +39,7 @@ use super::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, RestoreBatchRequest,
         RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UpdateItemRequest,
     },
+    previews::BoardPreviewsRequest,
     simulcast::{
         EntryLinksResponse, FeedLinkMutationRequest, FeedLinksResponse, LinkCandidateItem,
         LinkCandidatesResponse, LinkEntriesRequest, SimulcastScanRequest,
@@ -72,12 +73,13 @@ use crate::{
         TvDeviceSummary, UpsertEntryInput, WantSearchMatch,
     },
     service::{
-        BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
-        CreateBoardInput, DeArrowBrandingResponse, DiscoveredEntryLinkView, EntryListAppearance,
-        EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView, InProgressRow,
-        ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SimulcastScanReport,
-        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
-        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
+        BoardDismissOutcome, BoardPreviewsResponse, BoardPromoteResult, BoardReaderFallbackReason,
+        BoardReaderView, CreateBoardInput, DeArrowBrandingResponse, DiscoveredEntryLinkView,
+        EntryListAppearance, EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView,
+        InProgressRow, ItemDetail, MAX_BOARD_PREVIEW_BATCH_URLS, QuickLogInput,
+        RankedCollectionView, RankedEntryRow, SimulcastScanReport, SyncStatus, TvControlAction,
+        TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult, UpdateEntryPatch,
+        UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -130,6 +132,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const MAX_K_DEFAULT = {max_k};\n\
          export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n\
          export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n\
+         export const MAX_BOARD_PREVIEW_BATCH_URLS = {max_board_preview_batch};\n\
          export const MAX_BATCH_DISMISS_IDS = {max_batch_dismiss_ids};\n",
         wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
         wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
@@ -140,6 +143,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         max_k = roche_core::ranking::MAX_K_DEFAULT,
         max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
         max_dearrow_batch = roche_core::dearrow::MAX_DEARROW_BATCH_VIDEO_IDS,
+        max_board_preview_batch = MAX_BOARD_PREVIEW_BATCH_URLS,
         max_batch_dismiss_ids = roche_core::domain::MAX_BATCH_DISMISS_IDS,
     );
 
@@ -276,6 +280,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<BoardPromoteAction>(&cfg, &mut bundle);
     push_decl::<BoardPromoteResult>(&cfg, &mut bundle);
     push_decl::<BoardPromoteViewResponse>(&cfg, &mut bundle);
+    push_decl::<BoardPreviewsRequest>(&cfg, &mut bundle);
+    push_decl::<BoardPreviewsResponse>(&cfg, &mut bundle);
 
     // --- Rich Web BFF View Payloads ---
     push_decl::<InProgressRow>(&cfg, &mut bundle);

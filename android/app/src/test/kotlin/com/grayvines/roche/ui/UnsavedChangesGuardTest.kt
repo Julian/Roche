@@ -87,6 +87,12 @@ class UnsavedChangesGuardTest {
         assertTrue(hasEditEntryUnsavedChanges(initial, initial.copy(doi = "10.1000/test")))
         assertTrue(hasEditEntryUnsavedChanges(initial, initial.copy(arxiv = "2501.00001")))
         assertTrue(hasEditEntryUnsavedChanges(initial, initial.copy(isbn = "")))
+        assertTrue(
+            hasEditEntryUnsavedChanges(
+                initial,
+                initial.copy(thumbnailUrl = "https://cdn.example.com/dune.jpg"),
+            )
+        )
     }
 
     @Test

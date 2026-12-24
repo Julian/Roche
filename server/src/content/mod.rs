@@ -7,7 +7,8 @@ pub mod reader_html;
 pub mod retry;
 
 pub use http::{
-    ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
+    ConditionalTextResponse, HtmlHeadPrefix, HttpFetchError, SafeHttpClient, TextFetchError,
+    TextFetcher,
 };
 pub use pdf_reflow::extract_reflowed_pdf_html;
 pub use process::{BoundedCommandError, BoundedCommandOutput, run_bounded_command_output};

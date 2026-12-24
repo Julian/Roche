@@ -63,6 +63,7 @@ import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -1276,7 +1277,6 @@ private fun WantQueueRow(
     onFinishAndRank: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(item.entry.id) { mutableStateOf(false) }
     val deArrow =
         rememberDeArrowUi(
@@ -1299,21 +1299,14 @@ private fun WantQueueRow(
         contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         horizontalSpacing = 8.dp,
         modifier = Modifier.testTag("want_row_${item.entry.id}"),
-        leadingContent =
-            if (showRankNumber) {
-                {
-                    Text(
-                        text = displayRank.toString(),
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.5.sp,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.widthIn(min = 20.dp),
-                    )
-                }
-            } else {
-                null
-            },
+        leadingContent = {
+            WantQueueRowLeading(
+                displayRank = displayRank,
+                showRankNumber = showRankNumber,
+                kind = item.entry.kind,
+                deArrow = deArrow,
+            )
+        },
         subtitleContent = {
             WantQueueRowSubtitle(inProgressBadge = inProgressBadge, meta = meta)
         },
@@ -1331,6 +1324,38 @@ private fun WantQueueRow(
             )
         },
     )
+}
+
+@Composable
+private fun WantQueueRowLeading(
+    displayRank: Int,
+    showRankNumber: Boolean,
+    kind: EntryKind,
+    deArrow: com.grayvines.roche.ui.components.DeArrowUiResult,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showRankNumber) {
+            Text(
+                text = displayRank.toString(),
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(min = 20.dp),
+            )
+        }
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = kind,
+            size = 40.dp,
+        )
+    }
 }
 
 @Composable

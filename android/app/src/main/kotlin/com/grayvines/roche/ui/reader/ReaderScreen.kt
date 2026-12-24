@@ -949,6 +949,7 @@ private fun LazyListScope.readerEmptyBodyItem(
                 onOpenExternalUrl = callbacks.onOpenExternalUrl,
                 onRetryFetch = callbacks.onFetchFullArticle,
                 modifier = proseModifier,
+                entry = entry,
             )
         }
     } else {
@@ -959,12 +960,15 @@ private fun LazyListScope.readerEmptyBodyItem(
                 "Full article text is not cached locally for this item."
             }
         item(key = "reader_empty") {
-            Text(
-                text = emptyMsg,
-                color = mutedColor,
-                fontSize = 14.sp,
-                modifier = proseModifier,
-            )
+            Column(modifier = proseModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!entry.isVideo) {
+                    ReaderFallbackPreviewImage(
+                        entry = entry,
+                        testTag = "reader_empty_preview_img",
+                    )
+                }
+                Text(text = emptyMsg, color = mutedColor, fontSize = 14.sp)
+            }
         }
     }
 }

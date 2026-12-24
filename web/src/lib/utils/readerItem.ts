@@ -15,9 +15,17 @@ import {
   formatClockDuration,
   formatDuration,
   isIconAssetUrl,
-  resolveItemAudioArtworkUrl,
   safeHttpHref,
+  safeImageSrc,
 } from './format';
+import {
+  resolveLocalThumbnailUrl,
+  resolvePreferredItemThumbnail,
+  resolvePreferredUsableArtwork,
+  resolveSecondaryItemThumbnailFallback,
+  resolveYoutubeThumbnailFallback,
+} from './thumbnails';
+import { safeUsableArtworkUrl } from './urlSecurity';
 import { clampPlaybackSpeed } from './playbackTrim';
 import { resolveReaderFetchErrorNotice, type ReaderFetchErrorNotice } from './readerFetchError';
 import { READER_SHORT_PAGE_MAX_SCROLL } from './readerProgress';
@@ -50,6 +58,11 @@ export interface ReaderItemMeta {
   videoPoster: string | null;
   videoHref: string | null;
   videoThumbnailUrl: string | null;
+  videoThumbnailFallbackUrl: string | null;
+  audioArtworkUrl: string | null;
+  audioArtworkFallbackUrl: string | null;
+  articleLeadThumbnailUrl: string | null;
+  articleLeadFallbackThumbnailUrl: string | null;
   hasVideoHero: boolean;
   isStaticVideo: boolean;
   isVideoPodcast: boolean;
@@ -86,6 +99,7 @@ export interface ReaderAudioPlayPayload {
   feed: string | null;
   audioUrl: string | null;
   artworkUrl: string | null;
+  artworkFallbackUrl: string | null;
   progress: number;
   durationSeconds: number | null;
   isFinished: boolean;
@@ -100,7 +114,7 @@ function sanitizeDirectVideoHref(raw: string | null | undefined): string | null 
 }
 
 function sanitizeMediaImageHref(raw: string | null | undefined): string | null {
-  const href = safeHttpHref(raw);
+  const href = safeImageSrc(raw);
   return href && !isIconAssetUrl(href) ? href : null;
 }
 
@@ -174,22 +188,49 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
       ? endpoints.media.url(data.video_media_id)
       : directVideoUrl;
   const videoHref = safeHttpHref(videoSource?.url) ?? (isVideo ? itemHref : null);
+  const localItemThumb = resolveLocalThumbnailUrl(data?.detail.thumbnail_media_id);
+  const remoteDetailThumb = sanitizeMediaImageHref(data?.detail.thumbnail_url);
+  const ytFallbackThumb = resolveYoutubeThumbnailFallback(
+    videoSource?.url ?? data?.detail.url,
+    youtubeVideoId,
+  );
+  const videoSourceThumb = sanitizeMediaImageHref(videoSource?.thumbnail_url);
   const videoThumbnailUrl =
-    safeHttpHref(videoSource?.thumbnail_url) ??
-    (isVideo ? safeHttpHref(data?.detail.thumbnail_url) : null);
+    videoSourceThumb ??
+    (isVideo ? (localItemThumb ?? remoteDetailThumb) : null) ??
+    ytFallbackThumb;
+  const videoThumbnailFallbackUrl =
+    [isVideo ? remoteDetailThumb : null, ytFallbackThumb].find(
+      (candidate): candidate is string => Boolean(candidate && candidate !== videoThumbnailUrl),
+    ) ?? null;
   const isStaticVideo = Boolean(videoSource?.is_static_video);
   const hasVideoHero = Boolean(
     !videoSrc &&
       (videoSource ? Boolean(youtubeVideoId || videoHref || videoThumbnailUrl) : isVideo),
   );
-  const videoPoster =
-    sanitizeMediaImageHref(videoSource?.thumbnail_url) ??
-    resolveItemAudioArtworkUrl(
-      data?.detail.thumbnail_url,
-      data?.feed?.thumbnail_url,
-      data?.detail.entry_kind,
-      data?.feed?.feed_type,
-    );
+  const audioArtworkUrl =
+    sanitizeMediaImageHref(audioSource?.artwork_url) ??
+    resolvePreferredItemThumbnail(data?.detail, {
+      feedThumbnailUrl: data?.feed?.thumbnail_url,
+      feedType: data?.feed?.feed_type,
+      includePodcastFeedFallback: true,
+    });
+  const audioArtworkFallbackUrl = resolveSecondaryItemThumbnailFallback(
+    data?.detail,
+    audioArtworkUrl,
+    {
+      feedThumbnailUrl: data?.feed?.thumbnail_url,
+      feedType: data?.feed?.feed_type,
+      includePodcastFeedFallback: true,
+    },
+  );
+  const articleLeadThumbnailUrl = resolvePreferredUsableArtwork(data?.detail);
+  const articleLeadFallbackThumbnailUrl =
+    [safeUsableArtworkUrl(data?.detail.thumbnail_url), ytFallbackThumb].find(
+      (candidate): candidate is string =>
+        Boolean(candidate && candidate !== articleLeadThumbnailUrl),
+    ) ?? null;
+  const videoPoster = videoSourceThumb ?? audioArtworkUrl ?? ytFallbackThumb;
   const videoEntryId =
     videoSource?.entry_id ?? (data && (isVideo || Boolean(videoSrc)) ? data.detail.id : null);
   const videoFeedId = videoSource
@@ -300,6 +341,11 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     videoPoster,
     videoHref,
     videoThumbnailUrl,
+    videoThumbnailFallbackUrl,
+    audioArtworkUrl,
+    audioArtworkFallbackUrl,
+    articleLeadThumbnailUrl,
+    articleLeadFallbackThumbnailUrl,
     hasVideoHero,
     isStaticVideo,
     isVideoPodcast,
@@ -489,14 +535,7 @@ export function buildAudioPlayPayload(params: {
   const targetFeed =
     audioSource?.feed_title?.trim() || meta.feedLabelText || meta.detailFeedTitle || null;
   const targetAudioUrl = audioSource ? audioSource.audio_url : data.detail.audio_url;
-  const targetArtworkUrl =
-    sanitizeMediaImageHref(audioSource?.artwork_url) ??
-    resolveItemAudioArtworkUrl(
-      data.detail.thumbnail_url,
-      data.feed?.thumbnail_url,
-      data.detail.entry_kind,
-      data.feed?.feed_type,
-    );
+  const targetArtworkUrl = meta.audioArtworkUrl;
   const targetProgress =
     meta.effectiveProgress > 0
       ? meta.effectiveProgress
@@ -511,6 +550,7 @@ export function buildAudioPlayPayload(params: {
     feed: targetFeed,
     audioUrl: targetAudioUrl,
     artworkUrl: targetArtworkUrl,
+    artworkFallbackUrl: meta.audioArtworkFallbackUrl,
     progress: targetProgress,
     durationSeconds: targetDuration,
     isFinished: meta.isFinished,

@@ -191,9 +191,16 @@ export class PlayerMediaSession {
     this.bindHandlers(opts.actions);
     this.syncNextTrack(true, opts.hasNextQueued, opts.actions.onNextTrack);
     if (typeof MediaMetadata === 'function') {
-      const artwork: MediaImage[] = opts.track.artworkUrl
-        ? [{ src: opts.track.artworkUrl }]
-        : [];
+      const artwork: MediaImage[] = [];
+      if (opts.track.artworkUrl) {
+        artwork.push({ src: opts.track.artworkUrl });
+      }
+      if (
+        opts.track.artworkFallbackUrl &&
+        opts.track.artworkFallbackUrl !== opts.track.artworkUrl
+      ) {
+        artwork.push({ src: opts.track.artworkFallbackUrl });
+      }
       ms.metadata = new MediaMetadata({
         title: opts.track.title,
         artist: opts.track.feed.trim() || 'Roche',

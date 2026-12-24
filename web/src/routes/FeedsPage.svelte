@@ -59,8 +59,8 @@
     createFeedEditDraft,
     type FeedEditDraft,
   } from '../components/FeedEditForm.svelte';
-  import FeedFavicon from '../components/FeedFavicon.svelte';
   import FeedLinksPanel from '../components/FeedLinksPanel.svelte';
+  import FeedListAvatar from '../components/FeedListAvatar.svelte';
   import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
   import FeedTypeSettingsFields from '../components/FeedTypeSettingsFields.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
@@ -711,9 +711,11 @@
           {@const latestAge = feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : ''}
           <li class="feed-card" class:is-paused={!feed.is_active}>
             <div class="feed-card-top">
-              <FeedFavicon
+              <FeedListAvatar
                 {title}
-                candidates={feedFavicons[feed.id] ?? []}
+                feedType={feed.feed_type}
+                thumbnailUrl={feed.thumbnail_url}
+                faviconCandidates={feedFavicons[feed.id] ?? []}
                 size="lg"
               />
               <div class="feed-card-body">

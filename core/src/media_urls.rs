@@ -8,8 +8,10 @@ use crate::{
         dom::{parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
     },
-    url_guard::{has_ascii_control_byte, parse_public_url, resolve_public_url},
+    url_guard::{MAX_SYNC_URL_LEN, has_ascii_control_byte, parse_public_url, resolve_public_url},
 };
+
+pub use crate::html::extract_preview_thumbnail_from_html;
 
 #[must_use]
 pub fn is_arxiv_host(host: Option<&str>) -> bool {
@@ -499,6 +501,14 @@ pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
     extract_youtube_video_id(url).map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
 }
 
+/// Parses `raw_url` and returns the deterministic `YouTube` `hqdefault.jpg` thumbnail URL when it
+/// points to a valid `YouTube` video.
+#[must_use]
+pub fn youtube_thumbnail_url_str(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim()).ok()?;
+    youtube_thumbnail_url(&parsed)
+}
+
 #[must_use]
 pub(crate) fn is_direct_pdf_path(raw_path: &str) -> bool {
     Path::new(raw_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
@@ -589,18 +599,19 @@ pub fn is_non_thumbnail_url(raw_url: &str) -> bool {
 /// Resolves and validates a candidate thumbnail image URL against an optional `base_url`.
 ///
 /// Rejects SSRF targets, non-HTTP(S) schemes, embedded credentials, non-canonical IPv4 literals,
-/// emojis, tracking pixels, and `.svg`/`.ico` assets.
+/// URLs exceeding [`MAX_SYNC_URL_LEN`], emojis, tracking pixels, and `.svg`/`.ico` assets.
 #[must_use]
 pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> Option<String> {
     let candidate = raw.trim();
     if candidate.is_empty()
+        || candidate.len() > MAX_SYNC_URL_LEN
         || has_ascii_control_byte(candidate)
         || has_disallowed_image_scheme(candidate)
     {
         return None;
     }
     let parsed = resolve_public_url(candidate, base_url)?;
-    if is_non_thumbnail_url(parsed.as_str()) {
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_non_thumbnail_url(parsed.as_str()) {
         return None;
     }
     Some(parsed.into())

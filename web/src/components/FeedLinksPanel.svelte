@@ -23,6 +23,7 @@
     resolveYoutubeSideFeed,
   } from '../lib/utils/simulcast';
   import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
+  import FeedListAvatar from './FeedListAvatar.svelte';
 
   interface Props {
     feeds: Feed[];
@@ -707,6 +708,13 @@
                   <li class="feed-link-row is-suggestion">
                     <div class="feed-link-pair">
                       <span class="feed-link-side">
+                        <FeedListAvatar
+                          title={titleA}
+                          feedType={s.feed_a_type}
+                          thumbnailUrl={s.feed_a_thumbnail_url}
+                          faviconCandidates={s.feed_a_favicon_candidates}
+                          size="sm"
+                        />
                         <a
                           class="feed-link-name"
                           href={`/?status=all&feed=${encodeURIComponent(s.feed_a_id)}`}
@@ -717,6 +725,13 @@
                       </span>
                       <span class="feed-link-sep" aria-hidden="true">↔</span>
                       <span class="feed-link-side">
+                        <FeedListAvatar
+                          title={titleB}
+                          feedType={s.feed_b_type}
+                          thumbnailUrl={s.feed_b_thumbnail_url}
+                          faviconCandidates={s.feed_b_favicon_candidates}
+                          size="sm"
+                        />
                         <a
                           class="feed-link-name"
                           href={`/?status=all&feed=${encodeURIComponent(s.feed_b_id)}`}
@@ -783,6 +798,13 @@
                   <li class="feed-link-row">
                     <div class="feed-link-pair">
                       <span class="feed-link-side">
+                        <FeedListAvatar
+                          title={titleA}
+                          feedType={link.feed_a_type}
+                          thumbnailUrl={link.feed_a_thumbnail_url}
+                          faviconCandidates={link.feed_a_favicon_candidates}
+                          size="sm"
+                        />
                         <a
                           class="feed-link-name"
                           href={`/?status=all&feed=${encodeURIComponent(link.feed_a_id)}`}
@@ -793,6 +815,13 @@
                       </span>
                       <span class="feed-link-sep" aria-hidden="true">↔</span>
                       <span class="feed-link-side">
+                        <FeedListAvatar
+                          title={titleB}
+                          feedType={link.feed_b_type}
+                          thumbnailUrl={link.feed_b_thumbnail_url}
+                          faviconCandidates={link.feed_b_favicon_candidates}
+                          size="sm"
+                        />
                         <a
                           class="feed-link-name"
                           href={`/?status=all&feed=${encodeURIComponent(link.feed_b_id)}`}

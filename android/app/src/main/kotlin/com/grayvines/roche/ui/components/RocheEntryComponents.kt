@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -43,7 +45,13 @@ import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.media.TARGET_THUMBNAIL_PX
 import com.grayvines.roche.media.buildEntryImageModels
+import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.hasValidArtworkUrl
+import com.grayvines.roche.model.isLikelySmallFaviconUrl
+import com.grayvines.roche.model.resolveFeedFullCoverUrl
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 
@@ -253,13 +261,7 @@ private fun EntryUnreadDot(testTag: String?) {
 }
 
 internal fun resolvePodcastArtworkFallbackUrl(entry: InboxEntry): String? =
-    entry.effectiveThumbnailUrl
-        ?: entry.feedThumbnailUrl?.trim()?.takeIf {
-            entry.isPodcastEpisode &&
-                isHttpsUrl(it) &&
-                isSyncablePublicUrl(it) &&
-                !isNonThumbnailUrl(it)
-        }
+    entry.effectiveThumbnailUrl ?: resolvePodcastFeedCoverFallback(entry)
 
 @Composable
 internal fun PodcastArtworkBox(
@@ -355,38 +357,24 @@ internal fun EntryLandscapeThumbnail(
     val colors = LocalRocheColors.current
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
     val resolvedDeArrow = deArrow ?: rememberInboxEntryDeArrow(entry)
-    val painter =
-        rememberEntryThumbnailPainter(
-            serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = resolvedDeArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = resolvedDeArrow.fallbackThumbnailUrl,
-            preferPrimaryPublicUrl = resolvedDeArrow.isDeArrowThumbnail,
-            offlineItemId = entry.id,
-        )
-    val sizeModifier =
-        if (height != null) {
-            Modifier.size(width = width, height = height)
-        } else {
-            Modifier.width(width).fillMaxHeight().heightIn(min = minHeight)
-        }
+    val painter = rememberLandscapeThumbnailPainter(entry = entry, deArrow = resolvedDeArrow)
     val borderModifier = if (showBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
     val videoDuration = entry.duration?.trim()?.takeIf { entry.isVideo && it.isNotEmpty() }
+    val isAudioPlaceholder = painter == null && entry.usesAudioPlaceholder()
+    val boxBg = if (isAudioPlaceholder) PodcastArtworkFallbackBg else colors.surfaceElevated
     Box(
         modifier =
             modifier
-                .then(sizeModifier)
+                .landscapeThumbnailSize(width = width, height = height, minHeight = minHeight)
                 .clip(shape)
-                .background(colors.surfaceElevated)
+                .background(boxBg)
                 .then(borderModifier)
     ) {
-        if (painter != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
+        EntryLandscapeThumbnailArtwork(
+            painter = painter,
+            isAudioPlaceholder = isAudioPlaceholder,
+            modifier = Modifier.matchParentSize(),
+        )
         if (showDurationBadge && videoDuration != null) {
             VideoDurationOverlayBadge(
                 videoDuration = videoDuration,
@@ -394,6 +382,152 @@ internal fun EntryLandscapeThumbnail(
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
         }
+    }
+}
+
+private fun Modifier.landscapeThumbnailSize(width: Dp, height: Dp?, minHeight: Dp): Modifier =
+    if (height != null) {
+        this.size(width = width, height = height)
+    } else {
+        this.width(width).fillMaxHeight().heightIn(min = minHeight)
+    }
+
+@Composable
+private fun EntryLandscapeThumbnailArtwork(
+    painter: Painter?,
+    isAudioPlaceholder: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (painter != null) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        EntryLandscapeThumbnailPlaceholder(
+            isAudioPlaceholder = isAudioPlaceholder,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun rememberLandscapeThumbnailPainter(
+    entry: InboxEntry,
+    deArrow: DeArrowUiResult,
+): Painter? {
+    val podcastFeedArt =
+        remember(entry.entryKind, entry.contentType, entry.feedThumbnailUrl) {
+            resolvePodcastFeedCoverFallback(entry)
+        }
+    val primaryUrl = deArrow.primaryThumbnailUrl ?: podcastFeedArt
+    val fallbackUrl = deArrow.fallbackThumbnailUrl ?: podcastFeedArt?.takeIf { it != primaryUrl }
+    val secondaryFallbackUrl = podcastFeedArt?.takeIf { it != primaryUrl && it != fallbackUrl }
+    return rememberEntryThumbnailPainter(
+        serverMediaId = entry.thumbnailMediaId,
+        thumbnailUrl = primaryUrl,
+        fallbackThumbnailUrl = fallbackUrl,
+        secondaryFallbackThumbnailUrl = secondaryFallbackUrl,
+        preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+        offlineItemId = entry.id,
+    )
+}
+
+@Composable
+private fun EntryLandscapeThumbnailPlaceholder(
+    isAudioPlaceholder: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val landscapePath = remember { Path() }
+    Canvas(modifier = modifier) {
+        if (isAudioPlaceholder) {
+            drawPodcastArtworkCanvas(colors)
+        } else {
+            drawArticleImagePlaceholder(colors, landscapePath)
+        }
+    }
+}
+
+private fun InboxEntry.usesAudioPlaceholder(): Boolean =
+    isPlayableAudio || isPodcastEpisode || contentType == ContentType.AUDIO
+
+internal fun resolvePodcastFeedCoverFallback(entry: InboxEntry): String? {
+    if (!entry.isPodcastEpisode) return null
+    return entry.feedThumbnailUrl?.trim()?.takeIf {
+        isHttpsUrl(it) &&
+            isSyncablePublicUrl(it) &&
+            !isNonThumbnailUrl(it) &&
+            !isLikelySmallFaviconUrl(it)
+    }
+}
+
+@Composable
+internal fun FeedListAvatar(
+    feed: FeedItem,
+    coverSize: Dp,
+    modifier: Modifier = Modifier,
+    fallbackFaviconSize: Dp = coverSize,
+) {
+    val cleanTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
+    val coverUrl = remember(feed.feedType, feed.thumbnailUrl) { resolveFeedFullCoverUrl(feed) }
+    FeedListAvatar(
+        feedType = feed.feedType,
+        coverUrl = coverUrl,
+        faviconCandidates = feed.faviconCandidates,
+        domain = feed.displayDomain,
+        title = cleanTitle,
+        coverSize = coverSize,
+        modifier = modifier,
+        fallbackFaviconSize = fallbackFaviconSize,
+    )
+}
+
+@Composable
+internal fun FeedListAvatar(
+    feedType: FeedType,
+    coverUrl: String?,
+    faviconCandidates: List<String>,
+    domain: String,
+    title: String,
+    coverSize: Dp,
+    modifier: Modifier = Modifier,
+    fallbackFaviconSize: Dp = coverSize,
+) {
+    val colors = LocalRocheColors.current
+    val validCoverUrl =
+        remember(feedType, coverUrl) {
+            if (feedType == FeedType.PODCAST || feedType == FeedType.YOUTUBE) {
+                coverUrl?.trim()?.takeIf(::hasValidArtworkUrl)
+            } else {
+                null
+            }
+        }
+    val painter = validCoverUrl?.let { rememberEntryThumbnailPainter(thumbnailUrl = it) }
+    if (painter != null) {
+        val shape = RocheShapes.Small
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier =
+                modifier
+                    .size(coverSize)
+                    .clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, shape),
+        )
+    } else {
+        SiteFaviconBadge(
+            faviconCandidates = faviconCandidates,
+            domain = domain,
+            title = title,
+            feedType = feedType,
+            size = fallbackFaviconSize,
+            modifier = modifier,
+        )
     }
 }
 

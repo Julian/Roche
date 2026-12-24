@@ -7,7 +7,10 @@ use roche_core::{
     classify::classify_url,
     html::HtmlSanitizer,
     identity::canonicalize_sync_url,
-    media_urls::{extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id},
+    media_urls::{
+        extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id,
+        resolve_and_validate_thumbnail_url, youtube_thumbnail_url,
+    },
     url_guard::parse_public_url,
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ use url::Url;
 use super::{
     ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
     enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+    link_preview::canonicalize_preview_url,
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
@@ -163,6 +167,27 @@ pub struct BoardService<'a> {
 }
 
 impl BoardService<'_> {
+    fn hydrate_cached_thumbnail(&self, item: &mut BoardItemView) {
+        if item.thumbnail_url.is_some() {
+            return;
+        }
+        let canon_url = canonicalize_sync_url(&item.url);
+        let base_url = parse_public_url(&item.url).ok();
+        if !canon_url.is_empty()
+            && let Some(cached) = self.service.board_reader_cache.get(&canon_url)
+            && let Some(raw_thumb) = cached.thumbnail_url.as_deref()
+            && let Some(valid) = resolve_and_validate_thumbnail_url(raw_thumb, base_url.as_ref())
+        {
+            item.thumbnail_url = Some(valid);
+            return;
+        }
+        if let Some(preview_key) = canonicalize_preview_url(&item.url)
+            && let Some(thumb) = self.service.link_preview_cache.peek(&preview_key)
+        {
+            item.thumbnail_url = Some(thumb);
+        }
+    }
+
     pub async fn list(&self) -> Result<Vec<Board>, AppError> {
         Ok(self.service.db.boards().list().await?)
     }
@@ -385,6 +410,9 @@ impl BoardService<'_> {
             if !include_dismissed {
                 hydrated.retain(|v| !v.is_dismissed);
             }
+            for item in &mut hydrated {
+                self.hydrate_cached_thumbnail(item);
+            }
             let next_live_offset = live_fetch.next_offset;
 
             return Ok(BoardItemsPage {
@@ -399,7 +427,7 @@ impl BoardService<'_> {
             });
         }
 
-        let slice = self
+        let mut slice = self
             .service
             .db
             .boards()
@@ -412,6 +440,9 @@ impl BoardService<'_> {
                 safe_per_page,
             )
             .await?;
+        for item in &mut slice.items {
+            self.hydrate_cached_thumbnail(item);
+        }
 
         let buffered_raw_count = usize::try_from(board.item_count.max(0)).unwrap_or(0);
         let has_more_live = !dismissed_only && !slice.has_more_buffered && buffered_raw_count > 0;
@@ -429,6 +460,18 @@ impl BoardService<'_> {
         })
     }
 
+    fn resolve_reader_thumbnail(
+        raw: Option<&str>,
+        base_url: Option<&Url>,
+        item_view: &mut BoardItemView,
+    ) -> Option<String> {
+        if let Some(fresh) = raw.and_then(|u| resolve_and_validate_thumbnail_url(u, base_url)) {
+            item_view.thumbnail_url = Some(fresh.clone());
+            return Some(fresh);
+        }
+        item_view.thumbnail_url.clone()
+    }
+
     pub async fn open_reader(
         &self,
         board_id: &str,
@@ -441,9 +484,10 @@ impl BoardService<'_> {
 
         let mut hydrated =
             self.service.db.boards().hydrate_item_views(&board.id, vec![raw_item.clone()]).await?;
-        let item_view = hydrated
+        let mut item_view = hydrated
             .pop()
             .ok_or_else(|| AppError::not_found("Board item could not be hydrated"))?;
+        self.hydrate_cached_thumbnail(&mut item_view);
 
         let linked_entry = match item_view.linked_entry_id.as_deref() {
             Some(eid) => self.service.db.items().get(eid).await?,
@@ -454,45 +498,67 @@ impl BoardService<'_> {
             let content_html = raw_item.self_text_html.filter(|h| !h.trim().is_empty());
             let fallback_reason =
                 content_html.is_none().then_some(BoardReaderFallbackReason::SelfPostEmpty);
+            let thumbnail_url = item_view.thumbnail_url.clone();
             return Ok(BoardReaderView {
                 board,
                 item: item_view,
                 content_html,
                 extracted_summary: raw_item.summary,
-                thumbnail_url: None,
+                thumbnail_url,
                 fallback_reason,
                 linked_entry,
             });
         }
 
+        Ok(self.open_reader_external(board, raw_item, item_view, linked_entry).await)
+    }
+
+    async fn open_reader_external(
+        &self,
+        board: Board,
+        raw_item: BoardItem,
+        mut item_view: BoardItemView,
+        linked_entry: Option<Item>,
+    ) -> BoardReaderView {
+        let item_base_url = parse_public_url(&raw_item.url).ok();
         if let Some(ref entry) = linked_entry
             && let Some(ref existing_html) = entry.content_html
             && !existing_html.trim().is_empty()
         {
-            return Ok(BoardReaderView {
+            let thumbnail_url = Self::resolve_reader_thumbnail(
+                entry.thumbnail_url.as_deref(),
+                item_base_url.as_ref(),
+                &mut item_view,
+            );
+            return BoardReaderView {
                 board,
                 item: item_view,
                 content_html: Some(existing_html.clone()),
-                extracted_summary: entry.summary.clone().or_else(|| raw_item.summary.clone()),
-                thumbnail_url: entry.thumbnail_url.clone(),
+                extracted_summary: entry.summary.clone().or(raw_item.summary),
+                thumbnail_url,
                 fallback_reason: None,
                 linked_entry,
-            });
+            };
         }
 
         let canon_url = canonicalize_sync_url(&raw_item.url);
         if let Some(cached) = self.service.board_reader_cache.get(&canon_url)
             && cached.content_html.as_deref().is_some_and(|h| !h.trim().is_empty())
         {
-            return Ok(BoardReaderView {
+            let thumbnail_url = Self::resolve_reader_thumbnail(
+                cached.thumbnail_url.as_deref(),
+                item_base_url.as_ref(),
+                &mut item_view,
+            );
+            return BoardReaderView {
                 board,
                 item: item_view,
                 content_html: cached.content_html,
-                extracted_summary: cached.summary.or_else(|| raw_item.summary.clone()),
-                thumbnail_url: cached.thumbnail_url,
+                extracted_summary: cached.summary.or(raw_item.summary),
+                thumbnail_url,
                 fallback_reason: None,
                 linked_entry,
-            });
+            };
         }
 
         match self.fetch_and_extract_reader_snapshot(&raw_item.url).await {
@@ -500,25 +566,42 @@ impl BoardService<'_> {
                 if snap.content_html.as_deref().is_some_and(|h| !h.trim().is_empty()) {
                     self.service.board_reader_cache.insert(canon_url, snap.clone());
                 }
-                Ok(BoardReaderView {
+                let validated_snap_thumb = snap
+                    .thumbnail_url
+                    .as_deref()
+                    .and_then(|u| resolve_and_validate_thumbnail_url(u, item_base_url.as_ref()));
+                if let Some(ref thumb) = validated_snap_thumb
+                    && let Some(preview_key) = canonicalize_preview_url(&raw_item.url)
+                {
+                    self.service.link_preview_cache.seed_found(&preview_key, Some(thumb.clone()));
+                }
+                let thumbnail_url = Self::resolve_reader_thumbnail(
+                    validated_snap_thumb.as_deref(),
+                    item_base_url.as_ref(),
+                    &mut item_view,
+                );
+                BoardReaderView {
                     board,
                     item: item_view,
                     content_html: snap.content_html,
-                    extracted_summary: snap.summary.or_else(|| raw_item.summary.clone()),
-                    thumbnail_url: snap.thumbnail_url,
+                    extracted_summary: snap.summary.or(raw_item.summary),
+                    thumbnail_url,
                     fallback_reason: None,
                     linked_entry,
-                })
+                }
             }
-            Err(reason) => Ok(BoardReaderView {
-                board,
-                item: item_view,
-                content_html: None,
-                extracted_summary: raw_item.summary.clone(),
-                thumbnail_url: None,
-                fallback_reason: Some(reason),
-                linked_entry,
-            }),
+            Err(reason) => {
+                let thumbnail_url = item_view.thumbnail_url.clone();
+                BoardReaderView {
+                    board,
+                    item: item_view,
+                    content_html: None,
+                    extracted_summary: raw_item.summary,
+                    thumbnail_url,
+                    fallback_reason: Some(reason),
+                    linked_entry,
+                }
+            }
         }
     }
 
@@ -555,7 +638,7 @@ impl BoardService<'_> {
             return Err(AppError::bad_request("external_id cannot be empty"));
         }
         let offset = backfill_offset.unwrap_or(BOARD_DEFAULT_PAGE_SIZE.saturating_sub(1));
-        let Some((state, replacement_item)) = self
+        let Some((state, mut replacement_item)) = self
             .service
             .db
             .boards()
@@ -564,6 +647,9 @@ impl BoardService<'_> {
         else {
             return Err(AppError::not_found("Board not found"));
         };
+        if let Some(ref mut replacement) = replacement_item {
+            self.hydrate_cached_thumbnail(replacement);
+        }
 
         Ok(BoardDismissOutcome {
             board_id: board_id.to_owned(),
@@ -605,7 +691,14 @@ impl BoardService<'_> {
         let is_self_post = raw_item.is_self_post();
         let cached = self.service.board_reader_cache.get(&canon_url);
         let had_cached_snapshot = cached.is_some();
-        let content = cached.unwrap_or_default();
+        let mut content = cached.unwrap_or_default();
+        if content.thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            content.thumbnail_url = canonicalize_preview_url(&raw_item.url)
+                .and_then(|key| self.service.link_preview_cache.peek(&key))
+                .or_else(|| {
+                    parse_public_url(&raw_item.url).ok().as_ref().and_then(youtube_thumbnail_url)
+                });
+        }
 
         let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
         let outcome = self
@@ -648,7 +741,7 @@ impl BoardService<'_> {
             });
         }
 
-        let board_item = self
+        let mut board_item = self
             .service
             .db
             .boards()
@@ -656,6 +749,9 @@ impl BoardService<'_> {
             .await?
             .into_iter()
             .next();
+        if let Some(ref mut item) = board_item {
+            self.hydrate_cached_thumbnail(item);
+        }
 
         Ok(BoardPromoteResult { entry_id: outcome.entry_id, item: outcome.item, board_item })
     }
@@ -1738,6 +1834,98 @@ Second paragraph of the abstract.</summary>
                 .as_deref()
                 .unwrap()
                 .contains("Cached preserved article body.")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_open_reader_updates_item_thumbnail_and_shares_fragment_stripped_preview_cache() {
+        struct FreshThumbFetcher;
+
+        impl FeedFetcher for FreshThumbFetcher {
+            fn fetch_feed(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed")))
+            }
+
+            fn fetch_html(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send
+            {
+                std::future::ready(Ok(Some(
+                    concat!(
+                        "<html><head><title>Fresh</title>",
+                        r#"<meta property="og:image" content="https://cdn.example.com/fresh.webp">"#,
+                        "</head><body><article><p>Body paragraph for reader extraction.</p></article></body></html>",
+                    )
+                    .to_owned(),
+                )))
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), FreshThumbFetcher, Config::default());
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, Some("Frag Board"), None, 30).await.unwrap();
+
+        // Pre-seed an older cached preview under the fragment-stripped key.
+        let preview_key = canonicalize_preview_url("https://blog.example.com/post#sec1").unwrap();
+        service
+            .link_preview_cache
+            .seed_found(&preview_key, Some("https://cdn.example.com/old.jpg".to_owned()));
+
+        let mk =
+            |external_id: &str, rank: i64, title: &str, url: &str| crate::db::BoardPollCandidate {
+                external_id: external_id.to_owned(),
+                rank,
+                title: title.to_owned(),
+                url: url.to_owned(),
+                discussion_url: None,
+                author: Some("alice".to_owned()),
+                domain: Some("blog.example.com".to_owned()),
+                published_at: None,
+                score: Some(10),
+                comment_count: Some(2),
+                summary: None,
+                self_text_html: None,
+                metadata_json: "{}".to_owned(),
+            };
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![
+                        mk("9001", 1, "Fragment A", "https://blog.example.com/post#sec1"),
+                        mk("9002", 2, "Fragment B", "https://blog.example.com/post#sec2"),
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Opening reader resolves the fresh thumbnail and synchronizes BOTH `view.thumbnail_url`
+        // AND `view.item.thumbnail_url`, plus warms the fragment-stripped preview cache key.
+        let reader_view = service.boards().open_reader(&board.id, "9001").await.unwrap();
+        assert_eq!(
+            reader_view.thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/fresh.webp")
+        );
+        assert_eq!(
+            reader_view.item.thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/fresh.webp")
+        );
+
+        // Second item with a different `#fragment` picks up the fresh preview from cache.
+        let page = service
+            .boards()
+            .list_items(&board.id, Some(1), Some(10), false, false, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items[1].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/fresh.webp")
         );
     }
 }

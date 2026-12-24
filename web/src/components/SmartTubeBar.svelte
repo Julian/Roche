@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
+  import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 
@@ -9,6 +11,13 @@
   let dearrowPlayback = $derived(
     playback ? dearrow.resolveByVideoId(playback.videoId, playback.title) : null,
   );
+  let ytFallbackThumb = $derived(
+    playback ? resolveYoutubeThumbnailFallback(null, playback.videoId) : null,
+  );
+  const thumbImg = createFallbackImageState({
+    getSrc: () => dearrowPlayback?.thumbnailUrl ?? ytFallbackThumb,
+    getFallbackSrc: () => dearrowPlayback?.fallbackThumbnailUrl ?? ytFallbackThumb,
+  });
   let playbackTitle = $derived(dearrowPlayback?.title ?? playback?.title ?? '');
   let playbackChannel = $derived(playback?.channel ?? '');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
@@ -31,25 +40,42 @@
 {#if playback}
   <aside id="roche-tv-bar" class="player-bar" aria-label="TV playback">
     <div class="player-inner">
-      <div class="player-meta">
-        <div class="player-title" title={playbackTitle}>
-          {#if playback.itemId}
-            <a class="tv-title-link" href={`/reader/${encodeURIComponent(playback.itemId)}`}>
+      <div class="tv-identity">
+        {#if thumbImg.hasImage && thumbImg.activeSrc}
+          {#key thumbImg.activeSrc}
+            {@const expectedSrc = thumbImg.activeSrc}
+            <img
+              class="tv-thumb"
+              src={expectedSrc}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable="false"
+              referrerpolicy="no-referrer"
+              onerror={() => thumbImg.handleError(expectedSrc)}
+            />
+          {/key}
+        {/if}
+        <div class="player-meta">
+          <div class="player-title" title={playbackTitle}>
+            {#if playback.itemId}
+              <a class="tv-title-link" href={`/reader/${encodeURIComponent(playback.itemId)}`}>
+                {playbackTitle}
+              </a>
+            {:else}
               {playbackTitle}
-            </a>
-          {:else}
-            {playbackTitle}
-          {/if}
-        </div>
-        <div class="tv-sub">
-          <span class="tv-device-tag" title={playback.deviceName}>
-            <Icons name="tv" />
-            <span class="tv-device-name">{playback.deviceName}</span>
-          </span>
-          {#if playbackChannel}
-            <span aria-hidden="true">·</span>
-            <span class="tv-channel">{playbackChannel}</span>
-          {/if}
+            {/if}
+          </div>
+          <div class="tv-sub">
+            <span class="tv-device-tag" title={playback.deviceName}>
+              <Icons name="tv" />
+              <span class="tv-device-name">{playback.deviceName}</span>
+            </span>
+            {#if playbackChannel}
+              <span aria-hidden="true">·</span>
+              <span class="tv-channel">{playbackChannel}</span>
+            {/if}
+          </div>
         </div>
       </div>
 
@@ -109,6 +135,28 @@
 {/if}
 
 <style>
+  .tv-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex: 1 1 13rem;
+    min-width: 0;
+  }
+
+  .tv-thumb {
+    width: 4rem;
+    height: 2.25rem;
+    aspect-ratio: 16 / 9;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
   .tv-title-link {
     color: inherit;
     text-decoration: none;

@@ -2,6 +2,9 @@
 
 package com.grayvines.roche.ui.boards
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -56,9 +62,12 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
+import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 internal fun hasAddBoardUnsavedChanges(
@@ -620,32 +629,91 @@ private fun BoardStoryContextSheetBody(
 @Composable
 private fun BoardStoryContextHeader(item: BoardItemView) {
     val colors = LocalRocheColors.current
-    val deArrow = rememberDeArrowUi(item.url, item.title, null)
-    val metaLine = remember(item) { formatBoardStoryMetadata(item) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text =
-                remember(deArrow.displayTitle) {
-                    formatInlineMathAnnotated(deArrow.displayTitle)
-                },
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = 17.5.sp,
-            lineHeight = 22.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
+    val previewThumb = rememberBoardPreviewThumbnail(item.url, item.thumbnailUrl)
+    val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
+    val thumbPainter =
+        rememberEntryThumbnailPainter(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
         )
-        if (metaLine.isNotEmpty()) {
+    val metaLine = remember(item) { formatBoardStoryMetadata(item) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        thumbPainter?.let { BoardStoryContextThumb(painter = it) }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
-                text = "#${item.rank} · $metaLine",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                maxLines = 2,
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
+                color = colors.textPrimary,
+                fontFamily = currentHeadlineFontFamily(),
+                fontSize = 17.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (metaLine.isNotEmpty()) {
+                BoardStoryContextMetaRow(item = item, metaLine = metaLine)
+            }
         }
+    }
+}
+
+@Composable
+private fun BoardStoryContextThumb(painter: androidx.compose.ui.graphics.painter.Painter) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Small
+    Image(
+        painter = painter,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier =
+            Modifier.padding(top = 2.dp)
+                .size(width = 64.dp, height = 44.dp)
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, shape)
+                .testTag("board_ctx_thumb"),
+    )
+}
+
+@Composable
+private fun BoardStoryContextMetaRow(item: BoardItemView, metaLine: String) {
+    val colors = LocalRocheColors.current
+    val showFavicon =
+        !item.isSelfPost &&
+            (item.displayDomain.isNotBlank() || item.linkedFeedFaviconCandidates.isNotEmpty())
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (showFavicon) {
+            SiteFaviconBadge(
+                faviconCandidates = item.linkedFeedFaviconCandidates,
+                domain = item.displayDomain,
+                title = item.linkedFeedTitle ?: item.displayDomain,
+                feedType = item.linkedFeedType,
+                size = 14.dp,
+            )
+        }
+        Text(
+            text = "#${item.rank} · $metaLine",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 

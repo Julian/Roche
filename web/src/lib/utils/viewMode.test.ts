@@ -6,6 +6,7 @@ import {
   VIEW_MODE_STORAGE_PREFIX,
   aspectForEntryKind,
   aspectForInboxStream,
+  boardsViewScopeKey,
   canSwitchInboxView,
   clampGridColumns,
   clearSavedViewOverride,
@@ -13,6 +14,7 @@ import {
   computeAutoWebColumns,
   countRowKinds,
   decodeViewOverride,
+  defaultBoardsViewConfig,
   defaultDiaryViewConfig,
   defaultFeedsViewConfig,
   defaultInboxViewConfig,
@@ -152,9 +154,14 @@ describe('viewMode URL parsing, structured codec & localStorage persistence', ()
     expect(feedsViewScopeKey('youtube')).toBe('feeds:youtube');
     expect(inboxViewScopeKey({ feedId: 'feed-42', kindParam: '' })).toBe('inbox:feed:feed-42');
     expect(inboxViewScopeKey({ feedId: 'feed-42', kindParam: 'video' })).toBe('inbox:feed:feed-42');
+    expect(inboxViewScopeKey({ feedId: null, tagId: 'tag-9', kindParam: 'article' })).toBe(
+      'inbox:tag:tag-9',
+    );
     expect(inboxViewScopeKey({ feedId: null, kindParam: 'video' })).toBe('inbox:kind:video');
-    expect(inboxViewScopeKey({ feedId: '', kindParam: 'article' })).toBeNull();
-    expect(inboxViewScopeKey({})).toBeNull();
+    expect(inboxViewScopeKey({ feedId: '', kindParam: 'article' })).toBe('inbox:kind:article');
+    expect(inboxViewScopeKey({})).toBe('inbox:all');
+    expect(boardsViewScopeKey('board-7')).toBe('boards:board-7');
+    expect(boardsViewScopeKey(null)).toBe('boards');
   });
 
   it('persists, reads, migrates legacy values, and clears overrides in storage', () => {
@@ -556,10 +563,12 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
     expect(hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/icon.svg' })).toBe(false);
   });
 
-  it('enables Inbox switcher only for single feed or video filter and sets exact defaults', () => {
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: '' })).toBe(false);
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'article' })).toBe(false);
+  it('enables Inbox switcher across all stream views and sets exact defaults for Inbox, Boards, and Diary', () => {
+    expect(canSwitchInboxView({ activeFeed: null, kindParam: '' })).toBe(true);
+    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'article' })).toBe(true);
+    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'podcast' })).toBe(true);
     expect(canSwitchInboxView({ activeFeed: null, kindParam: 'video' })).toBe(true);
+    expect(canSwitchInboxView({ activeFeed: null, tagId: 'tag-1' })).toBe(true);
     expect(canSwitchInboxView({ activeFeed: { id: 'f1', feed_type: 'rss' }, kindParam: '' })).toBe(true);
 
     expect(defaultInboxViewConfig({ activeFeed: null, kindParam: '' }).mode).toBe('list');
@@ -576,6 +585,7 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'rss' }, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'podcast' }, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' }).mode).toBe('list');
+    expect(defaultBoardsViewConfig()).toEqual({ mode: 'list', showLabels: true, columns: null });
     expect(defaultDiaryViewConfig()).toEqual({ mode: 'list', showLabels: true, columns: null });
   });
 });
@@ -637,6 +647,11 @@ describe('aspect ratio mapping, focal framing, and tier grouping', () => {
 
   it('maps inbox stream aspect ratio and portrait focal framing', () => {
     expect(aspectForInboxStream({ kindParam: 'video' })).toBe('landscape');
+    expect(aspectForInboxStream({ kindParam: 'article' })).toBe('landscape');
+    expect(aspectForInboxStream({ kindParam: 'podcast' })).toBe('square');
+    expect(aspectForInboxStream({ kindParam: 'audio' })).toBe('square');
+    expect(aspectForInboxStream({ kindParam: 'paper' })).toBe('square');
+    expect(aspectForInboxStream({})).toBe('landscape');
     expect(aspectForInboxStream({ activeFeed: { feed_type: 'youtube' } })).toBe('landscape');
     expect(aspectForInboxStream({ activeFeed: { feed_type: 'rss' } })).toBe('landscape');
     expect(aspectForInboxStream({ activeFeed: { feed_type: 'podcast' } })).toBe('square');

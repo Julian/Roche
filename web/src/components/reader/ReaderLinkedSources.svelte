@@ -12,6 +12,12 @@
     linkedSourceFormatTag,
     linkedSourceOriginLabel,
   } from '../../lib/utils/simulcast';
+  import {
+    resolvePreferredItemThumbnail,
+    resolveSecondaryItemThumbnailFallback,
+  } from '../../lib/utils/thumbnails';
+  import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
+  import CollapsibleThumb from '../CollapsibleThumb.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
 
   interface Props {
@@ -87,16 +93,22 @@
     {@const formatTag = linkedSourceFormatTag(src)}
     {@const showFormatHint = hasDuplicateLinkedSourceLabel(sources, src)}
     {@const extHref = safeHttpHref(src.url)}
+    {@const pillFavicons =
+      src.favicon_candidates.length > 0
+        ? src.favicon_candidates
+        : src.is_current && currentFeedId === src.feed_id
+          ? currentFaviconCandidates
+          : []}
     <span class="linked-source-pill" class:is-current={src.is_current}>
       {#if src.feed_id}
         <a
           class="linked-source-feed"
           href={`/?status=all&feed=${encodeURIComponent(src.feed_id)}`}
         >
-          {#if src.is_current && currentFeedId === src.feed_id && currentFaviconCandidates.length > 0}
+          {#if pillFavicons.length > 0}
             <FeedFavicon
               title={label}
-              candidates={currentFaviconCandidates}
+              candidates={pillFavicons}
               size="sm"
             />
           {/if}
@@ -107,6 +119,13 @@
         </a>
       {:else}
         <span class="linked-source-feed">
+          {#if pillFavicons.length > 0}
+            <FeedFavicon
+              title={label}
+              candidates={pillFavicons}
+              size="sm"
+            />
+          {/if}
           <span>{label}</span>
           {#if showFormatHint}
             <span class="linked-source-kind">({formatTag})</span>
@@ -159,14 +178,45 @@
 
       <ul class="linked-sources-list">
         {#each sources as src (src.entry_id)}
-          {@const srcDearrow = dearrow.resolve({ url: src.url, originalTitle: src.title })}
+          {@const srcThumbInput = {
+            thumbnail_url: safeUsableArtworkUrl(src.thumbnail_url),
+            feed_thumbnail_url: safeUsableArtworkUrl(src.feed_thumbnail_url),
+            url: src.url,
+            entry_kind: src.entry_kind,
+          }}
+          {@const baseThumb = resolvePreferredItemThumbnail(srcThumbInput, {
+            feedType: src.feed_type,
+            includePodcastFeedFallback: true,
+          })}
+          {@const srcDearrow = dearrow.resolve({
+            url: src.url,
+            originalTitle: src.title,
+            originalThumbnailUrl: baseThumb,
+          })}
+          {@const srcThumbFallback =
+            srcDearrow.fallbackThumbnailUrl ??
+            resolveSecondaryItemThumbnailFallback(srcThumbInput, srcDearrow.thumbnailUrl, {
+              feedType: src.feed_type,
+              includePodcastFeedFallback: true,
+            })}
           {@const label = formatLinkedSourceLabel(src)}
           {@const accessibleLabel = formatLinkedSourceAccessibleLabel(src, sources)}
           {@const formatTag = linkedSourceFormatTag(src)}
           {@const dur = formatLinkedSourceDuration(src)}
           {@const originLabel = linkedSourceOriginLabel(src.link_origin)}
           {@const extHref = safeHttpHref(src.url)}
+          {@const rowFavicons =
+            src.favicon_candidates.length > 0
+              ? src.favicon_candidates
+              : src.is_current && currentFeedId === src.feed_id
+                ? currentFaviconCandidates
+                : []}
           <li class="linked-source-row" class:is-current={src.is_current}>
+            <CollapsibleThumb
+              src={srcDearrow.thumbnailUrl}
+              fallbackSrc={srcThumbFallback}
+              class="linked-source-thumb"
+            />
             <div class="linked-source-row-main">
               <div class="linked-source-row-top">
                 {#if src.feed_id}
@@ -175,10 +225,18 @@
                     href={`/?status=all&feed=${encodeURIComponent(src.feed_id)}`}
                     onclick={() => popover.close(false)}
                   >
-                    {label}
+                    {#if rowFavicons.length > 0}
+                      <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+                    {/if}
+                    <span>{label}</span>
                   </a>
                 {:else}
-                  <span class="linked-source-row-feed">{label}</span>
+                  <span class="linked-source-row-feed">
+                    {#if rowFavicons.length > 0}
+                      <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+                    {/if}
+                    <span>{label}</span>
+                  </span>
                 {/if}
                 <span class="badge badge-kind">{formatTag}</span>
                 {#if src.is_current}
@@ -422,6 +480,7 @@
   .linked-source-row-feed {
     display: inline-flex;
     align-items: center;
+    gap: 0.3rem;
     min-height: 24px;
     max-width: 100%;
     font-weight: 600;
@@ -429,6 +488,12 @@
     color: var(--ink);
     text-decoration: none;
     overflow-wrap: anywhere;
+  }
+
+  .linked-source-row :global(.linked-source-thumb) {
+    --collapsible-thumb-width: 3rem;
+    --collapsible-thumb-height: 2.15rem;
+    margin-top: 0.1rem;
   }
 
   a.linked-source-row-feed:hover {

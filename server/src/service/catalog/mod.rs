@@ -227,7 +227,16 @@ impl<'a> CatalogService<'a> {
             thumbnail_url: patch.thumbnail_url,
             identifier_updates,
         };
-        Ok(self.repo.update_entry(id, &input).await?)
+        if let Some(svc) = self.service {
+            let (detail, stale_thumbnails) =
+                self.repo.update_entry_deferring_thumbnail_unlink(id, &input).await?;
+            if !stale_thumbnails.is_empty() {
+                svc.media().remove_media_files_and_rows(stale_thumbnails).await?;
+            }
+            Ok(detail)
+        } else {
+            Ok(self.repo.update_entry(id, &input).await?)
+        }
     }
 
     fn warm_ep_cache_if_managed(&self) {

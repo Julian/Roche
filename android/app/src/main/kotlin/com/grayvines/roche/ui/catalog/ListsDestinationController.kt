@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.shell.DestinationUiEnv
 import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.stateInDestination
@@ -37,7 +38,15 @@ internal class ListsDestinationController(
                 val ids = collection.entries.map { it.entry.id }
                 val readable =
                     if (ids.isEmpty()) emptySet() else env.repository.inbox.loadLiveEntryIdsIn(ids)
-                collection to readable
+                val entryById =
+                    if (readable.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        env.repository.inbox.loadInboxEntriesByIds(readable.toList()).associateBy {
+                            it.id
+                        }
+                    }
+                Triple(collection, readable, entryById)
             }
             .distinctUntilChanged()
 
@@ -80,7 +89,11 @@ internal class ListsDestinationController(
                     settings = env.currentRedactedSettings(),
                     selectedCollectionId = env.transientState.value.selectedCatalogCollectionId,
                     collectionAndReadable =
-                        catalogCollectionFeature.activeCollectionState.value to emptySet(),
+                        Triple(
+                            catalogCollectionFeature.activeCollectionState.value,
+                            emptySet(),
+                            emptyMap(),
+                        ),
                     flags =
                         drawLauncherFeature.resolvingMusicEntryId.value to
                             env.inboxFeedsFeature.isManualRefreshing.value,
@@ -91,7 +104,8 @@ internal class ListsDestinationController(
         catalogAndFeeds: Pair<CatalogSnapshot?, Set<String>>,
         settings: Settings,
         selectedCollectionId: String?,
-        collectionAndReadable: Pair<CatalogCollectionUiState, Set<String>>,
+        collectionAndReadable:
+            Triple<CatalogCollectionUiState, Set<String>, Map<String, InboxEntry>>,
         flags: Pair<String?, Boolean>,
     ): ListsUiState {
         val (catalog, subscribedFeedIds) = catalogAndFeeds
@@ -101,6 +115,7 @@ internal class ListsDestinationController(
             selectedCatalogCollectionId = selectedCollectionId,
             activeCollection = collectionAndReadable.first,
             readableEntryIds = collectionAndReadable.second,
+            entryById = collectionAndReadable.third,
             subscribedFeedIds = subscribedFeedIds,
             resolvingMusicEntryId = flags.first,
             isManualRefreshing = flags.second,

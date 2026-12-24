@@ -568,12 +568,28 @@ private fun SearchListMatchRow(
             } else {
                 "${formatIntegerCount(list.entryCount)} items"
             }
-        Text(
-            text = countText,
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (list.previewThumbnails.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    list.previewThumbnails.take(3).forEach { preview ->
+                        CatalogCoverThumbnail(
+                            thumbnailUrl = preview.thumbnailUrl,
+                            kind = preview.kind,
+                            size = 24.dp,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = countText,
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+            )
+        }
     }
 }
 
@@ -637,6 +653,13 @@ private fun SearchDiaryMatchRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = log.kind,
+            size = 36.dp,
+        )
         Text(
             text = log.dateLabel,
             color = colors.textMuted,

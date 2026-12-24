@@ -123,6 +123,31 @@ pub fn decompress_http_body_owned(
     decompress_layers(&wire_bytes, codings.as_slice(), max_bytes)
 }
 
+/// Decompresses a potentially truncated HTTP response body prefix according to its
+/// `Content-Encoding` header, returning as many valid decompressed bytes as possible up to
+/// `max_bytes`.
+///
+/// Unlike [`decompress_http_body_owned`], this helper:
+/// - Caps decompressed output at `max_bytes` without failing with
+///   [`HttpBodyError::ResponseTooLarge`] (bounding memory against zip/Brotli bombs while
+///   allowing large pages to yield their `<head>` prefix).
+/// - Accepts `UnexpectedEof` / truncated stream trailers once at least one valid output byte has
+///   been decoded from a compressed layer.
+///
+/// Still rejects unsupported encodings, more than [`MAX_CONTENT_ENCODING_LAYERS`] stacked layers,
+/// and empty or unparseable compressed streams that yield zero bytes before failing.
+pub fn decompress_http_body_prefix(
+    wire_bytes: &[u8],
+    content_encoding: Option<&str>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpBodyError> {
+    let codings = parse_content_encodings(content_encoding)?;
+    if codings.len == 0 {
+        return Ok(wire_bytes[..wire_bytes.len().min(max_bytes)].to_vec());
+    }
+    decompress_layers_prefix(wire_bytes, codings.as_slice(), max_bytes)
+}
+
 fn parse_content_encodings(
     content_encoding: Option<&str>,
 ) -> Result<DecodedCodings, HttpBodyError> {
@@ -248,6 +273,88 @@ fn decompress_single_layer(
     }
 }
 
+fn decompress_layers_prefix(
+    wire_bytes: &[u8],
+    codings_rev: &[ContentCoding],
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpBodyError> {
+    let mut current = Cow::Borrowed(wire_bytes);
+    for &coding in codings_rev {
+        let decoded = decompress_single_layer_prefix(&current, coding, max_bytes)?;
+        current = Cow::Owned(decoded);
+    }
+    Ok(current.into_owned())
+}
+
+struct EofTrackingSlice<'a> {
+    remaining: &'a [u8],
+    hit_eof: bool,
+}
+
+impl<'a> EofTrackingSlice<'a> {
+    const fn new(remaining: &'a [u8]) -> Self {
+        Self { remaining, hit_eof: false }
+    }
+}
+
+impl Read for EofTrackingSlice<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining.is_empty() {
+            self.hit_eof = true;
+            return Ok(0);
+        }
+        let n = buf.len().min(self.remaining.len());
+        buf[..n].copy_from_slice(&self.remaining[..n]);
+        self.remaining = &self.remaining[n..];
+        Ok(n)
+    }
+}
+
+fn decompress_single_layer_prefix(
+    input: &[u8],
+    coding: ContentCoding,
+    max_bytes: usize,
+) -> Result<Vec<u8>, HttpBodyError> {
+    let encoding = coding.as_str();
+    if input.is_empty() {
+        return Err(HttpBodyError::InvalidCompressedStream {
+            encoding: encoding.to_owned(),
+            message: "empty compressed stream".to_owned(),
+        });
+    }
+    match coding {
+        ContentCoding::Gzip | ContentCoding::XGzip => {
+            read_prefix_stream(MultiGzDecoder::new(input), encoding, max_bytes, |_, err| {
+                err.kind() == std::io::ErrorKind::UnexpectedEof
+            })
+        }
+        ContentCoding::Deflate => {
+            match read_prefix_stream(ZlibDecoder::new(input), encoding, max_bytes, |_, err| {
+                err.kind() == std::io::ErrorKind::UnexpectedEof
+            }) {
+                Err(HttpBodyError::InvalidCompressedStream { .. }) => {
+                    read_prefix_stream(DeflateDecoder::new(input), encoding, max_bytes, |_, err| {
+                        err.kind() == std::io::ErrorKind::UnexpectedEof
+                    })
+                }
+                other => other,
+            }
+        }
+        ContentCoding::Br => {
+            // `brotli_decompressor::Decompressor` surfaces input EOF during `NeedsMoreInput` as
+            // `ErrorKind::InvalidData` rather than `UnexpectedEof`; track whether the underlying
+            // slice actually hit EOF so genuinely truncated prefixes succeed while corrupt streams
+            // still fail closed.
+            let decoder =
+                BrotliDecompressor::new(EofTrackingSlice::new(input), BROTLI_BUFFER_BYTES);
+            read_prefix_stream(decoder, encoding, max_bytes, |dec, err| {
+                err.kind() == std::io::ErrorKind::UnexpectedEof
+                    || (err.kind() == std::io::ErrorKind::InvalidData && dec.get_ref().hit_eof)
+            })
+        }
+    }
+}
+
 /// Streaming multi-member gzip decoder (`RFC 1952`) enforcing an exact decompressed byte ceiling
 /// (`max_bytes`) without buffering the full decompressed payload in memory.
 pub struct BoundedGzipReader<R: Read> {
@@ -357,6 +464,55 @@ fn read_bounded_stream<R: Read>(
     }
 }
 
+fn read_prefix_stream<R: Read>(
+    mut reader: R,
+    encoding: &str,
+    max_bytes: usize,
+    is_truncated_eof: impl Fn(&R, &std::io::Error) -> bool,
+) -> Result<Vec<u8>, HttpBodyError> {
+    if max_bytes == 0 {
+        let mut probe = [0u8; 1];
+        loop {
+            match reader.read(&mut probe) {
+                Ok(_) => return Ok(Vec::new()),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => {
+                    return Err(HttpBodyError::InvalidCompressedStream {
+                        encoding: encoding.to_owned(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut chunk = [0u8; DECOMPRESS_CHUNK_BYTES];
+    loop {
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining == 0 {
+            return Ok(out);
+        }
+        let to_read = remaining.min(DECOMPRESS_CHUNK_BYTES);
+        match reader.read(&mut chunk[..to_read]) {
+            Ok(0) => return Ok(out),
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) if !out.is_empty() && is_truncated_eof(&reader, &err) => {
+                return Ok(out);
+            }
+            Err(err) => {
+                return Err(HttpBodyError::InvalidCompressedStream {
+                    encoding: encoding.to_owned(),
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+}
+
 /// Decodes raw XML, HTML, or plain-text bytes into a Rust `String` without an HTTP `Content-Type`
 /// header.
 ///
@@ -422,6 +578,52 @@ pub fn decode_http_text_body_owned(
 ) -> Result<String, HttpBodyError> {
     let decoded_bytes = decompress_http_body_owned(wire_bytes, content_encoding, max_bytes)?;
     Ok(decode_xml_or_text_owned(decoded_bytes, content_type))
+}
+
+/// Decompresses a potentially truncated HTTP response body prefix up to `max_bytes` and decodes
+/// the result to UTF-8 text, combining [`decompress_http_body_prefix`] and
+/// [`decode_xml_or_text_owned`].
+///
+/// Strips an incomplete trailing multi-byte UTF-8 sequence when the prefix was cut mid-character
+/// so valid UTF-8 HTML `<head>` prefixes never fall back to `Windows-1252`.
+pub fn decode_http_text_prefix(
+    wire_bytes: &[u8],
+    content_encoding: Option<&str>,
+    content_type: Option<&str>,
+    max_bytes: usize,
+) -> Result<String, HttpBodyError> {
+    let mut decoded_bytes = decompress_http_body_prefix(wire_bytes, content_encoding, max_bytes)?;
+    trim_truncated_trailing_utf8(&mut decoded_bytes, content_type);
+    Ok(decode_xml_or_text_owned(decoded_bytes, content_type))
+}
+
+fn trim_truncated_trailing_utf8(bytes: &mut Vec<u8>, content_type: Option<&str>) {
+    if bytes.is_empty() || Encoding::for_bom(bytes).is_some() {
+        return;
+    }
+    if matches!(bytes.as_slice(), [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0)
+        || matches!(bytes.as_slice(), [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0)
+    {
+        return;
+    }
+    let mime = classify_mime(content_type);
+    let declared = detect_declared_encoding(bytes, content_type, mime);
+    if let Some(enc) = declared
+        && enc != UTF_8
+    {
+        return;
+    }
+    if let Err(err) = std::str::from_utf8(bytes)
+        && err.error_len().is_none()
+    {
+        let valid_up_to = err.valid_up_to();
+        let trailing_len = bytes.len().saturating_sub(valid_up_to);
+        let declared_utf8 = declared == Some(UTF_8);
+        let has_prior_multibyte_utf8 = !bytes[..valid_up_to].is_ascii();
+        if declared_utf8 || has_prior_multibyte_utf8 || trailing_len >= 2 {
+            bytes.truncate(valid_up_to);
+        }
+    }
 }
 
 fn classify_mime(content_type: Option<&str>) -> MimeClass {
@@ -1650,5 +1852,164 @@ mod tests {
         assert!(corrupt.read_to_end(&mut buf2).is_err());
         assert!(!corrupt.limit_exceeded());
         assert!(corrupt.take_stream_error().is_some());
+    }
+
+    #[test]
+    fn decompress_and_decode_http_prefix_handles_normal_truncated_and_multilayer_streams() {
+        use std::fmt::Write as _;
+
+        let head = r#"<!doctype html><html><head><title>Café — Prefix</title><meta property="og:image" content="https://cdn.example.com/hero.jpg"></head><body>"#;
+        // Generate varied body paragraphs so the compressed body spans well past the `<head>` block.
+        let mut full_html = String::from(head);
+        for idx in 0..400u32 {
+            let hash = idx.wrapping_mul(2_654_435_761);
+            let _ = write!(full_html, "<p>Paragraph {idx} token {hash:08x} filler text.</p>");
+        }
+        full_html.push_str("</body></html>");
+
+        // 1. Uncompressed / identity caps at max_bytes without ResponseTooLarge
+        let plain_prefix = decompress_http_body_prefix(full_html.as_bytes(), None, 200).unwrap();
+        assert_eq!(plain_prefix.len(), 200);
+        assert!(plain_prefix.starts_with(b"<!doctype html>"));
+        assert_eq!(decompress_http_body_prefix(b"abc", Some("identity"), 10).unwrap(), b"abc");
+        assert_eq!(decompress_http_body_prefix(b"", None, 10).unwrap(), b"");
+
+        // 2. Truncated gzip, x-gzip, zlib deflate, and raw deflate streams decode valid prefixes
+        let gz_full = gzip_compress(full_html.as_bytes());
+        assert!(gz_full.len() > 1000, "expected sizable compressed body, got {}", gz_full.len());
+        for cut in [gz_full.len() - 4, gz_full.len() / 2] {
+            let decoded = decode_http_text_prefix(
+                &gz_full[..cut],
+                Some("gzip"),
+                Some("text/html; charset=utf-8"),
+                4096,
+            )
+            .unwrap();
+            assert!(
+                decoded.contains("https://cdn.example.com/hero.jpg"),
+                "gzip cut={cut} lost og:image: {decoded}"
+            );
+            assert!(decoded.contains("Café — Prefix"));
+        }
+        let xgz = decode_http_text_prefix(
+            &gz_full[..gz_full.len() - 6],
+            Some("x-gzip"),
+            Some("text/html"),
+            4096,
+        )
+        .unwrap();
+        assert!(xgz.contains("https://cdn.example.com/hero.jpg"));
+
+        let zlib_full = zlib_compress(full_html.as_bytes());
+        let zlib_decoded = decode_http_text_prefix(
+            &zlib_full[..zlib_full.len() - 4],
+            Some("deflate"),
+            Some("text/html"),
+            4096,
+        )
+        .unwrap();
+        assert!(zlib_decoded.contains("https://cdn.example.com/hero.jpg"));
+
+        let raw_deflate_full = raw_deflate_compress(full_html.as_bytes());
+        let raw_decoded = decode_http_text_prefix(
+            &raw_deflate_full[..raw_deflate_full.len() - 4],
+            Some("deflate"),
+            Some("text/html"),
+            4096,
+        )
+        .unwrap();
+        assert!(raw_decoded.contains("https://cdn.example.com/hero.jpg"));
+
+        // 3. Normal & truncated Brotli
+        let br_full =
+            decode_http_text_prefix(BROTLI_XML_WITH_BOM, Some("br"), Some("application/xml"), 4096)
+                .unwrap();
+        assert!(br_full.contains("Café — Brotli"));
+        let br_trunc = decompress_http_body_prefix(
+            &BROTLI_XML_WITH_BOM[..BROTLI_XML_WITH_BOM.len() - 10],
+            Some("br"),
+            4096,
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&br_trunc).contains("<?xml"));
+
+        // 4. Multi-layer stacked encoding (inner gzip, outer gzip; and inner br, outer gzip)
+        let double_gz = gzip_compress(&gz_full);
+        let double_trunc = decode_http_text_prefix(
+            &double_gz[..double_gz.len() - 8],
+            Some("gzip, gzip"),
+            Some("text/html"),
+            4096,
+        )
+        .unwrap();
+        assert!(double_trunc.contains("https://cdn.example.com/hero.jpg"));
+
+        let br_then_gz = gzip_compress(BROTLI_XML_WITH_BOM);
+        let br_gz_trunc = decompress_http_body_prefix(
+            &br_then_gz[..br_then_gz.len() - 12],
+            Some("br, gzip"),
+            4096,
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&br_gz_trunc).contains("<?xml"));
+    }
+
+    #[test]
+    fn decompress_and_decode_http_prefix_enforces_bomb_caps_utf8_boundaries_and_errors() {
+        // 1. Zip / Brotli bombs are strictly capped at `max_bytes` without blowing memory
+        let br_bomb = decompress_http_body_prefix(BROTLI_BOMB_128K, Some("br"), 512).unwrap();
+        assert_eq!(br_bomb.len(), 512);
+        assert!(br_bomb.iter().all(|&b| b == b'A'));
+
+        let gz_bomb = gzip_compress(&vec![b'Z'; 256 * 1024]);
+        let gz_capped = decompress_http_body_prefix(&gz_bomb, Some("gzip"), 1024).unwrap();
+        assert_eq!(gz_capped.len(), 1024);
+        assert!(gz_capped.iter().all(|&b| b == b'Z'));
+
+        // 2. Truncated trailing UTF-8 multibyte character does not fall back to Windows-1252
+        let utf8_html = "<html><head><title>Café — Hello</title></head></html>";
+        let em_pos = utf8_html.find('—').unwrap();
+        let cut_mid_char = &utf8_html.as_bytes()[..em_pos + 2];
+        let decoded_mid =
+            decode_http_text_prefix(cut_mid_char, None, Some("text/html"), 4096).unwrap();
+        assert_eq!(decoded_mid, "<html><head><title>Café ");
+
+        // 3. Rejects unsupported encodings, >4 stacked layers, empty compressed streams,
+        //    and unparseable / zero-output truncated headers
+        assert!(matches!(
+            decompress_http_body_prefix(b"abc", Some("zstd"), 1024),
+            Err(HttpBodyError::UnsupportedEncoding { .. })
+        ));
+        assert!(matches!(
+            decompress_http_body_prefix(b"abc", Some("gzip, gzip, gzip, gzip, gzip"), 1024),
+            Err(HttpBodyError::TooManyEncodings { count: 5, max: 4 })
+        ));
+        for enc in ["gzip", "x-gzip", "deflate", "br"] {
+            assert!(
+                matches!(
+                    decompress_http_body_prefix(b"", Some(enc), 1024),
+                    Err(HttpBodyError::InvalidCompressedStream { .. })
+                ),
+                "empty {enc} must fail"
+            );
+            assert!(
+                matches!(
+                    decompress_http_body_prefix(b"not-valid-compressed-data", Some(enc), 1024),
+                    Err(HttpBodyError::InvalidCompressedStream { .. })
+                ),
+                "corrupt {enc} must fail"
+            );
+        }
+        // Truncated gzip header (0 output bytes decoded) must fail
+        assert!(matches!(
+            decompress_http_body_prefix(&gz_bomb[..5], Some("gzip"), 1024),
+            Err(HttpBodyError::InvalidCompressedStream { .. })
+        ));
+        // Valid empty gzip / Brotli streams cleanly return Ok(vec![])
+        assert_eq!(
+            decompress_http_body_prefix(&gzip_compress(b""), Some("gzip"), 64).unwrap(),
+            b""
+        );
+        assert_eq!(decompress_http_body_prefix(BROTLI_EMPTY, Some("br"), 64).unwrap(), b"");
     }
 }

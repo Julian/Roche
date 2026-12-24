@@ -47,6 +47,7 @@ import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.HomeCollectionDrawWidget
 import com.grayvines.roche.ui.components.BottomTabIcon
+import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.HeaderActionButton
@@ -865,18 +866,7 @@ private fun HomeWantCatalogPreviewRow(
     val horizontalPadding = if (isCompactColumn) 10.dp else 12.dp
     val titleFontSize = if (isCompactColumn) 13.5.sp else 14.sp
     val titleLineHeight = if (isCompactColumn) 18.sp else 19.sp
-    val meta =
-        remember(item.entry, videoDuration) {
-            buildList {
-                    item.entry.url
-                        ?.let(::extractCleanDomain)
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let(::add)
-                    videoDuration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                    add(item.entry.kind.displayLabel)
-                }
-                .joinToString(" · ")
-        }
+    val meta = remember(item.entry, videoDuration) { formatHomeWantMeta(item, videoDuration) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -891,6 +881,13 @@ private fun HomeWantCatalogPreviewRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = item.entry.kind,
+            size = 38.dp,
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text =
@@ -917,6 +914,14 @@ private fun HomeWantCatalogPreviewRow(
         }
     }
 }
+
+private fun formatHomeWantMeta(item: RankedCatalogEntry, videoDuration: String?): String =
+    buildList {
+        item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }?.let(::add)
+        videoDuration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+        add(item.entry.kind.displayLabel)
+    }
+    .joinToString(" · ")
 
 internal data class HomeBottomLayout(
     val useTwoColumns: Boolean,

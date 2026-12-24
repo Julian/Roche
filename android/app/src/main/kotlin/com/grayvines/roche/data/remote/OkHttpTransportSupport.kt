@@ -41,6 +41,7 @@ import okhttp3.Response
 import uniffi.roche_core_ffi.FfiHttpBodyException
 import uniffi.roche_core_ffi.httpDecodeTextBody
 import uniffi.roche_core_ffi.httpDecodeTextBytes
+import uniffi.roche_core_ffi.httpDecodeTextPrefix
 
 internal fun buildHardenedOkHttpClient(
     baseClient: OkHttpClient?,
@@ -299,6 +300,17 @@ internal suspend fun readBoundedHttpResponse(
 ): HttpResponse {
     val statusCode = response.code
     val headers = flattenOkHttpHeaders(response.headers)
+    val finalUrl = response.request.url.toString()
+    val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
+    val contentType = response.header(HEADER_CONTENT_TYPE)
+    if (request.htmlHeadPrefixOnly && isSuccess && !isAllowedHtmlHeadContentType(contentType)) {
+        return HttpResponse(
+            statusCode = statusCode,
+            body = "",
+            headers = headers,
+            finalUrl = finalUrl,
+        )
+    }
     val maxBytes =
         resolveResponseByteBudget(
             request = request,
@@ -306,16 +318,24 @@ internal suspend fun readBoundedHttpResponse(
             defaultTextMaxBytes = defaultTextMaxBytes,
             maxTextBytesCap = maxTextBytesCap,
         )
-    val wireBytes = readBoundedWireBytes(response, request, statusCode, maxBytes)
-    val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
+    val contentEncoding = extractContentEncoding(response)
+    val wireBytes =
+        readBoundedWireBytes(
+            response = response,
+            request = request,
+            statusCode = statusCode,
+            maxBytes = maxBytes,
+            contentEncoding = contentEncoding,
+            contentType = contentType,
+        )
     val text =
         resolveResponseBodyText(
             wireBytes = wireBytes,
             isBinaryRequest = request.expectBinary,
             isBinarySuccess = request.expectBinary && isSuccess,
             isTruncatedSuccess = request.truncateToMaxResponseBytes && isSuccess,
-            contentEncoding = extractContentEncoding(response),
-            contentType = response.header(HEADER_CONTENT_TYPE),
+            contentEncoding = contentEncoding,
+            contentType = contentType,
             maxBytes = maxBytes,
         )
     return HttpResponse(
@@ -323,6 +343,7 @@ internal suspend fun readBoundedHttpResponse(
         body = text,
         headers = headers,
         bodyBytes = wireBytes.takeIf { request.expectBinary },
+        finalUrl = finalUrl,
     )
 }
 
@@ -337,7 +358,12 @@ private fun resolveResponseBodyText(
 ): String =
     when {
         wireBytes.isEmpty() || isBinarySuccess -> ""
-        isTruncatedSuccess -> decodeTextFastOrFfi(wireBytes, contentType)
+        isTruncatedSuccess ->
+            if (isIdentityOnlyContentEncoding(contentEncoding)) {
+                decodeTruncatedIdentityText(wireBytes, contentType, maxBytes)
+            } else {
+                decodeBoundedTextPrefix(wireBytes, contentEncoding, contentType, maxBytes)
+            }
         isBinaryRequest -> decodeBinaryErrorText(wireBytes, contentEncoding, contentType, maxBytes)
         isIdentityOnlyContentEncoding(contentEncoding) ->
             decodeTextFastOrFfi(wireBytes, contentType)
@@ -366,20 +392,37 @@ private suspend fun readBoundedWireBytes(
     request: HttpRequest,
     statusCode: Int,
     maxBytes: Int,
+    contentEncoding: String?,
+    contentType: String?,
 ): ByteArray {
     val declaredLength = response.body.contentLength()
+    val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
     return when {
-        hasEmptyResponseBody(statusCode, declaredLength) -> ByteArray(0)
-        request.truncateToMaxResponseBytes && statusCode in HTTP_OK_START..HTTP_OK_END ->
+        hasEmptyResponseBody(statusCode, declaredLength) -> {
+            ByteArray(0)
+        }
+        request.htmlHeadPrefixOnly && isSuccess -> {
+            val isIdentity = isIdentityOnlyContentEncoding(contentEncoding)
+            drainHtmlHeadPrefix(
+                stream = response.body.byteStream(),
+                maxBytes = maxBytes,
+                stopAtHeadEnd = isIdentity,
+                rejectBinaryPrefix = isIdentity && contentType.isNullOrBlank(),
+            ) ?: ByteArray(0)
+        }
+        request.truncateToMaxResponseBytes && isSuccess -> {
             drainStreamPrefix(response.body.byteStream(), maxBytes)
-        declaredLength > maxBytes.toLong() ->
+        }
+        declaredLength > maxBytes.toLong() -> {
             throw ResponseTooLargeException(maxBytes = maxBytes.toLong())
-        else ->
+        }
+        else -> {
             drainStreamWithinBudget(
                 stream = BoundedInputStream(response.body.byteStream(), maxBytes.toLong()),
                 maxBytes = maxBytes,
                 declaredLength = declaredLength,
             )
+        }
     }
 }
 
@@ -410,6 +453,18 @@ internal fun canDecodeDirectlyAsUtf8(wireBytes: ByteArray, contentType: String?)
         else -> isFastPathGenericTextSafe(asciiPrefix(wireBytes), hasMoreBytes)
     }
 }
+
+private fun decodeTruncatedIdentityText(
+    wireBytes: ByteArray,
+    contentType: String?,
+    maxBytes: Int,
+): String =
+    if (canDecodeDirectlyAsUtf8(wireBytes, contentType)) {
+        tryDecodeStrictUtf8(wireBytes)
+            ?: decodeBoundedTextPrefix(wireBytes, null, contentType, maxBytes)
+    } else {
+        decodeBoundedTextPrefix(wireBytes, null, contentType, maxBytes)
+    }
 
 private fun decodeTextFastOrFfi(wireBytes: ByteArray, contentType: String?): String =
     if (canDecodeDirectlyAsUtf8(wireBytes, contentType)) {
@@ -523,6 +578,23 @@ private fun decodeBoundedTextBody(
 ): String =
     try {
         httpDecodeTextBody(
+            wireBytes = wireBytes,
+            contentEncoding = contentEncoding,
+            contentType = contentType,
+            maxBytes = maxBytes.coerceAtLeast(0).toULong(),
+        )
+    } catch (err: FfiHttpBodyException) {
+        throw mapFfiHttpBodyException(err, maxBytes)
+    }
+
+private fun decodeBoundedTextPrefix(
+    wireBytes: ByteArray,
+    contentEncoding: String?,
+    contentType: String?,
+    maxBytes: Int,
+): String =
+    try {
+        httpDecodeTextPrefix(
             wireBytes = wireBytes,
             contentEncoding = contentEncoding,
             contentType = contentType,

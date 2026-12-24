@@ -150,19 +150,7 @@ private fun GenericCatalogDetailHero(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (onPlaySong != null) {
-                AlbumHeroCoverButton(entry = entry, onClick = onPlaySong)
-            } else if (aspectBucketForKind(entry.kind) == CoverAspectBucket.PORTRAIT) {
-                GenericPortraitHeroCover(entry = entry, deArrow = deArrow)
-            } else {
-                CatalogCoverThumbnail(
-                    thumbnailUrl = deArrow.primaryThumbnailUrl,
-                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-                    kind = entry.kind,
-                    size = 72.dp,
-                )
-            }
+            GenericCatalogHeroCover(entry = entry, deArrow = deArrow, onPlaySong = onPlaySong)
             GenericCatalogHeroMetaColumn(
                 entry = entry,
                 displayTitle = deArrow.displayTitle,
@@ -181,6 +169,36 @@ private fun GenericCatalogDetailHero(
                 isShowingOriginal = deArrow.isShowingOriginal,
                 onToggle = toggle,
                 testTag = "catalog_detail_dearrow_toggle_btn",
+            )
+        }
+    }
+}
+
+@Composable
+private fun GenericCatalogHeroCover(
+    entry: CatalogEntryItem,
+    deArrow: DeArrowUiResult,
+    onPlaySong: (() -> Unit)?,
+) {
+    when {
+        onPlaySong != null -> {
+            AlbumHeroCoverButton(
+                entry = entry,
+                onClick = onPlaySong,
+                primaryThumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            )
+        }
+        aspectBucketForKind(entry.kind) == CoverAspectBucket.PORTRAIT -> {
+            GenericPortraitHeroCover(entry = entry, deArrow = deArrow)
+        }
+        else -> {
+            CatalogCoverThumbnail(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                kind = entry.kind,
+                size = 72.dp,
             )
         }
     }

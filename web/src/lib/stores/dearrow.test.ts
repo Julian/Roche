@@ -47,6 +47,17 @@ describe('dearrow store', () => {
     expect(off.hasThumbnailOverride).toBe(false);
     expect(spy).not.toHaveBeenCalled();
 
+    // Even when DeArrow is disabled, missing YouTube thumbnails deterministically fall back to hqdefault.jpg
+    const offNoThumb = dearrow.resolve({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      originalTitle: 'No Stored Thumb',
+      originalThumbnailUrl: null,
+    });
+    expect(offNoThumb.thumbnailUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    expect(offNoThumb.fallbackThumbnailUrl).toBeNull();
+    expect(offNoThumb.hasOverride).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+
     dearrow.toggle();
     expect(dearrow.enabled).toBe(true);
     expect(localStorage.getItem('roche_dearrow_v1')).toBe('1');

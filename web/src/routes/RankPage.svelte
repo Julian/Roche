@@ -692,17 +692,29 @@
     <section class="settled-card" aria-label="Ranking settled">
       {#if data.focus_row}
         {@const focusDearrow = dearrow.resolveEntry(data.focus_row.entry, data.title_plain, data.title_html)}
-        <div class="album-kicker">Placement Settled</div>
-        <h3 class="settled-title">
-          <MathTitle html={focusDearrow.titleHtml} text={focusDearrow.title} />
-        </h3>
-        <p class="lede mb-md">
-          Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
-          {#if data.focus_row.tier}
-            · <strong class="tier-{data.focus_row.tier}">Tier {data.focus_row.tier}</strong>
-          {/if}
-          after {data.round} comparison round(s).
-        </p>
+        <div class="settled-focus-head">
+          <RowThumbnail
+            src={focusDearrow.thumbnailUrl}
+            fallbackSrc={focusDearrow.fallbackThumbnailUrl}
+            title={focusDearrow.title}
+            href={`/entries/${encodeURIComponent(data.focus_row.entry.id)}`}
+            surface="paper"
+            class="settled-focus-thumb"
+          />
+          <div class="settled-focus-copy">
+            <div class="album-kicker">Placement Settled</div>
+            <h3 class="settled-title">
+              <MathTitle html={focusDearrow.titleHtml} text={focusDearrow.title} />
+            </h3>
+            <p class="lede mb-0">
+              Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
+              {#if data.focus_row.tier}
+                · <strong class="tier-{data.focus_row.tier}">Tier {data.focus_row.tier}</strong>
+              {/if}
+              after {data.round} comparison round(s).
+            </p>
+          </div>
+        </div>
       {:else if data.focus_missing && focusParam}
         <p class="lede mb-md">
           This work is not in <strong>{collectionTitle}</strong> yet. Mark it Finished on its
@@ -1241,6 +1253,26 @@
     max-width: 44rem;
   }
 
+  .settled-focus-head {
+    --row-thumb-width: 5.5rem;
+    --row-thumb-placeholder-size: 1.6rem;
+    display: flex;
+    align-items: stretch;
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .settled-focus-head :global(.settled-focus-thumb) {
+    min-height: 5.5rem;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+  }
+
+  .settled-focus-copy {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
   .settled-title {
     border: none;
     margin: 0.2rem 0 0.5rem;
@@ -1248,6 +1280,18 @@
     text-transform: none;
     letter-spacing: 0;
     color: var(--ink);
+  }
+
+  @media (max-width: 600px) {
+    .settled-focus-head {
+      --row-thumb-width: 4.25rem;
+      --row-thumb-placeholder-size: 1.35rem;
+      gap: 0.75rem;
+    }
+
+    .settled-focus-head :global(.settled-focus-thumb) {
+      min-height: 4.25rem;
+    }
   }
 
   @media (max-width: 600px) {

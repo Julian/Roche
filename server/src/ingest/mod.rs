@@ -30,8 +30,8 @@ use url::Url;
 
 use crate::{
     content::{
-        ConditionalTextResponse, HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
-        classify_url,
+        ConditionalTextResponse, HtmlHeadPrefix, HttpFetchError, SafeHttpClient, TextFetchError,
+        TextFetcher, classify_url,
         document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
         is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
@@ -156,6 +156,28 @@ pub trait FeedFetcher: Send + Sync + 'static {
         std::future::ready(Ok(None))
     }
 
+    fn fetch_html_head_prefix(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<Option<HtmlHeadPrefix>>> + Send {
+        let fut = self.fetch_html(url);
+        let final_url = url.clone();
+        async move {
+            let Some(html) = fut.await? else {
+                return Ok(None);
+            };
+            if html.len() <= max_bytes {
+                return Ok(Some(HtmlHeadPrefix { html, final_url }));
+            }
+            let mut cut = max_bytes;
+            while cut > 0 && !html.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            Ok(Some(HtmlHeadPrefix { html: html[..cut].to_owned(), final_url }))
+        }
+    }
+
     fn fetch_pdf(&self, _url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
         std::future::ready(Ok(None))
     }
@@ -234,7 +256,7 @@ mod boxed_fetcher {
     use anyhow::Result;
     use url::Url;
 
-    use super::{ConditionalTextResponse, FeedFetchValidators, FeedFetcher};
+    use super::{ConditionalTextResponse, FeedFetchValidators, FeedFetcher, HtmlHeadPrefix};
 
     type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -262,6 +284,11 @@ mod boxed_fetcher {
             validators: FeedFetchValidators<'a>
         ) -> Result<ConditionalTextResponse>;
         fn fetch_html<'a>(&self, url: &'a Url) -> Result<Option<String>>;
+        fn fetch_html_head_prefix<'a>(
+            &self,
+            url: &'a Url,
+            max_bytes: usize
+        ) -> Result<Option<HtmlHeadPrefix>>;
         fn fetch_pdf<'a>(&self, url: &'a Url) -> Result<Option<Vec<u8>>>;
         fn post_json<'a>(&self, url: &'a Url, json_body: &'a str) -> Result<Option<String>>;
         fn probe_favicon<'a>(&self, url: &'a Url) -> Result<bool>;
@@ -360,6 +387,14 @@ impl FeedFetcher for DynFeedFetcher {
         dispatch_dyn_fetcher!(self, fetch_html(url))
     }
 
+    async fn fetch_html_head_prefix(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Option<HtmlHeadPrefix>> {
+        dispatch_dyn_fetcher!(self, fetch_html_head_prefix(url, max_bytes))
+    }
+
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
         dispatch_dyn_fetcher!(self, fetch_pdf(url))
     }
@@ -446,6 +481,14 @@ impl FeedFetcher for OfflineFeedFetcher {
         std::future::ready(Err(Self::reject(url)))
     }
 
+    fn fetch_html_head_prefix(
+        &self,
+        url: &Url,
+        _max_bytes: usize,
+    ) -> impl Future<Output = Result<Option<HtmlHeadPrefix>>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
     fn fetch_pdf(&self, url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> {
         std::future::ready(Err(Self::reject(url)))
     }
@@ -507,6 +550,14 @@ impl FeedFetcher for HttpFeedFetcher {
 
     async fn fetch_html(&self, url: &Url) -> Result<Option<String>> {
         Ok(Some(self.client.fetch_html_text(url, MAX_HTML_BYTES).await?))
+    }
+
+    async fn fetch_html_head_prefix(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Option<HtmlHeadPrefix>> {
+        Ok(self.client.fetch_html_head_prefix(url, max_bytes).await?)
     }
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {

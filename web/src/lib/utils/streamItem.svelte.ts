@@ -13,8 +13,11 @@ import {
   formatClockDuration,
   formatDuration,
   formatRemainingListeningTime,
-  resolveItemAudioArtworkUrl,
 } from './format';
+import {
+  resolvePreferredItemThumbnail,
+  resolveSecondaryItemThumbnailFallback,
+} from './thumbnails';
 import {
   dismissItem,
   finishItem,
@@ -76,49 +79,52 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     isDismissed = $derived(props.item.status === 'archived' && !props.item.is_finished);
     isFinished = $derived(props.item.is_finished);
     #basePlainTitle = $derived(props.titlePlain ?? props.item.title);
+    feedTitleText = $derived(props.item.feed_title?.trim() ?? '');
+    #effectiveFeedThumbnailUrl = $derived(
+      props.item.feed_thumbnail_url || props.feedThumbnailUrl || null,
+    );
+    // Prefer local media asset -> item thumbnail -> podcast show art (never cropping YouTube avatars into 16:9) -> YouTube hqdefault fallback.
+    #baseItemThumbnailUrl = $derived(
+      resolvePreferredItemThumbnail(props.item, {
+        feedThumbnailUrl: this.#effectiveFeedThumbnailUrl,
+        feedType: props.feedType,
+        includePodcastFeedFallback: true,
+      }),
+    );
     dearrowState = $derived(
       dearrow.resolve({
         url: props.item.url,
         originalTitle: this.#basePlainTitle,
-        originalThumbnailUrl: props.item.thumbnail_url,
+        originalThumbnailUrl: this.#baseItemThumbnailUrl,
         titleHtml: props.titleHtml,
       }),
     );
     plainTitle = $derived(this.dearrowState.title);
     displayTitleHtml = $derived(this.dearrowState.titleHtml);
     rowThumbnailUrl = $derived(this.dearrowState.thumbnailUrl);
-    rowThumbnailFallbackUrl = $derived(this.dearrowState.fallbackThumbnailUrl);
-    feedTitleText = $derived(props.item.feed_title?.trim() ?? '');
-    #effectiveFeedThumbnailUrl = $derived(
-      props.item.feed_thumbnail_url || props.feedThumbnailUrl || null,
+    rowThumbnailFallbackUrl = $derived(
+      this.dearrowState.fallbackThumbnailUrl ??
+        resolveSecondaryItemThumbnailFallback(props.item, this.dearrowState.thumbnailUrl, {
+          feedThumbnailUrl: this.#effectiveFeedThumbnailUrl,
+          feedType: props.feedType,
+          includePodcastFeedFallback: true,
+        }),
     );
-    // Only fall back to feed-level artwork for 1:1 podcast show art on tiles (avoids cropping square YouTube avatars into 16:9 frames).
-    #baseTileArtworkUrl = $derived(
-      resolveItemAudioArtworkUrl(
-        props.item.thumbnail_url,
-        this.#effectiveFeedThumbnailUrl,
-        props.item.entry_kind,
-        props.feedType === 'podcast' ? 'podcast' : null,
-      ),
-    );
-    #useDeArrowTileThumb = $derived(
-      this.dearrowState.thumbnailSource !== 'original' && Boolean(this.dearrowState.thumbnailUrl),
-    );
-    tileArtworkUrl = $derived(
-      this.#useDeArrowTileThumb ? this.dearrowState.thumbnailUrl : this.#baseTileArtworkUrl,
-    );
-    tileArtworkFallbackUrl = $derived(
-      this.#useDeArrowTileThumb
-        ? (this.#baseTileArtworkUrl ?? this.dearrowState.fallbackThumbnailUrl)
-        : null,
-    );
+    tileArtworkUrl = $derived(this.rowThumbnailUrl);
+    tileArtworkFallbackUrl = $derived(this.rowThumbnailFallbackUrl);
     #audioArtworkUrl = $derived(
-      resolveItemAudioArtworkUrl(
-        props.item.thumbnail_url,
-        this.#effectiveFeedThumbnailUrl,
-        props.item.entry_kind,
-        props.feedType ?? null,
-      ),
+      resolvePreferredItemThumbnail(props.item, {
+        feedThumbnailUrl: this.#effectiveFeedThumbnailUrl,
+        feedType: props.feedType ?? null,
+        includeAnyMediaFeedFallback: true,
+      }),
+    );
+    #audioArtworkFallbackUrl = $derived(
+      resolveSecondaryItemThumbnailFallback(props.item, this.#audioArtworkUrl, {
+        feedThumbnailUrl: this.#effectiveFeedThumbnailUrl,
+        feedType: props.feedType ?? null,
+        includeAnyMediaFeedFallback: true,
+      }),
     );
 
     hasInProgress = $derived(
@@ -277,6 +283,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         feed: this.feedTitleText || null,
         audioUrl: item.audio_url,
         artworkUrl: this.#audioArtworkUrl,
+        artworkFallbackUrl: this.#audioArtworkFallbackUrl,
         progress: item.read_progress,
         durationSeconds: item.duration,
         isFinished: this.isFinished,

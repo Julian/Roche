@@ -9,17 +9,27 @@
   } from '../lib/api/types';
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { boardPreviews } from '../lib/stores/boardPreviews.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow, deriveDeArrowToggleState } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import {
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
+    safeUsableArtworkUrl,
   } from '../lib/utils/format';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
-  import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
+  import {
+    extractYouTubeVideoId,
+    isVideoItem,
+    isYouTubeUrl,
+    removeItemFromQueue,
+  } from '../lib/utils/video';
   import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
@@ -27,6 +37,7 @@
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
   import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
   import ReaderTopBar from '../components/reader/ReaderTopBar.svelte';
+  import ReaderVideoHero from '../components/reader/ReaderVideoHero.svelte';
 
   interface Props {
     boardId: string;
@@ -47,6 +58,7 @@
   let suppressAutoFinish = $state(false);
   let autoFinishTriggered = $state(false);
   let busy = $state(false);
+  let failedHeroThumbSrc = $state<string | null>(null);
 
   let proseEl = $state<HTMLElement | null>(null);
 
@@ -54,14 +66,59 @@
   let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), defaultBack));
 
   let item = $derived(data?.view.item ?? null);
+  let youtubeVideoId = $derived(extractYouTubeVideoId(item?.url));
+  let isYouTubeVideo = $derived(Boolean(youtubeVideoId || isYouTubeUrl(item?.url)));
+  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
+  let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
+  let hasProse = $derived(Boolean(data?.content_html));
+  let showVideoHero = $derived(
+    Boolean(data && item && (data.view.fallback_reason === 'video' || isYouTubeVideo)),
+  );
+  let basePreviewThumbnailUrl = $derived.by(() => {
+    if (!data || !item) return null;
+    const rawViewThumb = data.view.thumbnail_url ?? item.thumbnail_url;
+    const directThumb = safeUsableArtworkUrl(rawViewThumb);
+    if (directThumb) return directThumb;
+    if (!hasProse) {
+      const previewThumb = boardPreviews.resolve(item.url, rawViewThumb);
+      if (previewThumb) return previewThumb;
+    }
+    return resolveYoutubeThumbnailFallback(item.url, youtubeVideoId);
+  });
   let dearrowState = $derived.by(() => {
     if (!data || !item) return null;
     return dearrow.resolve({
+      videoId: youtubeVideoId,
       url: item.url,
       originalTitle: data.title_plain,
+      originalThumbnailUrl: basePreviewThumbnailUrl,
       titleHtml: data.title_html,
     });
   });
+  let videoHeroFallbackThumbnailUrl = $derived.by(() => {
+    const dearrowFb = dearrowState?.fallbackThumbnailUrl ?? null;
+    if (dearrowFb) return dearrowFb;
+    const ytFb = resolveYoutubeThumbnailFallback(item?.url, youtubeVideoId);
+    const primary = dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl;
+    return ytFb && ytFb !== primary ? ytFb : null;
+  });
+  const fallbackPreviewImg = createFallbackImageState({
+    getSrc: () => (!hasProse && !showVideoHero ? (dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl) : null),
+    getFallbackSrc: () => (!hasProse && !showVideoHero ? (dearrowState?.fallbackThumbnailUrl ?? null) : null),
+    sanitize: safeUsableArtworkUrl,
+    onPrimaryFailed: (failedSrc) => {
+      if (!showVideoHero) {
+        failedHeroThumbSrc = failedSrc;
+      }
+    },
+  });
+  let dearrowToggle = $derived(
+    deriveDeArrowToggleState(dearrowState, {
+      showTitle: true,
+      showThumbnail: showVideoHero || fallbackPreviewImg.hasAnyCandidate,
+      failedThumbnailSrc: failedHeroThumbSrc,
+    }),
+  );
   let displayTitlePlain = $derived(dearrowState?.title ?? data?.title_plain ?? '');
   let displayTitleHtml = $derived(dearrowState ? dearrowState.titleHtml : data?.title_html);
   $effect(() => {
@@ -71,7 +128,6 @@
   });
   let itemHref = $derived(safeHttpHref(item?.url));
   let discHref = $derived(safeHttpHref(item?.discussion_url));
-  let hasProse = $derived(Boolean(data?.content_html));
   let isFinished = $derived(Boolean(item?.is_finished));
   let isDismissed = $derived(Boolean(item?.is_dismissed));
   let isStarred = $derived(Boolean(item?.is_favorite));
@@ -186,11 +242,42 @@
     void boardId;
     void externalId;
     suppressAutoFinish = false;
+    failedHeroThumbSrc = null;
     untrack(() => {
       void loadBoardReader();
     });
     return () => readerFetch.abort();
   });
+
+  function handleVideoLinkClick(e: MouseEvent): void {
+    if (!data || !item) return;
+    smartTube.handleYouTubeLinkClick(e, {
+      url: item.url,
+      itemId: linkedEntryId,
+      title: data.title_plain,
+      channel: item.author?.trim() || item.domain || null,
+    });
+  }
+
+  function handleCastVideo(): void {
+    if (!data || !item || !youtubeVideoId) return;
+    void smartTube.playVideo({
+      videoId: youtubeVideoId,
+      itemId: linkedEntryId,
+      title: data.title_plain,
+      channel: item.author?.trim() || item.domain || null,
+    });
+  }
+
+  function handleQueueVideoOnTv(): void {
+    if (!data || !item || !youtubeVideoId) return;
+    void smartTube.queueVideo({
+      videoId: youtubeVideoId,
+      itemId: linkedEntryId,
+      title: data.title_plain,
+      channel: item.author?.trim() || item.domain || null,
+    });
+  }
 
   watchDataRevision(() => {
     void loadBoardReader();
@@ -503,11 +590,7 @@
     {/snippet}
 
     {#snippet quickToolsBefore()}
-      {@const dearrowToggle = deriveDeArrowToggleState(dearrowState, {
-        showTitle: true,
-        showThumbnail: false,
-      })}
-      {#if dearrowToggle.canToggle && dearrowState?.videoId}
+      {#if !showVideoHero && dearrowToggle.canToggle && dearrowState?.videoId}
         <DeArrowOriginalToggle
           showingOriginal={dearrowState.isShowingOriginal}
           size="small"
@@ -584,12 +667,99 @@
   </ReaderTopBar>
 
   {#if data && item}
+    {#if showVideoHero}
+      <ReaderVideoHero
+        thumbnailUrl={dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl}
+        fallbackThumbnailUrl={videoHeroFallbackThumbnailUrl}
+        {itemHref}
+        channelName={item.author?.trim() || item.domain || null}
+        durationDisplay={null}
+        {isYouTubeVideo}
+        {canCastYouTube}
+        {activeTvDeviceName}
+        dearrowCanToggleOriginal={dearrowToggle.canToggle}
+        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
+        dearrowOverrideScope={dearrowToggle.scope}
+        dearrowOverrideSummary={dearrowToggle.summary}
+        onPrimaryThumbnailFailed={(failedSrc) => {
+          failedHeroThumbSrc = failedSrc;
+        }}
+        onToggleDeArrowOriginal={() => {
+          if (dearrowState?.videoId) {
+            dearrow.toggleShowOriginal(dearrowState.videoId);
+          }
+        }}
+        onVideoLinkClick={handleVideoLinkClick}
+        onCastVideo={handleCastVideo}
+        onQueueVideoOnTv={handleQueueVideoOnTv}
+      />
+    {/if}
+
     {#if data.content_html}
       <div bind:this={proseEl} class="reader-prose">
         {@html data.content_html}
       </div>
+    {:else if showVideoHero}
+      {#if data.fallback_summary_html || (discHref && discHref !== itemHref)}
+        <section class="board-reader-fallback board-video-notes" aria-label="Video story context">
+          {#if data.fallback_summary_html}
+            <div class="fallback-summary reader-prose">
+              {@html data.fallback_summary_html}
+            </div>
+          {/if}
+          {#if discHref && discHref !== itemHref}
+            <div class="flex-row">
+              <a
+                class="btn btn-ghost"
+                href={discHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
+              </a>
+            </div>
+          {/if}
+        </section>
+      {/if}
     {:else}
       <section class="board-reader-fallback" aria-label="External story summary">
+        {#if fallbackPreviewImg.hasImage && fallbackPreviewImg.activeSrc}
+          {#key fallbackPreviewImg.activeSrc}
+            {@const expectedSrc = fallbackPreviewImg.activeSrc}
+            <figure class="fallback-preview-figure">
+              {#if itemHref}
+                <a
+                  class="fallback-preview-link"
+                  href={itemHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  tabindex="-1"
+                  aria-hidden="true"
+                >
+                  <img
+                    class="fallback-preview-img"
+                    src={expectedSrc}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                    onerror={() => fallbackPreviewImg.handleError(expectedSrc)}
+                  />
+                </a>
+              {:else}
+                <img
+                  class="fallback-preview-img"
+                  src={expectedSrc}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  onerror={() => fallbackPreviewImg.handleError(expectedSrc)}
+                />
+              {/if}
+            </figure>
+          {/key}
+        {/if}
         <div class="fallback-kicker">{fallbackCopy.kicker}</div>
         <p class="fallback-msg">{fallbackCopy.message}</p>
         {#if data.fallback_summary_html}
@@ -711,5 +881,30 @@
   .fallback-summary {
     margin-bottom: 0.9rem;
     font-size: 0.94rem;
+  }
+
+  .fallback-preview-figure {
+    margin: 0 0 0.95rem;
+    max-width: 28rem;
+  }
+
+  .fallback-preview-link {
+    display: block;
+    text-decoration: none;
+  }
+
+  .fallback-preview-img {
+    display: block;
+    width: 100%;
+    max-height: 18rem;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+  }
+
+  .board-video-notes {
+    border-left-color: var(--rule);
   }
 </style>

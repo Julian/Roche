@@ -1,12 +1,15 @@
 package com.grayvines.roche.ui.player
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -40,10 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.youtubeThumbnailUrlForVideoId
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.components.CastConnectedIcon
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.FastForwardIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
@@ -52,8 +58,10 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.rememberDeArrowUiByVideoId
+import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
 
@@ -75,6 +83,9 @@ fun DockedSmartTubeMiniBar(
     val colors = LocalRocheColors.current
     val playback = smartTubeState.playback
     val tvName = smartTubeState.connectedDevice?.name ?: "Linked TV"
+    val rawTitle = playback.title.ifBlank { "YouTube Video" }
+    val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
+    val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
     Column(
         modifier =
             modifier
@@ -99,8 +110,14 @@ fun DockedSmartTubeMiniBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CastConnectedIcon(tint = colors.accentVerdigris, size = 18.dp)
+            SmartTubeVideoThumbnail(
+                deArrow = deArrow,
+                width = 56.dp,
+                height = 32.dp,
+                fallbackIconSize = 18.dp,
+            )
             SmartTubeMiniBarMetaColumn(
+                displayTitle = deArrow.displayTitle,
                 playback = playback,
                 tvName = tvName,
                 modifier = Modifier.weight(1f),
@@ -111,14 +128,49 @@ fun DockedSmartTubeMiniBar(
 }
 
 @Composable
+private fun SmartTubeVideoThumbnail(
+    deArrow: DeArrowUiResult,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    fallbackIconSize: androidx.compose.ui.unit.Dp,
+) {
+    val colors = LocalRocheColors.current
+    val painter =
+        rememberEntryThumbnailPainter(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+        )
+    val shape = RocheShapes.Small
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.size(width = width, height = height)
+                .clip(shape)
+                .background(colors.background)
+                .border(1.dp, colors.border, shape),
+    ) {
+        if (painter != null) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            CastConnectedIcon(tint = colors.accentVerdigris, size = fallbackIconSize)
+        }
+    }
+}
+
+@Composable
 private fun SmartTubeMiniBarMetaColumn(
+    displayTitle: String,
     playback: SmartTubePlaybackState,
     tvName: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val rawTitle = playback.title.ifBlank { "YouTube Video" }
-    val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle)
     val timePart =
         if (playback.durationSec > 0.0) {
             " · ${playback.formattedElapsed} / ${playback.formattedDuration}"
@@ -127,10 +179,7 @@ private fun SmartTubeMiniBarMetaColumn(
         }
     Column(modifier = modifier) {
         Text(
-            text =
-                remember(deArrow.displayTitle) {
-                    formatInlineMathAnnotated(deArrow.displayTitle)
-                },
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 13.5.sp,
@@ -238,41 +287,55 @@ fun SmartTubeRemoteBottomSheet(
 @Composable
 private fun SmartTubeRemoteHeader(tvName: String, playback: SmartTubePlaybackState) {
     val colors = LocalRocheColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            CastConnectedIcon(tint = colors.accentVerdigris, size = 16.dp)
-            Text(
-                text = "Casting to $tvName",
-                color = colors.accentVerdigris,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        val rawTitle = playback.title.ifBlank { "YouTube Video" }
-        val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle)
-        Text(
-            text =
-                remember(deArrow.displayTitle) {
-                    formatInlineMathAnnotated(deArrow.displayTitle)
-                },
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+    val rawTitle = playback.title.ifBlank { "YouTube Video" }
+    val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
+    val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SmartTubeVideoThumbnail(
+            deArrow = deArrow,
+            width = 72.dp,
+            height = 40.dp,
+            fallbackIconSize = 20.dp,
         )
-        if (playback.channel.isNotBlank()) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CastConnectedIcon(tint = colors.accentVerdigris, size = 16.dp)
+                Text(
+                    text = "Casting to $tvName",
+                    color = colors.accentVerdigris,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
             Text(
-                text = remember(playback.channel) { stripInlineMathDelimiters(playback.channel) },
-                color = colors.textSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
+                color = colors.textPrimary,
+                fontFamily = currentHeadlineFontFamily(),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (playback.channel.isNotBlank()) {
+                Text(
+                    text =
+                        remember(playback.channel) { stripInlineMathDelimiters(playback.channel) },
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ import type {
   EntryKind,
   FeedType,
 } from '../api/types';
-import { isIconAssetUrl, safeHttpHref } from './urlSecurity';
+import { isIconAssetUrl, safeHttpHref, safeImageSrc } from './urlSecurity';
 
 export * from './dates';
 export * from './urlSecurity';
@@ -78,7 +78,7 @@ export function resolveItemAudioArtworkUrl(
   entryKind?: EntryKind | null,
   feedType?: FeedType | null,
 ): string | null {
-  const itemThumb = safeHttpHref(itemThumbnailUrl);
+  const itemThumb = safeImageSrc(itemThumbnailUrl);
   if (itemThumb && !isIconAssetUrl(itemThumb)) return itemThumb;
 
   if (feedType !== undefined && feedType !== null) {

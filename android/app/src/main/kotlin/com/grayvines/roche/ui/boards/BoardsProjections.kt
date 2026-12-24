@@ -13,6 +13,7 @@ import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.loadScopedBoardDedupLookup
+import com.grayvines.roche.data.boards.resolveBoardItemTier1Thumbnail
 import com.grayvines.roche.data.boards.resolveLinkedEntryId
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.BoardAdapterType
@@ -221,8 +222,14 @@ private fun reconcileSingleEphemeralFromLookup(
     val linkedId =
         item.linkedEntryId ?: lookup.resolveLinkedEntryId(adapterType, item.url, item.externalId)
     val isFinished = resolveLinkedFlag(linkedId, lookup.finishedEntryIds, item.isFinished)
+    val resolvedThumb =
+        resolveBoardItemTier1Thumbnail(
+            url = item.url,
+            linkedEntryThumbnailUrl = linkedId?.let { lookup.thumbnailUrlByEntryId[it] },
+        ) ?: item.thumbnailUrl
     val withStatus =
         item.copy(
+            thumbnailUrl = resolvedThumb,
             seenAt = state?.seenAt ?: item.seenAt,
             dismissedAt = if (state != null) state.dismissedAt else item.dismissedAt,
             linkedEntryId = linkedId,

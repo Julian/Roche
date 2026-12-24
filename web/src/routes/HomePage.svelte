@@ -144,10 +144,15 @@
   let activeBackfillBusy = $derived(activeFeed ? ytBackfill.isBusy(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
-  let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam }));
+  let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam, tagId: tagParam || null }));
   let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
   const viewMode = createScopedViewMode({
-    getScopeKey: () => inboxViewScopeKey({ feedId: activeFeed?.id ?? null, kindParam }),
+    getScopeKey: () =>
+      inboxViewScopeKey({
+        feedId: activeFeed?.id ?? (feedParam || null),
+        kindParam,
+        tagId: activeTag?.id ?? (tagParam || null),
+      }),
     getDefaultConfig: () => defaultInboxViewConfig({ activeFeed, kindParam }),
     getAspect: () => streamAspect,
     variant: 'stream',
@@ -308,6 +313,7 @@
     const nextScopeKey = inboxViewScopeKey({
       feedId: nextFeed || null,
       kindParam: nextKind || null,
+      tagId: nextTag || null,
     });
     const scopeChanged = nextScopeKey !== viewMode.scopeKey;
     const nextView =

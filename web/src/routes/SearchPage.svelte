@@ -14,9 +14,15 @@
     statusBadgeClass,
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import {
+    resolvePreferredItemThumbnail,
+    resolveSecondaryItemThumbnailFallback,
+  } from '../lib/utils/thumbnails';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import ListPreviewStrip from '../components/ListPreviewStrip.svelte';
   import MathTitle from '../components/MathTitle.svelte';
+  import RowThumbnail from '../components/RowThumbnail.svelte';
 
   const searchFetch = createRouteFetch({ fallbackError: 'Search failed.' });
 
@@ -135,24 +141,29 @@
         <h3>Catalog Works ({r.catalog_entries.length})</h3>
         <ul class="search-results-list">
           {#each r.catalog_entries as entry (entry.id)}
-            {@const da = dearrow.resolve({
-              url: entry.url,
-              originalTitle: data.title_plain[entry.id] ?? entry.title,
-              titleHtml: data.title_html[entry.id],
-            })}
-            <li>
-              <a class="result-title" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
-                <MathTitle html={da.titleHtml} text={da.title} />
-              </a>
-              <span class="badge">{entryKindLabel(entry.kind)}</span>
-              {#if entry.creators.length > 0 || entry.release_year}
-                <div class="result-meta">
-                  <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
-                  {#if entry.release_year}
-                    {#if entry.creators.length > 0} · {/if}{entry.release_year}
-                  {/if}
-                </div>
-              {/if}
+            {@const entryHref = resolveCatalogEntryHref(entry, { subscribedFeedIds })}
+            {@const da = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
+            <li class="search-result-row">
+              <RowThumbnail
+                src={da.thumbnailUrl}
+                fallbackSrc={da.fallbackThumbnailUrl}
+                title={da.title}
+                href={entryHref}
+              />
+              <div class="search-result-body">
+                <a class="result-title" href={entryHref}>
+                  <MathTitle html={da.titleHtml} text={da.title} />
+                </a>
+                <span class="badge">{entryKindLabel(entry.kind)}</span>
+                {#if entry.creators.length > 0 || entry.release_year}
+                  <div class="result-meta">
+                    <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
+                    {#if entry.release_year}
+                      {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                    {/if}
+                  </div>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -164,7 +175,8 @@
         <h3>Lists ({r.collections.length})</h3>
         <ul class="search-results-list">
           {#each r.collections as col (col.id)}
-            <li>
+            {@const colThumbs = data.collection_previews[col.id] ?? []}
+            <li class="search-result-list-row">
               <a
                 class="result-title"
                 href={`/lists/${encodeURIComponent(col.slug ?? col.id)}`}
@@ -175,6 +187,7 @@
               {#if col.summary}
                 <div class="result-meta">{col.summary}</div>
               {/if}
+              <ListPreviewStrip thumbs={colThumbs} size="sm" />
             </li>
           {/each}
         </ul>
@@ -191,21 +204,25 @@
               readerItemIds: readerIds,
               returnTo: router.fullPath,
             })}
-            {@const da = dearrow.resolve({
-              url: item.entry.url,
-              originalTitle: data.title_plain[item.entry.id] ?? item.entry.title,
-              titleHtml: data.title_html[item.entry.id],
-            })}
-            <li>
-              <a class="result-title" {href}>
-                <MathTitle html={da.titleHtml} text={da.title} />
-              </a>
-              <span class="badge badge-started">{item.queue_title}</span>
-              {#if item.entry.creators.length > 0}
-                <div class="result-meta">
-                  <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
-                </div>
-              {/if}
+            {@const da = dearrow.resolveEntry(item.entry, data.title_plain, data.title_html)}
+            <li class="search-result-row">
+              <RowThumbnail
+                src={da.thumbnailUrl}
+                fallbackSrc={da.fallbackThumbnailUrl}
+                title={da.title}
+                {href}
+              />
+              <div class="search-result-body">
+                <a class="result-title" {href}>
+                  <MathTitle html={da.titleHtml} text={da.title} />
+                </a>
+                <span class="badge badge-started">{item.queue_title}</span>
+                {#if item.entry.creators.length > 0}
+                  <div class="result-meta">
+                    <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
+                  </div>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -219,34 +236,49 @@
           {#each r.inbox_items as item (item.id)}
             {@const feedTitleText = item.feed_title?.trim() ?? ''}
             {@const sourceLabel = feedTitleText || 'Saved'}
+            {@const readerHref = `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
+            {@const baseThumb = resolvePreferredItemThumbnail(item, {
+              includePodcastFeedFallback: true,
+            })}
             {@const da = dearrow.resolve({
               url: item.url,
               originalTitle: data.title_plain[item.id] ?? item.title,
+              originalThumbnailUrl: baseThumb,
               titleHtml: data.title_html[item.id],
             })}
-            <li>
-              <a
-                class="result-title"
-                href={`/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
-              >
-                <MathTitle html={da.titleHtml} text={da.title} />
-              </a>
-              {#if item.is_finished}
-                <span class="badge badge-finished">✓ Finished</span>
-              {:else if item.status === 'archived'}
-                <span class="badge badge-dismissed">Dismissed</span>
-              {/if}
-              <div class="result-meta result-meta-feed">
-                <span class="result-feed-source">
-                  <FeedFavicon
-                    title={sourceLabel}
-                    candidates={data.favicon_candidates[item.id] ?? []}
-                    size="sm"
-                  />
-                  <span>{sourceLabel}</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
+            {@const fallbackThumb =
+              da.fallbackThumbnailUrl ??
+              resolveSecondaryItemThumbnailFallback(item, da.thumbnailUrl, {
+                includePodcastFeedFallback: true,
+              })}
+            <li class="search-result-row">
+              <RowThumbnail
+                src={da.thumbnailUrl}
+                fallbackSrc={fallbackThumb}
+                title={da.title}
+                href={readerHref}
+              />
+              <div class="search-result-body">
+                <a class="result-title" href={readerHref}>
+                  <MathTitle html={da.titleHtml} text={da.title} />
+                </a>
+                {#if item.is_finished}
+                  <span class="badge badge-finished">✓ Finished</span>
+                {:else if item.status === 'archived'}
+                  <span class="badge badge-dismissed">Dismissed</span>
+                {/if}
+                <div class="result-meta result-meta-feed">
+                  <span class="result-feed-source">
+                    <FeedFavicon
+                      title={sourceLabel}
+                      candidates={data.favicon_candidates[item.id] ?? []}
+                      size="sm"
+                    />
+                    <span>{sourceLabel}</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
+                </div>
               </div>
             </li>
           {/each}
@@ -259,24 +291,29 @@
         <h3>Diary ({r.diary_logs.length})</h3>
         <ul class="search-results-list">
           {#each r.diary_logs as log (log.id)}
-            {@const da = dearrow.resolve({
-              url: log.entry.url,
-              originalTitle: data.title_plain[log.entry.id] ?? log.entry.title,
-              titleHtml: data.title_html[log.entry.id],
-            })}
-            <li>
-              <a class="result-title" href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}>
-                <MathTitle html={da.titleHtml} text={da.title} />
-              </a>
-              <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
-              <div class="result-meta">
-                {formatShortDate(log.ts)}
-                {#if log.entry.creators.length > 0}
-                  · <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
-                {/if}
-                {#if log.notes}
-                  — {log.notes}
-                {/if}
+            {@const entryHref = resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
+            {@const da = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
+            <li class="search-result-row">
+              <RowThumbnail
+                src={da.thumbnailUrl}
+                fallbackSrc={da.fallbackThumbnailUrl}
+                title={da.title}
+                href={entryHref}
+              />
+              <div class="search-result-body">
+                <a class="result-title" href={entryHref}>
+                  <MathTitle html={da.titleHtml} text={da.title} />
+                </a>
+                <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
+                <div class="result-meta">
+                  {formatShortDate(log.ts)}
+                  {#if log.entry.creators.length > 0}
+                    · <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                  {/if}
+                  {#if log.notes}
+                    — {log.notes}
+                  {/if}
+                </div>
               </div>
             </li>
           {/each}
@@ -307,9 +344,33 @@
     margin: 0;
   }
 
-  ul.search-results-list li {
-    padding: 0.55rem 0;
+  ul.search-results-list li.search-result-row {
+    --row-thumb-width: 4.75rem;
+    --row-thumb-placeholder-size: 1.35rem;
+    display: flex;
+    align-items: stretch;
+    gap: 0.7rem;
+    padding: 0;
     border-bottom: 1px solid var(--rule-soft);
+  }
+
+  ul.search-results-list li.search-result-list-row {
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--rule-soft);
+  }
+
+  .search-result-body {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-block: 0.55rem;
+  }
+
+  @media (max-width: 600px) {
+    ul.search-results-list li.search-result-row {
+      --row-thumb-width: 3.75rem;
+      --row-thumb-placeholder-size: 1.15rem;
+      gap: 0.55rem;
+    }
   }
 
   .result-title {

@@ -6,6 +6,7 @@ pub mod enrich;
 mod error;
 mod feeds;
 mod items;
+mod link_preview;
 mod media;
 mod refresh;
 mod simulcast;
@@ -50,6 +51,7 @@ pub use self::{
         FeedService, UpdateFeedInput,
     },
     items::ItemDetail,
+    link_preview::{BoardPreviewsResponse, LinkPreviewCache, LinkPreviewService},
     media::unlink_and_delete_media_rows,
     simulcast_scan::{
         FeedLinkSuggestionView, SimulcastScanOptions, SimulcastScanReport,
@@ -66,6 +68,8 @@ pub use self::{
 pub use self::auth::{create_device_token, create_pairing_code};
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
+#[cfg(test)]
+pub use self::link_preview::MAX_BOARD_PREVIEW_BATCH_URLS;
 #[cfg(test)]
 pub use self::simulcast_scan::DiscoveredEntryLinkView;
 use self::{
@@ -220,6 +224,7 @@ pub struct RocheService {
     favicon_cooldown: FaviconDiscoveryCooldown,
     dearrow_cache: DeArrowCache,
     board_reader_cache: BoardReaderCache,
+    link_preview_cache: LinkPreviewCache,
     task_tracker: TaskTracker,
     ep_cache: EpScoreCache,
     pairing_limiter: Arc<PairingRateLimiter>,
@@ -250,6 +255,7 @@ impl RocheService {
             favicon_cooldown: FaviconDiscoveryCooldown::new(),
             dearrow_cache: DeArrowCache::new(),
             board_reader_cache: BoardReaderCache::new(),
+            link_preview_cache: LinkPreviewCache::new(),
             task_tracker: TaskTracker::new(),
             ep_cache: EpScoreCache::new(),
             pairing_limiter: Arc::new(PairingRateLimiter::default()),
@@ -423,6 +429,11 @@ impl RocheService {
     #[must_use]
     pub const fn dearrow(&self) -> DeArrowService<'_> {
         DeArrowService { service: self }
+    }
+
+    #[must_use]
+    pub const fn link_previews(&self) -> LinkPreviewService<'_> {
+        LinkPreviewService { service: self }
     }
 
     #[must_use]

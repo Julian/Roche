@@ -289,7 +289,11 @@ function classifyBrowserRequest(
     hasNoCredsOrQuery &&
     parsed.pathname.startsWith('/ip3/') &&
     parsed.pathname.endsWith('.ico');
-  if (resourceType === 'image' && (isDdgFavicon || isOriginFavicon)) {
+  const isYoutubeDeterministicThumb =
+    parsed.origin === 'https://i.ytimg.com' &&
+    hasNoCredsOrQuery &&
+    /^\/vi\/[A-Za-z0-9_-]{11}\/hqdefault\.jpg$/.test(parsed.pathname);
+  if (resourceType === 'image' && (isDdgFavicon || isOriginFavicon || isYoutubeDeterministicThumb)) {
     return 'abort-expected-favicon';
   }
   return 'block-unexpected';

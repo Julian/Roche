@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.diary
 
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.shell.DestinationUiEnv
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
 import com.grayvines.roche.ui.shell.stateInDestination
@@ -32,7 +33,15 @@ internal class DiaryDestinationController(
                 val ids = diary.entries.map { it.entryId }
                 val readable =
                     if (ids.isEmpty()) emptySet() else env.repository.inbox.loadLiveEntryIdsIn(ids)
-                diary to readable
+                val entryById =
+                    if (readable.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        env.repository.inbox.loadInboxEntriesByIds(readable.toList()).associateBy {
+                            it.id
+                        }
+                    }
+                Triple(diary, readable, entryById)
             }
             .distinctUntilChanged()
 
@@ -49,7 +58,8 @@ internal class DiaryDestinationController(
             .distinctUntilChanged()
             .stateInDestination(env) {
                 assembleState(
-                    diaryAndReadable = diaryFeature.diaryState.value to emptySet(),
+                    diaryAndReadable =
+                        Triple(diaryFeature.diaryState.value, emptySet(), emptyMap()),
                     subscribedFeedIds = env.domainStreams.latestSubscribedFeedIds,
                     settings = env.currentRedactedSettings(),
                     isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
@@ -57,16 +67,17 @@ internal class DiaryDestinationController(
             }
 
     private fun assembleState(
-        diaryAndReadable: Pair<DiaryUiState, Set<String>>,
+        diaryAndReadable: Triple<DiaryUiState, Set<String>, Map<String, InboxEntry>>,
         subscribedFeedIds: Set<String>,
         settings: Settings,
         isManualRefreshing: Boolean,
     ): DiaryScreenUiState {
-        val (diary, readableIds) = diaryAndReadable
+        val (diary, readableIds, entryById) = diaryAndReadable
         return DiaryScreenUiState(
             isInitialLoading = !diary.isLoaded,
             diary = diary,
             readableEntryIds = readableIds,
+            entryById = entryById,
             subscribedFeedIds = subscribedFeedIds,
             isManualRefreshing = isManualRefreshing,
             settings = settings,

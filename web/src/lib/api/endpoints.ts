@@ -17,6 +17,8 @@ import type {
   BoardItemsPagePayload,
   BoardItemsQuery,
   BoardItemState,
+  BoardPreviewsRequest,
+  BoardPreviewsResponse,
   BoardPromoteAction,
   BoardPromoteViewResponse,
   BoardReaderRichPayload,
@@ -423,6 +425,10 @@ export const endpoints = {
         `/api/v1/boards/${enc(boardId)}/items/${enc(externalId)}/promote-view`,
         action,
       );
+    },
+    previews(urls: string[], signal?: AbortSignal): Promise<BoardPreviewsResponse> {
+      const body: BoardPreviewsRequest = { urls };
+      return api.post<BoardPreviewsResponse>('/api/v1/boards/previews', body, { signal });
     },
   },
 

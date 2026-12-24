@@ -10,7 +10,8 @@
   } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { safeHttpHref } from '../lib/utils/format';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
+  import { safeHttpHref, safeImageSrc } from '../lib/utils/format';
   import { createReaderController } from '../lib/utils/readerController.svelte';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import {
@@ -84,8 +85,18 @@
   );
   let safeDeArrowPoster = $derived(
     dearrowState?.hasThumbnailOverride && !dearrowState.isShowingOriginal
-      ? safeHttpHref(dearrowState.thumbnailUrl)
+      ? safeImageSrc(dearrowState.thumbnailUrl)
       : null,
+  );
+  let showAudioCoverHero = $derived(
+    Boolean(data && meta.hasAudio && !meta.videoSrc && !meta.hasVideoHero),
+  );
+  const audioCoverImg = createFallbackImageState({
+    getSrc: () => (showAudioCoverHero ? meta.audioArtworkUrl : null),
+    getFallbackSrc: () => (showAudioCoverHero ? meta.audioArtworkFallbackUrl : null),
+  });
+  let audioHeroShowTitle = $derived(
+    data?.audio_source?.feed_title?.trim() || meta.feedLabelText || meta.detailFeedTitle || '',
   );
   $effect(() => {
     if (data && meta.isPrimaryTitleYouTube && displayTitlePlain) {
@@ -316,7 +327,7 @@
     {:else if meta.hasVideoHero}
       <ReaderVideoHero
         thumbnailUrl={dearrowState?.thumbnailUrl ?? meta.videoThumbnailUrl}
-        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? null}
+        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? meta.videoThumbnailFallbackUrl}
         itemHref={meta.videoHref}
         channelName={meta.videoHeroChannelName}
         durationDisplay={meta.videoDurationDisplay}
@@ -340,6 +351,48 @@
         onCastVideo={ctrl.castCurrentVideo}
         onQueueVideoOnTv={ctrl.queueCurrentVideoOnTv}
       />
+    {:else if showAudioCoverHero && audioCoverImg.hasImage && audioCoverImg.activeSrc}
+      <div class="reader-media-box audio-hero-card" role="region" aria-label="Audio episode artwork and playback">
+        {#key audioCoverImg.activeSrc}
+          {@const expectedSrc = audioCoverImg.activeSrc}
+          <img
+            class="audio-hero-cover"
+            src={expectedSrc}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+            referrerpolicy="no-referrer"
+            onerror={() => audioCoverImg.handleError(expectedSrc)}
+          />
+        {/key}
+        <div class="audio-hero-body">
+          {#if audioHeroShowTitle || meta.durationDisplay}
+            <div class="audio-hero-meta">
+              {#if audioHeroShowTitle}
+                <span class="audio-hero-show">{audioHeroShowTitle}</span>
+              {/if}
+              {#if audioHeroShowTitle && meta.durationDisplay}
+                <span aria-hidden="true">·</span>
+              {/if}
+              {#if meta.durationDisplay}
+                <span class="audio-hero-duration">{meta.durationDisplay}</span>
+              {/if}
+            </div>
+          {/if}
+          <div class="audio-hero-actions">
+            <button
+              type="button"
+              class="btn btn-primary"
+              aria-pressed={isPlayingAudio}
+              onclick={(e) => playCurrentAudio(e.currentTarget as HTMLElement)}
+            >
+              <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
+              {isPlayingAudio ? 'Pause Episode' : 'Play Episode'}
+            </button>
+          </div>
+        </div>
+      </div>
     {/if}
 
     {#if meta.chapters.length > 0 && ctrl.pdfMode !== 'pdf'}
@@ -359,6 +412,8 @@
       pdfMediaId={data.pdf_media_id}
       pdfIframeLoaded={ctrl.pdfIframeLoaded}
       titlePlain={data.title_plain}
+      thumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadThumbnailUrl : null}
+      fallbackThumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadFallbackThumbnailUrl : null}
       hasVideoSrc={Boolean(meta.videoSrc)}
       isVideo={meta.isVideo}
       fetchErrorNotice={meta.fetchErrorNotice}
@@ -422,3 +477,68 @@
     {/if}
   {/snippet}
 </ReaderShell>
+
+<style>
+  .audio-hero-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.25rem;
+    border-radius: 2px;
+  }
+
+  .audio-hero-cover {
+    width: 6rem;
+    height: 6rem;
+    border-radius: 3px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  .audio-hero-body {
+    flex: 1 1 12rem;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .audio-hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+  }
+
+  .audio-hero-show {
+    font-family: var(--display);
+    color: var(--ink);
+  }
+
+  .audio-hero-duration {
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .audio-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  @media (max-width: 600px) {
+    .audio-hero-cover {
+      width: 4.5rem;
+      height: 4.5rem;
+    }
+  }
+</style>

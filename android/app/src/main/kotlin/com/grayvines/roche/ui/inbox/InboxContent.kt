@@ -114,6 +114,7 @@ import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.components.resolvePodcastFeedCoverFallback
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.shell.InboxUiState
@@ -170,7 +171,7 @@ fun InboxTabContent(
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     var showTagFilterDrawer by rememberSaveable { mutableStateOf(false) }
-    val viewModePresentation = rememberInboxViewModePresentation(state, selectedFeedId)
+    val viewModePresentation = rememberInboxViewModePresentation(state, selectedFeedId, selectedTag)
 
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
@@ -224,38 +225,30 @@ fun InboxTabContent(
 private fun rememberInboxViewModePresentation(
     state: InboxUiState,
     selectedFeedId: String?,
+    selectedTag: String?,
 ): InboxViewModePresentation {
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     return remember(
         selectedFeedId,
+        selectedTag,
         selectedFeed?.feedType,
         state.activeFormatFilter,
         state.settings.viewModeOverrides,
     ) {
-        val scopeKey = resolveInboxViewModeScopeKey(selectedFeedId, state.activeFormatFilter)
+        val scopeKey =
+            resolveInboxViewModeScopeKey(selectedFeedId, state.activeFormatFilter, selectedTag)
         val aspectBucket =
             resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
-        if (scopeKey == null) {
-            val listDefault = ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
-            InboxViewModePresentation(
-                scopeKey = null,
-                aspectBucket = aspectBucket,
-                defaultConfig = listDefault,
-                config = listDefault,
-                savedOverride = null,
-            )
-        } else {
-            val defaultConfig =
-                resolveInboxDefaultViewConfig(selectedFeed?.feedType, state.activeFormatFilter)
-            val savedOverride = state.settings.viewModeOverrides[scopeKey]
-            InboxViewModePresentation(
-                scopeKey = scopeKey,
-                aspectBucket = aspectBucket,
-                defaultConfig = defaultConfig,
-                config = resolveViewModeConfig(defaultConfig, savedOverride),
-                savedOverride = savedOverride,
-            )
-        }
+        val defaultConfig =
+            resolveInboxDefaultViewConfig(selectedFeed?.feedType, state.activeFormatFilter)
+        val savedOverride = state.settings.viewModeOverrides[scopeKey]
+        InboxViewModePresentation(
+            scopeKey = scopeKey,
+            aspectBucket = aspectBucket,
+            defaultConfig = defaultConfig,
+            config = resolveViewModeConfig(defaultConfig, savedOverride),
+            savedOverride = savedOverride,
+        )
     }
 }
 
@@ -1532,11 +1525,20 @@ private fun Modifier.inboxRowSurfaceModifier(
 }
 
 internal fun InboxEntry.hasThumbnailSource(): Boolean =
-    !thumbnailMediaId.isNullOrBlank() || !effectiveThumbnailUrl.isNullOrBlank()
+    !thumbnailMediaId.isNullOrBlank() ||
+        !effectiveThumbnailUrl.isNullOrBlank() ||
+        resolvePodcastFeedCoverFallback(this) != null
 
 @Composable
 private fun rememberHasThumbnailSource(entry: InboxEntry): Boolean =
-    remember(entry.thumbnailMediaId, entry.thumbnailUrl, entry.contentHtml, entry.url) {
+    remember(
+        entry.thumbnailMediaId,
+        entry.thumbnailUrl,
+        entry.contentHtml,
+        entry.url,
+        entry.entryKind,
+        entry.feedThumbnailUrl,
+    ) {
         entry.hasThumbnailSource()
     }
 

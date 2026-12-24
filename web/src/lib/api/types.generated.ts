@@ -15,6 +15,7 @@ export const MIN_K = 2;
 export const MAX_K_DEFAULT = 5;
 export const MAX_SIMULCAST_GROUP_SIZE = 6;
 export const MAX_DEARROW_BATCH_VIDEO_IDS = 100;
+export const MAX_BOARD_PREVIEW_BATCH_URLS = 30;
 export const MAX_BATCH_DISMISS_IDS = 5000;
 
 export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
@@ -238,7 +239,7 @@ export type UpdateBoardRequest = { title?: string | null, order_mode?: BoardOrde
 
 export type BoardItemState = { board_id: string, external_id: string, seen_at: string | null, dismissed_at: string | null, last_seen_in_snapshot_at: string, updated_at: string, hlc: string, };
 
-export type BoardItemView = { board_id: string, external_id: string, rank: number, title: string, title_html: string, url: string, discussion_url: string | null, author: string | null, domain: string | null, published_at: string | null, score: number | null, comment_count: number | null, summary: string | null, self_text_html: string | null, fetched_at: string, is_seen: boolean, seen_at: string | null, is_dismissed: boolean, dismissed_at: string | null, linked_entry_id: string | null, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, linked_feed_id: string | null, linked_feed_title: string | null, linked_inbox_state: InboxState | null, linked_read_progress: number, dismissed_in_feed: boolean, };
+export type BoardItemView = { board_id: string, external_id: string, rank: number, title: string, title_html: string, url: string, discussion_url: string | null, author: string | null, domain: string | null, published_at: string | null, score: number | null, comment_count: number | null, summary: string | null, self_text_html: string | null, thumbnail_url: string | null, fetched_at: string, is_seen: boolean, seen_at: string | null, is_dismissed: boolean, dismissed_at: string | null, linked_entry_id: string | null, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, linked_feed_id: string | null, linked_feed_title: string | null, linked_inbox_state: InboxState | null, linked_read_progress: number, dismissed_in_feed: boolean, };
 
 export type BoardItemsPagePayload = { board_title_plain: string, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, board: Board, items: Array<BoardItemView>, page: number, per_page: number, has_more_buffered: boolean, has_more_live: boolean, is_live_page: boolean, next_live_offset: number | null, };
 
@@ -262,17 +263,30 @@ export type BoardPromoteResult = { entry_id: string, item: Item, board_item: Boa
 
 export type BoardPromoteViewResponse = { result: BoardPromoteResult, board_item_title_plain: string | null, board_item_favicon_candidates: Array<string> | null, rank_slug: string | null, };
 
+export type BoardPreviewsRequest = { urls: Array<string>, };
+
+export type BoardPreviewsResponse = {
+/**
+ * Map of requested URL -> resolved thumbnail URL (present with `None` when authoritatively
+ * checked and no usable preview image was found, so clients don't keep retrying).
+ */
+previews: { [key in string]: string | null },
+/**
+ * Requested URLs that encountered transient errors / timeouts / cooldowns / offline mode.
+ */
+failed_urls: Array<string>, };
+
 export type InProgressRow = { "source": "item", item: Item, activity_at: string, } | { "source": "catalog", log_id: string, entry: CatalogEntry, ts: string, notes: string | null, activity_at: string, };
 
 export type HomePayload = { in_progress: Array<InProgressRow>, unread_total: number, want_to_read_items: Array<Item>, want_to_read_total: number, other_want_total: number, active_generators: Array<CollectionGeneratorState>, generator_external_links: { [key in string]: Array<WebExternalLink> }, generator_tags: { [key in string]: Array<string> }, recent_diary: Array<ConsumptionLogView>, artist_links: { [key in string]: string }, diary_tiers: Record<string, TierLetter>, reader_item_ids: Array<string>, subscribed_feed_ids: Array<string>, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, is_refreshing: boolean, };
 
 export type WorkspaceSearchResults = { query: string, catalog_entries: Array<CatalogEntry>, collections: Array<CollectionSummary>, want_entries: Array<WantSearchMatch>, inbox_items: Array<Item>, diary_logs: Array<ConsumptionLogView>, };
 
-export type RichSearchPayload = { results: WorkspaceSearchResults, artist_links: { [key in string]: string }, reader_item_ids: Array<string>, subscribed_feed_ids: Array<string>, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, };
+export type RichSearchPayload = { results: WorkspaceSearchResults, collection_previews: { [key in string]: Array<[string, string]> }, artist_links: { [key in string]: string }, reader_item_ids: Array<string>, subscribed_feed_ids: Array<string>, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, };
 
 export type ReaderDiscussionLink = { label: string, url: string, };
 
-export type ReaderLinkedSource = { entry_id: string, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, url: string | null, title: string, entry_kind: EntryKind, content_type: ContentType, duration: number | null, is_current: boolean, link_origin: EntryLinkOrigin | null, };
+export type ReaderLinkedSource = { entry_id: string, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, url: string | null, title: string, entry_kind: EntryKind, content_type: ContentType, thumbnail_url: string | null, feed_thumbnail_url: string | null, favicon_candidates: Array<string>, duration: number | null, is_current: boolean, link_origin: EntryLinkOrigin | null, };
 
 export type ReaderAudioSource = { entry_id: string, feed_id: string | null, feed_title: string | null, audio_url: string | null, audio_media_id: string | null, artwork_url: string | null, duration: number | null, read_progress: number, in_audio_queue: boolean, };
 
@@ -284,13 +298,13 @@ export type LinkEntriesRequest = { target_entry_id: string, };
 
 export type EntryLinksResponse = { entry_id: string, linked_sources: Array<ReaderLinkedSource>, };
 
-export type LinkCandidateItem = { entry_id: string, title: string, url: string | null, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, entry_kind: EntryKind, content_type: ContentType, published_at: string | null, duration: number | null, };
+export type LinkCandidateItem = { entry_id: string, title: string, url: string | null, thumbnail_url: string | null, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, feed_thumbnail_url: string | null, favicon_candidates: Array<string>, entry_kind: EntryKind, content_type: ContentType, published_at: string | null, duration: number | null, };
 
 export type LinkCandidatesResponse = { candidates: Array<LinkCandidateItem>, };
 
-export type FeedLinkView = { feed_a_id: string, feed_a_title: string | null, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string | null, feed_b_type: FeedType, status: LinkStatus, origin: FeedLinkOrigin, static_video_feed_id: string | null, updated_at: string, newly_linked_entries?: number | null, };
+export type FeedLinkView = { feed_a_id: string, feed_a_title: string | null, feed_a_type: FeedType, feed_a_thumbnail_url: string | null, feed_a_favicon_candidates: Array<string>, feed_b_id: string, feed_b_title: string | null, feed_b_type: FeedType, feed_b_thumbnail_url: string | null, feed_b_favicon_candidates: Array<string>, status: LinkStatus, origin: FeedLinkOrigin, static_video_feed_id: string | null, updated_at: string, newly_linked_entries?: number | null, };
 
-export type FeedLinkSuggestionView = { feed_a_id: string, feed_a_title: string, feed_a_type: FeedType, feed_b_id: string, feed_b_title: string, feed_b_type: FeedType, reason: FeedMatchReason, confidence: number, observed_cross_links: number, };
+export type FeedLinkSuggestionView = { feed_a_id: string, feed_a_title: string, feed_a_type: FeedType, feed_a_thumbnail_url: string | null, feed_a_favicon_candidates: Array<string>, feed_b_id: string, feed_b_title: string, feed_b_type: FeedType, feed_b_thumbnail_url: string | null, feed_b_favicon_candidates: Array<string>, reason: FeedMatchReason, confidence: number, observed_cross_links: number, };
 
 export type FeedLinksResponse = { links: Array<FeedLinkView>, suggestions: Array<FeedLinkSuggestionView>, };
 

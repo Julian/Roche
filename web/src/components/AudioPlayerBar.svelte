@@ -4,6 +4,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import { createPopoverHandlers } from '../lib/utils/popover';
@@ -41,6 +42,10 @@
     player.track ? (audioQueue.titlePlain[player.track.itemId] ?? player.track.title) : '',
   );
   let plainTrackFeed = $derived(player.track?.feed?.trim() ?? '');
+  const artworkImg = createFallbackImageState({
+    getSrc: () => player.track?.artworkUrl,
+    getFallbackSrc: () => player.track?.artworkFallbackUrl,
+  });
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
   let castDuration = $derived(
     player.track && player.track.duration > 0
@@ -131,27 +136,44 @@
   hidden={!player.track}
 >
   <div class="player-inner">
-    <div class="player-meta">
-      <div class="player-title" title={plainTrackTitle}>
-        {#if player.track}
-          <MathTitle html={trackTitleHtml} text={plainTrackTitle} />
-        {/if}
-      </div>
-      {#if player.errorMessage}
-        <div class="player-error" role="alert">{player.errorMessage}</div>
-      {:else if plainTrackFeed || speedAdjustedRemaining}
-        <div class="player-sub">
-          {#if plainTrackFeed}
-            <span>{plainTrackFeed}</span>
-          {/if}
-          {#if plainTrackFeed && speedAdjustedRemaining}
-            <span aria-hidden="true"> · </span>
-          {/if}
-          {#if speedAdjustedRemaining}
-            <span class="player-speed-rem">{speedAdjustedRemaining}</span>
+    <div class="player-identity">
+      {#if artworkImg.hasImage && artworkImg.activeSrc}
+        {#key artworkImg.activeSrc}
+          {@const expectedSrc = artworkImg.activeSrc}
+          <img
+            class="player-artwork"
+            src={expectedSrc}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+            referrerpolicy="no-referrer"
+            onerror={() => artworkImg.handleError(expectedSrc)}
+          />
+        {/key}
+      {/if}
+      <div class="player-meta">
+        <div class="player-title" title={plainTrackTitle}>
+          {#if player.track}
+            <MathTitle html={trackTitleHtml} text={plainTrackTitle} />
           {/if}
         </div>
-      {/if}
+        {#if player.errorMessage}
+          <div class="player-error" role="alert">{player.errorMessage}</div>
+        {:else if plainTrackFeed || speedAdjustedRemaining}
+          <div class="player-sub">
+            {#if plainTrackFeed}
+              <span>{plainTrackFeed}</span>
+            {/if}
+            {#if plainTrackFeed && speedAdjustedRemaining}
+              <span aria-hidden="true"> · </span>
+            {/if}
+            {#if speedAdjustedRemaining}
+              <span class="player-speed-rem">{speedAdjustedRemaining}</span>
+            {/if}
+          </div>
+        {/if}
+      </div>
     </div>
 
     <div class="player-controls">
@@ -462,6 +484,27 @@
 
   .player-inner {
     gap: 0.75rem 1.25rem;
+  }
+
+  .player-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex: 1 1 13rem;
+    min-width: 0;
+  }
+
+  .player-artwork {
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
+    user-select: none;
+    -webkit-user-drag: none;
   }
 
   .player-sub {

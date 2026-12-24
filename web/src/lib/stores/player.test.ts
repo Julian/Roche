@@ -995,4 +995,49 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.close();
     expect(audio.volume).toBeCloseTo(0.6);
   });
+
+  it('resolves podcast feed_thumbnail_url, local thumbnail_media_id, and secondary fallback artwork in playItem()', () => {
+    const audio = createMockAudio(1200, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    const epWithFeedArt: Item = {
+      ...makeQueuedEpisode('ep-art-feed', 'Episode Without Own Art', 1200),
+      thumbnail_url: null,
+      feed_thumbnail_url: 'https://cdn.example/podcast-show.jpg',
+    };
+    player.playItem(epWithFeedArt, { skipAutoEnqueue: true });
+    expect(player.track?.artworkUrl).toBe('https://cdn.example/podcast-show.jpg');
+    expect(player.track?.artworkFallbackUrl).toBeNull();
+
+    const epWithLocalThumb: Item = {
+      ...makeQueuedEpisode('ep-art-local', 'Episode With Local Art', 1200),
+      thumbnail_media_id: 'thumb-42',
+      thumbnail_url: 'https://cdn.example/remote.jpg',
+      feed_thumbnail_url: 'https://cdn.example/podcast-show.jpg',
+    };
+    player.playItem(epWithLocalThumb, { skipAutoEnqueue: true });
+    expect(player.track?.artworkUrl).toBe('/api/v1/media/thumb-42');
+    expect(player.track?.artworkFallbackUrl).toBe('https://cdn.example/remote.jpg');
+
+    const epWithEpisodeAndShowArt: Item = {
+      ...makeQueuedEpisode('ep-art-both', 'Episode With Remote And Show Art', 1200),
+      thumbnail_url: 'https://cdn.example/episode.jpg',
+      feed_thumbnail_url: 'https://cdn.example/podcast-show.jpg',
+    };
+    player.playItem(epWithEpisodeAndShowArt, { skipAutoEnqueue: true });
+    expect(player.track?.artworkUrl).toBe('https://cdn.example/episode.jpg');
+    expect(player.track?.artworkFallbackUrl).toBe('https://cdn.example/podcast-show.jpg');
+
+    // Non-podcast articles with a feed_id must not misclassify feed_thumbnail_url as podcast cover art
+    const rssArticleAudio: Item = {
+      ...makeQueuedEpisode('rss-audio-1', 'Spoken RSS Essay', 600),
+      entry_kind: 'article',
+      feed_id: 'rss-feed-1',
+      thumbnail_url: null,
+      feed_thumbnail_url: 'https://blog.example/site-logo.png',
+    };
+    player.playItem(rssArticleAudio, { skipAutoEnqueue: true });
+    expect(player.track?.artworkUrl).toBeNull();
+    expect(player.track?.artworkFallbackUrl).toBeNull();
+  });
 });

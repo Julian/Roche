@@ -154,6 +154,12 @@ data class FeedLinkView(
     val origin: FeedLinkOrigin,
     val staticVideoFeedId: String?,
     val updatedAt: String,
+    val feedAThumbnailUrl: String? = null,
+    val feedAFaviconCandidates: List<String> = emptyList(),
+    val feedADomain: String = "",
+    val feedBThumbnailUrl: String? = null,
+    val feedBFaviconCandidates: List<String> = emptyList(),
+    val feedBDomain: String = "",
 ) {
     fun toViewModel(): FeedLinkViewModel {
         val hasSingleYoutube = (feedAType == FeedType.YOUTUBE) xor (feedBType == FeedType.YOUTUBE)
@@ -173,6 +179,12 @@ data class FeedLinkView(
                     else -> feedBId
                 },
             updatedAt = updatedAt,
+            feedAThumbnailUrl = feedAThumbnailUrl,
+            feedAFaviconCandidates = feedAFaviconCandidates,
+            feedADomain = feedADomain,
+            feedBThumbnailUrl = feedBThumbnailUrl,
+            feedBFaviconCandidates = feedBFaviconCandidates,
+            feedBDomain = feedBDomain,
         )
     }
 }
@@ -188,6 +200,12 @@ data class FeedLinkViewModel(
     val staticVideoFeedId: String?,
     val youtubeFeedId: String?,
     val updatedAt: String,
+    val feedAThumbnailUrl: String? = null,
+    val feedAFaviconCandidates: List<String> = emptyList(),
+    val feedADomain: String = "",
+    val feedBThumbnailUrl: String? = null,
+    val feedBFaviconCandidates: List<String> = emptyList(),
+    val feedBDomain: String = "",
 ) {
     val isStaticVideoEnabled: Boolean
         get() = youtubeFeedId != null && staticVideoFeedId == youtubeFeedId
@@ -204,6 +222,12 @@ data class FeedLinkSuggestionModel(
     val confidence: Double,
     val isAutoCandidate: Boolean,
     val observedCrossLinks: Int = 0,
+    val feedAThumbnailUrl: String? = null,
+    val feedAFaviconCandidates: List<String> = emptyList(),
+    val feedADomain: String = "",
+    val feedBThumbnailUrl: String? = null,
+    val feedBFaviconCandidates: List<String> = emptyList(),
+    val feedBDomain: String = "",
 )
 
 data class FeedLinksOverviewState(
@@ -231,6 +255,9 @@ data class LinkCandidate(
     val contentType: ContentType,
     val publishedAt: String?,
     val duration: String?,
+    val thumbnailUrl: String? = null,
+    val feedThumbnailUrl: String? = null,
+    val faviconCandidates: List<String> = emptyList(),
 )
 
 data class ReaderLinkedSource(
@@ -245,6 +272,9 @@ data class ReaderLinkedSource(
     val duration: String?,
     val isCurrent: Boolean,
     val linkOrigin: EntryLinkOrigin?,
+    val thumbnailUrl: String? = null,
+    val feedThumbnailUrl: String? = null,
+    val faviconCandidates: List<String> = emptyList(),
 )
 
 data class ReaderSimulcastBundle(

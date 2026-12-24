@@ -3,7 +3,10 @@
 
 use roche_core::{
     fetch_error::{detect_bot_challenge_provider, format_bot_challenge_message},
-    http_body::{HttpBodyError, decode_http_text_body_owned, decode_xml_or_text_owned},
+    http_body::{
+        HttpBodyError, decode_http_text_body_owned, decode_http_text_prefix,
+        decode_xml_or_text_owned,
+    },
 };
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -60,6 +63,24 @@ pub fn http_decode_text_body(
 ) -> Result<String, FfiHttpBodyError> {
     decode_http_text_body_owned(
         wire_bytes,
+        content_encoding.as_deref(),
+        content_type.as_deref(),
+        clamp_max_bytes(max_bytes),
+    )
+    .map_err(FfiHttpBodyError::from)
+}
+
+/// Decompresses a potentially truncated HTTP response body prefix up to `max_bytes` and decodes
+/// the result to UTF-8 text.
+#[uniffi::export]
+pub fn http_decode_text_prefix(
+    wire_bytes: Vec<u8>,
+    content_encoding: Option<String>,
+    content_type: Option<String>,
+    max_bytes: u64,
+) -> Result<String, FfiHttpBodyError> {
+    decode_http_text_prefix(
+        &wire_bytes,
         content_encoding.as_deref(),
         content_type.as_deref(),
         clamp_max_bytes(max_bytes),
@@ -222,5 +243,38 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn ffi_http_decode_text_prefix_handles_truncated_brotli_bombs_and_errors() {
+        // Truncated Brotli prefix decodes cleanly without failing on UnexpectedEof/EOF
+        let trunc = http_decode_text_prefix(
+            BROTLI_XML_WITH_BOM[..BROTLI_XML_WITH_BOM.len() - 10].to_vec(),
+            Some("br".to_owned()),
+            Some("application/xml".to_owned()),
+            1024,
+        )
+        .unwrap();
+        assert!(trunc.contains("<?xml"), "got: {trunc}");
+
+        // Brotli bomb is capped at max_bytes instead of returning ResponseTooLarge
+        let capped = http_decode_text_prefix(
+            BROTLI_BOMB_128K.to_vec(),
+            Some("br".to_owned()),
+            Some("text/html".to_owned()),
+            256,
+        )
+        .unwrap();
+        assert_eq!(capped.len(), 256);
+
+        // Unsupported encoding and corrupt stream still fail closed
+        assert!(matches!(
+            http_decode_text_prefix(b"abc".to_vec(), Some("zstd".to_owned()), None, 1024),
+            Err(FfiHttpBodyError::UnsupportedEncoding { .. })
+        ));
+        assert!(matches!(
+            http_decode_text_prefix(b"corrupt".to_vec(), Some("gzip".to_owned()), None, 1024),
+            Err(FfiHttpBodyError::InvalidCompressedStream { .. })
+        ));
     }
 }

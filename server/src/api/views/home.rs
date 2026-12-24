@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     ViewHydrationInput, collect_item_favicons_and_sanitize,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
-    render_title_maps, resolve_item_favicon_candidates, sanitize_catalog_creators,
-    sanitize_collection_plain_fields, sanitize_generator_plain_fields,
+    load_sanitized_collection_previews, render_title_maps, resolve_item_favicon_candidates,
+    sanitize_catalog_creators, sanitize_collection_plain_fields, sanitize_generator_plain_fields,
     sanitize_in_progress_plain_fields,
 };
 use crate::{
@@ -230,6 +230,7 @@ pub(in crate::api) struct RichSearchQuery {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct RichSearchPayload {
     results: WorkspaceSearchResults,
+    collection_previews: HashMap<String, Vec<(String, String)>>,
     artist_links: HashMap<String, String>,
     reader_item_ids: HashSet<String>,
     subscribed_feed_ids: HashSet<String>,
@@ -254,6 +255,7 @@ pub(in crate::api) async fn search_rich_get(
                 inbox_items: Vec::new(),
                 diary_logs: Vec::new(),
             },
+            collection_previews: HashMap::new(),
             artist_links: HashMap::new(),
             reader_item_ids: HashSet::new(),
             subscribed_feed_ids: HashSet::new(),
@@ -276,7 +278,10 @@ pub(in crate::api) async fn search_rich_get(
     for d in &results.diary_logs {
         hydration.push_entry(&d.entry, false);
     }
-    let meta = hydration.hydrate(&service).await;
+    let (meta, collection_previews) = tokio::join!(
+        hydration.hydrate(&service),
+        load_sanitized_collection_previews(&service, &results.collections),
+    );
 
     let mut favicon_candidates = HashMap::with_capacity(results.inbox_items.len());
     collect_item_favicons_and_sanitize(
@@ -301,6 +306,7 @@ pub(in crate::api) async fn search_rich_get(
 
     Ok(Json(RichSearchPayload {
         results,
+        collection_previews,
         artist_links: meta.artist_links,
         reader_item_ids: meta.reader_item_ids,
         subscribed_feed_ids: meta.subscribed_feed_ids,

@@ -10,7 +10,8 @@ import {
   isValidDeArrowVideoId,
   resolveDeArrowPresentation,
 } from '../utils/dearrowTitle';
-import { safeHttpHref } from '../utils/urlSecurity';
+import { safeImageSrc } from '../utils/urlSecurity';
+import { resolveYoutubeThumbnailFallback } from '../utils/thumbnails';
 import { extractYouTubeVideoId } from '../utils/video';
 
 const DEARROW_STORAGE_KEY = 'roche_dearrow_v1';
@@ -106,7 +107,7 @@ export function deriveDeArrowToggleState(
     return { canToggle: false, scope: 'both', summary: null };
   }
   const hasTitle = Boolean(opts.showTitle && item.hasTitleOverride);
-  const activeThumbSafe = safeHttpHref(item.thumbnailUrl);
+  const activeThumbSafe = safeImageSrc(item.thumbnailUrl);
   const dearrowThumbFailed = Boolean(
     !opts.ignoreThumbnailFailure &&
       !item.isShowingOriginal &&
@@ -126,12 +127,17 @@ export function deriveDeArrowToggleState(
 }
 
 function inactiveResult(input: DeArrowResolveInput): DeArrowResolvedItem {
+  const originalThumb = input.originalThumbnailUrl?.trim() || null;
+  const ytFallback = resolveYoutubeThumbnailFallback(input.url, input.videoId);
+  const thumbnailUrl = originalThumb ?? ytFallback;
+  const fallbackThumbnailUrl =
+    originalThumb && ytFallback && originalThumb !== ytFallback ? ytFallback : null;
   return {
     videoId: null,
     title: input.originalTitle,
     titleHtml: input.titleHtml,
-    thumbnailUrl: input.originalThumbnailUrl ?? null,
-    fallbackThumbnailUrl: null,
+    thumbnailUrl,
+    fallbackThumbnailUrl,
     titleSource: 'original',
     thumbnailSource: 'original',
     activeTitleSource: 'original',

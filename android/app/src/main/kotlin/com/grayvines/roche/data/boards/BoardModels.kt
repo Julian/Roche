@@ -167,6 +167,7 @@ data class BoardItemView(
     val commentCount: Int?,
     val summary: String?,
     val selfTextHtml: String?,
+    val thumbnailUrl: String? = null,
     val metadataJson: String = "{}",
     val fetchedAt: String = "",
     val seenAt: String? = null,

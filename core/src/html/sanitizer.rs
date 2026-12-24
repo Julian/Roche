@@ -491,10 +491,7 @@ impl HtmlSanitizer {
             })
         });
         let isbn = acc.isbn.take().or_else(|| jsonld.isbn.take());
-        let meta_image = acc
-            .raw_meta_images
-            .iter()
-            .find_map(|raw| resolve_and_validate_thumbnail_url(raw, effective_base));
+        let meta_image = resolve_preferred_meta_thumbnail_url(&acc.raw_meta_images, effective_base);
         let meta_summary = acc
             .citation_abstract
             .take()
@@ -905,7 +902,13 @@ impl HtmlSanitizer {
             "citation_isbn" | "book:isbn" | "books:isbn" | "isbn" if acc.isbn.is_none() => {
                 acc.isbn = normalize_isbn(content);
             }
-            "og:image" | "twitter:image" if acc.raw_meta_images.len() < 16 => {
+            "og:image"
+            | "og:image:secure_url"
+            | "og:image:url"
+            | "twitter:image"
+            | "twitter:image:src"
+                if acc.raw_meta_images.len() < 16 =>
+            {
                 acc.raw_meta_images.push(content.to_owned());
             }
             "og:url" if acc.og_url.is_none() => {
@@ -914,6 +917,144 @@ impl HtmlSanitizer {
             _ => {}
         }
     }
+}
+
+/// Extracts a validated preview thumbnail URL from HTML `<head>` meta tags.
+///
+/// Performs a lightweight DOM pass that inspects only `<meta>` image tags (`og:image`,
+/// `og:image:secure_url`, `og:image:url`, `twitter:image`, `twitter:image:src`) plus optional
+/// `<link rel="canonical">` / `og:url` base hints—skipping JSON-LD, bibliographic metadata,
+/// summary extraction, and body `<img>` fallbacks. Prefers the first valid HTTPS candidate over
+/// cleartext HTTP candidates and enforces full SSRF, length, non-thumbnail, and relative-URL
+/// validation.
+#[must_use]
+pub fn extract_preview_thumbnail_from_html(html: &str, base_url: Option<&Url>) -> Option<String> {
+    if html.trim().is_empty()
+        || pre_prose::is_raw_plain_text_document(html)
+        || !contains_ascii_meta_tag_hint(html)
+    {
+        return None;
+    }
+    let doc = dom::parse_html_document(html);
+    let mut raw_meta_images = Vec::new();
+    let mut canonical_link = None;
+    let mut og_url = None;
+    collect_preview_meta_nodes(
+        &doc.nodes,
+        base_url,
+        &mut raw_meta_images,
+        &mut canonical_link,
+        &mut og_url,
+    );
+    if raw_meta_images.is_empty() {
+        return None;
+    }
+    let effective_base = base_url.or(canonical_link.as_ref()).or(og_url.as_ref());
+    resolve_preferred_meta_thumbnail_url(&raw_meta_images, effective_base)
+}
+
+fn contains_ascii_meta_tag_hint(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let lt = pos + rel;
+        if let Some(after) = bytes.get(lt + 1..lt + 5)
+            && after.eq_ignore_ascii_case(b"meta")
+        {
+            return true;
+        }
+        pos = lt + 1;
+    }
+    false
+}
+
+fn collect_preview_meta_nodes(
+    nodes: &[DomNode],
+    base_url: Option<&Url>,
+    raw_meta_images: &mut Vec<String>,
+    canonical_link: &mut Option<Url>,
+    og_url: &mut Option<Url>,
+) {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
+        };
+        if META_CLEAN_CONTENT_TAGS.contains(&el.tag.as_str()) {
+            continue;
+        }
+        match el.tag.as_str() {
+            "meta" => {
+                let mut attr_content: Option<&str> = None;
+                let mut is_image_meta = false;
+                let mut is_og_url = false;
+                for (key, val) in &el.attrs {
+                    if key.eq_ignore_ascii_case("content") {
+                        attr_content = Some(val.as_str());
+                    } else if key.eq_ignore_ascii_case("property")
+                        || key.eq_ignore_ascii_case("name")
+                    {
+                        let trimmed = val.trim();
+                        if trimmed.eq_ignore_ascii_case("og:image")
+                            || trimmed.eq_ignore_ascii_case("og:image:secure_url")
+                            || trimmed.eq_ignore_ascii_case("og:image:url")
+                            || trimmed.eq_ignore_ascii_case("twitter:image")
+                            || trimmed.eq_ignore_ascii_case("twitter:image:src")
+                        {
+                            is_image_meta = true;
+                        } else if trimmed.eq_ignore_ascii_case("og:url") {
+                            is_og_url = true;
+                        }
+                    }
+                }
+                if let Some(content) = attr_content.map(str::trim).filter(|c| !c.is_empty()) {
+                    if is_image_meta && raw_meta_images.len() < 16 {
+                        raw_meta_images.push(content.to_owned());
+                    }
+                    if is_og_url && base_url.is_none() && og_url.is_none() {
+                        *og_url = resolve_public_url(content, base_url);
+                    }
+                }
+            }
+            "link"
+                if base_url.is_none()
+                    && canonical_link.is_none()
+                    && el.attr("rel").is_some_and(|v| {
+                        v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("canonical"))
+                    }) =>
+            {
+                *canonical_link = el.attr("href").and_then(|raw| resolve_public_url(raw, base_url));
+            }
+            _ => {}
+        }
+        if !el.children.is_empty() {
+            collect_preview_meta_nodes(
+                &el.children,
+                base_url,
+                raw_meta_images,
+                canonical_link,
+                og_url,
+            );
+        }
+    }
+}
+
+fn resolve_preferred_meta_thumbnail_url(
+    raw_images: &[String],
+    base_url: Option<&Url>,
+) -> Option<String> {
+    let mut http_fallback: Option<String> = None;
+    for raw in raw_images {
+        let Some(resolved) = resolve_and_validate_thumbnail_url(raw, base_url) else {
+            continue;
+        };
+        if resolved.starts_with("https://") {
+            return Some(resolved);
+        }
+        if http_fallback.is_none() {
+            http_fallback = Some(resolved);
+        }
+    }
+    http_fallback
 }
 
 #[derive(Default)]
@@ -2101,5 +2242,115 @@ mod tests {
         for handle in handles {
             handle.join().unwrap();
         }
+    }
+
+    #[test]
+    fn test_extract_preview_thumbnail_meta_variants_https_preference_and_ssrf_guard() {
+        let base = Url::parse("https://blog.example.com/posts/hello").unwrap();
+
+        // 1. Prefers og:image:secure_url (HTTPS) over cleartext og:image (HTTP)
+        let http_then_https = r#"<!doctype html><html><head>
+            <meta property="og:image" content="http://cdn.example.com/hero.jpg">
+            <meta property="og:image:secure_url" content="https://cdn.example.com/hero.jpg">
+        </head><body><img src="https://cdn.example.com/body.png"></body></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(http_then_https, Some(&base)).as_deref(),
+            Some("https://cdn.example.com/hero.jpg")
+        );
+
+        // 2. Matches og:image:url and twitter:image:src and resolves relative URLs against base
+        let og_url_html = r#"<html><head>
+            <meta property="og:image:url" content="/assets/card.webp">
+        </head><body></body></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(og_url_html, Some(&base)).as_deref(),
+            Some("https://blog.example.com/assets/card.webp")
+        );
+
+        let twitter_src_html = r#"<html><head>
+            <meta name="twitter:image:src" content="cover.png">
+        </head><body></body></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(twitter_src_html, Some(&base)).as_deref(),
+            Some("https://blog.example.com/posts/cover.png")
+        );
+
+        // 3. Falls back to valid HTTP when no valid HTTPS candidate exists
+        let http_only = r#"<html><head>
+            <meta property="og:image" content="http://legacy.example.com/card.jpg">
+        </head><body></body></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(http_only, Some(&base)).as_deref(),
+            Some("http://legacy.example.com/card.jpg")
+        );
+
+        // 4. Rejects SSRF private/loopback, credentials, SVG/ICO, emoji, and tracking pixels
+        //    and picks the first valid HTTPS candidate after them
+        let guarded = r#"<html><head>
+            <meta property="og:image" content="http://127.0.0.1/secret.jpg">
+            <meta property="og:image:secure_url" content="https://169.254.169.254/meta.jpg">
+            <meta property="og:image:url" content="https://user:pass@cdn.example.com/a.jpg">
+            <meta name="twitter:image" content="https://cdn.example.com/logo.svg">
+            <meta name="twitter:image:src" content="https://cdn.example.com/favicon.ico">
+            <meta property="og:image" content="https://s.w.org/images/core/emoji/15/72x72/1f600.png">
+            <meta property="og:image" content="https://cdn.example.com/pixel.gif">
+            <meta property="og:image" content="http://fallback.example.com/ok.jpg">
+            <meta name="twitter:image:src" content="https://safe.example.com/final.webp">
+        </head></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(guarded, Some(&base)).as_deref(),
+            Some("https://safe.example.com/final.webp")
+        );
+
+        // 5. Does NOT fall back to arbitrary body <img> tags (immune to nav/avatar images)
+        let body_only_img = r#"<html><head><title>No Meta</title></head>
+            <body><nav><img src="https://cdn.example.com/avatar.jpg"></nav>
+            <article><img src="https://cdn.example.com/hero.jpg"></article></body></html>"#;
+        assert_eq!(extract_preview_thumbnail_from_html(body_only_img, Some(&base)), None);
+        // Full snapshot with include_body_html=true still extracts the article body image
+        let full = HtmlSanitizer::extract_snapshot_with_base(body_only_img, Some(&base));
+        assert_eq!(full.thumbnail_url.as_deref(), Some("https://cdn.example.com/hero.jpg"));
+    }
+
+    #[test]
+    fn test_extract_preview_thumbnail_handles_truncation_canonical_base_and_max_url_len() {
+        let base = Url::parse("https://blog.example.com/posts/hello").unwrap();
+
+        // Works on truncated HTML missing </head> and </body>, and resolves relative URLs
+        // against <link rel="canonical"> when no explicit base_url is supplied
+        let truncated = r#"<!doctype html><html><head><title>Hi</title><meta property="og:image" content="https://cdn.example.com/trunc.jpg"><meta name="description" content="cut off"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(truncated, Some(&base)).as_deref(),
+            Some("https://cdn.example.com/trunc.jpg")
+        );
+        let canonical_base_html = r#"<html><head><link rel="canonical" href="https://canon.example.com/posts/1"><meta property="og:image" content="/images/card.webp"></head></html>"#;
+        assert_eq!(
+            extract_preview_thumbnail_from_html(canonical_base_html, None).as_deref(),
+            Some("https://canon.example.com/images/card.webp")
+        );
+
+        // Rejects oversized thumbnail URLs (> MAX_SYNC_URL_LEN = 2048)
+        let prefix = "https://cdn.example.com/";
+        let exact_2048 = format!(
+            "{prefix}{}.jpg",
+            "a".repeat(crate::url_guard::MAX_SYNC_URL_LEN - prefix.len() - 4)
+        );
+        let over_2049 = format!("{exact_2048}x");
+        assert_eq!(
+            resolve_and_validate_thumbnail_url(&exact_2048, None).as_deref(),
+            Some(exact_2048.as_str())
+        );
+        assert_eq!(resolve_and_validate_thumbnail_url(&over_2049, None), None);
+        // Relative path that resolves past 2048 bytes when joined with a long base URL is rejected
+        let long_base = Url::parse(&format!(
+            "https://blog.example.com/{}/",
+            "d".repeat(crate::url_guard::MAX_SYNC_URL_LEN - 40)
+        ))
+        .unwrap();
+        assert_eq!(
+            resolve_and_validate_thumbnail_url("aaaaaaaaaaaaaaaaaaaa.jpg", Some(&long_base)),
+            None
+        );
+        assert_eq!(extract_preview_thumbnail_from_html("   ", Some(&base)), None);
     }
 }

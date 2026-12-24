@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     LIST_PAGE_SIZE, ViewHydrationInput,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
-    sanitize_catalog_creators, sanitize_collection_plain_fields, sanitize_generator_plain_fields,
+    load_sanitized_collection_previews, sanitize_catalog_creators,
+    sanitize_collection_plain_fields, sanitize_generator_plain_fields,
 };
 use crate::{
     api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
@@ -22,7 +23,6 @@ use crate::{
 };
 
 const CATALOG_SEARCH_LIMIT: usize = 80;
-const LIST_PREVIEW_THUMB_LIMIT: usize = 5;
 
 #[derive(Debug, Default, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -54,17 +54,11 @@ pub(in crate::api) struct ListsOverviewPayload {
 
 fn sanitize_lists_overview_plain(
     collections: &mut [CollectionSummary],
-    previews: &mut HashMap<String, Vec<(String, String)>>,
     generators: &mut HashMap<String, CollectionGeneratorState>,
     search_entries: Option<&mut [CatalogEntry]>,
 ) {
     for col in collections {
         sanitize_collection_plain_fields(col);
-    }
-    for items in previews.values_mut() {
-        for (title, _) in items {
-            *title = strip_inline_math_delimiters(title);
-        }
     }
     for gen_state in generators.values_mut() {
         sanitize_generator_plain_fields(gen_state);
@@ -110,10 +104,7 @@ pub(in crate::api) async fn lists_overview_get(
         (None, false)
     };
 
-    let mut previews = catalog_repo
-        .load_collection_preview_thumbnails(&collections, LIST_PREVIEW_THUMB_LIMIT)
-        .await
-        .unwrap_or_default();
+    let previews = load_sanitized_collection_previews(&service, &collections).await;
 
     let mut generators: HashMap<String, CollectionGeneratorState> =
         if collections.iter().any(|c| c.has_generator) {
@@ -145,12 +136,7 @@ pub(in crate::api) async fn lists_overview_get(
 
     let dynamic_collection_ids: HashSet<String> =
         collections.iter().filter(|c| c.is_dynamic()).map(|c| c.id.clone()).collect();
-    sanitize_lists_overview_plain(
-        &mut collections,
-        &mut previews,
-        &mut generators,
-        search_entries.as_deref_mut(),
-    );
+    sanitize_lists_overview_plain(&mut collections, &mut generators, search_entries.as_deref_mut());
 
     Ok(Json(ListsOverviewPayload {
         collections,
@@ -517,5 +503,76 @@ mod tests {
 
         let search_ids = get_subscribed_feed_ids(app, &auth, "/api/v1/search/rich?q=Pod").await;
         assert_eq!(search_ids, expected);
+    }
+
+    #[tokio::test]
+    async fn search_rich_populates_sanitized_collection_previews_and_filters_unsafe_thumbs() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "search-previews-test", 32).await.expect("token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, crate::ingest::OfflineFeedFetcher);
+
+        let col = db
+            .catalog()
+            .create_manual_collection("Cosmic Cinema", None, CollectionRole::List, None, None)
+            .await
+            .expect("create collection");
+        db.catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("movie-ok-1".to_owned()),
+                kind: Some(EntryKind::Movie),
+                title: "<i>Solaris</i> $O(1)$".to_owned(),
+                creators: vec!["Tarkovsky".to_owned()],
+                thumbnail_url: Some("https://cdn.example.com/solaris.jpg".to_owned()),
+                parent_collection_id: Some(col.id.clone()),
+                parent_position: Some(1.0),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .expect("upsert valid movie");
+        db.catalog()
+            .upsert_entry(&UpsertEntryInput {
+                id: Some("movie-ssrf-2".to_owned()),
+                kind: Some(EntryKind::Movie),
+                title: "Private Cover".to_owned(),
+                creators: vec![],
+                thumbnail_url: Some("http://127.0.0.1/secret.jpg".to_owned()),
+                parent_collection_id: Some(col.id.clone()),
+                parent_position: Some(2.0),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .expect("upsert private movie");
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/search/rich?q=Cosmic")
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("req");
+        let resp = app.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+        let json: Value = serde_json::from_slice(&bytes).expect("json");
+        let col_previews = json["collection_previews"][&col.id]
+            .as_array()
+            .expect("collection_previews for Cosmic Cinema");
+        assert_eq!(col_previews.len(), 1);
+        assert_eq!(col_previews[0][0], "Solaris O(1)");
+        assert_eq!(col_previews[0][1], "https://cdn.example.com/solaris.jpg");
+
+        // Blank query returns empty collection_previews map
+        let empty_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/search/rich?q=")
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("req");
+        let empty_resp = app.oneshot(empty_req).await.expect("oneshot");
+        assert_eq!(empty_resp.status(), StatusCode::OK);
+        let empty_bytes = to_bytes(empty_resp.into_body(), usize::MAX).await.expect("body");
+        let empty_json: Value = serde_json::from_slice(&empty_bytes).expect("json");
+        assert_eq!(empty_json["collection_previews"], serde_json::json!({}));
     }
 }

@@ -19,7 +19,9 @@
   import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import Icons from '../components/Icons.svelte';
+  import ListPreviewStrip from '../components/ListPreviewStrip.svelte';
   import MathTitle from '../components/MathTitle.svelte';
+  import RowThumbnail from '../components/RowThumbnail.svelte';
 
   const VIEW_KEY = 'roche_lists_view_v1';
 
@@ -219,17 +221,7 @@
         <p class="list-row-summary">{col.summary}</p>
       {/if}
       {#if viewMode === 'previews' && thumbs.length > 0}
-        <div class="preview-strip">
-          {#each thumbs as [title, thumbUrl], thumbIdx (`${thumbIdx}-${thumbUrl}`)}
-            <img
-              class="preview-thumb"
-              src={thumbUrl}
-              alt={title}
-              loading="lazy"
-              referrerpolicy="no-referrer"
-            />
-          {/each}
-        </div>
+        <ListPreviewStrip {thumbs} />
       {/if}
     </div>
     <div class="list-row-actions">
@@ -293,20 +285,29 @@
         {:else}
           <ul class="catalog-search-list">
             {#each data.search_entries as entry (entry.id)}
+              {@const entryHref = resolveCatalogEntryHref(entry, { subscribedFeedIds })}
               {@const dearrowState = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
-              <li>
-                <a class="entry-link" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
-                  <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />
-                </a>
-                <span class="badge">{entryKindLabel(entry.kind)}</span>
-                {#if entry.creators.length > 0 || entry.release_year}
-                  <div class="entry-sub">
-                    <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
-                    {#if entry.release_year}
-                      {#if entry.creators.length > 0} · {/if}{entry.release_year}
-                    {/if}
-                  </div>
-                {/if}
+              <li class="catalog-search-row">
+                <RowThumbnail
+                  src={dearrowState.thumbnailUrl}
+                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
+                  title={dearrowState.title}
+                  href={entryHref}
+                />
+                <div class="catalog-search-body">
+                  <a class="entry-link" href={entryHref}>
+                    <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />
+                  </a>
+                  <span class="badge">{entryKindLabel(entry.kind)}</span>
+                  {#if entry.creators.length > 0 || entry.release_year}
+                    <div class="entry-sub">
+                      <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
+                      {#if entry.release_year}
+                        {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
               </li>
             {/each}
           </ul>
@@ -532,21 +533,6 @@
     max-width: var(--prose-measure);
   }
 
-  .preview-strip {
-    display: flex;
-    gap: 0.35rem;
-    margin-top: 0.45rem;
-    flex-wrap: wrap;
-  }
-
-  .preview-thumb {
-    width: 2.35rem;
-    height: 2.35rem;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-  }
-
   .lists-empty-tiles {
     list-style: none;
     padding: 0;
@@ -584,9 +570,20 @@
     margin: 0;
   }
 
-  .catalog-search-list li {
-    padding: 0.45rem 0;
+  .catalog-search-list li.catalog-search-row {
+    --row-thumb-width: 3.75rem;
+    --row-thumb-placeholder-size: 1.2rem;
+    display: flex;
+    align-items: stretch;
+    gap: 0.65rem;
+    padding: 0;
     border-bottom: 1px solid var(--rule-soft);
+  }
+
+  .catalog-search-body {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-block: 0.5rem;
   }
 
   .entry-link {
