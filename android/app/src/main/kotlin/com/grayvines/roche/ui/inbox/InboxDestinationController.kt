@@ -263,8 +263,12 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                     .distinctUntilChanged(),
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
                 pagination.map { it.isLoadingMore }.distinctUntilChanged(),
-            ) { manual, syncActive, inFlight, loadingMore ->
-                InboxFeatureFlags(manual, syncActive, inFlight, loadingMore)
+                env.domainStreams.shellUnreadCount
+                    .map<Int, Int?> { it }
+                    .onStart { emit(env.domainStreams.latestShellUnreadCount) }
+                    .distinctUntilChanged(),
+            ) { manual, syncActive, inFlight, loadingMore, unreadCount ->
+                InboxFeatureFlags(manual, syncActive, inFlight, loadingMore, unreadCount)
             }
             .distinctUntilChanged()
 
@@ -293,6 +297,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                             inFlightOfflineEntryIds =
                                 env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
                             isLoadingMore = pagination.value.isLoadingMore,
+                            inboxUnreadCount = env.domainStreams.latestShellUnreadCount,
                         ),
                 )
             }
@@ -453,6 +458,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             batchDismissSummary = retained.summaryForScope(nav.selectedFeedId, nav.selectedTag),
             unscopedBatchDismissSummary = retained.unscopedSummary,
             batchDismissSummaryByTag = retained.summaryByTag,
+            inboxUnreadCount = flags.inboxUnreadCount,
             settings = settings,
         )
 
@@ -477,6 +483,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             refreshingFeedIds = local.refreshingFeedIds,
             backfillingFeedId = local.backfillingFeedId,
             feedBackfillCursors = local.feedBackfillCursors,
+            inboxUnreadCount = flags.inboxUnreadCount,
             settings = settings,
         )
 
@@ -545,6 +552,7 @@ private data class InboxFeatureFlags(
     val isSyncActive: Boolean,
     val inFlightOfflineEntryIds: Set<String>,
     val isLoadingMore: Boolean,
+    val inboxUnreadCount: Int?,
 )
 
 internal fun InboxWindowQuery.toPaginationKey(): InboxPaginationKey =

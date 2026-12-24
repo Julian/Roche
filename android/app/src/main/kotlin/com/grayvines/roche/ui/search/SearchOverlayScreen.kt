@@ -84,6 +84,7 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -95,6 +96,7 @@ import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberSyncedTextFieldState
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
@@ -457,7 +459,6 @@ private fun SearchResultsList(
             isCompactWidth = isCompactWidth,
             playingEntryId = playingEntryId,
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
-            dividerColor = colors.border,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -480,7 +481,6 @@ private fun LazyListScope.searchInboxMatchItems(
     isCompactWidth: Boolean,
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
-    dividerColor: androidx.compose.ui.graphics.Color,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -491,16 +491,18 @@ private fun LazyListScope.searchInboxMatchItems(
         }
     }
     items(items = results, key = { it.id }) { entry ->
-        SearchInboxMatchRow(
-            entry = entry,
-            state = state,
-            isCompactWidth = isCompactWidth,
-            playingEntryId = playingEntryId,
-            nextQueuedAudioEntryId = nextQueuedAudioEntryId,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
-        HorizontalDivider(color = dividerColor, thickness = 1.dp)
+        Column(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+            SearchInboxMatchRow(
+                entry = entry,
+                state = state,
+                isCompactWidth = isCompactWidth,
+                playingEntryId = playingEntryId,
+                nextQueuedAudioEntryId = nextQueuedAudioEntryId,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+            RocheHairlineDivider(inset = 14.dp)
+        }
     }
 }
 
@@ -796,6 +798,7 @@ private fun LazyListScope.searchCatalogMatchItems(
         Column(
             modifier =
                 Modifier.fillMaxWidth()
+                    .rocheAnimateItem(this)
                     .padding(horizontal = 14.dp)
                     .lazyGroupedCardRow(
                         isFirst = idx == 0,

@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.formatInlineMathAnnotated
@@ -33,13 +34,16 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheTheme
 import java.io.InputStream
 import java.io.PushbackInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -90,9 +94,12 @@ class ShareReceiveActivity : ComponentActivity() {
         payload: SharedContentPayload,
         isSubscribeFeedTarget: Boolean,
     ) {
-        val themeMode = graph.settings.latestSettings?.themeMode
+        val initialThemeMode = graph.settings.latestSettings?.themeMode ?: ThemeMode.SYSTEM
+        val themeModeFlow = graph.settings.settings.map { it.themeMode }.distinctUntilChanged()
         setContent {
-            RocheTheme(themeMode = themeMode ?: com.grayvines.roche.model.ThemeMode.DARK) {
+            val themeMode by
+                themeModeFlow.collectAsStateWithLifecycle(initialValue = initialThemeMode)
+            RocheTheme(themeMode = themeMode) {
                 var isBusy by remember { mutableStateOf(false) }
                 ShareConfirmationDialog(
                     payload = payload,

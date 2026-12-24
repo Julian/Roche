@@ -3,9 +3,11 @@ package com.grayvines.roche.ui.queue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -15,15 +17,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,18 +42,23 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
+import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
-import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
-import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -58,6 +69,7 @@ import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -217,40 +229,167 @@ private fun StarredTabScaffold(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
+    val allChip = presentation.filterChips.first()
+    val hasFilters = presentation.filterChips.size > 1
+    LaunchedEffect(hasFilters) {
+        if (!hasFilters) {
+            showFilterDrawer = false
+        }
+    }
+    val isFiltered = presentation.activeChip.key != StarredFilterTab.ALL.key
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "starred_pull_to_refresh",
         header = {
-            StarredListHeaderBar(
-                totalCount = presentation.totalCount,
-                hideEmptyBadge = state.isInitialLoading && presentation.totalCount == 0,
-                showBackToHome = state.settings.isUnpinnedDestination(AppTab.STARRED),
+            StarredHeaderSlot(
+                presentation,
+                viewPresentation,
+                state,
+                hasFilters,
+                showFilterDrawer,
+                isFiltered,
+                onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
                 onAction = onAction,
             )
-            StarredTypeFilterStrip(
-                chips = presentation.filterChips,
-                selectedKey = presentation.activeChip.key,
-                viewPresentation = viewPresentation,
-                onSelectChip = { dispatchStarredChipAction(it, onAction) },
-                onSelectViewMode = { change ->
-                    onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, change))
-                },
+        },
+        subHeader = {
+            StarredActiveFiltersBar(
+                !showFilterDrawer && isFiltered,
+                presentation.activeChip,
+                allChip,
+                onAction,
+            )
+        },
+        drawer = {
+            StarredFilterDrawer(
+                showFilterDrawer,
+                presentation,
+                allChip,
+                isFiltered,
+                onDismiss = { showFilterDrawer = false },
+                onAction = onAction,
             )
         },
     ) {
-        StarredTabBody(
-            visibleRows = presentation.visibleRows,
-            activeChip = presentation.activeChip,
-            canRankInStars = presentation.totalCount >= 2,
-            viewPresentation = viewPresentation,
-            state = state,
-            activeAudioEntryId = activeAudioEntryId,
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-            listState = listState,
-            gridState = gridState,
+        StarredTabBodySlot(
+            presentation,
+            viewPresentation,
+            state,
+            activeAudioEntryId,
+            onAction,
+            onOpenExternalUrl,
+            listState,
+            gridState,
         )
+    }
+}
+
+@Composable
+private fun StarredHeaderSlot(
+    presentation: StarredTabPresentation,
+    viewPresentation: CoverViewPresentation,
+    state: StarredUiState,
+    hasFilters: Boolean,
+    showFilterDrawer: Boolean,
+    isFiltered: Boolean,
+    onToggleFilterDrawer: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    StarredListHeaderBar(
+        totalCount = presentation.totalCount,
+        hideEmptyBadge = state.isInitialLoading && presentation.totalCount == 0,
+        showBackToHome = state.settings.isUnpinnedDestination(AppTab.STARRED),
+        hasFilters = hasFilters,
+        showFilterDrawer = showFilterDrawer,
+        activeFilterCount = if (isFiltered) 1 else 0,
+        viewPresentation = viewPresentation,
+        onToggleFilterDrawer = onToggleFilterDrawer,
+        onSelectViewMode = {
+            onAction(MainAction.UpdateViewMode(viewPresentation.scopeKey, it))
+        },
+        onAction = onAction,
+    )
+}
+
+@Composable
+private fun StarredTabBodySlot(
+    presentation: StarredTabPresentation,
+    viewPresentation: CoverViewPresentation,
+    state: StarredUiState,
+    activeAudioEntryId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    listState: LazyListState,
+    gridState: LazyGridState,
+) {
+    StarredTabBody(
+        visibleRows = presentation.visibleRows,
+        activeChip = presentation.activeChip,
+        canRankInStars = presentation.totalCount >= 2,
+        viewPresentation = viewPresentation,
+        state = state,
+        activeAudioEntryId = activeAudioEntryId,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+        listState = listState,
+        gridState = gridState,
+    )
+}
+
+@Composable
+private fun StarredActiveFiltersBar(
+    visible: Boolean,
+    activeChip: StarredFilterChipSpec,
+    allChip: StarredFilterChipSpec,
+    onAction: (MainAction) -> Unit,
+) {
+    if (!visible) return
+    RocheActiveFiltersBar(
+        chips =
+            listOf(
+                ActiveFilterChipSpec(
+                    label = activeChip.label,
+                    testTag = "starred_active_type_chip",
+                    onRemove = { dispatchStarredChipAction(allChip, onAction) },
+                )
+            )
+    )
+}
+
+@Composable
+private fun StarredFilterDrawer(
+    visible: Boolean,
+    presentation: StarredTabPresentation,
+    allChip: StarredFilterChipSpec,
+    isFiltered: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    if (presentation.filterChips.size <= 1) return
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = isFiltered,
+        onResetFilters = { dispatchStarredChipAction(allChip, onAction) },
+        onDismiss = onDismiss,
+        testTag = "starred_filter_drawer",
+    ) {
+        RocheFilterSection(title = "Type") {
+            presentation.filterChips.forEach { chip ->
+                val isSelected = presentation.activeChip.key == chip.key
+                FilterChipPill(
+                    label = chip.label,
+                    selected = isSelected,
+                    role = Role.RadioButton,
+                    onClick = {
+                        val nextChip = if (isSelected && chip.key != allChip.key) allChip else chip
+                        dispatchStarredChipAction(nextChip, onAction)
+                    },
+                    modifier = Modifier.testTag(chip.testTag),
+                )
+            }
+        }
     }
 }
 
@@ -356,11 +495,18 @@ private fun StarredListHeaderBar(
     totalCount: Int,
     hideEmptyBadge: Boolean,
     showBackToHome: Boolean,
+    hasFilters: Boolean,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewPresentation: CoverViewPresentation,
+    onToggleFilterDrawer: () -> Unit,
+    onSelectViewMode: (ViewModeChange) -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     RocheTabTopHeader(
         title = "Starred",
         badgeText = if (hideEmptyBadge) null else totalCount.toString(),
+        showCastButton = totalCount < 2,
         onBackToHome =
             if (showBackToHome) {
                 { onAction(MainAction.SelectTab(AppTab.HOME)) }
@@ -368,6 +514,22 @@ private fun StarredListHeaderBar(
                 null
             },
     ) {
+        if (hasFilters) {
+            RocheFilterFunnelButton(
+                expanded = showFilterDrawer,
+                activeCount = activeFilterCount,
+                contentDescription = "Filter starred",
+                onClick = onToggleFilterDrawer,
+                modifier = Modifier.testTag("starred_filter_btn"),
+            )
+        }
+        ViewModeMenuButton(
+            config = viewPresentation.config,
+            defaultConfig = viewPresentation.defaultConfig,
+            aspectBucket = viewPresentation.aspectBucket,
+            onViewModeChange = onSelectViewMode,
+            testTagPrefix = "starred_view_mode",
+        )
         if (totalCount >= 2) {
             HeaderActionButton(
                 label = "Rank",
@@ -375,36 +537,6 @@ private fun StarredListHeaderBar(
                 horizontalPadding = 12.dp,
                 onClick = { onAction(MainAction.StartRankingSession(STARRED_COLLECTION_ID)) },
                 modifier = Modifier.testTag("starred_rank_btn"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StarredTypeFilterStrip(
-    chips: List<StarredFilterChipSpec>,
-    selectedKey: String,
-    viewPresentation: CoverViewPresentation,
-    onSelectChip: (StarredFilterChipSpec) -> Unit,
-    onSelectViewMode: (ViewModeChange) -> Unit,
-) {
-    RocheFilterStripRow(
-        trailingAction = {
-            ViewModeMenuButton(
-                config = viewPresentation.config,
-                defaultConfig = viewPresentation.defaultConfig,
-                aspectBucket = viewPresentation.aspectBucket,
-                onViewModeChange = onSelectViewMode,
-                testTagPrefix = "starred_view_mode",
-            )
-        }
-    ) {
-        chips.forEach { chip ->
-            RocheStripTab(
-                label = chip.label,
-                selected = selectedKey == chip.key,
-                onClick = { onSelectChip(chip) },
-                modifier = Modifier.testTag(chip.testTag),
             )
         }
     }
@@ -440,97 +572,101 @@ private fun StarredEntriesList(
             contentPadding = PaddingValues(bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
         ) {
             items(items = rows, key = { it.stableKey }) { row ->
-                when (row) {
-                    is StarredDisplayRow.ReaderRow -> {
-                        val entry = row.entry
-                        val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
-                        InboxEntryRowItem(
-                            entry = entry,
-                            ultraDense = state.settings.ultraDenseRows,
-                            swipeToArchiveEnabled = false,
-                            isCompactWidth = isCompactWidth,
-                            alwaysShowLeadingStarButton = true,
-                            showArchiveButtonOverride = false,
-                            isPlayingAudio = entry.id == activeAudioEntryId,
-                            isQueuedNextAudio = entry.id == nextQueuedAudioId,
-                            isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
-                            onOpen =
-                                resolveInboxEntryOpenAction(
-                                    entry = entry,
-                                    onOpenReader = { onAction(MainAction.OpenReader(it)) },
-                                    onOpenExternalUrl = onOpenExternalUrl,
-                                    onOpenVideo = onOpenVideo,
-                                ),
-                            onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
-                            onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
-                            onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
-                            onPlayAudio = {
-                                onAction(
-                                    MainAction.PlayAudioEntry(entry.id, openFullscreen = false)
-                                )
-                            },
-                            onDownloadOffline = {
-                                onAction(MainAction.ToggleOfflineCache(entry.id))
-                            },
-                        )
-                    }
-                    is StarredDisplayRow.CatalogRow -> {
-                        val catItem = row.item
-                        val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
-                        val inboxMatch = state.entryById[catItem.entry.id]
-                        val onOpen =
-                            resolveCatalogEntryOpenAction(
-                                entryId = catItem.entry.id,
-                                externalUrl = catItem.entry.url,
-                                readableIds = state.readableEntryIds,
-                                onOpenReader = { entryId ->
-                                    onAction(MainAction.OpenReader(entryId))
+                Column(modifier = Modifier.fillMaxWidth().rocheAnimateItem(this)) {
+                    when (row) {
+                        is StarredDisplayRow.ReaderRow -> {
+                            val entry = row.entry
+                            val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+                            InboxEntryRowItem(
+                                entry = entry,
+                                ultraDense = state.settings.ultraDenseRows,
+                                swipeToArchiveEnabled = false,
+                                isCompactWidth = isCompactWidth,
+                                alwaysShowLeadingStarButton = true,
+                                showArchiveButtonOverride = false,
+                                isPlayingAudio = entry.id == activeAudioEntryId,
+                                isQueuedNextAudio = entry.id == nextQueuedAudioId,
+                                isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+                                onOpen =
+                                    resolveInboxEntryOpenAction(
+                                        entry = entry,
+                                        onOpenReader = { onAction(MainAction.OpenReader(it)) },
+                                        onOpenExternalUrl = onOpenExternalUrl,
+                                        onOpenVideo = onOpenVideo,
+                                    ),
+                                onLongPress = { onAction(MainAction.OpenContextSheet(entry.id)) },
+                                onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
+                                onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
+                                onPlayAudio = {
+                                    onAction(
+                                        MainAction.PlayAudioEntry(entry.id, openFullscreen = false)
+                                    )
                                 },
-                                onOpenExternalUrl = onOpenExternalUrl,
-                                entryKind = catItem.entry.kind,
-                                onOpenCatalogDetail = { entryId ->
-                                    onAction(MainAction.OpenCatalogDetailSheet(entryId))
-                                },
-                                title = catItem.entry.title,
-                                channel =
-                                    inboxMatch?.feedTitle ?: catItem.entry.creators.firstOrNull(),
-                                readProgress = inboxMatch?.readProgress ?: 0.0,
-                                durationSeconds = parseDurationToSecondsLong(inboxMatch?.duration),
-                                onOpenVideo = onOpenVideo,
-                                subscribedFeedIds = state.subscribedFeedIds,
-                                onOpenFeed = { feedId ->
-                                    onAction(MainAction.FilterByFeed(feedId))
+                                onDownloadOffline = {
+                                    onAction(MainAction.ToggleOfflineCache(entry.id))
                                 },
                             )
-                        StarredCatalogEntryRow(
-                            item = catItem,
-                            onOpen = onOpen,
-                            onUnstar = {
-                                onAction(
-                                    MainAction.RemoveWantEntry(
-                                        STARRED_COLLECTION_ID,
-                                        catItem.entry.id,
-                                    )
+                        }
+                        is StarredDisplayRow.CatalogRow -> {
+                            val catItem = row.item
+                            val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+                            val inboxMatch = state.entryById[catItem.entry.id]
+                            val onOpen =
+                                resolveCatalogEntryOpenAction(
+                                    entryId = catItem.entry.id,
+                                    externalUrl = catItem.entry.url,
+                                    readableIds = state.readableEntryIds,
+                                    onOpenReader = { entryId ->
+                                        onAction(MainAction.OpenReader(entryId))
+                                    },
+                                    onOpenExternalUrl = onOpenExternalUrl,
+                                    entryKind = catItem.entry.kind,
+                                    onOpenCatalogDetail = { entryId ->
+                                        onAction(MainAction.OpenCatalogDetailSheet(entryId))
+                                    },
+                                    title = catItem.entry.title,
+                                    channel =
+                                        inboxMatch?.feedTitle
+                                            ?: catItem.entry.creators.firstOrNull(),
+                                    readProgress = inboxMatch?.readProgress ?: 0.0,
+                                    durationSeconds =
+                                        parseDurationToSecondsLong(inboxMatch?.duration),
+                                    onOpenVideo = onOpenVideo,
+                                    subscribedFeedIds = state.subscribedFeedIds,
+                                    onOpenFeed = { feedId ->
+                                        onAction(MainAction.FilterByFeed(feedId))
+                                    },
                                 )
-                            },
-                            onOpenContextSheet = {
-                                onAction(
-                                    MainAction.OpenCatalogEntryContextSheet(
-                                        CatalogEntryContextTarget(
-                                            entry = catItem.entry,
-                                            sourceCollectionId = STARRED_COLLECTION_ID,
-                                            sourceCollectionTitle = "Starred",
-                                            canModifySourceList = false,
-                                            canRankInSourceList = canRankInStars,
-                                            tier = catItem.tier,
+                            StarredCatalogEntryRow(
+                                item = catItem,
+                                onOpen = onOpen,
+                                onUnstar = {
+                                    onAction(
+                                        MainAction.RemoveWantEntry(
+                                            STARRED_COLLECTION_ID,
+                                            catItem.entry.id,
                                         )
                                     )
-                                )
-                            },
-                        )
+                                },
+                                onOpenContextSheet = {
+                                    onAction(
+                                        MainAction.OpenCatalogEntryContextSheet(
+                                            CatalogEntryContextTarget(
+                                                entry = catItem.entry,
+                                                sourceCollectionId = STARRED_COLLECTION_ID,
+                                                sourceCollectionTitle = "Starred",
+                                                canModifySourceList = false,
+                                                canRankInSourceList = canRankInStars,
+                                                tier = catItem.tier,
+                                            )
+                                        )
+                                    )
+                                },
+                            )
+                        }
                     }
+                    RocheHairlineDivider(inset = 14.dp)
                 }
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
             }
             if (isLoadingMore) {
                 item(key = "starred_loading_more") {

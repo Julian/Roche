@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.diary
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
@@ -36,6 +37,7 @@ import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
 import com.grayvines.roche.ui.shell.MainAction
 
@@ -177,14 +179,16 @@ internal fun DiaryCoverGrid(
                 )
             }
             items(items = monthGroup.entries, key = { diary -> diary.id }) { diary ->
-                DiaryCoverTileHost(
-                    diary = diary,
-                    state = state,
-                    presentation = presentation,
-                    onAction = onAction,
-                    onEditLog = onEditLog,
-                    onOpenExternalUrl = onOpenExternalUrl,
-                )
+                Box(modifier = Modifier.rocheAnimateItem(this)) {
+                    DiaryCoverTileHost(
+                        diary = diary,
+                        state = state,
+                        presentation = presentation,
+                        onAction = onAction,
+                        onEditLog = onEditLog,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                    )
+                }
             }
         }
         if (isLoadingMore) {

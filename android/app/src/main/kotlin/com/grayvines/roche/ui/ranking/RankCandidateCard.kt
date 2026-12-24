@@ -455,7 +455,7 @@ private fun RankQuickTieButton(
     testTag: String,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
+    val shape = RocheShapes.Small
     val bg = if (isTied) colors.accentEcru.copy(alpha = 0.16f) else Color.Transparent
     val border = if (isTied) colors.accentEcru.copy(alpha = 0.55f) else Color.Transparent
     val tint = if (isTied) colors.accentEcru else colors.textMuted
@@ -495,7 +495,7 @@ private fun RankQuickExcludeButton(
     testTag: String,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
+    val shape = RocheShapes.Small
     val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
     Box(
         contentAlignment = Alignment.Center,

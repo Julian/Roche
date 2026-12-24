@@ -2,10 +2,13 @@ package com.grayvines.roche.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import com.grayvines.roche.model.ThemeMode
+import com.grayvines.roche.ui.components.SWIPE_ACTIVE_TINT_ALPHA
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -24,6 +27,14 @@ class RocheThemeContrastTest {
     @Test
     fun lightThemeMeetsWcagAaContrast() {
         assertPaletteContrast("light", LightRocheColors)
+    }
+
+    @Test
+    fun themeModeResolvesSystemDarkAndLightPalettes() {
+        assertEquals(DarkRocheColors, resolveRocheColors(ThemeMode.SYSTEM, systemIsDark = true))
+        assertEquals(LightRocheColors, resolveRocheColors(ThemeMode.SYSTEM, systemIsDark = false))
+        assertEquals(DarkRocheColors, resolveRocheColors(ThemeMode.DARK, systemIsDark = false))
+        assertEquals(LightRocheColors, resolveRocheColors(ThemeMode.LIGHT, systemIsDark = true))
     }
 
     @Test
@@ -93,6 +104,12 @@ class RocheThemeContrastTest {
     }
 
     private fun assertBadgePillContrast(themeName: String, colors: RocheColors) {
+        val surfaces =
+            listOf(
+                "background" to colors.background,
+                "surface" to colors.surface,
+                "surfaceElevated" to colors.surfaceElevated,
+            )
         val badgeTokens =
             listOf(
                 "accentBlue" to colors.accentBlue,
@@ -101,23 +118,33 @@ class RocheThemeContrastTest {
                 "accentIndianRed" to colors.accentIndianRed,
                 "tierSGold" to colors.tierSGold,
             )
-        for ((name, token) in badgeTokens) {
-            val pillSurface = token.copy(alpha = PILL_TINT_ALPHA).compositeOver(colors.surface)
+        for ((surfaceName, surface) in surfaces) {
+            for ((name, token) in badgeTokens) {
+                val pillSurface = token.copy(alpha = PILL_TINT_ALPHA).compositeOver(surface)
+                assertContrastAtLeast(
+                    label = "$themeName $name on 16%-tinted $surfaceName pill",
+                    foreground = token,
+                    background = pillSurface,
+                    minimumRatio = WCAG_AA_NORMAL_TEXT,
+                )
+            }
+            val tiePillSurface =
+                colors.accentEcru.copy(alpha = TIE_PILL_TINT_ALPHA).compositeOver(surface)
             assertContrastAtLeast(
-                label = "$themeName $name on 16%-tinted surface pill",
-                foreground = token,
-                background = pillSurface,
+                label = "$themeName accentEcru on 20%-tinted $surfaceName tie pill",
+                foreground = colors.accentEcru,
+                background = tiePillSurface,
+                minimumRatio = WCAG_AA_NORMAL_TEXT,
+            )
+            val swipeDismissSurface =
+                colors.accentVerdigris.copy(alpha = SWIPE_ACTIVE_TINT_ALPHA).compositeOver(surface)
+            assertContrastAtLeast(
+                label = "$themeName accentVerdigris on active swipe $surfaceName background",
+                foreground = colors.accentVerdigris,
+                background = swipeDismissSurface,
                 minimumRatio = WCAG_AA_NORMAL_TEXT,
             )
         }
-        val tiePillSurface =
-            colors.accentEcru.copy(alpha = TIE_PILL_TINT_ALPHA).compositeOver(colors.surface)
-        assertContrastAtLeast(
-            label = "$themeName accentEcru on 20%-tinted tie pill",
-            foreground = colors.accentEcru,
-            background = tiePillSurface,
-            minimumRatio = WCAG_AA_NORMAL_TEXT,
-        )
     }
 
     private fun assertMaterialSchemeContrast(themeName: String, colors: RocheColors) {

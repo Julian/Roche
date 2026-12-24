@@ -2,6 +2,8 @@
 
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,9 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,7 +39,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -63,6 +71,30 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val SEGMENT_INNER_CORNER_RADIUS = 9.dp
+
+private fun Modifier.drawStripTabUnderline(
+    accent: Color,
+    progressProvider: () -> Float,
+): Modifier = drawBehind {
+    val indicatorProgress = progressProvider()
+    if (indicatorProgress > 0.01f) {
+        val barHeight = 2.dp.toPx()
+        val horizontalInset = 10.dp.toPx()
+        val fullWidth =
+            (size.width - horizontalInset * 2f).coerceAtLeast(14.dp.toPx()).coerceIn(0f, size.width)
+        val barWidth = fullWidth * indicatorProgress
+        val left = (size.width - barWidth) / 2f
+        drawRoundRect(
+            color = accent.copy(alpha = indicatorProgress.coerceIn(0f, 1f)),
+            topLeft = Offset(left, size.height - barHeight),
+            size = Size(barWidth, barHeight),
+            cornerRadius = CornerRadius(barHeight / 2f, barHeight / 2f),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun RocheStripTab(
     label: String,
@@ -72,46 +104,56 @@ internal fun RocheStripTab(
     warning: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
+    val haptic = LocalHapticFeedback.current
+    val motion = MaterialTheme.motionScheme
     val accent = if (warning) colors.accentIndianRed else colors.accentBlue
-    val bg = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent
-    val textColor =
-        when {
-            selected -> accent
-            warning -> colors.accentIndianRed
-            else -> colors.textSecondary
-        }
-    val weight = if (selected) FontWeight.Medium else FontWeight.Normal
-
+    val textColor by
+        animateColorAsState(
+            targetValue =
+                when {
+                    selected -> accent
+                    warning -> colors.accentIndianRed
+                    else -> colors.textSecondary
+                },
+            animationSpec = motion.fastEffectsSpec(),
+            label = "strip_tab_text",
+        )
+    val indicatorProgressState =
+        animateFloatAsState(
+            targetValue = if (selected) 1f else 0f,
+            animationSpec = motion.fastSpatialSpec(),
+            label = "strip_tab_indicator",
+        )
     Box(
         contentAlignment = Alignment.Center,
         modifier =
             modifier
                 .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
+                .drawStripTabUnderline(
+                    accent = accent,
+                    progressProvider = { indicatorProgressState.value },
+                )
+                .clip(RocheShapes.Small)
+                .clickable {
+                    if (!selected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    }
+                    onClick()
+                }
                 .semantics {
                     role = Role.Tab
                     this.selected = selected
-                },
+                }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 30.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = 12.sp,
-                fontWeight = weight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -130,7 +172,7 @@ internal fun RocheSegmentedTrack(
             modifier
                 .clip(shape)
                 .background(colors.background)
-                .border(1.dp, colors.border, shape)
+                .border(0.75.dp, colors.border, shape)
                 .padding(innerPadding),
         horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalAlignment = Alignment.CenterVertically,
@@ -138,6 +180,7 @@ internal fun RocheSegmentedTrack(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun RocheSegmentedOption(
     label: String,
@@ -146,14 +189,21 @@ internal fun RocheSegmentedOption(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     semanticRole: Role = Role.RadioButton,
-    cornerRadius: Dp = RocheCornerRadius.Small,
+    cornerRadius: Dp = SEGMENT_INNER_CORNER_RADIUS,
     fontSize: TextUnit = 12.5.sp,
     fontFamily: FontFamily = FontFamily.SansSerif,
     swatchColor: Color? = null,
 ) {
     val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(cornerRadius)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+    val bgState =
+        animateColorAsState(
+            targetValue =
+                if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "segmented_option_bg",
+        )
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -162,8 +212,13 @@ internal fun RocheSegmentedOption(
             modifier
                 .heightIn(min = 48.dp)
                 .clip(shape)
-                .background(bg)
-                .clickable(enabled = enabled, onClick = onClick)
+                .drawBehind { drawRect(bgState.value) }
+                .clickable(enabled = enabled) {
+                    if (semanticRole != Role.RadioButton || !selected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    }
+                    onClick()
+                }
                 .semantics {
                     role = semanticRole
                     if (semanticRole == Role.RadioButton) {
@@ -195,19 +250,27 @@ internal fun RocheSegmentedOption(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun RocheCompactSegmentedOption(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = RocheCornerRadius.Small,
+    cornerRadius: Dp = SEGMENT_INNER_CORNER_RADIUS,
     fontSize: TextUnit = 12.sp,
     fontFamily: FontFamily = FontFamily.SansSerif,
 ) {
     val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(cornerRadius)
-    val bg = if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+    val bgState =
+        animateColorAsState(
+            targetValue =
+                if (selected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "compact_segmented_bg",
+        )
 
     Box(
         contentAlignment = Alignment.Center,
@@ -215,7 +278,12 @@ internal fun RocheCompactSegmentedOption(
             modifier
                 .minimumInteractiveComponentSize()
                 .clip(shape)
-                .clickable(onClick = onClick)
+                .clickable {
+                    if (!selected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    }
+                    onClick()
+                }
                 .semantics {
                     role = Role.RadioButton
                     this.selected = selected
@@ -226,7 +294,7 @@ internal fun RocheCompactSegmentedOption(
             modifier =
                 Modifier.heightIn(min = 32.dp)
                     .clip(shape)
-                    .background(bg)
+                    .drawBehind { drawRect(bgState.value) }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             SegmentedOptionLabel(
@@ -319,7 +387,7 @@ internal fun RocheMetaPillLabel(text: String, textColor: Color) {
     Text(
         text = text,
         color = textColor,
-        fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.labelSmall,
         fontSize = 10.5.sp,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
@@ -363,23 +431,50 @@ internal fun resolveTierColor(tier: Char, colors: RocheColors): Color =
         else -> colors.accentIndianRed
     }
 
+private fun resolveThumbnailCornerRadius(size: Dp, cornerRadius: Dp?): Dp =
+    cornerRadius
+        ?: when {
+            size <= 28.dp -> 4.dp
+            size <= 44.dp -> RocheCornerRadius.Micro
+            else -> RocheCornerRadius.Small
+        }
+
+private fun resolveThumbnailGlyphSize(size: Dp): Dp =
+    when {
+        size <= 26.dp -> 13.dp
+        size <= 40.dp -> 16.dp
+        else -> 20.dp
+    }
+
 @Composable
 internal fun CatalogCoverThumbnail(
     thumbnailUrl: String?,
     kind: EntryKind,
     size: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = RocheCornerRadius.Small,
+    cornerRadius: Dp? = null,
     fallbackThumbnailUrl: String? = null,
     preferPrimaryPublicUrl: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RoundedCornerShape(cornerRadius)
-    val painter =
-        rememberEntryThumbnailPainter(
+    val shape = RoundedCornerShape(resolveThumbnailCornerRadius(size, cornerRadius))
+    val imageState =
+        rememberEntryThumbnailState(
             thumbnailUrl = thumbnailUrl,
             fallbackThumbnailUrl = fallbackThumbnailUrl,
             preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+        )
+    val imageAlphaState =
+        rememberImageFadeAlphaState(
+            key = thumbnailUrl ?: fallbackThumbnailUrl ?: kind,
+            isLoaded = imageState.painter != null,
+            skipFadeIn = imageState.skipFadeIn,
+        )
+    val showFallback =
+        rememberShouldRenderImageFallback(
+            imageAlphaState = imageAlphaState,
+            isLoaded = imageState.painter != null,
+            skipFadeIn = imageState.skipFadeIn,
         )
     Box(
         contentAlignment = Alignment.Center,
@@ -388,31 +483,27 @@ internal fun CatalogCoverThumbnail(
                 .size(size)
                 .clip(shape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape),
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape),
     ) {
-        if (painter != null) {
+        if (showFallback) {
+            EntryKindGlyphIcon(
+                kind = kind,
+                tint = colors.textMuted,
+                size = resolveThumbnailGlyphSize(size),
+                modifier =
+                    Modifier.graphicsLayer {
+                            alpha = (1f - imageAlphaState.value).coerceIn(0f, 1f)
+                        }
+                        .clearAndSetSemantics {},
+            )
+        }
+        val loadedPainter = imageState.painter
+        if (loadedPainter != null) {
             Image(
-                painter = painter,
+                painter = loadedPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            val glyph =
-                when (kind) {
-                    EntryKind.ALBUM,
-                    EntryKind.SONG,
-                    EntryKind.ARTIST -> "♪"
-                    EntryKind.MOVIE,
-                    EntryKind.TV,
-                    EntryKind.VIDEO -> "▶"
-                    else -> "▪"
-                }
-            Text(
-                text = glyph,
-                color = colors.textMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.clearAndSetSemantics {},
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlphaState.value },
             )
         }
     }
@@ -438,11 +529,10 @@ internal fun UnpinnedTabBackButton(
                 }
                 .testTag("unpinned_tab_back_btn"),
     ) {
-        Text(
-            text = "←",
-            color = colors.textSecondary,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
+        BackArrowIcon(
+            tint = colors.textSecondary,
+            size = 19.dp,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
@@ -457,11 +547,12 @@ internal fun Modifier.lazyGroupedCardRow(
     val topR = if (isFirst) cornerRadius else 0.dp
     val bottomR = if (isLast) cornerRadius else 0.dp
     val shape = RoundedCornerShape(topR, topR, bottomR, bottomR)
+    val softenedBorder = borderColor.copy(alpha = 0.7f)
     val borderMod =
         if (isFirst && isLast) {
-            Modifier.border(1.dp, borderColor, shape)
+            Modifier.border(0.75.dp, softenedBorder, shape)
         } else {
-            Modifier.drawGroupedCardBorders(isFirst, isLast, borderColor, cornerRadius)
+            Modifier.drawGroupedCardBorders(isFirst, isLast, softenedBorder, cornerRadius)
         }
     return clip(shape).background(surfaceColor).then(borderMod)
 }
@@ -473,11 +564,11 @@ private fun Modifier.drawGroupedCardBorders(
     cornerRadius: Dp,
 ): Modifier = drawWithContent {
     drawContent()
-    val stroke = 1.dp.toPx()
+    val stroke = 0.75.dp.toPx()
     val half = stroke * 0.5f
     val left = half
     val right = size.width - half
-    val maxR = minOf(size.width, size.height) * 0.5f
+    val maxR = minOf((size.width - stroke) * 0.5f, size.height - half).coerceAtLeast(0f)
     val r = (cornerRadius.toPx() - half).coerceIn(0f, maxR)
     val style = Stroke(width = stroke)
     when {
@@ -533,10 +624,14 @@ internal fun Modifier.drawLeftAccentBar(accentColor: Color?, width: Dp = 3.dp): 
     } else {
         drawWithContent {
             drawContent()
-            drawRect(
+            val barWidth = width.toPx()
+            val verticalInset = minOf(8.dp.toPx(), size.height * 0.2f)
+            val barHeight = (size.height - verticalInset * 2f).coerceAtLeast(barWidth)
+            drawRoundRect(
                 color = accentColor,
-                topLeft = Offset.Zero,
-                size = Size(width = width.toPx(), height = size.height),
+                topLeft = Offset(x = 2.dp.toPx(), y = verticalInset),
+                size = Size(width = barWidth, height = barHeight),
+                cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f),
             )
         }
     }

@@ -70,6 +70,7 @@ import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -370,7 +371,9 @@ private fun LazyGridScope.wantQueueGridBodyItems(params: WantQueueGridParams) {
                 items = params.visibleEntries,
                 key = { item -> "${params.activeQueue.collectionId}_${item.entry.id}" },
             ) { item ->
-                WantQueueCoverTileHost(item = item, params = params)
+                Box(modifier = Modifier.rocheAnimateItem(this)) {
+                    WantQueueCoverTileHost(item = item, params = params)
+                }
             }
     }
 }
@@ -571,15 +574,6 @@ private fun WantQueueGridChromeBlock(
             onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
             onSelectViewMode = params.onSelectViewMode,
         )
-        if (params.kindCounts.size >= MIN_KIND_FILTER_TABS) {
-            Spacer(modifier = Modifier.height(8.dp))
-            WantQueueKindFilterStrip(
-                totalCount = params.totalLoadedCount,
-                kindCounts = params.kindCounts,
-                selectedKind = params.selectedKind,
-                onSelectKind = params.onSelectKind,
-            )
-        }
     }
 }
 

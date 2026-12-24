@@ -254,7 +254,7 @@ internal class CatalogCollectionFeatureModel(
         if (
             current.collectionId == colId &&
                 current.defaultStatus == ListStatusFilter.ENGAGED &&
-                status == ListStatusFilter.ALL
+                status?.includeNew == true
         ) {
             activeTierOverride.value = colId to null
         }
@@ -265,12 +265,14 @@ internal class CatalogCollectionFeatureModel(
         val colId = collectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val current = _activeCollectionState.value
         activeTierOverride.value = colId to tier
-        val isAllOnEngaged =
+        val includesNewOnEngaged =
             current.collectionId == colId &&
                 current.defaultStatus == ListStatusFilter.ENGAGED &&
-                current.selectedStatus == ListStatusFilter.ALL
-        if (tier != null && isAllOnEngaged) {
-            activeStatusOverride.value = colId to null
+                current.selectedStatus.includeNew
+        if (tier != null && includesNewOnEngaged) {
+            val narrowed = current.selectedStatus.engagedPoolFilter()
+            activeStatusOverride.value =
+                colId to narrowed.takeUnless { it == current.defaultStatus }
         }
         activeLimitOverride.value = Triple(colId, DEFAULT_COLLECTION_PAGE_SIZE, 0)
     }

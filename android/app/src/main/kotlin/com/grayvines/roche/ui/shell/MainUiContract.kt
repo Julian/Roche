@@ -573,6 +573,10 @@ sealed interface MainAction {
 
     data object CloseDrawNoteDialog : CatalogUi
 
+    data object OpenCreateListSheet : CatalogUi
+
+    data object CloseCreateListSheet : CatalogUi
+
     data class SetCollectionGeneratorEnabled(
         val collectionIdOrSlug: String,
         val enabled: Boolean,

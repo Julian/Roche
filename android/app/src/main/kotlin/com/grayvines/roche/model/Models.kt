@@ -75,6 +75,7 @@ enum class FeedType(val wireValue: String) {
 }
 
 enum class ThemeMode {
+    SYSTEM,
     DARK,
     LIGHT,
 }

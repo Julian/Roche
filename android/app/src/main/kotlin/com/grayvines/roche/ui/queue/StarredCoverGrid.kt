@@ -1,10 +1,12 @@
 package com.grayvines.roche.ui.queue
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.parseDurationToSecondsLong
@@ -38,6 +40,7 @@ import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.inbox.ReaderCoverBookplateTile
 import com.grayvines.roche.ui.inbox.ReaderCoverGalleryTile
 import com.grayvines.roche.ui.inbox.ReaderCoverTileStyle
@@ -172,15 +175,17 @@ internal fun StarredCoverGrid(
         testTag = if (isCoverWall) "starred_gallery_grid" else "starred_cover_grid",
     ) {
         items(items = rows, key = { row -> row.stableKey }) { row ->
-            StarredCoverGridTileHost(
-                row = row,
-                canRankInStars = canRankInStars,
-                state = state,
-                presentation = presentation,
-                activeAudioEntryId = activeAudioEntryId,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-            )
+            Box(modifier = Modifier.rocheAnimateItem(this)) {
+                StarredCoverGridTileHost(
+                    row = row,
+                    canRankInStars = canRankInStars,
+                    state = state,
+                    presentation = presentation,
+                    activeAudioEntryId = activeAudioEntryId,
+                    onAction = onAction,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                )
+            }
         }
         if (state.starredCollection.isLoadingMore) {
             item(key = "starred_grid_loading_more", span = { GridItemSpan(maxLineSpan) }) {

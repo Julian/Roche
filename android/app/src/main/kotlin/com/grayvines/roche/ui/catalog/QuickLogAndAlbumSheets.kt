@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.catalog
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -34,11 +35,12 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.RocheFilterDropdownChip
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
-import com.grayvines.roche.ui.components.RocheStripTab
+import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -111,6 +113,7 @@ private fun DrawNoteSheetHeader(
         fontFamily = currentHeadlineFontFamily(),
         fontSize = 20.sp,
         fontWeight = FontWeight.Normal,
+        modifier = Modifier.semantics { heading() },
     )
     if (draw != null) {
         val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.imageUrl ?: draw.thumbnailUrl)
@@ -530,6 +533,7 @@ private fun QuickLogSelectorsSection(
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 20.sp,
             fontWeight = FontWeight.Normal,
+            modifier = Modifier.semantics { heading() },
         )
         QuickLogModeChipsRow(
             hasTargetList = hasTargetList,
@@ -537,27 +541,64 @@ private fun QuickLogSelectorsSection(
             addToWant = addToWant,
             onSelectMode = onSelectMode,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            loggableKinds.forEach { kind ->
-                RocheStripTab(
-                    label = kind.displayLabel,
-                    selected = selectedKind == kind,
-                    onClick = { onSelectKind(kind) },
-                )
-            }
-        }
+        QuickLogKindSelectorRow(
+            loggableKinds = loggableKinds,
+            selectedKind = selectedKind,
+            onSelectKind = onSelectKind,
+        )
         if (!addToWant && !addToListOnly) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
                 ConsumptionStatus.entries.forEach { status ->
-                    RocheStripTab(
+                    RocheSegmentedOption(
                         label = status.displayLabel,
                         selected = selectedStatus == status,
                         onClick = { onSelectStatus(status) },
+                        modifier =
+                            Modifier.weight(1f).testTag("quick_log_status_${status.wireValue}"),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickLogKindSelectorRow(
+    loggableKinds: List<EntryKind>,
+    selectedKind: EntryKind,
+    onSelectKind: (EntryKind) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    var kindMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "Media Type",
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        RocheFilterDropdownChip(
+            label = selectedKind.displayLabel,
+            active = true,
+            contentDescription = "Media type: ${selectedKind.displayLabel}",
+            expanded = kindMenuExpanded,
+            onExpandedChange = { kindMenuExpanded = it },
+            modifier = Modifier.testTag("quick_log_kind_dropdown"),
+        ) {
+            loggableKinds.forEach { kind ->
+                RocheSelectMenuItem(
+                    label = kind.displayLabel,
+                    selected = selectedKind == kind,
+                    onClick = {
+                        kindMenuExpanded = false
+                        onSelectKind(kind)
+                    },
+                    modifier = Modifier.testTag("quick_log_kind_${kind.wireValue}"),
+                )
             }
         }
     }

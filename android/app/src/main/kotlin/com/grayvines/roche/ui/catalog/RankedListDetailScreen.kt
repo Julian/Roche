@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,22 +49,24 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
+import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
-import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterSection
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
-import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -88,125 +91,314 @@ internal fun RankedListDetailPane(
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val canEditManualList = isEditableManualUserList(activeList)
+    val activeDraw = state.catalog.generatorFor(activeList.collectionId)?.currentDraw
+    val effectiveTotalCount =
+        if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
+
+    RankedDetailBody(
+        activeList = activeList,
+        activeDraw = activeDraw,
+        canEditManualList = canEditManualList,
+        canRankInList = effectiveTotalCount >= 2,
+        collectionState = collectionState,
+        presentation = presentation,
+        readableIds = state.readableEntryIds,
+        entryById = state.entryById,
+        subscribedFeedIds = state.subscribedFeedIds,
+        listState = listState,
+        gridState = gridState,
+        onAction = onAction,
+        onOpenCollectionDraw = onOpenCollectionDraw,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+internal fun hasRankedListFilterOptions(
+    activeList: CatalogListSummary,
+    collectionState: CatalogCollectionUiState,
+): Boolean {
+    val showStatus = !activeList.isPriorityScoped && collectionState.isLoaded
+    val showTier =
+        collectionState.tierCounts.values.any { it > 0 } || collectionState.selectedTier != null
+    val showKind = collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null
+    return showStatus || showTier || showKind
+}
+
+internal fun resolveRankedListActiveFilterCount(
+    activeList: CatalogListSummary,
+    collectionState: CatalogCollectionUiState,
+): Int {
+    var count = 0
+    if (
+        !activeList.isPriorityScoped &&
+            collectionState.isLoaded &&
+            collectionState.selectedStatus != collectionState.defaultStatus
+    ) {
+        count += 1
+    }
+    if (collectionState.selectedTier != null) count += 1
+    if (collectionState.selectedKind != null) count += 1
+    return count
+}
+
+private fun resetRankedListFilters(
+    collectionId: String,
+    collectionState: CatalogCollectionUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (collectionState.selectedStatus != collectionState.defaultStatus) {
+        onAction(MainAction.SetCatalogCollectionStatusFilter(collectionId, null))
+    }
+    if (collectionState.selectedTier != null) {
+        onAction(MainAction.SetCatalogCollectionTierFilter(collectionId, null))
+    }
+    if (collectionState.selectedKind != null) {
+        onAction(MainAction.SetCatalogCollectionKindFilter(collectionId, null))
+    }
+}
+
+@Composable
+internal fun RankedListActiveFiltersBar(
+    activeList: CatalogListSummary,
+    collectionState: CatalogCollectionUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val colId = activeList.collectionId
+    val chips = buildList {
+        if (
+            !activeList.isPriorityScoped &&
+                collectionState.isLoaded &&
+                collectionState.selectedStatus != collectionState.defaultStatus
+        ) {
+            add(
+                ActiveFilterChipSpec(
+                    label = collectionState.selectedStatus.displayLabel,
+                    testTag = "list_active_status_chip",
+                    onRemove = {
+                        onAction(MainAction.SetCatalogCollectionStatusFilter(colId, null))
+                    },
+                )
+            )
+        }
+        collectionState.selectedTier?.let { tier ->
+            add(
+                ActiveFilterChipSpec(
+                    label = "Tier $tier",
+                    testTag = "list_active_tier_chip",
+                    onRemove = {
+                        onAction(MainAction.SetCatalogCollectionTierFilter(colId, null))
+                    },
+                )
+            )
+        }
+        collectionState.selectedKind?.let { kind ->
+            add(
+                ActiveFilterChipSpec(
+                    label = kind.displayLabel,
+                    testTag = "list_active_kind_chip",
+                    onRemove = {
+                        onAction(MainAction.SetCatalogCollectionKindFilter(colId, null))
+                    },
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(
+        chips = chips,
+        onResetAll = { resetRankedListFilters(colId, collectionState, onAction) },
+    )
+}
+
+@Composable
+internal fun RankedListFilterDrawer(
+    visible: Boolean,
+    activeList: CatalogListSummary,
+    collectionState: CatalogCollectionUiState,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val colId = activeList.collectionId
     val tierCounts =
         remember(collectionState.tierCounts) {
             TIER_DISPLAY_ORDER.mapNotNull { tier ->
                 collectionState.tierCounts[tier]?.takeIf { it > 0 }?.let { tier to it }
             }
         }
-    val canEditManualList = isEditableManualUserList(activeList)
-    val activeDraw = state.catalog.generatorFor(activeList.collectionId)?.currentDraw
-    val effectiveTotalCount =
-        if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
+    val showStatus = !activeList.isPriorityScoped && collectionState.isLoaded
+    val showTier = tierCounts.isNotEmpty() || collectionState.selectedTier != null
+    val showKind = collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null
+    val hasActiveFilters = resolveRankedListActiveFilterCount(activeList, collectionState) > 0
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        RankedListFilterStrips(
-            activeList = activeList,
-            collectionState = collectionState,
-            tierCounts = tierCounts,
-            presentation = presentation,
-            onAction = onAction,
-        )
-        RankedDetailBody(
-            activeList = activeList,
-            activeDraw = activeDraw,
-            canEditManualList = canEditManualList,
-            canRankInList = effectiveTotalCount >= 2,
-            collectionState = collectionState,
-            presentation = presentation,
-            readableIds = state.readableEntryIds,
-            entryById = state.entryById,
-            subscribedFeedIds = state.subscribedFeedIds,
-            listState = listState,
-            gridState = gridState,
-            onAction = onAction,
-            onOpenCollectionDraw = onOpenCollectionDraw,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
-    }
-}
-
-@Composable
-private fun RankedListFilterStrips(
-    activeList: CatalogListSummary,
-    collectionState: CatalogCollectionUiState,
-    tierCounts: List<Pair<Char, Int>>,
-    presentation: CoverViewPresentation,
-    onAction: (MainAction) -> Unit,
-) {
-    val showStatusStrip = !activeList.isPriorityScoped && collectionState.isLoaded
-    val showTierStrip = tierCounts.isNotEmpty() || collectionState.selectedTier != null
-    val showKindStrip = collectionState.kindCounts.size >= 2 || collectionState.selectedKind != null
-    val viewModeAction: @Composable () -> Unit = {
-        ListViewModeButton(presentation, onAction)
-    }
-
-    if (showStatusStrip) {
-        ListStatusFilterStrip(
-            selectedStatus = collectionState.selectedStatus,
-            defaultStatus = collectionState.defaultStatus,
-            engagedCount = collectionState.totalCount,
-            allCount = collectionState.allTotalCount,
-            onSelectStatus = {
-                onAction(MainAction.SetCatalogCollectionStatusFilter(activeList.collectionId, it))
-            },
-            content = viewModeAction,
-        )
-    }
-    if (showTierStrip) {
-        ListTierFilterStrip(
-            totalCount = tierCounts.sumOf { it.second },
-            tierCounts = tierCounts,
-            selectedTier = collectionState.selectedTier,
-            onSelectTier = {
-                onAction(MainAction.SetCatalogCollectionTierFilter(activeList.collectionId, it))
-            },
-            content = viewModeAction.takeUnless { showStatusStrip },
-        )
-    }
-    if (showKindStrip) {
-        ListKindFilterStrip(
-            totalCount = collectionState.kindCounts.sumOf { it.second },
-            kindCounts = collectionState.kindCounts,
-            selectedKind = collectionState.selectedKind,
-            onSelectKind = {
-                onAction(MainAction.SetCatalogCollectionKindFilter(activeList.collectionId, it))
-            },
-            content = viewModeAction.takeUnless { showStatusStrip || showTierStrip },
-        )
-    }
-    if (!showStatusStrip && !showTierStrip && !showKindStrip) {
-        ListViewModeOnlyBar(content = viewModeAction)
-    }
-}
-
-@Composable
-private fun ListViewModeButton(
-    presentation: CoverViewPresentation,
-    onAction: (MainAction) -> Unit,
-) {
-    ViewModeMenuButton(
-        config = presentation.config,
-        defaultConfig = presentation.defaultConfig,
-        aspectBucket = presentation.aspectBucket,
-        onViewModeChange = { change ->
-            onAction(MainAction.UpdateViewMode(presentation.scopeKey, change))
-        },
-        testTagPrefix = "lists_view_mode",
-    )
-}
-
-@Composable
-private fun ListViewModeOnlyBar(content: @Composable () -> Unit) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = hasActiveFilters,
+        onResetFilters = { resetRankedListFilters(colId, collectionState, onAction) },
+        onDismiss = onDismiss,
+        testTag = "list_filter_drawer",
     ) {
-        content()
+        if (showStatus) {
+            RankedListStatusFilterSection(
+                selectedStatus = collectionState.selectedStatus,
+                defaultStatus = collectionState.defaultStatus,
+                onSelectStatus = { next ->
+                    val override = next.takeUnless { it == collectionState.defaultStatus }
+                    onAction(MainAction.SetCatalogCollectionStatusFilter(colId, override))
+                },
+            )
+        }
+        if (showTier) {
+            RankedListTierFilterSection(
+                totalCount = tierCounts.sumOf { it.second },
+                tierCounts = tierCounts,
+                selectedTier = collectionState.selectedTier,
+                onSelectTier = {
+                    onAction(MainAction.SetCatalogCollectionTierFilter(colId, it))
+                },
+            )
+        }
+        if (showKind) {
+            RankedListKindFilterSection(
+                totalCount = collectionState.kindCounts.sumOf { it.second },
+                kindCounts = collectionState.kindCounts,
+                selectedKind = collectionState.selectedKind,
+                onSelectKind = {
+                    onAction(MainAction.SetCatalogCollectionKindFilter(colId, it))
+                },
+            )
+        }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
+}
+
+@Composable
+private fun RankedListStatusFilterSection(
+    selectedStatus: ListStatusFilter,
+    defaultStatus: ListStatusFilter,
+    onSelectStatus: (ListStatusFilter) -> Unit,
+) {
+    val toggleStatus: (Boolean, Boolean, Boolean) -> Unit = { newOn, startedOn, finishedOn ->
+        val next =
+            ListStatusFilter.fromSelection(
+                includeNew = newOn,
+                includeStarted = startedOn,
+                includeFinished = finishedOn,
+                fallback = defaultStatus,
+            )
+        onSelectStatus(next)
+    }
+    RocheFilterSection(title = "Status") {
+        FilterChipPill(
+            label = "New",
+            selected = selectedStatus.includeNew,
+            role = Role.Checkbox,
+            onClick = {
+                toggleStatus(
+                    !selectedStatus.includeNew,
+                    selectedStatus.includeStarted,
+                    selectedStatus.includeFinished,
+                )
+            },
+            modifier = Modifier.testTag("list_status_new"),
+        )
+        FilterChipPill(
+            label = "Started",
+            selected = selectedStatus.includeStarted,
+            role = Role.Checkbox,
+            onClick = {
+                toggleStatus(
+                    selectedStatus.includeNew,
+                    !selectedStatus.includeStarted,
+                    selectedStatus.includeFinished,
+                )
+            },
+            modifier = Modifier.testTag("list_status_started"),
+        )
+        FilterChipPill(
+            label = "Finished",
+            selected = selectedStatus.includeFinished,
+            role = Role.Checkbox,
+            onClick = {
+                toggleStatus(
+                    selectedStatus.includeNew,
+                    selectedStatus.includeStarted,
+                    !selectedStatus.includeFinished,
+                )
+            },
+            modifier = Modifier.testTag("list_status_finished"),
+        )
+    }
+}
+
+@Composable
+private fun RankedListTierFilterSection(
+    totalCount: Int,
+    tierCounts: List<Pair<Char, Int>>,
+    selectedTier: Char?,
+    onSelectTier: (Char?) -> Unit,
+) {
+    RocheFilterSection(title = "Tier") {
+        FilterChipPill(
+            label = "All (${formatIntegerCount(totalCount)})",
+            selected = selectedTier == null,
+            role = Role.RadioButton,
+            onClick = { onSelectTier(null) },
+            modifier = Modifier.testTag("list_tier_all"),
+        )
+        tierCounts.forEach { (tier, count) ->
+            FilterChipPill(
+                label = "Tier $tier (${formatIntegerCount(count)})",
+                selected = selectedTier == tier,
+                role = Role.RadioButton,
+                onClick = { onSelectTier(if (selectedTier == tier) null else tier) },
+                modifier = Modifier.testTag("list_tier_${tier.lowercaseChar()}"),
+            )
+        }
+        if (selectedTier != null && tierCounts.none { it.first == selectedTier }) {
+            FilterChipPill(
+                label = "Tier $selectedTier (0)",
+                selected = true,
+                role = Role.RadioButton,
+                onClick = { onSelectTier(null) },
+                modifier = Modifier.testTag("list_tier_${selectedTier.lowercaseChar()}"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankedListKindFilterSection(
+    totalCount: Int,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    selectedKind: EntryKind?,
+    onSelectKind: (EntryKind?) -> Unit,
+) {
+    RocheFilterSection(title = "Media Type") {
+        FilterChipPill(
+            label = "All (${formatIntegerCount(totalCount)})",
+            selected = selectedKind == null,
+            role = Role.RadioButton,
+            onClick = { onSelectKind(null) },
+            modifier = Modifier.testTag("list_kind_all"),
+        )
+        kindCounts.forEach { (kind, count) ->
+            FilterChipPill(
+                label = "${kind.displayLabel} (${formatIntegerCount(count)})",
+                selected = selectedKind == kind,
+                role = Role.RadioButton,
+                onClick = { onSelectKind(if (selectedKind == kind) null else kind) },
+                modifier = Modifier.testTag("list_kind_${kind.wireValue}"),
+            )
+        }
+        if (selectedKind != null && kindCounts.none { it.first == selectedKind }) {
+            FilterChipPill(
+                label = "${selectedKind.displayLabel} (0)",
+                selected = true,
+                role = Role.RadioButton,
+                onClick = { onSelectKind(null) },
+                modifier = Modifier.testTag("list_kind_${selectedKind.wireValue}"),
+            )
+        }
+    }
 }
 
 @Composable
@@ -335,110 +527,6 @@ private fun ManualListOverflowItems(
             modifier = Modifier.testTag("companion_delete_list_btn"),
         )
     }
-}
-
-@Composable
-private fun ListStatusFilterStrip(
-    selectedStatus: ListStatusFilter,
-    defaultStatus: ListStatusFilter,
-    engagedCount: Int,
-    allCount: Int,
-    onSelectStatus: (ListStatusFilter) -> Unit,
-    content: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalRocheColors.current
-    RocheFilterStripRow(trailingAction = content) {
-        ListStatusFilter.entries.forEach { status ->
-            val label =
-                when {
-                    status == ListStatusFilter.ENGAGED &&
-                        defaultStatus == ListStatusFilter.ENGAGED ->
-                        "${status.displayLabel} (${formatIntegerCount(engagedCount)})"
-                    status == ListStatusFilter.ALL && defaultStatus == ListStatusFilter.ENGAGED ->
-                        "${status.displayLabel} (${formatIntegerCount(allCount)})"
-                    else -> status.displayLabel
-                }
-            RocheStripTab(
-                label = label,
-                selected = selectedStatus == status,
-                onClick = { onSelectStatus(status) },
-                modifier = Modifier.testTag("list_status_${status.wireValue}"),
-            )
-        }
-    }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-}
-
-@Composable
-private fun ListTierFilterStrip(
-    totalCount: Int,
-    tierCounts: List<Pair<Char, Int>>,
-    selectedTier: Char?,
-    onSelectTier: (Char?) -> Unit,
-    content: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalRocheColors.current
-    RocheFilterStripRow(trailingAction = content) {
-        RocheStripTab(
-            label = "All (${formatIntegerCount(totalCount)})",
-            selected = selectedTier == null,
-            onClick = { onSelectTier(null) },
-            modifier = Modifier.testTag("list_tier_all"),
-        )
-        tierCounts.forEach { (tier, count) ->
-            RocheStripTab(
-                label = "$tier ($count)",
-                selected = selectedTier == tier,
-                onClick = { onSelectTier(tier) },
-                modifier = Modifier.testTag("list_tier_${tier.lowercaseChar()}"),
-            )
-        }
-        if (selectedTier != null && tierCounts.none { it.first == selectedTier }) {
-            RocheStripTab(
-                label = "$selectedTier (0)",
-                selected = true,
-                onClick = { onSelectTier(selectedTier) },
-                modifier = Modifier.testTag("list_tier_${selectedTier.lowercaseChar()}"),
-            )
-        }
-    }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
-}
-
-@Composable
-private fun ListKindFilterStrip(
-    totalCount: Int,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    onSelectKind: (EntryKind?) -> Unit,
-    content: (@Composable () -> Unit)? = null,
-) {
-    val colors = LocalRocheColors.current
-    RocheFilterStripRow(trailingAction = content) {
-        RocheStripTab(
-            label = "All Types (${formatIntegerCount(totalCount)})",
-            selected = selectedKind == null,
-            onClick = { onSelectKind(null) },
-            modifier = Modifier.testTag("list_kind_all"),
-        )
-        kindCounts.forEach { (kind, count) ->
-            RocheStripTab(
-                label = "${kind.displayLabel} (${formatIntegerCount(count)})",
-                selected = selectedKind == kind,
-                onClick = { onSelectKind(kind) },
-                modifier = Modifier.testTag("list_kind_${kind.wireValue}"),
-            )
-        }
-        if (selectedKind != null && kindCounts.none { it.first == selectedKind }) {
-            RocheStripTab(
-                label = "${selectedKind.displayLabel} (0)",
-                selected = true,
-                onClick = { onSelectKind(selectedKind) },
-                modifier = Modifier.testTag("list_kind_${selectedKind.wireValue}"),
-            )
-        }
-    }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable
@@ -599,31 +687,57 @@ private fun RankedDetailLazyColumn(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
-        itemsIndexed(
-            items = rankedEntries,
-            key = { _, item -> "${activeList.collectionId}_${item.entry.id}" },
-        ) { idx, item ->
-            val prevTier = if (idx > 0) rankedEntries[idx - 1].tier else null
-            RankedLazyCardRowItem(
-                item = item,
-                activeList = activeList,
-                canRankInList = resolveRowCanRank(item, collectionState, activeList, canRankInList),
-                readableIds = readableIds,
-                subscribedFeedIds = subscribedFeedIds,
-                isWide = isWide,
-                isFirst = idx == 0,
-                isLast = idx == rankedEntries.lastIndex,
-                isTierBreak = idx > 0 && item.tier != prevTier && prevTier != null,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-                colors = colors,
-            )
-        }
+        rankedDetailEntryItems(
+            rankedEntries = rankedEntries,
+            activeList = activeList,
+            canRankInList = canRankInList,
+            collectionState = collectionState,
+            readableIds = readableIds,
+            subscribedFeedIds = subscribedFeedIds,
+            isWide = isWide,
+            colors = colors,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
         if (collectionState.isLoadingMore) {
             item(key = "lists_loading_more") {
                 RocheLoadingMoreFooter(isLoadingMore = true)
             }
         }
+    }
+}
+
+private fun LazyListScope.rankedDetailEntryItems(
+    rankedEntries: List<RankedCatalogEntry>,
+    activeList: CatalogListSummary,
+    canRankInList: Boolean,
+    collectionState: CatalogCollectionUiState,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+    isWide: Boolean,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    itemsIndexed(
+        items = rankedEntries,
+        key = { _, item -> "${activeList.collectionId}_${item.entry.id}" },
+    ) { idx, item ->
+        val prevTier = if (idx > 0) rankedEntries[idx - 1].tier else null
+        RankedLazyCardRowItem(
+            item = item,
+            activeList = activeList,
+            canRankInList = resolveRowCanRank(item, collectionState, activeList, canRankInList),
+            readableIds = readableIds,
+            subscribedFeedIds = subscribedFeedIds,
+            isWide = isWide,
+            isFirst = idx == 0,
+            isLast = idx == rankedEntries.lastIndex,
+            isTierBreak = idx > 0 && item.tier != prevTier && prevTier != null,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            colors = colors,
+        )
     }
 }
 

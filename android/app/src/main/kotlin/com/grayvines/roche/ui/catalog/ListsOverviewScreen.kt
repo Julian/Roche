@@ -17,15 +17,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,11 +41,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,11 +60,13 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.ui.components.BackArrowIcon
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
-import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
-import com.grayvines.roche.ui.components.RocheFormAlertDialog
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -72,7 +77,9 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.TopHeaderCountPill
+import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -106,8 +113,54 @@ fun MediaCompanionScreen(
             activeCollection = activeCollection,
             overrides = state.settings.viewModeOverrides,
         )
+    var showFilterDrawer by rememberSaveable(activeList?.collectionId) { mutableStateOf(false) }
+    val hasActiveListFilters =
+        activeList != null && hasRankedListFilterOptions(activeList, activeCollection)
+    LaunchedEffect(hasActiveListFilters) {
+        if (!hasActiveListFilters) {
+            showFilterDrawer = false
+        }
+    }
 
     BackHandler(enabled = activeList != null) { onAction(MainAction.SelectCatalogCollection(null)) }
+    MediaCompanionScaffold(
+        state = state,
+        lists = lists,
+        activeList = activeList,
+        activeCollection = activeCollection,
+        activePresentation = activePresentation,
+        showFilterDrawer = showFilterDrawer,
+        onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
+        onDismissFilterDrawer = { showFilterDrawer = false },
+        overlays = overlays,
+        listState = listState,
+        gridState = gridState,
+        overviewScrollState = overviewScrollState,
+        onAction = onAction,
+        onOpenCollectionDraw = onOpenCollectionDraw,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+    ListsManagementOverlays(lists = lists, overlays = overlays, onAction = onAction)
+}
+
+@Composable
+private fun MediaCompanionScaffold(
+    state: ListsUiState,
+    lists: List<CatalogListSummary>,
+    activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+    activePresentation: CoverViewPresentation?,
+    showFilterDrawer: Boolean,
+    onToggleFilterDrawer: () -> Unit,
+    onDismissFilterDrawer: () -> Unit,
+    overlays: ListsOverlayState,
+    listState: LazyListState,
+    gridState: LazyGridState,
+    overviewScrollState: ScrollState,
+    onAction: (MainAction) -> Unit,
+    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
@@ -118,9 +171,28 @@ fun MediaCompanionScreen(
                 state = state,
                 activeList = activeList,
                 activeCollection = activeCollection,
+                activePresentation = activePresentation,
+                showFilterDrawer = showFilterDrawer,
+                onToggleFilterDrawer = onToggleFilterDrawer,
                 overlays = overlays,
                 onAction = onAction,
             )
+        },
+        subHeader = {
+            if (activeList != null && !showFilterDrawer) {
+                RankedListActiveFiltersBar(activeList, activeCollection, onAction)
+            }
+        },
+        drawer = {
+            if (activeList != null && hasRankedListFilterOptions(activeList, activeCollection)) {
+                RankedListFilterDrawer(
+                    visible = showFilterDrawer,
+                    activeList = activeList,
+                    collectionState = activeCollection,
+                    onDismiss = onDismissFilterDrawer,
+                    onAction = onAction,
+                )
+            }
         },
     ) {
         MediaCompanionBody(
@@ -138,7 +210,6 @@ fun MediaCompanionScreen(
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
-    ListsManagementOverlays(lists = lists, overlays = overlays, onAction = onAction)
 }
 
 @Composable
@@ -146,17 +217,23 @@ private fun MediaCompanionHeader(
     state: ListsUiState,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
+    activePresentation: CoverViewPresentation?,
+    showFilterDrawer: Boolean,
+    onToggleFilterDrawer: () -> Unit,
     overlays: ListsOverlayState,
     onAction: (MainAction) -> Unit,
 ) {
     ListsTopHeaderBar(
         activeList = activeList,
+        activeCollection = activeCollection,
+        activePresentation = activePresentation,
         countBadge = resolveListsHeaderCount(state, activeList, activeCollection),
         canRankActiveList = resolveDetailTotalCount(activeList, activeCollection) >= 2,
         showBackToHome = activeList == null && state.settings.isUnpinnedDestination(AppTab.LISTS),
+        showFilterDrawer = showFilterDrawer,
+        onToggleFilterDrawer = onToggleFilterDrawer,
         onBackToHome = { onAction(MainAction.SelectTab(AppTab.HOME)) },
         onBackToOverview = { onAction(MainAction.SelectCatalogCollection(null)) },
-        onOpenCreateList = { overlays.showCreateListDialog = true },
         onRenameList = { overlays.renameListId = it.collectionId },
         onDeleteList = { overlays.deleteListId = it.collectionId },
         onAction = onAction,
@@ -226,7 +303,6 @@ private fun MediaCompanionBody(
             lists = lists,
             overviewScrollState = overviewScrollState,
             onOpenList = { onAction(MainAction.SelectCatalogCollection(it)) },
-            onRankList = { onAction(MainAction.StartRankingSession(it)) },
             onLongPressList = onLongPressList,
         )
     } else {
@@ -247,12 +323,15 @@ private fun MediaCompanionBody(
 @Composable
 private fun ListsTopHeaderBar(
     activeList: CatalogListSummary?,
+    activeCollection: CatalogCollectionUiState,
+    activePresentation: CoverViewPresentation?,
     countBadge: String?,
     canRankActiveList: Boolean,
     showBackToHome: Boolean,
+    showFilterDrawer: Boolean,
+    onToggleFilterDrawer: () -> Unit,
     onBackToHome: () -> Unit,
     onBackToOverview: () -> Unit,
-    onOpenCreateList: () -> Unit,
     onRenameList: (CatalogListSummary) -> Unit,
     onDeleteList: (CatalogListSummary) -> Unit,
     onAction: (MainAction) -> Unit,
@@ -263,33 +342,24 @@ private fun ListsTopHeaderBar(
             title = "Lists",
             badgeText = countBadge,
             onBackToHome = onBackToHome.takeIf { showBackToHome },
-        ) {
-            HeaderActionButton(
-                label = "+ New List",
-                horizontalPadding = 10.dp,
-                onClick = onOpenCreateList,
-                modifier = Modifier.testTag("companion_new_list_btn"),
-            )
-        }
+        )
     } else {
+        val hasFilters = hasRankedListFilterOptions(activeList, activeCollection)
+        val activeFilterCount = resolveRankedListActiveFilterCount(activeList, activeCollection)
         RocheTabTopHeader(
             title = activeList.title,
             badgeText = countBadge,
-            navigationAction = {
-                RocheIconActionButton(
-                    contentDescription = "Back to Lists",
-                    outlined = false,
-                    onClick = onBackToOverview,
-                    modifier = Modifier.testTag("lists_back_to_overview_btn"),
-                ) {
-                    Text(text = "←", color = colors.accentBlue, fontSize = 18.sp)
-                }
-            },
+            showCastButton = false,
+            navigationAction = { ListDetailBackButton(onBackToOverview) },
         ) {
-            ListDetailHeaderActions(
-                list = activeList,
-                canRank = canRankActiveList,
-                canEditManualList = isEditableManualUserList(activeList),
+            ListDetailTopBarTrailingActions(
+                activeList = activeList,
+                activePresentation = activePresentation,
+                canRankActiveList = canRankActiveList,
+                hasFilters = hasFilters,
+                showFilterDrawer = showFilterDrawer,
+                activeFilterCount = activeFilterCount,
+                onToggleFilterDrawer = onToggleFilterDrawer,
                 onRenameList = { onRenameList(activeList) },
                 onDeleteList = { onDeleteList(activeList) },
                 onAction = onAction,
@@ -299,11 +369,70 @@ private fun ListsTopHeaderBar(
 }
 
 @Composable
+private fun ListDetailBackButton(onBack: () -> Unit) {
+    val colors = LocalRocheColors.current
+    RocheIconActionButton(
+        contentDescription = "Back to Lists",
+        outlined = false,
+        onClick = onBack,
+        modifier = Modifier.testTag("lists_back_to_overview_btn"),
+    ) {
+        BackArrowIcon(
+            tint = colors.accentBlue,
+            size = 19.dp,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+@Composable
+private fun ListDetailTopBarTrailingActions(
+    activeList: CatalogListSummary,
+    activePresentation: CoverViewPresentation?,
+    canRankActiveList: Boolean,
+    hasFilters: Boolean,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    onToggleFilterDrawer: () -> Unit,
+    onRenameList: () -> Unit,
+    onDeleteList: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    if (hasFilters) {
+        RocheFilterFunnelButton(
+            expanded = showFilterDrawer,
+            activeCount = activeFilterCount,
+            contentDescription = "Filter list",
+            onClick = onToggleFilterDrawer,
+            modifier = Modifier.testTag("list_filter_btn"),
+        )
+    }
+    if (activePresentation != null) {
+        ViewModeMenuButton(
+            config = activePresentation.config,
+            defaultConfig = activePresentation.defaultConfig,
+            aspectBucket = activePresentation.aspectBucket,
+            onViewModeChange = { change ->
+                onAction(MainAction.UpdateViewMode(activePresentation.scopeKey, change))
+            },
+            testTagPrefix = "lists_view_mode",
+        )
+    }
+    ListDetailHeaderActions(
+        list = activeList,
+        canRank = canRankActiveList,
+        canEditManualList = isEditableManualUserList(activeList),
+        onRenameList = onRenameList,
+        onDeleteList = onDeleteList,
+        onAction = onAction,
+    )
+}
+
+@Composable
 private fun ListsOverviewPane(
     lists: List<CatalogListSummary>,
     overviewScrollState: ScrollState,
     onOpenList: (String) -> Unit,
-    onRankList: (String) -> Unit,
     onLongPressList: (CatalogListSummary) -> Unit,
 ) {
     val manualLists =
@@ -350,7 +479,6 @@ private fun ListsOverviewPane(
                 manualLists = manualLists,
                 isWide = isWide,
                 onOpenList = onOpenList,
-                onRankList = onRankList,
                 onLongPressList = onLongPressList,
             )
             if (activeDynamic.isNotEmpty() || emptyDynamic.isNotEmpty()) {
@@ -359,7 +487,6 @@ private fun ListsOverviewPane(
                     emptyDynamic = emptyDynamic,
                     isWide = isWide,
                     onOpenList = onOpenList,
-                    onRankList = onRankList,
                 )
             }
         }
@@ -371,7 +498,6 @@ private fun YourListsOverviewSection(
     manualLists: List<CatalogListSummary>,
     isWide: Boolean,
     onOpenList: (String) -> Unit,
-    onRankList: (String) -> Unit,
     onLongPressList: (CatalogListSummary) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -387,7 +513,7 @@ private fun YourListsOverviewSection(
         if (manualLists.isEmpty()) {
             RocheSurfaceCard {
                 Text(
-                    text = "No custom lists yet. Tap + New List to start one.",
+                    text = "No custom lists yet. Tap + to create one.",
                     color = colors.textMuted,
                     fontSize = 12.5.sp,
                     modifier = Modifier.padding(14.dp),
@@ -398,7 +524,6 @@ private fun YourListsOverviewSection(
                 summaries = manualLists,
                 isWide = isWide,
                 onOpenList = onOpenList,
-                onRankList = onRankList,
                 onLongPressList = onLongPressList,
             )
         }
@@ -411,7 +536,6 @@ private fun MediaTypeOverviewSection(
     emptyDynamic: List<CatalogListSummary>,
     isWide: Boolean,
     onOpenList: (String) -> Unit,
-    onRankList: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -440,7 +564,6 @@ private fun MediaTypeOverviewSection(
                 summaries = activeDynamic,
                 isWide = isWide,
                 onOpenList = onOpenList,
-                onRankList = onRankList,
             )
         }
         if (emptyDynamic.isNotEmpty()) {
@@ -458,14 +581,12 @@ private fun OverviewListCardGroup(
     summaries: List<CatalogListSummary>,
     isWide: Boolean,
     onOpenList: (String) -> Unit,
-    onRankList: (String) -> Unit,
     onLongPressList: ((CatalogListSummary) -> Unit)? = null,
 ) {
-    val colors = LocalRocheColors.current
     RocheSurfaceCard {
         summaries.forEachIndexed { idx, summary ->
             if (idx > 0) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                RocheHairlineDivider()
             }
             val longPressAction =
                 if (onLongPressList != null && canManageCustomList(summary)) {
@@ -477,7 +598,6 @@ private fun OverviewListCardGroup(
                 summary = summary,
                 showThumbs = isWide,
                 onOpen = { onOpenList(summary.collectionId) },
-                onRank = { onRankList(summary.collectionId) },
                 onLongPress = longPressAction,
             )
         }
@@ -490,7 +610,6 @@ private fun ListOverviewRow(
     summary: CatalogListSummary,
     showThumbs: Boolean,
     onOpen: () -> Unit,
-    onRank: () -> Unit,
     onLongPress: (() -> Unit)? = null,
 ) {
     val clickModifier =
@@ -522,7 +641,6 @@ private fun ListOverviewRow(
         ListOverviewTrailingControls(
             summary = summary,
             showFullThumbs = showThumbs,
-            onRank = onRank,
         )
     }
 }
@@ -531,32 +649,17 @@ private fun ListOverviewRow(
 private fun ListOverviewTrailingControls(
     summary: CatalogListSummary,
     showFullThumbs: Boolean,
-    onRank: () -> Unit,
 ) {
     val previewThumbs = summary.previewThumbnails
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (previewThumbs.isNotEmpty()) {
-            val visibleThumbs = if (showFullThumbs) previewThumbs else previewThumbs.take(3)
-            val thumbSize = if (showFullThumbs) 28.dp else 24.dp
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                visibleThumbs.forEach { preview ->
-                    CatalogCoverThumbnail(
-                        thumbnailUrl = preview.thumbnailUrl,
-                        kind = preview.kind,
-                        size = thumbSize,
-                    )
-                }
-            }
-        }
-        if (summary.entryCount >= 2) {
-            HeaderActionButton(
-                label = "Rank",
-                onClick = onRank,
-                horizontalPadding = 10.dp,
-                modifier = Modifier.testTag("overview_rank_${summary.collectionId}"),
+    if (previewThumbs.isEmpty()) return
+    val visibleThumbs = if (showFullThumbs) previewThumbs else previewThumbs.take(3)
+    val thumbSize = if (showFullThumbs) 28.dp else 24.dp
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        visibleThumbs.forEach { preview ->
+            CatalogCoverThumbnail(
+                thumbnailUrl = preview.thumbnailUrl,
+                kind = preview.kind,
+                size = thumbSize,
             )
         }
     }
@@ -687,16 +790,22 @@ internal fun canManageCustomList(list: CatalogListSummary): Boolean =
         !list.isPriorityScoped &&
         list.collectionId !in PROTECTED_SYSTEM_COLLECTION_IDS
 
-private class ListsOverlayState {
-    var showCreateListDialog by mutableStateOf(false)
-    var contextListId by mutableStateOf<String?>(null)
-    var renameListId by mutableStateOf<String?>(null)
-    var deleteListId by mutableStateOf<String?>(null)
+private class ListsOverlayState(
+    contextListIdState: androidx.compose.runtime.MutableState<String?>,
+    renameListIdState: androidx.compose.runtime.MutableState<String?>,
+    deleteListIdState: androidx.compose.runtime.MutableState<String?>,
+) {
+    var contextListId by contextListIdState
+    var renameListId by renameListIdState
+    var deleteListId by deleteListIdState
 }
 
 @Composable
 private fun rememberListsOverlayState(lists: List<CatalogListSummary>): ListsOverlayState {
-    val state = remember { ListsOverlayState() }
+    val contextListId = rememberSaveable { mutableStateOf<String?>(null) }
+    val renameListId = rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteListId = rememberSaveable { mutableStateOf<String?>(null) }
+    val state = remember { ListsOverlayState(contextListId, renameListId, deleteListId) }
     LaunchedEffect(lists, state.contextListId, state.renameListId, state.deleteListId) {
         val validIds = lists.mapTo(HashSet()) { it.collectionId }
         if (state.contextListId != null && state.contextListId !in validIds) {
@@ -718,15 +827,6 @@ private fun ListsManagementOverlays(
     overlays: ListsOverlayState,
     onAction: (MainAction) -> Unit,
 ) {
-    if (overlays.showCreateListDialog) {
-        CreateCustomListDialog(
-            onDismiss = { overlays.showCreateListDialog = false },
-            onCreate = { title ->
-                overlays.showCreateListDialog = false
-                onAction(MainAction.CreateCustomCatalogList(title))
-            },
-        )
-    }
     val contextList =
         overlays.contextListId?.let { id -> lists.firstOrNull { it.collectionId == id } }
     if (contextList != null) {
@@ -746,7 +846,8 @@ private fun ListsManagementOverlays(
     val renameList =
         overlays.renameListId?.let { id -> lists.firstOrNull { it.collectionId == id } }
     if (renameList != null) {
-        RenameCustomListDialog(
+        RenameCustomListBottomSheet(
+            collectionId = renameList.collectionId,
             currentTitle = renameList.title,
             onDismiss = { overlays.renameListId = null },
             onRename = { newTitle ->
@@ -841,39 +942,35 @@ private fun ListContextActionSheet(
 }
 
 @Composable
-private fun RenameCustomListDialog(
+private fun RenameCustomListBottomSheet(
+    collectionId: String,
     currentTitle: String,
     onDismiss: () -> Unit,
     onRename: (String) -> Unit,
 ) {
-    var title by rememberSaveable(currentTitle) { mutableStateOf(currentTitle) }
+    var title by rememberSaveable(collectionId) { mutableStateOf(currentTitle) }
     val trimmed = title.trim()
     val hasUnsavedChanges = trimmed != currentTitle.trim()
     val canSave = trimmed.isNotEmpty() && hasUnsavedChanges
-    RocheFormAlertDialog(
-        title = "Rename List",
+    RocheFormModalBottomSheet(
         hasUnsavedChanges = hasUnsavedChanges,
-        guardKey = currentTitle,
+        guardKey = collectionId,
         onDismiss = onDismiss,
-        text = {
-            RocheOutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("List title") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("rename_list_title_field"),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (canSave) onRename(trimmed) },
-                enabled = canSave,
-                modifier = Modifier.testTag("rename_list_confirm_btn"),
-            ) {
-                Text("Save")
-            }
-        },
-    )
+    ) { guard ->
+        CustomListTitleFormBody(
+            heading = "Rename List",
+            title = title,
+            onTitleChange = { title = it },
+            placeholder = null,
+            confirmLabel = "Save",
+            confirmEnabled = canSave,
+            fieldTestTag = "rename_list_title_field",
+            cancelTestTag = "rename_list_cancel_btn",
+            confirmTestTag = "rename_list_confirm_btn",
+            onCancel = guard.requestDismiss,
+            onConfirm = { if (canSave) onRename(trimmed) },
+        )
+    }
 }
 
 @Composable
@@ -911,37 +1008,85 @@ private fun DeleteCustomListConfirmDialog(
 }
 
 @Composable
-private fun CreateCustomListDialog(
+internal fun CreateCustomListBottomSheet(
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     val trimmed = title.trim()
     val hasUnsavedChanges = trimmed.isNotEmpty()
-    RocheFormAlertDialog(
-        title = "Create Custom List",
+    RocheFormModalBottomSheet(
         hasUnsavedChanges = hasUnsavedChanges,
         onDismiss = onDismiss,
-        text = {
-            RocheOutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("List title") },
-                placeholder = { Text("e.g. Sci-Fi Canon") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("create_list_title_field"),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (trimmed.isNotEmpty()) onCreate(trimmed) },
-                enabled = trimmed.isNotEmpty(),
-                modifier = Modifier.testTag("create_list_confirm_btn"),
-            ) {
-                Text("Create")
-            }
-        },
-    )
+    ) { guard ->
+        CustomListTitleFormBody(
+            heading = "Create Custom List",
+            title = title,
+            onTitleChange = { title = it },
+            placeholder = "e.g. Sci-Fi Canon",
+            confirmLabel = "Create List",
+            confirmEnabled = trimmed.isNotEmpty(),
+            fieldTestTag = "create_list_title_field",
+            cancelTestTag = "create_list_cancel_btn",
+            confirmTestTag = "create_list_confirm_btn",
+            onCancel = guard.requestDismiss,
+            onConfirm = { if (trimmed.isNotEmpty()) onCreate(trimmed) },
+        )
+    }
+}
+
+@Composable
+private fun CustomListTitleFormBody(
+    heading: String,
+    title: String,
+    onTitleChange: (String) -> Unit,
+    placeholder: String?,
+    confirmLabel: String,
+    confirmEnabled: Boolean,
+    fieldTestTag: String,
+    cancelTestTag: String,
+    confirmTestTag: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = heading,
+            color = colors.textPrimary,
+            fontFamily = currentHeadlineFontFamily(),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.semantics { heading() },
+        )
+        RocheOutlinedTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            label = { Text("List title") },
+            placeholder = placeholder?.let { hint -> { Text(hint) } },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            onKeyboardAction = { if (confirmEnabled) onConfirm() },
+            modifier = Modifier.fillMaxWidth().testTag(fieldTestTag),
+        )
+        SheetActionFooter(
+            confirmLabel = confirmLabel,
+            confirmEnabled = confirmEnabled,
+            cancelLabel = CANCEL_BUTTON_LABEL,
+            cancelTestTag = cancelTestTag,
+            confirmTestTag = confirmTestTag,
+            onCancel = onCancel,
+            onConfirm = onConfirm,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+    }
 }
 
 private const val CANCEL_BUTTON_LABEL = "Cancel"

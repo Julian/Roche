@@ -124,13 +124,108 @@ enum class EntryKind(
     }
 }
 
-enum class ListStatusFilter(val wireValue: String, val displayLabel: String) {
-    ENGAGED("engaged", "Started / Finished"),
-    CONSUMED(ConsumptionStatus.CONSUMED.wireValue, ConsumptionStatus.CONSUMED.displayLabel),
-    STARTED(ConsumptionStatus.STARTED.wireValue, ConsumptionStatus.STARTED.displayLabel),
-    ALL("all", "All");
+enum class ListStatusFilter(
+    val wireValue: String,
+    val displayLabel: String,
+    val includeNew: Boolean,
+    val includeStarted: Boolean,
+    val includeFinished: Boolean,
+) {
+    ENGAGED(
+        wireValue = "engaged",
+        displayLabel = "Started & Finished",
+        includeNew = false,
+        includeStarted = true,
+        includeFinished = true,
+    ),
+    CONSUMED(
+        wireValue = ConsumptionStatus.CONSUMED.wireValue,
+        displayLabel = ConsumptionStatus.CONSUMED.displayLabel,
+        includeNew = false,
+        includeStarted = false,
+        includeFinished = true,
+    ),
+    STARTED(
+        wireValue = ConsumptionStatus.STARTED.wireValue,
+        displayLabel = ConsumptionStatus.STARTED.displayLabel,
+        includeNew = false,
+        includeStarted = true,
+        includeFinished = false,
+    ),
+    ALL(
+        wireValue = "all",
+        displayLabel = "All",
+        includeNew = true,
+        includeStarted = true,
+        includeFinished = true,
+    ),
+    UNENGAGED(
+        wireValue = "unengaged",
+        displayLabel = "New",
+        includeNew = true,
+        includeStarted = false,
+        includeFinished = false,
+    ),
+    NOT_FINISHED(
+        wireValue = "not_finished",
+        displayLabel = "New & Started",
+        includeNew = true,
+        includeStarted = true,
+        includeFinished = false,
+    ),
+    NEW_OR_FINISHED(
+        wireValue = "new_or_finished",
+        displayLabel = "New & Finished",
+        includeNew = true,
+        includeStarted = false,
+        includeFinished = true,
+    );
+
+    /**
+     * Filter to apply to the engaged/ranked pool when a list's default pool is [ENGAGED]. Returns
+     * `null` when neither Started nor Finished is selected (i.e. [UNENGAGED] only).
+     */
+    fun engagedPoolFilter(): ListStatusFilter? =
+        when {
+            includeStarted && includeFinished -> ENGAGED
+            includeStarted -> STARTED
+            includeFinished -> CONSUMED
+            else -> null
+        }
 
     companion object {
+        private const val BIT_NEW = 4
+        private const val BIT_STARTED = 2
+        private const val BIT_FINISHED = 1
+
+        fun fromSelection(
+            includeNew: Boolean,
+            includeStarted: Boolean,
+            includeFinished: Boolean,
+            fallback: ListStatusFilter = ALL,
+        ): ListStatusFilter {
+            var mask = 0
+            if (includeNew) {
+                mask += BIT_NEW
+            }
+            if (includeStarted) {
+                mask += BIT_STARTED
+            }
+            if (includeFinished) {
+                mask += BIT_FINISHED
+            }
+            return when (mask) {
+                BIT_NEW + BIT_STARTED + BIT_FINISHED -> ALL
+                BIT_STARTED + BIT_FINISHED -> ENGAGED
+                BIT_FINISHED -> CONSUMED
+                BIT_STARTED -> STARTED
+                BIT_NEW -> UNENGAGED
+                BIT_NEW + BIT_STARTED -> NOT_FINISHED
+                BIT_NEW + BIT_FINISHED -> NEW_OR_FINISHED
+                else -> fallback
+            }
+        }
+
         fun fromWireValueOrNull(raw: String?): ListStatusFilter? {
             val clean = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
             return when (clean) {
@@ -140,6 +235,10 @@ enum class ListStatusFilter(val wireValue: String, val displayLabel: String) {
                 "finished" -> CONSUMED
                 STARTED.wireValue -> STARTED
                 ALL.wireValue -> ALL
+                UNENGAGED.wireValue,
+                "new" -> UNENGAGED
+                NOT_FINISHED.wireValue -> NOT_FINISHED
+                NEW_OR_FINISHED.wireValue -> NEW_OR_FINISHED
                 else -> null
             }
         }

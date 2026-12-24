@@ -21,7 +21,7 @@ data class Settings(
     val peerId: String = DEFAULT_PEER_ID,
     val deviceName: String = DEFAULT_DEVICE_NAME,
     val swipeToArchive: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val headlineFont: HeadlineFont = HeadlineFont.SERIF,
     val ultraDenseRows: Boolean = false,
     val readerFontScale: Float = DEFAULT_READER_FONT_SCALE,

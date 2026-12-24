@@ -1,7 +1,6 @@
 package com.grayvines.roche.ui.queue
 
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -63,15 +63,20 @@ import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverViewPresentation
-import com.grayvines.roche.ui.components.FilterFunnelIcon
+import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
 import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
@@ -82,6 +87,7 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -170,14 +176,8 @@ fun QueueTabContent(
         listState = listState,
         gridState = gridState,
         onSelectSort = { selectedSort = it },
-        onToggleFilter = {
-            if (isFilterBarOpen) {
-                isFilterBarOpen = false
-                filterQuery = ""
-            } else {
-                isFilterBarOpen = true
-            }
-        },
+        onToggleFilter = { isFilterBarOpen = !isFilterBarOpen },
+        onDismissFilter = { isFilterBarOpen = false },
         onFilterQueryChange = { filterQuery = it },
     )
 }
@@ -331,6 +331,18 @@ internal fun computeQueueCountBadge(state: QueueUiState): Int {
     return total
 }
 
+private fun resolveQueueActiveFilterCount(pane: QueuePaneModel): Int {
+    var count = 0
+    if (pane.filterQuery.isNotBlank()) count++
+    if (pane.selectedKind != null) count++
+    return count
+}
+
+private fun resolveQueueCountBadgeText(state: QueueUiState): String? {
+    val badgeCount = computeQueueCountBadge(state)
+    return if (state.isInitialLoading && badgeCount == 0) null else badgeCount.toString()
+}
+
 @Composable
 private fun QueueTabScaffold(
     pane: QueuePaneModel,
@@ -339,45 +351,56 @@ private fun QueueTabScaffold(
     gridState: LazyGridState,
     onSelectSort: (WantQueueSort) -> Unit,
     onToggleFilter: () -> Unit,
+    onDismissFilter: () -> Unit,
     onFilterQueryChange: (String) -> Unit,
 ) {
-    val activeQueue = pane.activeQueue
-    val hasFilterableEntries =
-        pane.totalLoadedCount > 0 || activeQueue != null && activeQueue.entryCount > 0
-    val isFilterActive = isFilterBarOpen || pane.filterQuery.isNotBlank()
-    val filterSubHeader: (@Composable () -> Unit)? =
-        if (isFilterActive && hasFilterableEntries) {
-            {
-                WantQueueInlineFilterBar(pane.filterQuery, onFilterQueryChange) {
-                    onFilterQueryChange("")
-                }
-            }
-        } else {
-            null
+    val activeQueueCount = pane.activeQueue?.entryCount ?: 0
+    val hasFilterableEntries = pane.totalLoadedCount > 0 || activeQueueCount > 0
+    LaunchedEffect(hasFilterableEntries) {
+        if (!hasFilterableEntries && isFilterBarOpen) {
+            onDismissFilter()
         }
+    }
+    val activeFilterCount = resolveQueueActiveFilterCount(pane)
     RocheRefreshableTabScaffold(
         isRefreshing = pane.state.isManualRefreshing,
         onRefresh = { pane.onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "queue_pull_to_refresh",
         header = {
-            val badgeCount = computeQueueCountBadge(pane.state)
             QueueHeaderBar(
-                countBadgeText =
-                    if (pane.state.isInitialLoading && badgeCount == 0) {
-                        null
-                    } else {
-                        badgeCount.toString()
-                    },
+                countBadgeText = resolveQueueCountBadgeText(pane.state),
                 showBackToHome = pane.state.settings.isUnpinnedDestination(AppTab.QUEUE),
                 hasFilterableEntries = hasFilterableEntries,
                 selectedSort = pane.selectedSort,
-                isFilterActive = isFilterActive,
+                isFilterDrawerOpen = isFilterBarOpen,
+                activeFilterCount = activeFilterCount,
                 onBackToHome = { pane.onAction(MainAction.SelectTab(AppTab.HOME)) },
                 onSelectSort = onSelectSort,
                 onToggleFilter = onToggleFilter,
             )
         },
-        subHeader = filterSubHeader,
+        subHeader = {
+            if (!isFilterBarOpen && hasFilterableEntries) {
+                QueueActiveFiltersBar(
+                    filterQuery = pane.filterQuery,
+                    selectedKind = pane.selectedKind,
+                    onClearQuery = { onFilterQueryChange("") },
+                    onClearKind = { pane.onSelectKind(null) },
+                    onResetAll = pane.onClearFilters,
+                )
+            }
+        },
+        drawer = {
+            if (hasFilterableEntries) {
+                QueueFilterDrawer(
+                    visible = isFilterBarOpen,
+                    pane = pane,
+                    activeFilterCount = activeFilterCount,
+                    onFilterQueryChange = onFilterQueryChange,
+                    onDismiss = onDismissFilter,
+                )
+            }
+        },
     ) {
         UnifiedQueuePane(pane = pane, listState = listState, gridState = gridState)
     }
@@ -389,12 +412,12 @@ private fun QueueHeaderBar(
     showBackToHome: Boolean,
     hasFilterableEntries: Boolean,
     selectedSort: WantQueueSort,
-    isFilterActive: Boolean,
+    isFilterDrawerOpen: Boolean,
+    activeFilterCount: Int,
     onBackToHome: () -> Unit,
     onSelectSort: (WantQueueSort) -> Unit,
     onToggleFilter: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     RocheTabTopHeader(
         title = "Queue",
         badgeText = countBadgeText,
@@ -402,16 +425,89 @@ private fun QueueHeaderBar(
     ) {
         if (hasFilterableEntries) {
             WantQueueSortDropdownButton(selectedSort = selectedSort, onSelectSort = onSelectSort)
-            RocheIconActionButton(
-                contentDescription = if (isFilterActive) "Close queue filter" else "Filter queue",
-                outlined = false,
+            RocheFilterFunnelButton(
+                expanded = isFilterDrawerOpen,
+                activeCount = activeFilterCount,
+                contentDescription = "Filter queue",
                 onClick = onToggleFilter,
                 modifier = Modifier.testTag("want_filter_toggle_btn"),
-            ) {
-                FilterFunnelIcon(
-                    tint = if (isFilterActive) colors.accentBlue else colors.textSecondary,
-                    size = 16.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueActiveFiltersBar(
+    filterQuery: String,
+    selectedKind: EntryKind?,
+    onClearQuery: () -> Unit,
+    onClearKind: () -> Unit,
+    onResetAll: () -> Unit,
+) {
+    val chips = buildList {
+        selectedKind?.let { kind ->
+            add(
+                ActiveFilterChipSpec(
+                    label = kind.displayLabel,
+                    testTag = "want_active_kind_chip",
+                    onRemove = onClearKind,
                 )
+            )
+        }
+        if (filterQuery.isNotBlank()) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "\"${filterQuery.trim()}\"",
+                    testTag = "want_active_query_chip",
+                    onRemove = onClearQuery,
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(chips = chips, onResetAll = onResetAll)
+}
+
+@Composable
+private fun QueueFilterDrawer(
+    visible: Boolean,
+    pane: QueuePaneModel,
+    activeFilterCount: Int,
+    onFilterQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val showKindSection = pane.kindCounts.size >= MIN_KIND_FILTER_TABS || pane.selectedKind != null
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = activeFilterCount > 0,
+        onResetFilters = pane.onClearFilters,
+        onDismiss = onDismiss,
+        testTag = "want_filter_drawer",
+    ) {
+        WantQueueInlineFilterBar(
+            query = pane.filterQuery,
+            onQueryChange = onFilterQueryChange,
+            onClear = { onFilterQueryChange("") },
+        )
+        if (showKindSection) {
+            RocheFilterSection(title = "Media Type") {
+                FilterChipPill(
+                    label = "All (${formatIntegerCount(pane.totalLoadedCount)})",
+                    selected = pane.selectedKind == null,
+                    role = Role.RadioButton,
+                    onClick = { pane.onSelectKind(null) },
+                    modifier = Modifier.testTag("want_kind_tab_all"),
+                )
+                pane.kindCounts.forEach { (kind, count) ->
+                    FilterChipPill(
+                        label = "${kind.displayLabel} (${formatIntegerCount(count)})",
+                        selected = pane.selectedKind == kind,
+                        role = Role.RadioButton,
+                        onClick = {
+                            pane.onSelectKind(if (pane.selectedKind == kind) null else kind)
+                        },
+                        modifier = Modifier.testTag("want_kind_tab_${kind.wireValue}"),
+                    )
+                }
             }
         }
     }
@@ -457,7 +553,7 @@ private fun WantQueueInlineFilterBar(
     onClear: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -813,17 +909,6 @@ private fun LazyListScope.activeWantQueueItems(
         )
         Spacer(modifier = Modifier.height(8.dp))
     }
-    if (pane.kindCounts.size >= MIN_KIND_FILTER_TABS) {
-        item(key = "want_kinds_${activeQueue.collectionId}") {
-            WantQueueKindFilterStrip(
-                totalCount = pane.totalLoadedCount,
-                kindCounts = pane.kindCounts,
-                selectedKind = pane.selectedKind,
-                onSelectKind = pane.onSelectKind,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-    }
     activeWantQueueBody(
         activeQueue = activeQueue,
         totalLoadedCount = pane.totalLoadedCount,
@@ -974,41 +1059,6 @@ internal fun WantQueuePickerRow(
                     selected = queue.collectionId == activeCollectionId,
                     onClick = { onSelect(queue.collectionId) },
                     modifier = Modifier.testTag("want_queue_tab_${queue.slug}"),
-                )
-            }
-        }
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-    }
-}
-
-@Composable
-internal fun WantQueueKindFilterStrip(
-    totalCount: Int,
-    kindCounts: List<Pair<EntryKind, Int>>,
-    selectedKind: EntryKind?,
-    onSelectKind: (EntryKind?) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            RocheStripTab(
-                label = "All ($totalCount)",
-                selected = selectedKind == null,
-                onClick = { onSelectKind(null) },
-                modifier = Modifier.testTag("want_kind_tab_all"),
-            )
-            kindCounts.forEach { (kind, count) ->
-                RocheStripTab(
-                    label = "${kind.displayLabel} ($count)",
-                    selected = selectedKind == kind,
-                    onClick = { onSelectKind(kind) },
-                    modifier = Modifier.testTag("want_kind_tab_${kind.wireValue}"),
                 )
             }
         }

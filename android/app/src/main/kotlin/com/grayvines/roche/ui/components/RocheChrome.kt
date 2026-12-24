@@ -1,11 +1,17 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +20,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -28,20 +35,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -50,8 +67,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -64,6 +83,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,8 +95,9 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
-import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /** Crisp circular refresh arrow icon for feed rows and sync actions. */
 @Composable
@@ -150,32 +172,38 @@ fun RocheBottomBar(
     inboxUnreadCount: Int = 0,
 ) {
     val colors = LocalRocheColors.current
-    val tabs = AppTab.normalizeBottomTabs(sideTabs)
+    val tabs = remember(sideTabs) { AppTab.normalizeBottomTabs(sideTabs) }
     val inboxBadgeText = formatBottomBarBadgeCount(inboxUnreadCount)
 
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .background(colors.surface)
-                .navigationBarsPadding()
-                .testTag("bottom_nav_bar")
+    Surface(
+        color = colors.surface,
+        contentColor = colors.textPrimary,
+        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
+        modifier = Modifier.fillMaxWidth().testTag("bottom_nav_bar"),
     ) {
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEach { tab ->
-                val isInbox = tab == AppTab.INBOX
-                BottomBarTabItem(
-                    tab = tab,
-                    isSelected = tab == activeTab,
-                    badgeText = if (isInbox) inboxBadgeText else null,
-                    badgeStateDescription =
-                        if (isInbox && inboxUnreadCount > 0) "$inboxUnreadCount unread" else null,
-                    onClick = { onSelectTab(tab) },
-                )
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            RocheHairlineDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val isInbox = tab == AppTab.INBOX
+                    val badgeDesc =
+                        if (isInbox && inboxUnreadCount > 0) {
+                            "$inboxUnreadCount unread"
+                        } else {
+                            null
+                        }
+                    BottomBarTabItem(
+                        tab = tab,
+                        isSelected = tab == activeTab,
+                        badgeText = if (isInbox) inboxBadgeText else null,
+                        badgeStateDescription = badgeDesc,
+                        onClick = { onSelectTab(tab) },
+                    )
+                }
             }
         }
     }
@@ -190,6 +218,7 @@ private fun formatBottomBarBadgeCount(count: Int): String? =
 
 private const val MAX_BADGE_COUNT = 99
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RowScope.BottomBarTabItem(
     tab: AppTab,
@@ -199,10 +228,13 @@ private fun RowScope.BottomBarTabItem(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val pillBg = if (isSelected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val iconTint = if (isSelected) colors.accentBlue else colors.textSecondary
-    val labelColor = if (isSelected) colors.textPrimary else colors.textSecondary
-    val labelWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
+    val haptic = LocalHapticFeedback.current
+    val labelColor by
+        animateColorAsState(
+            targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "bottom_tab_label_color",
+        )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -210,7 +242,10 @@ private fun RowScope.BottomBarTabItem(
         modifier =
             Modifier.weight(1f)
                 .clip(RocheShapes.Control)
-                .clickable(onClick = onClick)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    onClick()
+                }
                 .semantics {
                     role = Role.Tab
                     selected = isSelected
@@ -218,40 +253,81 @@ private fun RowScope.BottomBarTabItem(
                         stateDescription = badgeStateDescription
                     }
                 }
-                .padding(vertical = 6.dp)
+                .padding(vertical = 5.dp)
                 .testTag("bottom_tab_${tab.name.lowercase()}"),
     ) {
-        Box(
-            modifier = Modifier.widthIn(min = 52.dp).height(28.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier =
-                    Modifier.width(48.dp)
-                        .height(28.dp)
-                        .clip(RocheShapes.Control)
-                        .background(pillBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                BottomTabIcon(tab = tab, tint = iconTint, size = 19.dp)
-            }
-            if (badgeText != null) {
-                BottomBarTabBadge(
-                    badgeText = badgeText,
-                    testTag = "bottom_tab_${tab.name.lowercase()}_badge",
-                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-3).dp),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
+        BottomBarTabIconPill(tab = tab, isSelected = isSelected, badgeText = badgeText)
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = tab.label,
             color = labelColor,
             fontSize = 11.sp,
-            fontWeight = labelWeight,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BottomBarTabIconPill(
+    tab: AppTab,
+    isSelected: Boolean,
+    badgeText: String?,
+) {
+    val colors = LocalRocheColors.current
+    val motion = MaterialTheme.motionScheme
+    val pillBgState =
+        animateColorAsState(
+            targetValue =
+                if (isSelected) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "bottom_tab_pill_bg",
+        )
+    val pillWidthState =
+        animateDpAsState(
+            targetValue = if (isSelected) 56.dp else 36.dp,
+            animationSpec = motion.fastSpatialSpec(),
+            label = "bottom_tab_pill_width",
+        )
+    val iconTint by
+        animateColorAsState(
+            targetValue = if (isSelected) colors.accentBlue else colors.textSecondary,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "bottom_tab_icon_tint",
+        )
+    Box(
+        modifier = Modifier.fillMaxWidth().widthIn(max = 64.dp).height(30.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier.fillMaxWidth().height(30.dp).drawBehind {
+                    val bg = pillBgState.value
+                    if (bg.alpha > 0f) {
+                        val pillW = pillWidthState.value.toPx().coerceAtMost(size.width)
+                        val left = (size.width - pillW) * 0.5f
+                        val radius = size.height * 0.5f
+                        drawRoundRect(
+                            color = bg,
+                            topLeft = Offset(left, 0f),
+                            size = Size(pillW, size.height),
+                            cornerRadius = CornerRadius(radius, radius),
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            BottomTabIcon(tab = tab, tint = iconTint, size = 19.dp)
+        }
+        if (badgeText != null) {
+            BottomBarTabBadge(
+                badgeText = badgeText,
+                testTag = "bottom_tab_${tab.name.lowercase()}_badge",
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-1).dp, y = (-2).dp),
+            )
+        }
     }
 }
 
@@ -285,6 +361,29 @@ internal fun BottomBarTabBadge(
     }
 }
 
+@Immutable
+data class RocheHeaderTitleSwitcher(
+    val contentDescription: String,
+    val testTag: String,
+    val expanded: Boolean,
+    val onExpandedChange: (Boolean) -> Unit,
+    val menuContent: @Composable ColumnScope.() -> Unit,
+)
+
+private class LastNonNullHolder<T>(var value: T? = null)
+
+/** Retains the last non-null value across exit animations so animated slots don't blank out. */
+@Composable
+internal fun <T> rememberLastNonNull(value: T?): T? {
+    val holder = remember { LastNonNullHolder<T>() }
+    SideEffect {
+        if (value != null) {
+            holder.value = value
+        }
+    }
+    return value ?: holder.value
+}
+
 @Composable
 fun RocheTopHeader(
     title: String,
@@ -294,6 +393,7 @@ fun RocheTopHeader(
     navigationAction: (@Composable () -> Unit)? = null,
     titleLeadingContent: (@Composable () -> Unit)? = null,
     titleTrailingAction: (@Composable () -> Unit)? = null,
+    titleSwitcher: RocheHeaderTitleSwitcher? = null,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
@@ -307,10 +407,11 @@ fun RocheTopHeader(
             modifier = Modifier.weight(1f, fill = false),
         ) {
             navigationAction?.invoke()
-            TopHeaderTitleCluster(
+            TopHeaderTitleSlot(
                 title = title,
                 subtitle = subtitle,
                 badgeText = badgeText,
+                titleSwitcher = titleSwitcher,
                 modifier = Modifier.weight(1f, fill = false),
                 content = titleLeadingContent,
             )
@@ -327,43 +428,146 @@ fun RocheTopHeader(
 }
 
 @Composable
+private fun TopHeaderTitleSlot(
+    title: String,
+    subtitle: String?,
+    badgeText: String?,
+    titleSwitcher: RocheHeaderTitleSwitcher?,
+    modifier: Modifier = Modifier,
+    content: (@Composable () -> Unit)? = null,
+) {
+    if (titleSwitcher == null) {
+        TopHeaderTitleCluster(
+            title = title,
+            subtitle = subtitle,
+            badgeText = badgeText,
+            showSwitcherCaret = false,
+            clearTitleSemantics = false,
+            modifier = modifier.heightIn(min = 48.dp),
+            content = content,
+        )
+        return
+    }
+    val haptic = LocalHapticFeedback.current
+    Column(modifier = modifier, verticalArrangement = Arrangement.Center) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                TopHeaderTitleCluster(
+                    title = title,
+                    subtitle = null,
+                    badgeText = null,
+                    showSwitcherCaret = true,
+                    clearTitleSemantics = true,
+                    modifier =
+                        Modifier.minimumInteractiveComponentSize()
+                            .clip(RocheShapes.Small)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                titleSwitcher.onExpandedChange(!titleSwitcher.expanded)
+                            }
+                            .semantics {
+                                heading()
+                                role = Role.DropdownList
+                                contentDescription = titleSwitcher.contentDescription
+                                stateDescription =
+                                    if (titleSwitcher.expanded) "Expanded" else "Collapsed"
+                            }
+                            .testTag(titleSwitcher.testTag),
+                    content = content,
+                )
+                RocheDropdownMenu(
+                    expanded = titleSwitcher.expanded,
+                    onDismissRequest = { titleSwitcher.onExpandedChange(false) },
+                    content = titleSwitcher.menuContent,
+                )
+            }
+            if (!badgeText.isNullOrBlank()) {
+                TopHeaderCountPill(text = badgeText)
+            }
+        }
+        TopHeaderSubtitleText(subtitle = subtitle)
+    }
+}
+
+@Composable
+private fun TopHeaderSubtitleText(subtitle: String?, clearSemantics: Boolean = false) {
+    if (subtitle.isNullOrBlank()) return
+    val colors = LocalRocheColors.current
+    Text(
+        text = subtitle,
+        color = colors.textMuted,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.5.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier,
+    )
+}
+
+@Composable
 private fun TopHeaderTitleCluster(
     title: String,
     subtitle: String?,
     badgeText: String?,
+    showSwitcherCaret: Boolean,
+    clearTitleSemantics: Boolean,
     modifier: Modifier = Modifier,
     content: (@Composable () -> Unit)? = null,
 ) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.Center) {
+        TopHeaderTitleRow(
+            title = title,
+            badgeText = badgeText,
+            showSwitcherCaret = showSwitcherCaret,
+            clearTitleSemantics = clearTitleSemantics,
+            content = content,
+        )
+        TopHeaderSubtitleText(subtitle = subtitle, clearSemantics = clearTitleSemantics)
+    }
+}
+
+@Composable
+private fun TopHeaderTitleRow(
+    title: String,
+    badgeText: String?,
+    showSwitcherCaret: Boolean,
+    clearTitleSemantics: Boolean,
+    content: (@Composable () -> Unit)?,
+) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
+    val titleSemModifier =
+        if (clearTitleSemantics) {
+            Modifier.clearAndSetSemantics {}
+        } else {
+            Modifier.semantics { heading() }
+        }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier,
     ) {
         content?.invoke()
         Text(
             text = title,
             color = colors.textPrimary,
-            fontFamily = headlineFamily,
-            fontSize = 22.sp,
+            style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            modifier = Modifier.weight(1f, fill = false).then(titleSemModifier),
         )
+        if (showSwitcherCaret) {
+            Text(
+                text = "▾",
+                color = colors.textSecondary,
+                fontSize = 15.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
         if (!badgeText.isNullOrBlank()) {
             TopHeaderCountPill(text = badgeText)
-        }
-        if (!subtitle.isNullOrBlank()) {
-            Text(
-                text = subtitle,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -389,14 +593,40 @@ internal fun TopHeaderCountPill(text: String) {
         Text(
             text = formattedText,
             color = colors.textSecondary,
-            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Normal,
-            fontSize = 11.sp,
             maxLines = 1,
         )
     }
 }
 
+private fun Modifier.drawPillOutlineSurface(
+    bgProvider: () -> Color,
+    borderProvider: () -> Color,
+): Modifier = drawBehind {
+    val stroke = 1.dp.toPx()
+    val half = stroke * 0.5f
+    val radius = size.height * 0.5f
+    drawRoundRect(color = bgProvider(), cornerRadius = CornerRadius(radius, radius))
+    drawRoundRect(
+        color = borderProvider(),
+        topLeft = Offset(half, half),
+        size = Size(size.width - stroke, size.height - stroke),
+        cornerRadius = CornerRadius(radius, radius),
+        style = Stroke(width = stroke),
+    )
+}
+
+private fun Modifier.filterChipSemantics(role: Role, selected: Boolean): Modifier = semantics {
+    this.role = role
+    if (role == Role.Checkbox) {
+        toggleableState = ToggleableState(selected)
+    } else {
+        this.selected = selected
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FilterChipPill(
     label: String,
@@ -406,16 +636,21 @@ fun FilterChipPill(
     role: Role = Role.Tab,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
-    val bg =
-        if (selected) {
-            colors.accentBlue.copy(alpha = 0.16f)
-        } else {
-            colors.surface
-        }
-    val border = if (selected) colors.accentBlue else colors.border
-    val textColor = if (selected) colors.textPrimary else colors.textSecondary
-    val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+    val haptic = LocalHapticFeedback.current
+    val motion = MaterialTheme.motionScheme
+    val bgState =
+        animateColorAsState(
+            targetValue = if (selected) colors.accentBlue.copy(alpha = 0.16f) else colors.surface,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "filter_chip_bg",
+        )
+    val borderState =
+        animateColorAsState(
+            targetValue = if (selected) colors.accentBlue else colors.border,
+            animationSpec = motion.fastEffectsSpec(),
+            label = "filter_chip_border",
+        )
+    val shape = RocheShapes.Pill
 
     Box(
         contentAlignment = Alignment.Center,
@@ -423,26 +658,30 @@ fun FilterChipPill(
             modifier
                 .minimumInteractiveComponentSize()
                 .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    this.role = role
-                    this.selected = selected
-                },
+                .clickable {
+                    if (role == Role.Checkbox || !selected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    }
+                    onClick()
+                }
+                .filterChipSemantics(role = role, selected = selected),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.heightIn(min = 32.dp)
                     .clip(shape)
-                    .background(bg)
-                    .border(width = 1.dp, color = border, shape = shape)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .drawPillOutlineSurface(
+                        bgProvider = { bgState.value },
+                        borderProvider = { borderState.value },
+                    )
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
         ) {
             Text(
                 text = label,
-                color = textColor,
+                color = if (selected) colors.textPrimary else colors.textSecondary,
                 fontSize = 12.sp,
-                fontWeight = weight,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -455,9 +694,7 @@ enum class RocheButtonStyle {
     SECONDARY,
 }
 
-private const val DISABLED_PRIMARY_BG_ALPHA = 0.4f
 private const val DISABLED_SECONDARY_BG_ALPHA = 0.5f
-private const val DISABLED_PRIMARY_TEXT_ALPHA = 0.6f
 
 private data class HeaderActionColors(
     val background: Color,
@@ -471,25 +708,21 @@ private fun resolveHeaderActionColors(
     enabled: Boolean,
 ): HeaderActionColors =
     when (style) {
-        RocheButtonStyle.PRIMARY -> {
-            val accent =
-                if (enabled) {
-                    colors.accentBlueFilled
-                } else {
-                    colors.accentBlueFilled.copy(alpha = DISABLED_PRIMARY_BG_ALPHA)
-                }
-            HeaderActionColors(
-                background = accent,
-                border = accent,
-                text =
-                    if (enabled) {
-                        Color.White
-                    } else {
-                        Color.White.copy(alpha = DISABLED_PRIMARY_TEXT_ALPHA)
-                    },
-            )
-        }
-        RocheButtonStyle.SECONDARY -> {
+        RocheButtonStyle.PRIMARY ->
+            if (enabled) {
+                HeaderActionColors(
+                    background = colors.accentBlueFilled,
+                    border = colors.accentBlueFilled,
+                    text = Color.White,
+                )
+            } else {
+                HeaderActionColors(
+                    background = colors.surfaceElevated,
+                    border = colors.border,
+                    text = colors.textMuted,
+                )
+            }
+        RocheButtonStyle.SECONDARY ->
             HeaderActionColors(
                 background =
                     if (enabled) {
@@ -500,7 +733,6 @@ private fun resolveHeaderActionColors(
                 border = colors.controlOutline,
                 text = if (enabled) colors.textPrimary else colors.textMuted,
             )
-        }
     }
 
 @Composable
@@ -512,6 +744,7 @@ fun HeaderActionButton(
     horizontalPadding: Dp = 14.dp,
     contentDescription: String? = null,
     enabled: Boolean = true,
+    fillWidth: Boolean = false,
 ) {
     val palette = resolveHeaderActionColors(LocalRocheColors.current, style, enabled)
     val shape = RocheShapes.Control
@@ -538,7 +771,8 @@ fun HeaderActionButton(
         Box(
             contentAlignment = Alignment.Center,
             modifier =
-                Modifier.heightIn(min = 36.dp)
+                Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                    .heightIn(min = 36.dp)
                     .clip(shape)
                     .background(palette.background)
                     .border(1.dp, palette.border, shape)
@@ -563,10 +797,11 @@ fun RocheIconActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     outlined: Boolean = true,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
+    val shape = RocheShapes.Small
     val visualModifier =
         if (outlined) {
             Modifier.size(36.dp)
@@ -583,10 +818,13 @@ fun RocheIconActionButton(
             modifier
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(shape)
-                .clickable(onClick = onClick)
+                .clickable(enabled = enabled, onClick = onClick)
                 .semantics {
                     role = Role.Button
                     this.contentDescription = contentDescription
+                    if (!enabled) {
+                        disabled()
+                    }
                 },
     ) {
         Box(
@@ -643,73 +881,192 @@ fun UndoOrStatusSnackbar(
     onUndo: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    resetKey: Any = message,
+    isInteractive: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { SNACKBAR_DISMISS_THRESHOLD_DP.toPx() }
     val dismissFadePx = with(density) { SNACKBAR_DISMISS_FADE_DP.toPx() }
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val shape = RocheShapes.Card
-    var dragOffsetPx by remember(message) { mutableFloatStateOf(0f) }
-    val alpha = (1f - abs(dragOffsetPx) / dismissFadePx).coerceIn(0.25f, 1f)
-    Row(
+    Surface(
+        shape = RocheShapes.Card,
+        color = colors.surfaceElevated,
+        contentColor = colors.textPrimary,
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.75.dp, colors.controlOutline),
         modifier =
             modifier
                 .fillMaxWidth()
-                .graphicsLayer {
-                    translationX = dragOffsetPx
-                    this.alpha = alpha
-                }
-                .pointerInput(message, dismissThresholdPx) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (abs(dragOffsetPx) >= dismissThresholdPx) {
-                                currentOnDismiss()
-                            } else {
-                                dragOffsetPx = 0f
-                            }
-                        },
-                        onDragCancel = { dragOffsetPx = 0f },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        dragOffsetPx += dragAmount
-                    }
-                }
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.controlOutline, shape)
+                .horizontalSwipeToDismiss(
+                    resetKey = resetKey,
+                    isInteractive = isInteractive,
+                    canDismiss = isInteractive,
+                    dismissThresholdPx = dismissThresholdPx,
+                    dismissFadePx = dismissFadePx,
+                    minAlpha = 0.25f,
+                    onDismiss = onDismiss,
+                )
                 .semantics { liveRegion = LiveRegionMode.Polite }
-                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                 .testTag("status_snackbar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            text = message,
-            color = colors.textPrimary,
-            fontSize = 12.5.sp,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
-        )
-        SnackbarActionButtons(showUndo = showUndo, onUndo = onUndo, onDismiss = onDismiss)
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = message,
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 13.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+            )
+            SnackbarActionButtons(
+                showUndo = showUndo,
+                enabled = isInteractive,
+                onUndo = onUndo,
+                onDismiss = onDismiss,
+            )
+        }
+    }
+}
+
+internal class HorizontalSpringJobHolder(var job: Job? = null)
+
+internal fun launchHorizontalSpringBack(
+    scope: kotlinx.coroutines.CoroutineScope,
+    holder: HorizontalSpringJobHolder,
+    dragOffset: MutableFloatState,
+) {
+    holder.job?.cancel()
+    holder.job = scope.launch {
+        animate(
+            initialValue = dragOffset.floatValue,
+            targetValue = 0f,
+            animationSpec =
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+        ) { value, _ ->
+            dragOffset.floatValue = value
+        }
     }
 }
 
 @Composable
+internal fun Modifier.horizontalSwipeToDismiss(
+    resetKey: Any,
+    isInteractive: Boolean,
+    canDismiss: Boolean,
+    dismissThresholdPx: Float,
+    dismissFadePx: Float,
+    minAlpha: Float,
+    onDismiss: () -> Unit,
+): Modifier {
+    val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val dragOffset = remember(resetKey) { mutableFloatStateOf(0f) }
+    val springHolder = remember(resetKey) { HorizontalSpringJobHolder() }
+    DisposableEffect(springHolder) { onDispose { springHolder.job?.cancel() } }
+    LaunchedEffect(resetKey, isInteractive) {
+        if (isInteractive) {
+            springHolder.job?.cancel()
+            dragOffset.floatValue = 0f
+        }
+    }
+    LaunchedEffect(canDismiss) {
+        if (isInteractive && !canDismiss && dragOffset.floatValue != 0f) {
+            launchHorizontalSpringBack(coroutineScope, springHolder, dragOffset)
+        }
+    }
+    val dragMod =
+        if (canDismiss) {
+            Modifier.horizontalSwipeDismissPointer(
+                dragOffset = dragOffset,
+                springHolder = springHolder,
+                resetKey = resetKey,
+                dismissThresholdPx = dismissThresholdPx,
+                onThresholdCrossed = {
+                    haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                },
+                onDismiss = { currentOnDismiss() },
+                onSpringBack = {
+                    launchHorizontalSpringBack(coroutineScope, springHolder, dragOffset)
+                },
+            )
+        } else {
+            Modifier
+        }
+    return graphicsLayer {
+            val currentOffset = dragOffset.floatValue
+            translationX = currentOffset
+            alpha =
+                if (currentOffset != 0f) {
+                    (1f - abs(currentOffset) / dismissFadePx).coerceIn(minAlpha, 1f)
+                } else {
+                    1f
+                }
+        }
+        .then(dragMod)
+}
+
+private fun Modifier.horizontalSwipeDismissPointer(
+    dragOffset: MutableFloatState,
+    springHolder: HorizontalSpringJobHolder,
+    resetKey: Any,
+    dismissThresholdPx: Float,
+    onThresholdCrossed: () -> Unit,
+    onDismiss: () -> Unit,
+    onSpringBack: () -> Unit,
+): Modifier =
+    pointerInput(resetKey, dismissThresholdPx) {
+        var crossedThreshold = false
+        detectHorizontalDragGestures(
+            onDragStart = {
+                springHolder.job?.cancel()
+                crossedThreshold = abs(dragOffset.floatValue) >= dismissThresholdPx
+            },
+            onDragEnd = {
+                if (abs(dragOffset.floatValue) >= dismissThresholdPx) {
+                    onDismiss()
+                } else {
+                    onSpringBack()
+                }
+            },
+            onDragCancel = onSpringBack,
+        ) { change, dragAmount ->
+            change.consume()
+            val next = dragOffset.floatValue + dragAmount
+            dragOffset.floatValue = next
+            val nowCrossed = abs(next) >= dismissThresholdPx
+            if (nowCrossed && !crossedThreshold) {
+                onThresholdCrossed()
+            }
+            crossedThreshold = nowCrossed
+        }
+    }
+
+@Composable
 private fun SnackbarActionButtons(
     showUndo: Boolean,
+    enabled: Boolean,
     onUndo: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (showUndo) {
-            TextButton(onClick = onUndo) {
+            TextButton(onClick = onUndo, enabled = enabled) {
                 Text(
                     text = "UNDO",
                     color = colors.accentEcru,
-                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                 )
@@ -719,8 +1076,8 @@ private fun SnackbarActionButtons(
             contentAlignment = Alignment.Center,
             modifier =
                 Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RocheShapes.Control)
-                    .clickable(onClick = onDismiss)
+                    .clip(RocheShapes.Small)
+                    .clickable(enabled = enabled, onClick = onDismiss)
                     .semantics {
                         role = Role.Button
                         contentDescription = "Dismiss message"
@@ -951,20 +1308,37 @@ internal fun SectionHeaderLabelGroup(
 private val SECTION_HEADER_BADGE_MAX_WIDTH = 150.dp
 
 @Composable
+internal fun RocheHairlineDivider(
+    modifier: Modifier = Modifier,
+    inset: Dp = 0.dp,
+) {
+    val colors = LocalRocheColors.current
+    val insetMod = if (inset > 0.dp) modifier.padding(horizontal = inset) else modifier
+    HorizontalDivider(
+        color = colors.border.copy(alpha = HAIRLINE_DIVIDER_ALPHA),
+        thickness = 0.5.dp,
+        modifier = insetMod,
+    )
+}
+
+private const val HAIRLINE_DIVIDER_ALPHA = 0.65f
+
+@Composable
 internal fun RocheSurfaceCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Card
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surface)
-                .border(width = 1.dp, color = colors.border, shape = shape)
+    val borderAlpha = if (colors.isDark) 0.72f else 0.55f
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.textPrimary,
+        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+        border = BorderStroke(0.75.dp, colors.border.copy(alpha = borderAlpha)),
     ) {
-        content()
+        Column(modifier = Modifier.fillMaxWidth()) { content() }
     }
 }

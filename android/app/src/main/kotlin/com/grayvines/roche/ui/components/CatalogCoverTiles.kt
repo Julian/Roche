@@ -70,8 +70,8 @@ internal fun CatalogCoverBookplateTile(
             dominantKind = dominantKind,
             aspectBucket = aspectBucket,
         )
-    val painter =
-        rememberGridCoverPainter(
+    val imageState =
+        rememberGridCoverState(
             serverMediaId = spec.serverMediaId,
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
@@ -86,7 +86,7 @@ internal fun CatalogCoverBookplateTile(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RocheShapes.Card)
+                .clip(RocheShapes.Control)
                 .coverTileInteraction(
                     testTag = spec.testTag,
                     accessibilityLabel = effectiveAccessibilityLabel,
@@ -97,8 +97,9 @@ internal fun CatalogCoverBookplateTile(
     ) {
         CoverArtworkFrame(
             aspectRatio = aspectBucket.ratio,
-            painter = painter,
-            shape = if (style.isCircularArtist) CircleShape else RocheShapes.Card,
+            painter = imageState.painter,
+            skipFadeIn = imageState.skipFadeIn,
+            shape = if (style.isCircularArtist) CircleShape else RocheShapes.Control,
             contentScale = style.contentScale,
             alignment = style.alignment,
             fallbackContent = {
@@ -198,8 +199,8 @@ internal fun CatalogCoverGalleryTile(
         replaceAccessibilityTitle(spec.accessibilityLabel, spec.title, deArrow.displayTitle)
     val alignment =
         if (usesPortraitFocalAlignment(spec.kind)) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
-    val painter =
-        rememberGridCoverPainter(
+    val imageState =
+        rememberGridCoverState(
             serverMediaId = spec.serverMediaId,
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
@@ -210,7 +211,8 @@ internal fun CatalogCoverGalleryTile(
         )
     CoverArtworkFrame(
         aspectRatio = aspectRatio,
-        painter = painter,
+        painter = imageState.painter,
+        skipFadeIn = imageState.skipFadeIn,
         shape = GALLERY_TILE_SHAPE,
         contentScale = ContentScale.Crop,
         alignment = alignment,

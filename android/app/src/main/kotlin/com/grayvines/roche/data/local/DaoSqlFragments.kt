@@ -76,15 +76,20 @@ internal const val ENGAGED_OR_COMPARED_EXPR =
     "($ENGAGED_ENTRY_EXISTS_EXPR OR " +
         "(:comparedJson IS NOT NULL AND e.id IN (SELECT value FROM json_each(:comparedJson))))"
 
+internal const val UNENGAGED_ENTRY_PREDICATE =
+    "(NOT $ENGAGED_ENTRY_EXISTS_EXPR AND " +
+        "(:comparedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:comparedJson))))"
+
 internal const val LIST_STATUS_FILTER_PREDICATE =
     "(:statusMode = 'all' " +
         "OR (:statusMode = 'engaged' AND $ENGAGED_OR_COMPARED_EXPR) " +
         "OR (:statusMode = 'consumed' AND $CONSUMED_LOG_EXISTS_EXPR) " +
-        "OR (:statusMode = 'started' AND $STARTED_ONLY_ENTRY_EXISTS_EXPR))"
-
-internal const val UNENGAGED_ENTRY_PREDICATE =
-    "(NOT $ENGAGED_ENTRY_EXISTS_EXPR AND " +
-        "(:comparedJson IS NULL OR e.id NOT IN (SELECT value FROM json_each(:comparedJson))))"
+        "OR (:statusMode = 'started' AND $STARTED_ONLY_ENTRY_EXISTS_EXPR) " +
+        "OR (:statusMode = 'unengaged' AND $UNENGAGED_ENTRY_PREDICATE) " +
+        "OR (:statusMode = 'not_finished' " +
+        "AND ($UNENGAGED_ENTRY_PREDICATE OR $STARTED_ONLY_ENTRY_EXISTS_EXPR)) " +
+        "OR (:statusMode = 'new_or_finished' " +
+        "AND ($UNENGAGED_ENTRY_PREDICATE OR $CONSUMED_LOG_EXISTS_EXPR)))"
 
 internal const val CATALOG_SEARCH_KINDS_IN =
     "('album', 'artist', 'movie', 'tv', 'book', 'game', 'song')"

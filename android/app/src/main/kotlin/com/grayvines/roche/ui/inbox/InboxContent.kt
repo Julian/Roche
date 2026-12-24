@@ -7,14 +7,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -87,22 +86,25 @@ import com.grayvines.roche.model.resolveInboxDefaultViewConfig
 import com.grayvines.roche.model.resolveInboxViewModeScopeKey
 import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.reader.extractInboxSnippet
+import com.grayvines.roche.ui.components.ActiveFilterChipSpec
+import com.grayvines.roche.ui.components.BackArrowIcon
 import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.FilterChipPill
-import com.grayvines.roche.ui.components.FilterFunnelIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
-import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
+import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheDropdownMenu
-import com.grayvines.roche.ui.components.RocheFilterStripRow
+import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
+import com.grayvines.roche.ui.components.RocheFilterFunnelButton
+import com.grayvines.roche.ui.components.RocheFilterSection
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
-import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
@@ -116,6 +118,7 @@ import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolvePodcastFeedCoverFallback
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
 import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -123,6 +126,7 @@ import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.time.LocalDate
@@ -170,8 +174,13 @@ fun InboxTabContent(
     selectedTag: String? = state.selectedTag,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
-    var showTagFilterDrawer by rememberSaveable { mutableStateOf(false) }
+    var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
     val viewModePresentation = rememberInboxViewModePresentation(state, selectedFeedId, selectedTag)
+    val formatFilters =
+        remember(selectedFeedId, state.activeFormatFilter, state.allEntries) {
+            resolveInboxFormatFilters(state, selectedFeedId)
+        }
+    val activeFilterCount = resolveInboxActiveFilterCount(state, selectedTag)
 
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
@@ -183,27 +192,32 @@ fun InboxTabContent(
                 entries = entries,
                 selectedFeedId = selectedFeedId,
                 selectedTag = selectedTag,
-                showTagFilterDrawer = showTagFilterDrawer,
-                onToggleTagDrawer = { showTagFilterDrawer = !showTagFilterDrawer },
+                showFilterDrawer = showFilterDrawer,
+                activeFilterCount = activeFilterCount,
+                viewModePresentation = viewModePresentation,
+                onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
                 onAction = onAction,
             )
         },
-        subHeader = { InboxFilterStrip(state, selectedFeedId, viewModePresentation, onAction) },
-        drawer = {
-            PredictiveBackDrawerContainer(
-                visible = showTagFilterDrawer && state.tags.isNotEmpty(),
-                onDismiss = { showTagFilterDrawer = false },
-            ) { drawerModifier ->
-                InboxTagFilterDrawer(
+        subHeader = {
+            if (!showFilterDrawer) {
+                InboxActiveFiltersBar(
                     state = state,
                     selectedTag = selectedTag,
-                    modifier = drawerModifier,
-                    onSelectTag = { tagName ->
-                        showTagFilterDrawer = false
-                        onAction(MainAction.FilterByTag(tagName))
-                    },
+                    onAction = onAction,
                 )
             }
+        },
+        drawer = {
+            InboxFilterDrawer(
+                visible = showFilterDrawer,
+                state = state,
+                selectedTag = selectedTag,
+                formatFilters = formatFilters,
+                hasActiveFilters = activeFilterCount > 0,
+                onDismiss = { showFilterDrawer = false },
+                onAction = onAction,
+            )
         },
     ) {
         InboxEntryListBody(
@@ -379,6 +393,7 @@ private fun InboxEntryLazyList(
                     nextQueuedAudioId = nextQueuedAudioId,
                     onAction = onAction,
                     onOpenExternalUrl = onOpenExternalUrl,
+                    modifier = Modifier.rocheAnimateItem(this),
                 )
             }
             youtubeBackfillFooterItem(
@@ -401,10 +416,10 @@ private fun InboxEntryListItemBlock(
     nextQueuedAudioId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         if (dayBucket != null) {
             InboxDayDivider(label = dayBucket)
         }
@@ -429,7 +444,7 @@ private fun InboxEntryListItemBlock(
             onPlayAudio = { onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false)) },
             onDownloadOffline = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
         )
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        RocheHairlineDivider(inset = 14.dp)
     }
 }
 
@@ -835,14 +850,35 @@ internal fun resolveInboxDayBucket(
     }
 }
 
+private fun resolveInboxHeaderBadgeText(
+    state: InboxUiState,
+    entries: List<InboxEntry>,
+    hasScopeFilter: Boolean,
+): String? {
+    if (state.isInitialLoading && entries.isEmpty()) return null
+    val count =
+        if (
+            !hasScopeFilter &&
+                state.activeFilter == InboxFilter.UNREAD &&
+                state.activeFormatFilter == InboxFormatFilter.ALL
+        ) {
+            state.inboxUnreadCount ?: entries.size
+        } else {
+            entries.size
+        }
+    return formatIntegerCount(count)
+}
+
 @Composable
 private fun InboxHeaderSection(
     state: InboxUiState,
     entries: List<InboxEntry>,
     selectedFeedId: String?,
     selectedTag: String?,
-    showTagFilterDrawer: Boolean,
-    onToggleTagDrawer: () -> Unit,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewModePresentation: InboxViewModePresentation,
+    onToggleFilterDrawer: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val hasScopeFilter = selectedFeedId != null || selectedTag != null
@@ -852,28 +888,29 @@ private fun InboxHeaderSection(
     var pendingConfirm by
         rememberSaveable(stateSaver = pendingBatchDismissConfirmSaver) { mutableStateOf(null) }
     val title = resolveInboxHeaderTitle(state, selectedFeedId, selectedTag)
-    val badgeText =
-        if (state.isInitialLoading && entries.isEmpty()) null else formatIntegerCount(entries.size)
+    val badgeText = resolveInboxHeaderBadgeText(state, entries, hasScopeFilter)
 
     RocheTabTopHeader(
         title = title,
         badgeText = badgeText,
+        showCastButton = false,
         onBackToHome = resolveInboxBackToHomeAction(hasScopeFilter, state, onAction),
         navigationAction = resolveInboxScopeBackAction(hasScopeFilter, onAction),
         titleLeadingContent = resolveInboxHeaderLeadingBadge(selectedFeed, title),
     ) {
         InboxHeaderActions(
-            state = state,
             selectedFeedId = selectedFeedId,
-            selectedTag = selectedTag,
             dismissSummary = dismissSummary,
-            showTagFilterDrawer = showTagFilterDrawer,
-            onToggleTagDrawer = onToggleTagDrawer,
+            showFilterDrawer = showFilterDrawer,
+            activeFilterCount = activeFilterCount,
+            viewModePresentation = viewModePresentation,
+            onToggleFilterDrawer = onToggleFilterDrawer,
             onOpenFeedSettings =
                 selectedFeedId?.let { id -> { onAction(MainAction.OpenFeedContextSheet(id)) } },
             onRequestBatchDismiss = { days ->
                 pendingConfirm = dismissSummary.toPendingConfirm(days)
             },
+            onAction = onAction,
         )
     }
     if (selectedFeed != null && !selectedFeed.showInInbox) {
@@ -965,12 +1002,15 @@ private fun resolveInboxScopeBackAction(
 ): (@Composable () -> Unit)? =
     if (hasScopeFilter) {
         {
-            HeaderActionButton(
-                label = "←",
+            val colors = LocalRocheColors.current
+            RocheIconActionButton(
                 contentDescription = "Back",
+                outlined = false,
                 onClick = { onAction(MainAction.NavigateBackFromScope) },
                 modifier = Modifier.testTag("clear_scope_btn"),
-            )
+            ) {
+                BackArrowIcon(tint = colors.accentBlue, size = 19.dp)
+            }
         }
     } else {
         null
@@ -1014,53 +1054,55 @@ internal fun resolveInboxHeaderActionSlots(
 }
 
 @Composable
-internal fun InboxHeaderActions(
-    state: InboxUiState,
+private fun InboxHeaderActions(
     selectedFeedId: String? = null,
-    selectedTag: String?,
     dismissSummary: InboxBatchDismissSummary,
-    showTagFilterDrawer: Boolean,
-    onToggleTagDrawer: () -> Unit,
+    showFilterDrawer: Boolean,
+    activeFilterCount: Int,
+    viewModePresentation: InboxViewModePresentation,
+    onToggleFilterDrawer: () -> Unit,
     onOpenFeedSettings: (() -> Unit)? = null,
     onRequestBatchDismiss: (Int?) -> Unit,
+    onAction: (MainAction) -> Unit,
 ) {
     val slots =
         resolveInboxHeaderActionSlots(
-            hasTags = state.tags.isNotEmpty(),
+            hasTags = true,
             hasScopedFeedSettings = selectedFeedId != null && onOpenFeedSettings != null,
             unarchivedCount = dismissSummary.dismissibleCount,
         )
     slots.forEach { slot ->
         when (slot) {
-            InboxHeaderActionSlot.TAG_FILTER ->
-                InboxTagFilterHeaderButton(
-                    active = showTagFilterDrawer || selectedTag != null,
-                    onClick = onToggleTagDrawer,
+            InboxHeaderActionSlot.TAG_FILTER -> {
+                RocheFilterFunnelButton(
+                    expanded = showFilterDrawer,
+                    activeCount = activeFilterCount,
+                    contentDescription = "Filter inbox",
+                    onClick = onToggleFilterDrawer,
+                    modifier = Modifier.testTag("inbox_tag_filter_btn"),
                 )
-            InboxHeaderActionSlot.FEED_SETTINGS ->
+                viewModePresentation.scopeKey?.let { key ->
+                    ViewModeMenuButton(
+                        config = viewModePresentation.config,
+                        defaultConfig = viewModePresentation.defaultConfig,
+                        aspectBucket = viewModePresentation.aspectBucket,
+                        onViewModeChange = { change ->
+                            onAction(MainAction.UpdateViewMode(scopeKey = key, change = change))
+                        },
+                        testTagPrefix = "inbox_view_mode",
+                    )
+                }
+            }
+            InboxHeaderActionSlot.FEED_SETTINGS -> {
                 InboxScopedFeedSettingsButton(onClick = requireNotNull(onOpenFeedSettings))
-            InboxHeaderActionSlot.OVERFLOW_MENU ->
+            }
+            InboxHeaderActionSlot.OVERFLOW_MENU -> {
                 InboxOverflowMenuButton(
                     dismissSummary = dismissSummary,
                     onRequestBatchDismiss = onRequestBatchDismiss,
                 )
+            }
         }
-    }
-}
-
-@Composable
-private fun InboxTagFilterHeaderButton(active: Boolean, onClick: () -> Unit) {
-    val colors = LocalRocheColors.current
-    RocheIconActionButton(
-        contentDescription = "Filter by Tag",
-        outlined = false,
-        onClick = onClick,
-        modifier = Modifier.testTag("inbox_tag_filter_btn"),
-    ) {
-        FilterFunnelIcon(
-            tint = if (active) colors.accentBlue else colors.textSecondary,
-            size = 17.dp,
-        )
     }
 }
 
@@ -1156,49 +1198,134 @@ private fun InboxOlderThanMenuItem(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun InboxTagFilterDrawer(
+private fun resolveInboxActiveFilterCount(
     state: InboxUiState,
     selectedTag: String?,
-    onSelectTag: (String?) -> Unit,
-    modifier: Modifier = Modifier,
+): Int {
+    var count = 0
+    if (state.activeFilter != InboxFilter.UNREAD) count += 1
+    if (state.activeFormatFilter != InboxFormatFilter.ALL) count += 1
+    if (selectedTag != null) count += 1
+    return count
+}
+
+private fun resetInboxFilters(
+    state: InboxUiState,
+    selectedTag: String?,
+    onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(max = MAX_FILTER_DRAWER_HEIGHT)
-                .verticalScroll(rememberScrollState())
-                .background(colors.surface)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .testTag("inbox_tag_filter_drawer"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    if (state.activeFilter != InboxFilter.UNREAD) {
+        onAction(MainAction.SelectFilter(InboxFilter.UNREAD))
+    }
+    if (state.activeFormatFilter != InboxFormatFilter.ALL) {
+        onAction(MainAction.SelectInboxFormatFilter(InboxFormatFilter.ALL))
+    }
+    if (selectedTag != null) {
+        onAction(MainAction.FilterByTag(null))
+    }
+}
+
+@Composable
+private fun InboxActiveFiltersBar(
+    state: InboxUiState,
+    selectedTag: String?,
+    onAction: (MainAction) -> Unit,
+) {
+    val chips = buildList {
+        if (state.activeFilter != InboxFilter.UNREAD) {
+            add(
+                ActiveFilterChipSpec(
+                    label = state.activeFilter.label,
+                    testTag = "inbox_active_status_chip",
+                    onRemove = { onAction(MainAction.SelectFilter(InboxFilter.UNREAD)) },
+                )
+            )
+        }
+        if (state.activeFormatFilter != InboxFormatFilter.ALL) {
+            add(
+                ActiveFilterChipSpec(
+                    label = state.activeFormatFilter.label,
+                    testTag = "inbox_active_format_chip",
+                    onRemove = {
+                        onAction(MainAction.SelectInboxFormatFilter(InboxFormatFilter.ALL))
+                    },
+                )
+            )
+        }
+        if (selectedTag != null) {
+            add(
+                ActiveFilterChipSpec(
+                    label = "#$selectedTag",
+                    testTag = "inbox_active_tag_chip",
+                    onRemove = { onAction(MainAction.FilterByTag(null)) },
+                )
+            )
+        }
+    }
+    RocheActiveFiltersBar(
+        chips = chips,
+        onResetAll = { resetInboxFilters(state, selectedTag, onAction) },
+    )
+}
+
+@Composable
+private fun InboxFilterDrawer(
+    visible: Boolean,
+    state: InboxUiState,
+    selectedTag: String?,
+    formatFilters: List<InboxFormatFilter>,
+    hasActiveFilters: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    RocheFilterDrawerPanel(
+        visible = visible,
+        hasActiveFilters = hasActiveFilters,
+        onResetFilters = { resetInboxFilters(state, selectedTag, onAction) },
+        onDismiss = onDismiss,
+        testTag = "inbox_tag_filter_drawer",
     ) {
-        Text(
-            text = "FILTER BY TAG",
-            color = colors.textMuted,
-            fontWeight = FontWeight.Medium,
-            fontSize = 10.5.sp,
-            letterSpacing = 0.8.sp,
-        )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            state.tags.forEach { tag ->
-                val isSelected = selectedTag == tag.name
+        RocheFilterSection(title = "Status") {
+            InboxFilter.statusStripFilters.forEach { filter ->
                 FilterChipPill(
-                    label = "#${tag.name} (${tag.unreadCount})",
-                    selected = isSelected,
-                    onClick = { onSelectTag(if (isSelected) null else tag.name) },
+                    label = filter.label,
+                    selected = state.activeFilter == filter,
+                    role = Role.RadioButton,
+                    onClick = { onAction(MainAction.SelectFilter(filter)) },
+                    modifier = Modifier.testTag("inbox_status_${filter.name.lowercase()}"),
                 )
             }
         }
+        if (formatFilters.isNotEmpty()) {
+            RocheFilterSection(title = "Format") {
+                formatFilters.forEach { format ->
+                    FilterChipPill(
+                        label = format.label,
+                        selected = state.activeFormatFilter == format,
+                        role = Role.RadioButton,
+                        onClick = { onAction(MainAction.SelectInboxFormatFilter(format)) },
+                        modifier = Modifier.testTag("inbox_format_${format.name.lowercase()}"),
+                    )
+                }
+            }
+        }
+        if (state.tags.isNotEmpty()) {
+            RocheFilterSection(title = "Tags") {
+                state.tags.forEach { tag ->
+                    val isSelected = selectedTag == tag.name
+                    FilterChipPill(
+                        label = "#${tag.name} (${tag.unreadCount})",
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = {
+                            onDismiss()
+                            onAction(MainAction.FilterByTag(if (isSelected) null else tag.name))
+                        },
+                    )
+                }
+            }
+        }
     }
-    HorizontalDivider(color = colors.border, thickness = 1.dp)
 }
 
 @Composable
@@ -1299,79 +1426,6 @@ internal fun resolveInboxFormatFilters(
 }
 
 @Composable
-private fun InboxFilterStrip(
-    state: InboxUiState,
-    selectedFeedId: String?,
-    viewModePresentation: InboxViewModePresentation,
-    onAction: (MainAction) -> Unit,
-) {
-    val formatFilters =
-        remember(selectedFeedId, state.activeFormatFilter, state.allEntries) {
-            resolveInboxFormatFilters(state, selectedFeedId)
-        }
-    val trailingAction: (@Composable () -> Unit)? =
-        viewModePresentation.scopeKey?.let { key ->
-            {
-                ViewModeMenuButton(
-                    config = viewModePresentation.config,
-                    defaultConfig = viewModePresentation.defaultConfig,
-                    aspectBucket = viewModePresentation.aspectBucket,
-                    onViewModeChange = { change ->
-                        onAction(MainAction.UpdateViewMode(scopeKey = key, change = change))
-                    },
-                    testTagPrefix = "inbox_view_mode",
-                )
-            }
-        }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        RocheFilterStripRow(trailingAction = trailingAction) {
-            InboxFilter.statusStripFilters.forEach { filter ->
-                RocheStripTab(
-                    label = filter.label,
-                    selected = state.activeFilter == filter,
-                    onClick = { onAction(MainAction.SelectFilter(filter)) },
-                    modifier = Modifier.testTag("inbox_status_${filter.name.lowercase()}"),
-                )
-            }
-        }
-        if (formatFilters.isNotEmpty()) {
-            InboxFormatFilterRow(
-                formatFilters = formatFilters,
-                selectedFormat = state.activeFormatFilter,
-                onSelectFormat = { next ->
-                    onAction(MainAction.SelectInboxFormatFilter(next))
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun InboxFormatFilterRow(
-    formatFilters: List<InboxFormatFilter>,
-    selectedFormat: InboxFormatFilter,
-    onSelectFormat: (InboxFormatFilter) -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        formatFilters.forEach { format ->
-            RocheStripTab(
-                label = format.label,
-                selected = selectedFormat == format,
-                onClick = { onSelectFormat(format) },
-                modifier = Modifier.testTag("inbox_format_${format.name.lowercase()}"),
-            )
-        }
-    }
-}
-
-@Composable
 internal fun InboxEntryRowItem(
     entry: InboxEntry,
     ultraDense: Boolean,
@@ -1440,26 +1494,26 @@ private fun InboxEntryRowSurface(
 ) {
     val deArrow = rememberInboxEntryDeArrow(entry)
     val hasThumb = rememberHasThumbnailSource(entry) || !deArrow.primaryThumbnailUrl.isNullOrBlank()
-    val textVerticalPadding = if (ultraDense) 6.dp else 8.dp
+    val contentVerticalPadding = if (ultraDense) 6.dp else 10.dp
     Row(
         modifier =
             Modifier.inboxRowSurfaceModifier(
                 entry = entry,
                 layout = layout,
-                hasThumb = hasThumb,
                 isPlayingAudio = isPlayingAudio,
                 isQueuedNextAudio = isQueuedNextAudio,
                 onOpen = onOpen,
                 onLongPress = onLongPress,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         InboxEntryLeadingVisuals(
             entry = entry,
             deArrow = deArrow,
             hasThumbnail = hasThumb,
             ultraDense = ultraDense,
+            thumbnailVerticalPadding = contentVerticalPadding,
             showLeadingStarButton = layout.showLeadingStarButton,
             onToggleStar = onToggleStar,
         )
@@ -1468,7 +1522,7 @@ private fun InboxEntryRowSurface(
             displayTitle = deArrow.displayTitle,
             ultraDense = ultraDense,
             showCompactStarDot = layout.showCompactStarDot,
-            modifier = Modifier.weight(1f).padding(vertical = textVerticalPadding),
+            modifier = Modifier.weight(1f).padding(vertical = contentVerticalPadding),
         )
         EntryTrailingActionButtons(
             entry = entry,
@@ -1488,25 +1542,18 @@ private fun InboxEntryRowSurface(
 private fun Modifier.inboxRowSurfaceModifier(
     entry: InboxEntry,
     layout: InboxRowLayout,
-    hasThumb: Boolean,
     isPlayingAudio: Boolean,
     isQueuedNextAudio: Boolean,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ): Modifier {
     val colors = LocalRocheColors.current
-    val startPadding =
-        when {
-            layout.showLeadingStarButton -> 4.dp
-            hasThumb -> 0.dp
-            else -> 14.dp
-        }
-    val endPadding = if (layout.showTrailingArchiveButton) 4.dp else 12.dp
+    val startPadding = if (layout.showLeadingStarButton) 4.dp else 14.dp
+    val endPadding = if (layout.showTrailingArchiveButton) 4.dp else 14.dp
     val (rowBackground, leftAccentColor) =
         resolveInboxRowHighlight(colors, isPlayingAudio, isQueuedNextAudio)
     val rowStateLabel = buildInboxRowStateLabel(entry, isPlayingAudio, isQueuedNextAudio)
     return fillMaxWidth()
-        .height(IntrinsicSize.Min)
         .heightIn(min = 48.dp)
         .background(rowBackground)
         .drawLeftAccentBar(leftAccentColor)
@@ -1548,6 +1595,7 @@ private fun InboxEntryLeadingVisuals(
     deArrow: DeArrowUiResult,
     hasThumbnail: Boolean,
     ultraDense: Boolean,
+    thumbnailVerticalPadding: androidx.compose.ui.unit.Dp,
     showLeadingStarButton: Boolean,
     onToggleStar: () -> Unit,
 ) {
@@ -1561,9 +1609,12 @@ private fun InboxEntryLeadingVisuals(
     if (hasThumbnail) {
         EntryLandscapeThumbnail(
             entry = entry,
-            width = if (ultraDense) 68.dp else 96.dp,
-            minHeight = if (ultraDense) 48.dp else 64.dp,
+            width = if (ultraDense) 64.dp else 88.dp,
+            height = if (ultraDense) 44.dp else 62.dp,
+            cornerRadius = if (ultraDense) RocheCornerRadius.Micro else RocheCornerRadius.Small,
+            showBorder = true,
             deArrow = deArrow,
+            modifier = Modifier.padding(vertical = thumbnailVerticalPadding),
         )
     }
 }
@@ -1574,9 +1625,13 @@ private fun resolveInboxRowHighlight(
     isQueuedNextAudio: Boolean,
 ): Pair<Color, Color?> =
     when {
-        isPlayingAudio -> colors.accentBlue.copy(alpha = PLAYING_ROW_BG_ALPHA) to colors.accentBlue
+        isPlayingAudio ->
+            colors.accentBlue.copy(alpha = PLAYING_ROW_BG_ALPHA).compositeOver(colors.background) to
+                colors.accentBlue
         isQueuedNextAudio ->
-            colors.accentVerdigris.copy(alpha = QUEUED_ROW_BG_ALPHA) to colors.accentVerdigris
+            colors.accentVerdigris
+                .copy(alpha = QUEUED_ROW_BG_ALPHA)
+                .compositeOver(colors.background) to colors.accentVerdigris
         else -> colors.background to null
     }
 
@@ -1833,7 +1888,7 @@ private fun InboxEntryHeadlineRow(
             fontFamily = headlineFamily,
             fontSize = titleSize,
             lineHeight = titleLineHeight,
-            fontWeight = FontWeight.Normal,
+            fontWeight = if (entry.isNew) FontWeight.Medium else FontWeight.Normal,
             maxLines = maxTitleLines,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

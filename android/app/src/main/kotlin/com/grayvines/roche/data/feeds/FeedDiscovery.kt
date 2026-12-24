@@ -309,12 +309,12 @@ private suspend fun probeCandidateFeedUrl(
             .getOrNull()
     }
 
-private fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): String {
+internal fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): String {
     val inferred = inferFeedTypeWireValue(url)
     return when {
-        requestedFeedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) && !isYoutubeUrl(url) ->
-            inferred
-        !requestedFeedType.isNullOrBlank() -> requestedFeedType
+        inferred != FeedType.RSS.wireValue -> inferred
+        requestedFeedType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) ->
+            FeedType.PODCAST.wireValue
         else -> inferred
     }
 }

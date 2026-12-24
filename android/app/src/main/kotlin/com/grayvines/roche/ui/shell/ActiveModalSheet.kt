@@ -41,6 +41,8 @@ sealed interface ActiveModalSheet {
 
     data class DrawNote(val dialog: DrawNoteDialogState) : ActiveModalSheet
 
+    data object CreateCustomList : ActiveModalSheet
+
     data class CatalogDetail(
         val entryStack: List<String>,
         val editingEntryId: String? = null,
@@ -115,6 +117,9 @@ internal val ActiveModalSheet?.catalogEntryContextEntryId: String?
 
 internal val ActiveModalSheet?.drawNoteDialog: DrawNoteDialogState?
     get() = (this as? ActiveModalSheet.DrawNote)?.dialog
+
+internal val ActiveModalSheet?.isCreateCustomListOpen: Boolean
+    get() = this is ActiveModalSheet.CreateCustomList
 
 internal val ActiveModalSheet?.catalogDetailStack: List<String>
     get() = (this as? ActiveModalSheet.CatalogDetail)?.entryStack.orEmpty()
@@ -278,6 +283,9 @@ internal fun ActiveModalSheet?.clearQuickLog(): ActiveModalSheet? =
 
 internal fun ActiveModalSheet?.clearDrawNote(): ActiveModalSheet? =
     if (this is ActiveModalSheet.DrawNote) null else this
+
+internal fun ActiveModalSheet?.clearCreateCustomList(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.CreateCustomList) null else this
 
 internal fun ActiveModalSheet?.clearCastPicker(): ActiveModalSheet? =
     if (this is ActiveModalSheet.CastPicker) null else this

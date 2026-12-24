@@ -47,6 +47,7 @@ class SettingsRepositoryTest {
                     produceFile = { File(tempDir, "settings_test.preferences_pb") },
                 )
             val repository = SettingsRepository(store)
+            assertEquals(ThemeMode.SYSTEM, repository.settings.first().themeMode)
 
             repository.update {
                 it.copy(
@@ -64,6 +65,10 @@ class SettingsRepositoryTest {
             assertEquals("secret-token", current.bearerToken)
             assertFalse(current.swipeToArchive)
             assertEquals(ThemeMode.LIGHT, current.themeMode)
+
+            repository.update { it.copy(themeMode = ThemeMode.SYSTEM) }
+            assertEquals(ThemeMode.SYSTEM, repository.settings.first().themeMode)
+            repository.update { it.copy(themeMode = ThemeMode.LIGHT) }
             assertEquals(HeadlineFont.SANS, current.headlineFont)
             assertEquals(true, current.ultraDenseRows)
             assertEquals(

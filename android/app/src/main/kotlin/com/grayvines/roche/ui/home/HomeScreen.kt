@@ -8,7 +8,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -52,6 +50,7 @@ import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheCardLoadingState
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSectionHeader
@@ -70,6 +69,7 @@ import com.grayvines.roche.ui.shell.HomeUiState
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
 
@@ -263,13 +263,12 @@ internal fun HomeContinueWidget(
     entryById: Map<String, InboxEntry> = emptyMap(),
     subscribedFeedIds: Set<String> = emptySet(),
 ) {
-    val colors = LocalRocheColors.current
     Column(
         modifier = modifier.fillMaxWidth().testTag("home_widget_continue"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         RocheSectionHeader(
-            label = "Continue Reading & Listening",
+            label = "Continue",
             badgeText =
                 if (totalInProgressCount > 0) formatIntegerCount(totalInProgressCount) else null,
             actionLabel = "Queue →",
@@ -279,7 +278,7 @@ internal fun HomeContinueWidget(
         RocheSurfaceCard {
             items.forEachIndexed { index, item ->
                 if (index > 0) {
-                    HorizontalDivider(color = colors.border, thickness = 1.dp)
+                    RocheHairlineDivider()
                 }
                 InProgressRowDispatcher(
                     item = item,
@@ -471,10 +470,9 @@ private fun HomeInboxPreviewList(
     onOpenEntry: (InboxEntry) -> Unit,
     onLongPressEntry: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     previewEntries.forEachIndexed { index, entry ->
         if (index > 0) {
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            RocheHairlineDivider()
         }
         HomeInboxPreviewRow(
             entry = entry,
@@ -527,8 +525,7 @@ private fun HomeInboxPreviewRow(
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .heightIn(min = 52.dp)
+                .heightIn(min = 56.dp)
                 .background(rowBg)
                 .drawLeftAccentBar(if (isPlayingAudio) colors.accentBlue else null)
                 .combinedClickable(
@@ -536,23 +533,25 @@ private fun HomeInboxPreviewRow(
                     onLongClick = onLongClick,
                     onLongClickLabel = "More entry actions",
                 )
-                .padding(start = if (hasThumbSource) 0.dp else 12.dp, end = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
                 .testTag("${testTagPrefix}_${entry.id}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (hasThumbSource) {
             EntryLandscapeThumbnail(
                 entry = entry,
-                width = 84.dp,
-                minHeight = 52.dp,
+                width = 80.dp,
+                height = 54.dp,
+                cornerRadius = RocheCornerRadius.Small,
+                showBorder = true,
                 deArrow = deArrow,
             )
         }
         HomeInboxPreviewTextColumn(
             entry = entry,
             displayTitle = deArrow.displayTitle,
-            modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -572,7 +571,7 @@ private fun HomeInboxPreviewTextColumn(
             fontFamily = headlineFamily,
             fontSize = 14.5.sp,
             lineHeight = 19.sp,
-            fontWeight = FontWeight.Normal,
+            fontWeight = if (entry.isNew) FontWeight.Medium else FontWeight.Normal,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -766,7 +765,7 @@ private fun HomeQueueFooterRow(
 ) {
     val colors = LocalRocheColors.current
     if (showTopDivider) {
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        RocheHairlineDivider()
     }
     Row(
         modifier =
@@ -798,11 +797,10 @@ private fun HomeWantQueuePreviewList(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     items.forEachIndexed { index, item ->
         if (index > 0) {
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            RocheHairlineDivider()
         }
         HomeWantCatalogPreviewRow(
             item = item,

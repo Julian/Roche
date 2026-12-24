@@ -146,7 +146,7 @@ internal class DynamicKindBandedSource(
     ): Int =
         when {
             kindFilters.isNotEmpty() && kind !in kindFilters -> 0
-            ruleConsumedOnly && status == ListStatusFilter.STARTED -> 0
+            ruleConsumedOnly && !status.includeFinished -> 0
             ruleConsumedOnly || status == defaultStatus ->
                 (totalCount - excludeIds.size).coerceAtLeast(0)
             else -> countFilteredKindZeroBand(status, excludeIds, comparedJsonOverride)
@@ -175,7 +175,7 @@ internal class DynamicKindBandedSource(
         comparedJsonOverride: String?,
     ): List<EntryEntity> {
         if (kindFilters.isNotEmpty() && kind !in kindFilters) return emptyList()
-        if (ruleConsumedOnly && status == ListStatusFilter.STARTED) return emptyList()
+        if (ruleConsumedOnly && !status.includeFinished) return emptyList()
         val effectiveMode =
             if (ruleConsumedOnly) ListStatusFilter.CONSUMED.wireValue else status.wireValue
         return dao.getKindEntriesPageByStatus(
@@ -194,7 +194,7 @@ internal class DynamicKindBandedSource(
     ): List<Pair<EntryKind, Int>> {
         val count =
             when {
-                ruleConsumedOnly && status == ListStatusFilter.STARTED -> 0
+                ruleConsumedOnly && !status.includeFinished -> 0
                 ruleConsumedOnly -> totalCount
                 status == defaultStatus -> totalCount
                 status == ListStatusFilter.ALL -> allTotalCount
@@ -615,12 +615,17 @@ internal class BandedRankingEngine(
         val desc = source.descriptor
         val effectiveStatus =
             if (desc.isPriorityScoped) ListStatusFilter.ALL else statusFilter ?: desc.defaultStatus
-        val isExpandingToAll =
-            desc.defaultStatus == ListStatusFilter.ENGAGED &&
-                effectiveStatus == ListStatusFilter.ALL
-        val statusNarrowsPool = effectiveStatus != desc.defaultStatus && !isExpandingToAll
+        val isIncludingUnengaged =
+            desc.defaultStatus == ListStatusFilter.ENGAGED && effectiveStatus.includeNew
+        val poolFilterStatus =
+            if (desc.defaultStatus == ListStatusFilter.ENGAGED) {
+                effectiveStatus.engagedPoolFilter()
+            } else {
+                effectiveStatus
+            }
+        val statusNarrowsPool = poolFilterStatus != desc.defaultStatus
         val (allowedCompared, overrides) =
-            resolvePageOverrides(ctx, desc, effectiveStatus, statusNarrowsPool)
+            resolvePageOverrides(ctx, desc, effectiveStatus, poolFilterStatus, statusNarrowsPool)
         if (kindFilters.isNotEmpty() && overrides.kindCounts.none { it.first in kindFilters }) {
             return emptyFilteredPage(
                 ctx,
@@ -645,7 +650,8 @@ internal class BandedRankingEngine(
             loadZeroBandPage(
                 ctx = ctx,
                 effectiveStatus = effectiveStatus,
-                isExpandingToAll = isExpandingToAll,
+                isIncludingUnengaged = isIncludingUnengaged,
+                poolFilterStatus = poolFilterStatus,
                 statusNarrowsPool = statusNarrowsPool,
                 allowedCompared = allowedCompared,
                 overrides = overrides,
@@ -661,6 +667,7 @@ internal class BandedRankingEngine(
         ctx: BandedRankingContext,
         desc: BandedSourceDescriptor,
         effectiveStatus: ListStatusFilter,
+        poolFilterStatus: ListStatusFilter?,
         statusNarrowsPool: Boolean,
     ): Pair<Set<String>?, PageDisplayOverrides> {
         val effectiveComparedJson = resolveEffectiveComparedJson(desc, ctx, effectiveStatus)
@@ -671,23 +678,25 @@ internal class BandedRankingEngine(
                 source.loadKindCounts(effectiveStatus, effectiveComparedJson)
             }
         val allowedCompared =
-            if (statusNarrowsPool) {
-                filterEntryIdsByStatusChunked(
-                    dao = dao,
-                    ids = ctx.comparedScores.keys,
-                    status = effectiveStatus,
-                    comparedJson = effectiveComparedJson,
-                )
-            } else {
-                null
+            when {
+                poolFilterStatus == null -> emptySet()
+                statusNarrowsPool ->
+                    filterEntryIdsByStatusChunked(
+                        dao = dao,
+                        ids = ctx.comparedScores.keys,
+                        status = poolFilterStatus,
+                        comparedJson = effectiveComparedJson,
+                    )
+                else -> null
             }
         val displayTierCounts =
             computeDisplayTierCounts(
-                ctx,
-                effectiveStatus,
-                statusNarrowsPool,
-                allowedCompared,
-                effectiveComparedJson,
+                source = source,
+                ctx = ctx,
+                poolFilterStatus = poolFilterStatus,
+                statusNarrowsPool = statusNarrowsPool,
+                allowedCompared = allowedCompared,
+                effectiveComparedJson = effectiveComparedJson,
             )
         return allowedCompared to
             PageDisplayOverrides(
@@ -695,36 +704,6 @@ internal class BandedRankingEngine(
                 tierCounts = displayTierCounts,
                 kindCounts = displayKindCounts,
             )
-    }
-
-    private suspend fun computeDisplayTierCounts(
-        ctx: BandedRankingContext,
-        effectiveStatus: ListStatusFilter,
-        statusNarrowsPool: Boolean,
-        allowedCompared: Set<String>?,
-        effectiveComparedJson: String?,
-    ): Map<Char, Int> {
-        if (!statusNarrowsPool || !ctx.hasTierComparisons) return ctx.tierCounts
-        val counts = LinkedHashMap<Char, Int>()
-        for (id in ctx.comparedScores.keys) {
-            if (allowedCompared == null || id in allowedCompared) {
-                ctx.tierFor(id)?.let { t -> counts[t] = (counts[t] ?: 0) + 1 }
-            }
-        }
-        val defaultTier = ctx.defaultTier
-        if (defaultTier != null && ctx.totalCount > ctx.comparedScores.size) {
-            val uncomparedMatching =
-                source.countZeroBand(
-                    status = effectiveStatus,
-                    kindFilters = emptySet(),
-                    excludeIds = ctx.comparedScores.keys.toList(),
-                    comparedJsonOverride = effectiveComparedJson,
-                )
-            if (uncomparedMatching > 0) {
-                counts[defaultTier] = (counts[defaultTier] ?: 0) + uncomparedMatching
-            }
-        }
-        return counts
     }
 
     private fun emptyFilteredPage(
@@ -893,10 +872,35 @@ internal class BandedRankingEngine(
         )
     }
 
+    private suspend fun computePoolBands(
+        ctx: BandedRankingContext,
+        criteria: BandFilterCriteria,
+        poolFilterStatus: ListStatusFilter?,
+        zeroStatus: ListStatusFilter,
+        kindFilters: Set<EntryKind>,
+        tierFilter: Char?,
+        comparedJson: String?,
+    ): Triple<List<Pair<Int, String>>, Int, List<Pair<Int, String>>> {
+        if (poolFilterStatus == null) return Triple(emptyList(), 0, emptyList())
+        val aboveRanked = rankBandEntries(ctx, ctx.bands.bandAbove, criteria, 1, 1)
+        val excludeIds = buildZeroBandExclusions(ctx, tierFilter)
+        val zeroTotal = source.countZeroBand(zeroStatus, kindFilters, excludeIds, comparedJson)
+        val belowRanked =
+            rankBandEntries(
+                ctx,
+                ctx.bands.bandBelow,
+                criteria,
+                aboveRanked.size + zeroTotal + 1,
+                ctx.totalCount - ctx.bands.bandBelow.size + 1,
+            )
+        return Triple(aboveRanked, zeroTotal, belowRanked)
+    }
+
     private suspend fun loadZeroBandPage(
         ctx: BandedRankingContext,
         effectiveStatus: ListStatusFilter,
-        isExpandingToAll: Boolean,
+        isIncludingUnengaged: Boolean,
+        poolFilterStatus: ListStatusFilter?,
         statusNarrowsPool: Boolean,
         allowedCompared: Set<String>?,
         overrides: PageDisplayOverrides,
@@ -913,21 +917,19 @@ internal class BandedRankingEngine(
                 allowedIds = allowedCompared,
                 isFiltered = tierFilter != null || kindFilters.isNotEmpty() || statusNarrowsPool,
             )
-        val zeroStatus = if (isExpandingToAll) desc.defaultStatus else effectiveStatus
-        val aboveRanked = rankBandEntries(ctx, ctx.bands.bandAbove, criteria, 1, 1)
-        val excludeIds = buildZeroBandExclusions(ctx, tierFilter)
-        val zeroTotal =
-            source.countZeroBand(zeroStatus, kindFilters, excludeIds, overrides.comparedJson)
-        val belowRanked =
-            rankBandEntries(
-                ctx,
-                ctx.bands.bandBelow,
-                criteria,
-                aboveRanked.size + zeroTotal + 1,
-                ctx.totalCount - ctx.bands.bandBelow.size + 1,
+        val zeroStatus = poolFilterStatus ?: desc.defaultStatus
+        val (aboveRanked, zeroTotal, belowRanked) =
+            computePoolBands(
+                ctx = ctx,
+                criteria = criteria,
+                poolFilterStatus = poolFilterStatus,
+                zeroStatus = zeroStatus,
+                kindFilters = kindFilters,
+                tierFilter = tierFilter,
+                comparedJson = overrides.comparedJson,
             )
         val unengagedTotal =
-            if (isExpandingToAll && tierFilter == null) source.countUnengaged(kindFilters) else 0
+            countUnengagedIfRequested(isIncludingUnengaged, tierFilter, kindFilters)
         val filteredTotal = aboveRanked.size + zeroTotal + belowRanked.size + unengagedTotal
         val slices =
             fetchFourBandSlices(
@@ -936,7 +938,7 @@ internal class BandedRankingEngine(
                 kindFilters,
                 aboveRanked,
                 belowRanked,
-                excludeIds,
+                buildZeroBandExclusions(ctx, tierFilter),
                 zeroTotal,
                 unengagedTotal,
                 limit,
@@ -962,6 +964,17 @@ internal class BandedRankingEngine(
             offset,
         )
     }
+
+    private suspend fun countUnengagedIfRequested(
+        isIncludingUnengaged: Boolean,
+        tierFilter: Char?,
+        kindFilters: Set<EntryKind>,
+    ): Int =
+        if (isIncludingUnengaged && tierFilter == null) {
+            source.countUnengaged(kindFilters)
+        } else {
+            0
+        }
 
     private suspend fun fetchFourBandSlices(
         zeroStatus: ListStatusFilter,
@@ -1298,6 +1311,38 @@ internal data class PageDisplayOverrides(
     val kindCounts: List<Pair<EntryKind, Int>>,
 )
 
+internal suspend fun computeDisplayTierCounts(
+    source: BandedSourceAdapter,
+    ctx: BandedRankingContext,
+    poolFilterStatus: ListStatusFilter?,
+    statusNarrowsPool: Boolean,
+    allowedCompared: Set<String>?,
+    effectiveComparedJson: String?,
+): Map<Char, Int> {
+    if (poolFilterStatus == null) return emptyMap()
+    if (!statusNarrowsPool || !ctx.hasTierComparisons) return ctx.tierCounts
+    val counts = LinkedHashMap<Char, Int>()
+    for (id in ctx.comparedScores.keys) {
+        if (allowedCompared == null || id in allowedCompared) {
+            ctx.tierFor(id)?.let { t -> counts[t] = (counts[t] ?: 0) + 1 }
+        }
+    }
+    val defaultTier = ctx.defaultTier
+    if (defaultTier != null && ctx.totalCount > ctx.comparedScores.size) {
+        val uncomparedMatching =
+            source.countZeroBand(
+                status = poolFilterStatus,
+                kindFilters = emptySet(),
+                excludeIds = ctx.comparedScores.keys.toList(),
+                comparedJsonOverride = effectiveComparedJson,
+            )
+        if (uncomparedMatching > 0) {
+            counts[defaultTier] = (counts[defaultTier] ?: 0) + uncomparedMatching
+        }
+    }
+    return counts
+}
+
 internal fun resolveEffectiveComparedJson(
     desc: BandedSourceDescriptor,
     ctx: BandedRankingContext,
@@ -1305,7 +1350,8 @@ internal fun resolveEffectiveComparedJson(
 ): String? =
     when {
         desc.comparedJson != null -> desc.comparedJson
-        !desc.isPriorityScoped && effectiveStatus == ListStatusFilter.ENGAGED ->
+        !desc.isPriorityScoped &&
+            (effectiveStatus == ListStatusFilter.ENGAGED || effectiveStatus.includeNew) ->
             encodeOptionalSqlJsonArray(ctx.scopeComparedIds)
         else -> null
     }

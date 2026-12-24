@@ -1,8 +1,12 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,29 +23,38 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +62,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 
 @Composable
@@ -64,12 +78,31 @@ internal fun RocheSwipeToDismissRow(
         content()
         return
     }
+    val haptic = LocalHapticFeedback.current
     val dismissState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(dismissState) {
+        snapshotFlow { dismissState.targetValue == SwipeToDismissBoxValue.EndToStart }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { crossingThreshold ->
+                if (crossingThreshold) {
+                    haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                }
+            }
+    }
     LaunchedEffect(dismissState.currentValue, resetKey) {
         if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
     }
+    val isSwiping by
+        remember(dismissState) {
+            derivedStateOf { dismissState.dismissDirection != SwipeToDismissBoxValue.Settled }
+        }
+    val willDismiss by
+        remember(dismissState) {
+            derivedStateOf { dismissState.targetValue == SwipeToDismissBoxValue.EndToStart }
+        }
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
@@ -80,19 +113,46 @@ internal fun RocheSwipeToDismissRow(
             }
         },
         backgroundContent = {
-            RocheSwipeDismissBackground(label = dismissLabel, isDismissed = isDismissed)
+            if (isSwiping) {
+                RocheSwipeDismissBackground(
+                    label = dismissLabel,
+                    isDismissed = isDismissed,
+                    willDismiss = willDismiss,
+                )
+            }
         },
         content = { content() },
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RocheSwipeDismissBackground(label: String, isDismissed: Boolean) {
+private fun RocheSwipeDismissBackground(
+    label: String,
+    isDismissed: Boolean,
+    willDismiss: Boolean,
+) {
     val colors = LocalRocheColors.current
+    val motion = MaterialTheme.motionScheme
+    val bgColorState =
+        animateColorAsState(
+            targetValue =
+                colors.accentVerdigris.copy(
+                    alpha = if (willDismiss) SWIPE_ACTIVE_TINT_ALPHA else SWIPE_IDLE_TINT_ALPHA
+                ),
+            animationSpec = motion.fastEffectsSpec(),
+            label = "swipe_dismiss_bg",
+        )
+    val iconScaleState =
+        animateFloatAsState(
+            targetValue = if (willDismiss) 1.16f else 0.88f,
+            animationSpec = motion.fastSpatialSpec(),
+            label = "swipe_dismiss_icon_scale",
+        )
     Row(
         modifier =
             Modifier.fillMaxSize()
-                .background(colors.accentVerdigris.copy(alpha = 0.22f))
+                .drawBehind { drawRect(bgColorState.value) }
                 .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
@@ -101,11 +161,23 @@ private fun RocheSwipeDismissBackground(label: String, isDismissed: Boolean) {
             text = label,
             color = colors.accentVerdigris,
             fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (willDismiss) FontWeight.SemiBold else FontWeight.Medium,
         )
-        DismissIcon(tint = colors.accentVerdigris, isDismissed = isDismissed)
+        Box(
+            modifier =
+                Modifier.graphicsLayer {
+                    val scale = iconScaleState.value
+                    scaleX = scale
+                    scaleY = scale
+                }
+        ) {
+            DismissIcon(tint = colors.accentVerdigris, isDismissed = isDismissed)
+        }
     }
 }
+
+internal const val SWIPE_ACTIVE_TINT_ALPHA = 0.20f
+private const val SWIPE_IDLE_TINT_ALPHA = 0.10f
 
 internal fun shouldAutoLoadMore(
     lastVisibleIndex: Int,
@@ -207,7 +279,7 @@ internal fun RocheLoadingMoreFooter(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (showTopDivider) {
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            RocheHairlineDivider()
         } else if (topSpacerHeight > 0.dp) {
             Spacer(modifier = Modifier.height(topSpacerHeight))
         }
@@ -355,6 +427,37 @@ internal fun RocheCatalogEntryRow(
         trailingContent?.invoke(this)
     }
 }
+
+private val RocheItemFadeSpec =
+    spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+    )
+
+private val RocheItemPlacementSpec =
+    spring<IntOffset>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+        visibilityThreshold = IntOffset.VisibilityThreshold,
+    )
+
+internal fun Modifier.rocheAnimateItem(scope: LazyItemScope): Modifier =
+    with(scope) {
+        animateItem(
+            fadeInSpec = RocheItemFadeSpec,
+            placementSpec = RocheItemPlacementSpec,
+            fadeOutSpec = RocheItemFadeSpec,
+        )
+    }
+
+internal fun Modifier.rocheAnimateItem(scope: LazyGridItemScope): Modifier =
+    with(scope) {
+        animateItem(
+            fadeInSpec = RocheItemFadeSpec,
+            placementSpec = RocheItemPlacementSpec,
+            fadeOutSpec = RocheItemFadeSpec,
+        )
+    }
 
 @Composable
 private fun RocheCatalogEntryTitleText(

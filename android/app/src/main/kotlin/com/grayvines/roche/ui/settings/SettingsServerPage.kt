@@ -875,6 +875,7 @@ private fun ServerConnectionActionRow(
             label = syncButton.label,
             style = if (isBusy) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
             enabled = syncButton.enabled,
+            fillWidth = true,
             onClick = {
                 onHideKeyboard()
                 if (syncButton.isCancelAction) {
@@ -888,6 +889,7 @@ private fun ServerConnectionActionRow(
         HeaderActionButton(
             label = "Discover on Tailnet",
             enabled = !isBusy,
+            fillWidth = true,
             onClick = {
                 onHideKeyboard()
                 onAction(MainAction.DiscoverServer)
@@ -940,6 +942,7 @@ internal fun ServerPairingCard(
                     label = if (isSyncing) "Pairing…" else "Pair Device",
                     style = RocheButtonStyle.PRIMARY,
                     enabled = pairingCode.isNotBlank() && !isSyncing,
+                    fillWidth = true,
                     onClick = submitPair,
                     modifier = Modifier.fillMaxWidth(),
                 )

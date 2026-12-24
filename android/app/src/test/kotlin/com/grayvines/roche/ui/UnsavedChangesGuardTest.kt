@@ -284,6 +284,18 @@ class UnsavedChangesGuardTest {
                 initialTitle = "Example",
             )
         )
+        // Switching Queue <-> Subscribe Feed on a completely blank form is not dirty
+        assertFalse(
+            hasAddUrlSheetUnsavedChanges(
+                url = "",
+                title = "",
+                tags = "",
+                initialUrl = "",
+                initialTitle = "",
+                mode = AddSheetMode.SUBSCRIBE_FEED,
+                initialMode = AddSheetMode.WANT_TO_READ,
+            )
+        )
         // In Subscribe Feed mode, hidden tags are ignored while feedType/showInInbox changes count
         assertFalse(
             hasAddUrlSheetUnsavedChanges(

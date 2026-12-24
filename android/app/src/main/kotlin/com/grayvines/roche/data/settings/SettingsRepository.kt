@@ -255,7 +255,7 @@ internal constructor(
                 themeMode =
                     this[KEY_THEME_MODE]?.let { raw ->
                         ThemeMode.entries.firstOrNull { it.name == raw }
-                    } ?: ThemeMode.DARK,
+                    } ?: ThemeMode.SYSTEM,
                 headlineFont =
                     this[KEY_HEADLINE_FONT]?.let { raw ->
                         HeadlineFont.entries.firstOrNull { it.name == raw }

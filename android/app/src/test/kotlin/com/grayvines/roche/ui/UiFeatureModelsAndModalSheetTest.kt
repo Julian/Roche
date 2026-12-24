@@ -34,13 +34,16 @@ import com.grayvines.roche.ui.search.buildSearchOverlayComputed
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.DrawNoteDialogState
+import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ModalUiState
+import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.addUrlOrFeed
 import com.grayvines.roche.ui.shell.boardContextTarget
 import com.grayvines.roche.ui.shell.catalogDetailEntryId
 import com.grayvines.roche.ui.shell.catalogDetailStack
 import com.grayvines.roche.ui.shell.catalogEntryContextTarget
+import com.grayvines.roche.ui.shell.clearCreateCustomList
 import com.grayvines.roche.ui.shell.clearFeedContextIfMatching
 import com.grayvines.roche.ui.shell.clearForDeletedBoard
 import com.grayvines.roche.ui.shell.clearForRemovedEntries
@@ -53,6 +56,7 @@ import com.grayvines.roche.ui.shell.entryContextId
 import com.grayvines.roche.ui.shell.feedContextId
 import com.grayvines.roche.ui.shell.isAddBoardOpen
 import com.grayvines.roche.ui.shell.isCastPickerOpen
+import com.grayvines.roche.ui.shell.isCreateCustomListOpen
 import com.grayvines.roche.ui.shell.isPlayerFullscreenOpen
 import com.grayvines.roche.ui.shell.isPlayerSpeedOpen
 import com.grayvines.roche.ui.shell.isSmartTubeRemoteOpen
@@ -62,6 +66,7 @@ import com.grayvines.roche.ui.shell.openEditEntry
 import com.grayvines.roche.ui.shell.playerDrawerTab
 import com.grayvines.roche.ui.shell.popCatalogDetail
 import com.grayvines.roche.ui.shell.quickLog
+import com.grayvines.roche.ui.shell.reduceUiAction
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -117,6 +122,13 @@ class UiFeatureModelsAndModalSheetTest {
         val feedCtx: ActiveModalSheet = ActiveModalSheet.FeedContext("f-1")
         assertEquals(feedCtx, feedCtx.clearFeedContextIfMatching("f-2"))
         assertNull(feedCtx.clearFeedContextIfMatching("f-1"))
+
+        val openedCreate = reduceUiAction(TransientUiState(), MainAction.OpenCreateListSheet)
+        assertTrue(openedCreate.activeModal.isCreateCustomListOpen)
+        assertNull(openedCreate.activeModal.clearCreateCustomList())
+        val closedCreate = reduceUiAction(openedCreate, MainAction.CloseCreateListSheet)
+        assertFalse(closedCreate.activeModal.isCreateCustomListOpen)
+        assertEquals(feedCtx, feedCtx.clearCreateCustomList())
 
         val drawer: ActiveModalSheet = ActiveModalSheet.PlayerDrawer(PlayerDrawerTab.CHAPTERS)
         assertEquals(drawer, drawer.keepOnlyPlayerSheet())

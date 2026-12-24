@@ -18,6 +18,7 @@ import com.grayvines.roche.ui.boards.resolveLiveBoardReaderItem
 import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
 import com.grayvines.roche.ui.catalog.CatalogEntryContextBottomSheet
 import com.grayvines.roche.ui.catalog.CollectionDrawNoteModalSheet
+import com.grayvines.roche.ui.catalog.CreateCustomListBottomSheet
 import com.grayvines.roche.ui.catalog.EditEntryBottomSheet
 import com.grayvines.roche.ui.catalog.QuickLogBottomSheet
 import com.grayvines.roche.ui.catalog.isEditableManualUserList
@@ -309,6 +310,15 @@ private fun CatalogOverlaySheetSlots(
     val editingEntryId = state.editingCatalogEntryId
     if (editingEntryId != null) {
         EditEntryBottomSheet(entryId = editingEntryId, state = state, onAction = onAction)
+    }
+    if (state.activeModal.isCreateCustomListOpen) {
+        CreateCustomListBottomSheet(
+            onDismiss = { onAction(MainAction.CloseCreateListSheet) },
+            onCreate = { title ->
+                onAction(MainAction.CloseCreateListSheet)
+                onAction(MainAction.CreateCustomCatalogList(title))
+            },
+        )
     }
     QuickLogSheetSlot(state = state, onAction = onAction)
 }

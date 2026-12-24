@@ -170,6 +170,7 @@ internal class ShellModalController(
             is ActiveModalSheet.CastPicker,
             is ActiveModalSheet.SmartTubeRemote,
             is ActiveModalSheet.AntennaPodImport,
+            is ActiveModalSheet.CreateCustomList,
             is ActiveModalSheet.QuickLog,
             is ActiveModalSheet.PlayerSpeed,
             is ActiveModalSheet.PlayerDrawer -> flowOf(ModalDataPayload())
