@@ -28,6 +28,7 @@ import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.tailnetServerApi
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.media.FAILED_RETRY_COOLDOWN_MS
 import com.grayvines.roche.media.ImageFailureTracker
 import com.grayvines.roche.media.MediaStorageLayout
@@ -87,6 +88,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -108,6 +110,7 @@ import org.junit.jupiter.api.io.TempDir
 class MainViewModelTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var testEnvOrNull: com.grayvines.roche.data.TestRocheEnv? = null
     private var viewModelOrNull: MainViewModel? = null
 
@@ -115,7 +118,11 @@ class MainViewModelTest {
         get() =
             testEnvOrNull
                 ?: com.grayvines.roche.data
-                    .TestRocheEnv(tempDir, "vm_test_settings.preferences_pb")
+                    .TestRocheEnv(
+                        tempDir,
+                        "vm_test_settings.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
                     .also { testEnvOrNull = it }
 
     private val database: RocheDatabase
@@ -141,7 +148,8 @@ class MainViewModelTest {
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
         playerBackend = FakeAudioPlayerBackend()
     }
 
@@ -772,6 +780,7 @@ class MainViewModelTest {
                     settings = settings,
                     transport = { HttpResponse(statusCode = 200, body = "{}") },
                     beforeDomainLoad = { snapshotGate.await() },
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val coldViewModel =
                 MainViewModel(
@@ -1186,6 +1195,7 @@ class MainViewModelTest {
                             tierQueryCount++
                             currentTier
                         },
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val localBackend = FakeAudioPlayerBackend()
             val localVm =
@@ -1592,7 +1602,7 @@ class MainViewModelTest {
     @Test
     internal fun `sharedPlayerController survives MainViewModel clear and attaches to recreated ViewModel`() =
         runTest {
-            val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val appScope = CoroutineScope(SupervisorJob() + testDispatcher)
             val sharedBackend = FakeAudioPlayerBackend()
             val sharedController =
                 createManagedPlayerController(
@@ -2201,6 +2211,7 @@ class MainViewModelTest {
                     transport = transport,
                     cacheDir = File(tempDir, "notes_collect_latest_cache"),
                     backgroundScope = backgroundScope,
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val localVm =
                 MainViewModel(
@@ -2385,6 +2396,7 @@ class MainViewModelTest {
                     database = database,
                     settings = settings,
                     transport = slowTransport,
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val slowVm =
                 MainViewModel(
@@ -2523,6 +2535,7 @@ class MainViewModelTest {
                     database = database,
                     settings = settings,
                     transport = problemTransport,
+                    dispatchers = testDispatchers(testDispatcher),
                 )
             val problemVm =
                 MainViewModel(

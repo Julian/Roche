@@ -13,6 +13,7 @@ import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.shell.ActiveModalSheet
@@ -32,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -51,15 +53,19 @@ import org.junit.jupiter.api.io.TempDir
 class CatalogEntryContextAndMoveTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var envOrNull: TestRocheEnv? = null
     private var viewModelOrNull: MainViewModel? = null
 
     private val env: TestRocheEnv
         get() =
             envOrNull
-                ?: TestRocheEnv(tempDir, "catalog_entry_context_test.preferences_pb").also {
-                    envOrNull = it
-                }
+                ?: TestRocheEnv(
+                        tempDir,
+                        "catalog_entry_context_test.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
 
     private val viewModel: MainViewModel
         get() =
@@ -69,7 +75,8 @@ class CatalogEntryContextAndMoveTest {
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach
@@ -334,6 +341,8 @@ class CatalogEntryContextAndMoveTest {
             val listA = catalog.createCustomList("Shelf Origin")
             val bookId = upsertBook("book-vm-2", "The Dispossessed")
             catalog.addCollectionEntry(listA, bookId)
+            val modalJob = collectInBackground(viewModel.modalState)
+            val shellJob = collectInBackground(viewModel.shellState)
             viewModel.dispatch(MainAction.SelectCatalogCollection(listA))
             val target = sampleContextTarget(bookId, "The Dispossessed", listA, "Shelf Origin")
 
@@ -380,6 +389,8 @@ class CatalogEntryContextAndMoveTest {
                     it.statusBanner?.contains("Could not create list") == true
                 }
             assertNotNull(errState.statusBanner)
+            modalJob.cancel()
+            shellJob.cancel()
         }
 
     @Test

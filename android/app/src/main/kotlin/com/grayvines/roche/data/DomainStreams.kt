@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.boards.projectBoardsSnapshot
@@ -15,7 +16,6 @@ import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,6 +101,7 @@ internal constructor(
     private val catalog: CatalogStore,
     private val syncManager: SyncManager,
     internal val beforeDomainLoad: (suspend () -> Unit)? = null,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     internal val dao: RocheDao = catalog.database.dao()
     internal val recentEntries = RecentEntryCache()
@@ -191,7 +192,7 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 dao.countVisibleUnreadInboxItems().also { latestShellUnreadCount = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val home: Flow<HomeDomainData> = flow {
         var prevCompStamp: Long? = null
@@ -219,7 +220,7 @@ internal constructor(
             }
     }
         .trackActiveSlice(SLICE_KEY_HOME)
-        .flowOn(Dispatchers.Default)
+        .flowOn(dispatchers.default)
 
     internal val feeds: Flow<FeedsDomainData> =
         throttledStampFlow
@@ -232,7 +233,7 @@ internal constructor(
                 dao.executeInReadTransaction { loadFeedsAndTagsDomainData(dao) }
                     .also { latestFeeds = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val subscribedFeedIds: Flow<Set<String>> =
         throttledStampFlow
@@ -242,7 +243,7 @@ internal constructor(
             .map {
                 dao.getAllSubscribedFeedIds().toHashSet().also { latestSubscribedFeedIds = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val boards: Flow<ProjectedBoardsSnapshot> =
         throttledStampFlow
@@ -253,7 +254,7 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 loadBoardsProjected(boardsStamp).also { latestBoards = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val catalogOverview: Flow<CatalogSnapshot> =
         throttledStampFlow
@@ -265,7 +266,7 @@ internal constructor(
                 catalogOverviewLoadCount.incrementAndGet()
                 catalog.getSnapshot().also { latestCatalogOverview = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val queue: Flow<QueueDomainData> = flow {
         var prevCompStamp: Long? = null
@@ -292,7 +293,7 @@ internal constructor(
             }
     }
         .trackActiveSlice(SLICE_KEY_QUEUE)
-        .flowOn(Dispatchers.Default)
+        .flowOn(dispatchers.default)
 
     internal val starred: Flow<StarredDomainData> =
         throttledStampFlow
@@ -307,7 +308,7 @@ internal constructor(
                 }
             }
             .trackActiveSlice(SLICE_KEY_STARRED)
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val search: Flow<SearchDomainData> =
         throttledStampFlow
@@ -322,7 +323,7 @@ internal constructor(
                 }
             }
             .trackActiveSlice(SLICE_KEY_SEARCH)
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val settings: Flow<SettingsDomainData> =
         combine(
@@ -337,7 +338,7 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 loadSettingsDomainData(dao, activePeers).also { latestSettings = it }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val enabledAlbumDraws: Flow<List<CollectionDrawSnapshot>> =
         throttledStampFlow
@@ -345,7 +346,7 @@ internal constructor(
             .distinctUntilChanged()
             .conflate()
             .map { loadEnabledAlbumDraws(dao) }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal val diaryRevisionStamp: Flow<String> =
         throttledStampFlow
@@ -385,7 +386,7 @@ internal constructor(
                 }
             }
             .trackActiveSlice(SLICE_KEY_INBOX)
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun offline(inFlightIdsFlow: Flow<Set<String>>): Flow<OfflineDomainData> =
         combine(
@@ -404,7 +405,7 @@ internal constructor(
                 }
             }
             .trackActiveSlice(SLICE_KEY_OFFLINE)
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun reader(
         targetEntryIdsFlow: Flow<Set<String>>,
@@ -423,7 +424,7 @@ internal constructor(
                 beforeDomainLoad?.invoke()
                 loadReaderDomainDataFromDao(dao, recentEntries, targetIds, selectedFeedId)
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun playbackAudio(
         currentEntryIdFlow: Flow<String?> = flowOf(null)
@@ -441,7 +442,7 @@ internal constructor(
                     latestPlaybackAudio = it
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun entryContextModal(entryId: String): Flow<EntryContextModalData> =
         throttledStampFlow
@@ -449,7 +450,7 @@ internal constructor(
             .distinctUntilChanged()
             .conflate()
             .map { loadEntryContextModalDataFromDao(dao, recentEntries, entryId) }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun feedContextModal(feedId: String): Flow<FeedContextModalData> =
         throttledStampFlow
@@ -457,7 +458,7 @@ internal constructor(
             .distinctUntilChanged()
             .conflate()
             .map { loadFeedContextModalDataFromDao(dao, feedId) }
-            .flowOn(Dispatchers.Default)
+            .flowOn(dispatchers.default)
 
     internal fun isStarSettledInActiveSlices(entryId: String, persistedFavorite: Boolean): Boolean {
         val mismatches =

@@ -135,6 +135,7 @@ android {
     }
 
     testOptions {
+        animationsDisabled = true
         unitTests.all {
             it.useJUnitPlatform()
             it.testLogging {

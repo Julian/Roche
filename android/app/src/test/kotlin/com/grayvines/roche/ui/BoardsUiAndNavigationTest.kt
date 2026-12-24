@@ -22,6 +22,7 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.testDispatchers
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
@@ -79,6 +80,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -633,12 +635,14 @@ class BoardsUiAndNavigationTest {
 class BoardsViewModelIntegrationTest {
     @TempDir lateinit var tempDir: File
 
+    private lateinit var testDispatcher: TestDispatcher
     private var envOrNull: TestRocheEnv? = null
     private val viewModels = mutableListOf<MainViewModel>()
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
     }
 
     @AfterEach
@@ -892,7 +896,9 @@ class BoardsViewModelIntegrationTest {
         prefsName: String,
         storyCount: Int,
     ): Pair<MainViewModel, RocheRepository> {
-        val env = TestRocheEnv(tempDir, prefsName).also { envOrNull = it }
+        val dispatchers = testDispatchers(testDispatcher)
+        val env =
+            TestRocheEnv(tempDir, prefsName, dispatchers = dispatchers).also { envOrNull = it }
         val fakeTransport = HttpTransport { req ->
             if (req.url == "https://blog.example.com/story-1") {
                 HttpResponse(
@@ -903,7 +909,13 @@ class BoardsViewModelIntegrationTest {
                 HttpResponse(404, "not found")
             }
         }
-        val repo = mockRepository(env.database, env.settings, transport = fakeTransport)
+        val repo =
+            mockRepository(
+                env.database,
+                env.settings,
+                transport = fakeTransport,
+                dispatchers = dispatchers,
+            )
         seedBoardWithStories(env, boardId = "board-hn", count = storyCount)
         val vm =
             MainViewModel(

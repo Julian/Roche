@@ -176,8 +176,14 @@ class FeedShowInInboxTest {
     @Test
     fun `MainViewModel shell unread count excludes hidden feeds and SetFeedShowInInbox updates state`() =
         runTest {
-            Dispatchers.setMain(UnconfinedTestDispatcher())
-            val env = TestRocheEnv(tempDir, "show_in_inbox_vm.preferences_pb")
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            val env =
+                TestRocheEnv(
+                    tempDir,
+                    "show_in_inbox_vm.preferences_pb",
+                    dispatchers = testDispatchers(testDispatcher),
+                )
             var vm: MainViewModel? = null
             try {
                 seedVisibleHiddenAndMultiFeedGraph(env.database.dao())

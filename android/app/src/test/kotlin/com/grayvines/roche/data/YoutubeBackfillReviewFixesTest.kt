@@ -21,6 +21,8 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -182,22 +184,33 @@ class YoutubeBackfillReviewFixesTest {
     @Test
     fun `manual 0-insert backfill sets autoPaused and deleted feed discards stale in-flight cursor`() =
         runTest {
-            Dispatchers.setMain(UnconfinedTestDispatcher())
-            val env = TestRocheEnv(tempDir, "yt_backfill_autopause_stale.preferences_pb")
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            val env =
+                TestRocheEnv(
+                    tempDir,
+                    "yt_backfill_autopause_stale.preferences_pb",
+                    dispatchers = testDispatchers(testDispatcher),
+                )
             val feedUrl = "https://www.youtube.com/feeds/videos.xml?channel_id=$REVIEW_CHAN_ID"
             val feedId = deterministicFeedId(feedUrl)
+            val enteredBlockedRequest = CompletableDeferred<Unit>()
             val gate = CompletableDeferred<Unit>()
-            var blockNextCall = false
-            var contIndex = 1
+            val blockNextCall = AtomicBoolean(false)
+            val contIndex = AtomicInteger(1)
             val transport = HttpTransport { req ->
-                if (blockNextCall) {
+                if (blockNextCall.get()) {
+                    enteredBlockedRequest.complete(Unit)
                     gate.await()
                 }
                 when {
                     req.url == "https://www.youtube.com/channel/$REVIEW_CHAN_ID/videos" ->
                         HttpResponse(200, KNOWN_ONLY_PAGE_HTML)
                     req.method == "POST" ->
-                        HttpResponse(200, buildKnownOnlyContJson("LOOP_TOKEN_${++contIndex}"))
+                        HttpResponse(
+                            200,
+                            buildKnownOnlyContJson("LOOP_TOKEN_${contIndex.incrementAndGet()}"),
+                        )
                     else -> HttpResponse(404, "not found")
                 }
             }
@@ -205,9 +218,17 @@ class YoutubeBackfillReviewFixesTest {
             dao.upsertFeed(FeedRow(feedId, "Main Channel", feedUrl, null, "youtube"))
             dao.upsertItem(buildKnownVideoRow(feedId, feedUrl))
             val viewModel =
-                MainViewModel(mockRepository(env.database, env.settings, transport), env.settings)
+                MainViewModel(
+                    mockRepository(
+                        env.database,
+                        env.settings,
+                        transport,
+                        dispatchers = testDispatchers(testDispatcher),
+                    ),
+                    env.settings,
+                )
             try {
-                val job = launch(UnconfinedTestDispatcher()) { viewModel.inboxState.collect {} }
+                val job = launch(testDispatcher) { viewModel.inboxState.collect {} }
                 viewModel.inboxState.first { state -> state.feeds.any { it.id == feedId } }
 
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = false))
@@ -217,8 +238,9 @@ class YoutubeBackfillReviewFixesTest {
                     }
                 assertTrue(paused.feedBackfillCursors[feedId]?.hasMore == true)
 
-                blockNextCall = true
+                blockNextCall.set(true)
                 viewModel.dispatch(MainAction.BackfillYoutubeFeed(feedId, silent = false))
+                enteredBlockedRequest.await()
                 viewModel.inboxState.first { it.backfillingFeedId == feedId }
 
                 viewModel.dispatch(MainAction.DeleteFeed(feedId))
@@ -232,6 +254,7 @@ class YoutubeBackfillReviewFixesTest {
                 assertNull(viewModel.inboxState.value.feedBackfillCursors[feedId])
                 job.cancel()
             } finally {
+                gate.complete(Unit)
                 viewModel.playerController.releaseController()
                 runBlocking { viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
                 env.close()

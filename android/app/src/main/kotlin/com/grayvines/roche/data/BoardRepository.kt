@@ -2,6 +2,7 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.nowUtcIso
@@ -45,7 +46,6 @@ import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.ItemStatus
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -58,6 +58,7 @@ internal constructor(
     private val syncManager: SyncManager,
     private val feedRepository: FeedRepository,
     private val mutationNotifier: LocalMutationNotifier = syncManager,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
@@ -73,7 +74,7 @@ internal constructor(
         title: String? = null,
         pollInterval: Int = DEFAULT_BOARD_POLL_INTERVAL_MINUTES,
     ): Result<BoardSummary> = syncManager.withSyncIndicator {
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val section =
                     when (adapterType) {
@@ -114,7 +115,7 @@ internal constructor(
         isActive: Boolean? = null,
         orderMode: BoardOrderMode? = null,
     ): Result<BoardSummary> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val nodeId = syncManager.currentLocalPeerId()
                 val updated = database.inWriteTx {
@@ -133,7 +134,7 @@ internal constructor(
         }
 
     suspend fun deleteBoard(boardId: String): Result<String> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val nodeId = syncManager.currentLocalPeerId()
                 val deletedTitle = database.inWriteTx {
@@ -146,7 +147,7 @@ internal constructor(
         }
 
     suspend fun refreshBoard(boardId: String): Result<Int> = syncManager.withSyncIndicator {
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 catalog.ensureSystemSeeded()
                 check(syncManager.currentNetworkTier() != NetworkTier.OFFLINE) {
@@ -179,7 +180,7 @@ internal constructor(
     }
 
     suspend fun refreshAllBoards(): Result<Int> = syncManager.withSyncIndicator {
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 catalog.ensureSystemSeeded()
                 check(syncManager.currentNetworkTier() != NetworkTier.OFFLINE) {
@@ -221,7 +222,7 @@ internal constructor(
         offset: Int,
         limit: Int = BOARD_DEFAULT_PAGE_SIZE,
     ): Result<BoardPageResult> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
                 val adapter =
@@ -329,7 +330,7 @@ internal constructor(
         fallbackItem: BoardItemView? = null,
         forceRefresh: Boolean = false,
     ): Result<BoardReaderContent> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
                 markBoardItemSeen(boardId, externalId)
@@ -351,7 +352,7 @@ internal constructor(
         externalId: String,
         entryId: String,
     ): Result<Unit> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val resolvedId = catalog.followMergedId(entryId) ?: entryId
                 val nodeId = syncManager.currentLocalPeerId()
@@ -393,7 +394,7 @@ internal constructor(
         tagName: String? = null,
         listId: String? = null,
     ): Result<BoardPromoteResult> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val board = dao.getBoardById(boardId) ?: missingBoardError(boardId)
                 val resolvedItem =

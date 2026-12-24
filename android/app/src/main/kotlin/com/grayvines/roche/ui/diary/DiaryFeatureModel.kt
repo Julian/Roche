@@ -12,6 +12,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.MainAction
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -75,6 +76,7 @@ private data class LoadedDetailCacheKey(
 internal class DiaryFeatureModel(
     private val catalog: CatalogStore,
     private val beforeDiaryLoad: (suspend () -> Unit)? = null,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val diaryQuery = MutableStateFlow(DiaryQueryParams())
     private val detailLogsLimitOverride = MutableStateFlow<Pair<String, Int>?>(null)
@@ -113,7 +115,7 @@ internal class DiaryFeatureModel(
                 refreshDiaryPage(invalidation, query, tiers)
                 _diaryState.value
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     /** Cold flow driving per-entry Diary log loads ONLY while a Catalog Detail modal is open. */
@@ -154,7 +156,7 @@ internal class DiaryFeatureModel(
                     }
                 }
             }
-            .flowOn(Dispatchers.Default)
+            .flowOn(computationDispatcher)
     }
 
     fun setStatusFilter(status: ConsumptionStatus?) {

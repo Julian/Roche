@@ -2,6 +2,7 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.cleanSearchSnippetText
@@ -47,7 +48,6 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.isPlayablePodcastMedia
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
@@ -58,6 +58,7 @@ internal constructor(
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
     private val cacheDir: File? = null,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
@@ -134,7 +135,7 @@ internal constructor(
         rawQuery: String,
         catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
     ): WorkspaceSearchResult =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             val cleanQuery = rawQuery.replace("\u0000", "").trim().trimStart('#').trim()
             if (cleanQuery.isBlank()) {
                 WorkspaceSearchResult()
@@ -368,7 +369,7 @@ internal constructor(
         feedId: String? = null,
         allUnread: Boolean = false,
     ): List<ArchiveStateSnapshot> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             val nodeId = localPeerIdProvider()
             val audioIdsToEvict = ArrayList<String>()
             val snapshots = database.inWriteTx {
@@ -496,7 +497,7 @@ internal constructor(
     }
 
     suspend fun deleteItem(itemId: String): Result<String> =
-        withContext(Dispatchers.Default) {
+        withContext(dispatchers.default) {
             runSuspendCatching {
                 val nodeId = localPeerIdProvider()
                 val title = database.inWriteTx {
