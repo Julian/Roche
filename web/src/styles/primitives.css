@@ -1153,8 +1153,6 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile {
 ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-title {
   font-size: 0.74rem;
   line-height: 1.18;
-  min-height: 0;
-  padding-block: 0;
 }
 
 ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-meta {
@@ -1315,7 +1313,7 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: break-word;
-  min-width: 0;
+  min-width: min(24px, 100%);
 }
 
 .visual-grid-title:hover {
