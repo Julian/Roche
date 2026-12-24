@@ -763,6 +763,28 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
         }
         await assertNoHorizontalOverflow(page, '/lists/albums (375px max labeled cols)');
         await assertAccessible(page, '/lists/albums (375px max labeled cols)');
+        // Guard against OS font-metric differences (e.g. single-line titles on Linux vs 2-line wrap
+        // on macOS): micro-density .visual-grid-title links must retain >= 24px WCAG target size.
+        const microTitleMetrics = await page
+          .locator('[data-catalog-view="grid"][data-tile-density="micro"] .visual-grid-title')
+          .evaluateAll((els) =>
+            els.map((el) => {
+              const rect = el.getBoundingClientRect();
+              const style = window.getComputedStyle(el);
+              return {
+                text: (el.textContent ?? '').trim(),
+                width: rect.width,
+                height: rect.height,
+                minHeightPx: Number.parseFloat(style.minHeight) || 0,
+              };
+            }),
+          );
+        expect(microTitleMetrics.length).toBeGreaterThan(0);
+        for (const metric of microTitleMetrics) {
+          expect(metric.minHeightPx, `${metric.text} min-height`).toBeGreaterThanOrEqual(24);
+          expect(metric.height, `${metric.text} height`).toBeGreaterThanOrEqual(24);
+          expect(metric.width, `${metric.text} width`).toBeGreaterThanOrEqual(24);
+        }
 
         await page.locator('[data-grid-labels-toggle]').click();
         while (await narrowInc.isEnabled()) {

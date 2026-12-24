@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import com.grayvines.roche.ui.theme.LocalRocheColors
 
@@ -97,6 +98,16 @@ private data class PendingDiscardAction(
 )
 
 @Composable
+private fun HideKeyboardWhen(visible: Boolean) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(visible) {
+        if (visible) {
+            keyboardController?.hide()
+        }
+    }
+}
+
+@Composable
 internal fun DiscardUnsavedChangesDialog(
     onKeepEditing: () -> Unit,
     onDiscard: () -> Unit,
@@ -104,6 +115,7 @@ internal fun DiscardUnsavedChangesDialog(
     message: String = DEFAULT_DISCARD_CHANGES_MESSAGE,
 ) {
     val colors = LocalRocheColors.current
+    HideKeyboardWhen(visible = true)
     RocheAlertDialog(
         title = title,
         onDismissRequest = onKeepEditing,
@@ -306,6 +318,7 @@ internal fun RocheFormModalBottomSheet(
             dragHandle = dragHandle,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         ) {
+            HideKeyboardWhen(controller.showDiscardConfirm)
             BackHandler(enabled = !controller.showDiscardConfirm, onBack = onBackPressed)
             content(controller.guardScope)
         }
@@ -407,6 +420,7 @@ internal fun UnsavedChangesBackGuard(
             }
         }
 
+    HideKeyboardWhen(showDiscardConfirm)
     BackHandler(enabled = effectiveHasUnsaved && !showDiscardConfirm, onBack = requestBack)
     CompositionLocalProvider(LocalUnsavedChangesTracker provides tracker) { content(requestBack) }
 

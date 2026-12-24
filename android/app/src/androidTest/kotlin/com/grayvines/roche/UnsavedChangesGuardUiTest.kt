@@ -1,13 +1,11 @@
 package com.grayvines.roche
 
-import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -15,7 +13,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.test.platform.app.InstrumentationRegistry
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.ConsumptionStatus
@@ -33,27 +30,6 @@ import org.junit.Test
 
 class UnsavedChangesGuardUiTest {
     @get:Rule val composeRule = createComposeRule()
-
-    private fun pressSystemBack(expectGuardDialog: Boolean = false) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val maxAttempts = if (expectGuardDialog) 3 else 1
-        repeat(maxAttempts) {
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            composeRule.waitForIdle()
-            if (!expectGuardDialog) return
-            val shown = runCatching {
-                composeRule.waitUntil(timeoutMillis = 600L) {
-                    composeRule
-                        .onAllNodesWithTag("discard_changes_dialog")
-                        .fetchSemanticsNodes()
-                        .isNotEmpty()
-                }
-                true
-            }
-                .getOrDefault(false)
-            if (shown) return
-        }
-    }
 
     @Test
     fun editEntrySheetConfirmsBeforeDiscardingViaScrimSwipeBackAndCancel() {
@@ -93,8 +69,7 @@ class UnsavedChangesGuardUiTest {
         assertFalse(MainAction.CloseEditEntrySheet in actions)
 
         // Keep Editing preserves draft and keeps sheet open
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.keepEditingChanges()
         composeRule
             .onNodeWithTag("edit_entry_title_input")
             .performScrollTo()
@@ -104,25 +79,23 @@ class UnsavedChangesGuardUiTest {
         composeRule.onNodeWithTag("edit_entry_bottom_sheet").performTouchInput { swipeDown() }
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseEditEntrySheet in actions)
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.keepEditingChanges()
 
         // 3. Hardware/system Back press while dirty triggers confirmation instead of discarding
-        pressSystemBack(expectGuardDialog = true)
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseEditEntrySheet in actions)
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.keepEditingChanges()
         composeRule
             .onNodeWithTag("edit_entry_title_input")
             .performScrollTo()
             .assertTextContains("Dune (Edited Draft)")
 
         // 4. Cancel also triggers confirmation dialog, and Discard dispatches CloseEditEntrySheet
-        composeRule.onNodeWithTag("edit_entry_cancel_btn").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithTag("edit_entry_cancel_btn"))
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseEditEntrySheet in actions)
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.CloseEditEntrySheet in actions)
     }
 
@@ -153,7 +126,7 @@ class UnsavedChangesGuardUiTest {
             }
         }
 
-        pressSystemBack()
+        composeRule.pressSystemBackForUnsavedGuard()
         composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
         assertTrue(MainAction.CloseEditEntrySheet in actions)
     }
@@ -193,21 +166,19 @@ class UnsavedChangesGuardUiTest {
 
         // Opening Delete confirmation and cancelling preserves dirty notes
         composeRule.onNodeWithTag("diary_delete_btn").performClick()
-        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.clickDisplayedDialogButton(composeRule.onNodeWithText("Cancel"))
         composeRule.onNodeWithTag("diary_edit_notes_input").assertTextContains("Edited note")
 
         // System Back while dirty prompts instead of silently closing
-        pressSystemBack(expectGuardDialog = true)
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(dismissed)
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.keepEditingChanges()
         composeRule.onNodeWithTag("diary_edit_notes_input").assertTextContains("Edited note")
 
         // Cancel also prompts and Discard dismisses
-        composeRule.onNodeWithText("Cancel").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.clickDisplayedDialogButton(composeRule.onNodeWithText("Cancel"))
+        composeRule.confirmDiscardChanges()
         assertTrue(dismissed)
     }
 
@@ -225,18 +196,18 @@ class UnsavedChangesGuardUiTest {
         }
 
         composeRule.onNodeWithTag("quick_log_title_input").performTextReplacement("Draft Album")
-        composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithText("Cancel"))
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseQuickLogSheet in actions)
 
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
+        composeRule.keepEditingChanges()
         composeRule
             .onNodeWithTag("quick_log_title_input")
             .performScrollTo()
             .assertTextContains("Draft Album")
 
-        composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithText("Cancel"))
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.CloseQuickLogSheet in actions)
     }
 }

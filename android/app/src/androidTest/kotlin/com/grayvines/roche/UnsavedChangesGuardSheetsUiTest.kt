@@ -1,6 +1,5 @@
 package com.grayvines.roche
 
-import android.view.KeyEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,7 +13,6 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -22,7 +20,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
-import androidx.test.platform.app.InstrumentationRegistry
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -62,27 +59,6 @@ import org.junit.Test
 
 class UnsavedChangesGuardSheetsUiTest {
     @get:Rule val composeRule = createComposeRule()
-
-    private fun pressSystemBack(expectGuardDialog: Boolean = true) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val maxAttempts = if (expectGuardDialog) 3 else 1
-        repeat(maxAttempts) {
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            composeRule.waitForIdle()
-            if (!expectGuardDialog) return
-            val shown = runCatching {
-                composeRule.waitUntil(timeoutMillis = 600L) {
-                    composeRule
-                        .onAllNodesWithTag("discard_changes_dialog")
-                        .fetchSemanticsNodes()
-                        .isNotEmpty()
-                }
-                true
-            }
-                .getOrDefault(false)
-            if (shown) return
-        }
-    }
 
     @Test
     fun nestedEditEntrySheetOverCatalogDetailGuardsOnlyTopSheet() {
@@ -130,12 +106,11 @@ class UnsavedChangesGuardSheetsUiTest {
         composeRule
             .onNodeWithTag("edit_entry_title_input")
             .performTextReplacement("Left Hand Draft")
-        pressSystemBack()
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertTrue(showEdit && showDetail)
 
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
-        composeRule.waitForIdle()
+        composeRule.confirmDiscardChanges()
         assertFalse(showEdit)
         assertTrue(showDetail)
         assertTrue(MainAction.CloseEditEntrySheet in actions)
@@ -194,19 +169,20 @@ class UnsavedChangesGuardSheetsUiTest {
             .performTextInput("Draft Shelf")
 
         // Back button prompts and Keep Editing preserves draft
-        composeRule.onNodeWithTag("catalog_ctx_picker_back_btn").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(
+            composeRule.onNodeWithTag("catalog_ctx_picker_back_btn")
+        )
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseCatalogEntryContextSheet in actions)
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
+        composeRule.keepEditingChanges()
         composeRule
             .onNodeWithTag("catalog_ctx_new_list_input")
             .performScrollTo()
             .assertTextContains("Draft Shelf")
 
         // System Back prompts, and confirming Discard returns to main menu without closing sheet
-        pressSystemBack()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
+        composeRule.confirmDiscardChanges()
         composeRule.onNodeWithTag("catalog_entry_context_sheet").assertExists()
         assertFalse(MainAction.CloseCatalogEntryContextSheet in actions)
 
@@ -219,8 +195,7 @@ class UnsavedChangesGuardSheetsUiTest {
         composeRule.onAllNodes(isDialog()).onLast().performTouchInput {
             click(Offset(centerX, 24f))
         }
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.CloseCatalogEntryContextSheet in actions)
     }
 
@@ -262,19 +237,23 @@ class UnsavedChangesGuardSheetsUiTest {
             .onNodeWithTag("edit_board_title_input")
             .performScrollTo()
             .performTextReplacement("HN Custom Draft")
-        composeRule.onNodeWithTag("edit_board_toggle_pause_btn").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(
+            composeRule.onNodeWithTag("edit_board_toggle_pause_btn")
+        )
 
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(actions.any { it is MainAction.UpdateBoard })
 
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
+        composeRule.keepEditingChanges()
         composeRule
             .onNodeWithTag("edit_board_title_input")
             .performScrollTo()
             .assertTextContains("HN Custom Draft")
 
-        composeRule.onNodeWithTag("edit_board_toggle_pause_btn").performScrollTo().performClick()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.clickScrolledFormButton(
+            composeRule.onNodeWithTag("edit_board_toggle_pause_btn")
+        )
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.UpdateBoard(boardId = board.id, isActive = false) in actions)
     }
 
@@ -320,10 +299,8 @@ class UnsavedChangesGuardSheetsUiTest {
             .assertExists()
 
         // Pressing system Back prompts instead of silently auto-saving filters on dispose
-        pressSystemBack()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
-        composeRule.waitForIdle()
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
+        composeRule.confirmDiscardChanges()
 
         assertFalse(showSheet)
         assertTrue(MainAction.CloseFeedContextSheet in actions)
@@ -371,16 +348,15 @@ class UnsavedChangesGuardSheetsUiTest {
         composeRule.onNodeWithTag("settings_subpage_back_btn").performClick()
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertTrue(serverBackCount == 0)
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
+        composeRule.keepEditingChanges()
 
         composeRule.runOnUiThread {
             keyboard?.hide()
             focusManager?.clearFocus()
         }
         composeRule.waitForIdle()
-        pressSystemBack()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
+        composeRule.confirmDiscardChanges()
         assertTrue(serverBackCount == 1)
 
         // Cast page: type TV pairing code -> header Back prompts and Discard invokes onBack
@@ -393,7 +369,7 @@ class UnsavedChangesGuardSheetsUiTest {
         composeRule.onNodeWithTag("settings_subpage_back_btn").performClick()
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertTrue(castBackCount == 0)
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
+        composeRule.confirmDiscardChanges()
         assertTrue(castBackCount == 1)
     }
 
@@ -456,19 +432,21 @@ class UnsavedChangesGuardSheetsUiTest {
 
         // Dirty custom #tag -> tap paired "Fetch Full Article" -> Keep Editing dispatches neither
         composeRule.onNodeWithTag("entry_tag_input").performScrollTo().performTextInput("systems")
-        composeRule.onNodeWithTag("context_fetch_full_article_btn").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(
+            composeRule.onNodeWithTag("context_fetch_full_article_btn")
+        )
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertFalse(MainAction.CloseContextSheet in entryActions)
         assertFalse(MainAction.FetchFullArticle(article.id) in entryActions)
 
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.keepEditingChanges()
         assertTrue(entryActions.isEmpty())
 
         // Confirming Discard dispatches both CloseContextSheet and FetchFullArticle once
-        composeRule.onNodeWithTag("context_fetch_full_article_btn").performScrollTo().performClick()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.clickScrolledFormButton(
+            composeRule.onNodeWithTag("context_fetch_full_article_btn")
+        )
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.CloseContextSheet in entryActions)
         assertTrue(MainAction.FetchFullArticle(article.id) in entryActions)
 
@@ -480,11 +458,10 @@ class UnsavedChangesGuardSheetsUiTest {
             .onNodeWithTag("feed_rename_input")
             .performScrollTo()
             .performTextReplacement("Renamed Essay Feed")
-        composeRule.onNodeWithTag("feed_refresh_now_btn").performScrollTo().performClick()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithTag("feed_refresh_now_btn"))
         composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
         assertTrue(feedActions.isEmpty())
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertDoesNotExist()
+        composeRule.confirmDiscardChanges()
         assertTrue(MainAction.CloseFeedContextSheet in feedActions)
         assertTrue(MainAction.RefreshFeed(feed.id) in feedActions)
     }
