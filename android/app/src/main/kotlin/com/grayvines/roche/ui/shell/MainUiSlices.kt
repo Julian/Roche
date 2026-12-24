@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.shell
 
 import androidx.compose.runtime.Stable
+import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
@@ -121,6 +122,9 @@ data class InboxUiState(
     val hasMore: Boolean = false,
     val isLoadingMore: Boolean = false,
     val hasAnyEntriesInScope: Boolean? = null,
+    val batchDismissSummary: InboxBatchDismissSummary? = null,
+    val unscopedBatchDismissSummary: InboxBatchDismissSummary? = null,
+    val batchDismissSummaryByTag: Map<String, InboxBatchDismissSummary> = emptyMap(),
     val settings: Settings = Settings(),
 )
 
@@ -130,6 +134,7 @@ data class ListsUiState(
     val selectedCatalogCollectionId: String? = null,
     val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
     val readableEntryIds: Set<String> = emptySet(),
+    val entryById: Map<String, InboxEntry> = emptyMap(),
     val subscribedFeedIds: Set<String> = emptySet(),
     val resolvingMusicEntryId: String? = null,
     val isManualRefreshing: Boolean = false,
@@ -140,6 +145,7 @@ data class DiaryScreenUiState(
     val isInitialLoading: Boolean = true,
     val diary: DiaryUiState = DiaryUiState(),
     val readableEntryIds: Set<String> = emptySet(),
+    val entryById: Map<String, InboxEntry> = emptyMap(),
     val subscribedFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
@@ -212,6 +218,7 @@ data class ModalUiState(
     val activeTab: AppTab = AppTab.HOME,
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
+    val feedBatchDismissSummary: InboxBatchDismissSummary? = null,
     val subscribedFeedIds: Set<String> = feeds.mapTo(HashSet()) { it.id },
     val boards: List<BoardSummary> = emptyList(),
     val boardItemsByBoardId: Map<String, List<BoardItemView>> = emptyMap(),
@@ -397,6 +404,22 @@ internal fun InboxUiState.entriesForScope(feedId: String?, tag: String?): List<I
         tag != null -> resolveScopedTagEntries(tag)
         feedId != null -> resolveScopedFeedEntries(feedId)
         else -> resolveUnscopedFallbackEntries()
+    }
+
+internal fun InboxUiState.batchDismissSummaryForScope(
+    feedId: String?,
+    tag: String?,
+): InboxBatchDismissSummary? =
+    when {
+        feedId != null -> null
+        tag != null ->
+            batchDismissSummaryByTag[tag.lowercase(Locale.US)]
+                ?: batchDismissSummary.takeIf {
+                    selectedFeedId == null && selectedTag?.equals(tag, ignoreCase = true) == true
+                }
+        else ->
+            unscopedBatchDismissSummary
+                ?: batchDismissSummary.takeIf { selectedFeedId == null && selectedTag == null }
     }
 
 private fun InboxUiState.resolveScopedTagEntries(tag: String): List<InboxEntry> {

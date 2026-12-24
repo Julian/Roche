@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -29,6 +30,18 @@
     computeUnreadRemovalEffect,
   } from '../lib/utils/inboxUnread';
   import {
+    BATCH_DISMISS_UNDO_DURATION_MS,
+    buildBatchDismissCommitPayload,
+    buildBatchDismissConfirmOptions,
+    buildBatchDismissPreviewPayload,
+    canOfferBatchDismiss,
+    formatBatchDismissedToast,
+    formatBatchRestoredToast,
+    formatEmptyBatchDismissToast,
+    isBatchDismissEligibleItem,
+    type BatchDismissScope,
+  } from '../lib/utils/batchDismiss';
+  import {
     dismissItem,
     finishItem,
     restoreItem,
@@ -36,7 +49,7 @@
     toggleItemStar,
   } from '../lib/utils/itemActions';
   import { handleListKeyDown } from '../lib/utils/listNav';
-  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
+  import { createRouteFetch, isAbortError, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     isVideoItem,
     shouldAutoBackfillYouTube,
@@ -58,6 +71,7 @@
     formatOptionLabel,
     type HomeHrefOverrides,
   } from '../components/HomeSidebar.svelte';
+  import InboxOverflowMenu from '../components/InboxOverflowMenu.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import LoadMoreFooter from '../components/LoadMoreFooter.svelte';
@@ -100,7 +114,13 @@
 
   let searchDraft = $state('');
   let selectedIdx = $state(-1);
-  let batchBusy = $state(false);
+  let loadedFilterKey = $state('');
+  let streamHeadingEl = $state<HTMLHeadingElement | null>(null);
+  let batchInFlight = false;
+  let batchPreviewController: AbortController | null = null;
+  let batchRequestBusy = $state(false);
+  let batchUndoInFlight = $state(0);
+  let overflowBusy = $derived(batchRequestBusy || batchUndoInFlight > 0);
   let feedInboxBusy = $state(false);
   const ytBackfill = new YouTubeBackfillController();
   const kbdActionBusy = new Set<string>();
@@ -115,6 +135,9 @@
   let feedParam = $derived(router.route.query.get('feed') ?? '');
   let tagParam = $derived(router.route.query.get('tag') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
+  let currentFilterKey = $derived(
+    `${statusParam}|${kindParam}|${feedParam}|${tagParam}|${qParam}`,
+  );
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let activeBackfillCursor = $derived(activeFeed ? ytBackfill.cursorFor(activeFeed.id) : null);
@@ -202,19 +225,26 @@
     showInProgress ? items.filter((item) => !inProgressIds.has(item.id)) : items,
   );
 
-  let shownNewIds = $derived(
-    visibleStreamItems
-      .filter((i) => Boolean(i.feed_id) && i.status === 'unread' && !i.is_finished)
-      .map((i) => i.id),
-  );
+  let shownNewIds = $derived.by(() => {
+    if (loadedFilterKey !== currentFilterKey) return [];
+    const queuedIds = audioQueue.queuedIds;
+    return visibleStreamItems
+      .filter((item) => isBatchDismissEligibleItem(item, queuedIds))
+      .map((item) => item.id);
+  });
 
   let canBatchDismiss = $derived(
-    statusParam === 'new' &&
-      (hasNarrowingFilters
-        ? shownNewIds.length > 0
-        : feedParam
-          ? shownNewIds.length > 0 || (activeFeed?.unread_count ?? 0) > 0
-          : totalUnread > 0),
+    canOfferBatchDismiss({
+      statusParam,
+      hasNarrowingFilters,
+      feedParam,
+      isDefaultView,
+      shownNewCount: shownNewIds.length,
+      activeFeedUnreadCount: activeFeed?.unread_count ?? 0,
+      totalUnread,
+      visibleStreamCount: visibleStreamItems.length,
+      hasMore,
+    }),
   );
 
   let dayGroups = $derived.by(() => {
@@ -382,6 +412,7 @@
     } = options;
 
     const expectedEpoch = pager.reset();
+    const requestFilterKey = currentFilterKey;
 
     const perPage = preserveLoadedWindow
       ? computeReloadWindowPerPage(items.length, PER_PAGE)
@@ -400,6 +431,7 @@
           streamTitlePlain = pageData.title_plain ?? {};
           streamFaviconCandidates = pageData.favicon_candidates ?? {};
           hasMore = pageData.has_more;
+          loadedFilterKey = requestFilterKey;
           hasLoadedStreamOnce = true;
           if (!preserveSelection) {
             selectedIdx = -1;
@@ -410,6 +442,7 @@
           if (clearOnError) {
             items = [];
             hasMore = false;
+            loadedFilterKey = '';
           }
           hasLoadedStreamOnce = true;
         },
@@ -474,15 +507,16 @@
   });
 
   $effect(() => {
-    void statusParam;
-    void kindParam;
-    void feedParam;
-    void tagParam;
-    void qParam;
+    void currentFilterKey;
     untrack(() => {
+      abortBatchPreview();
       void loadStream({ clearOnError: true });
     });
     return () => streamFetch.abort();
+  });
+
+  onDestroy(() => {
+    abortBatchPreview();
   });
 
   $effect(() => {
@@ -639,45 +673,138 @@
     router.navigate(buildHomeHref({ q: searchDraft.trim() || null }));
   }
 
-  async function handleBatchDismiss(): Promise<void> {
-    if (batchBusy) return;
-    const dismissCount = hasNarrowingFilters
-      ? shownNewIds.length
-      : feedParam
-        ? (activeFeed?.unread_count ?? shownNewIds.length)
-        : totalUnread;
-    if (dismissCount > 1) {
-      const confirmMsg = hasNarrowingFilters
-        ? `Dismiss ${dismissCount} shown new items?`
-        : feedParam && activeFeed
-          ? `Dismiss ${dismissCount} new items in ${displayFeedLabel(activeFeed)}?`
-          : `Dismiss all ${dismissCount} new items in Inbox?`;
-      const confirmed = await confirmDialog.ask({
-        title: 'Dismiss New Items',
-        message: confirmMsg,
-        confirmLabel: 'Dismiss',
-        destructive: true,
-      });
-      if (!confirmed || batchBusy) {
+  function abortBatchPreview(): void {
+    if (batchPreviewController) {
+      batchPreviewController.abort();
+      batchPreviewController = null;
+    }
+  }
+
+  async function restoreFocusAfterBatch(overflowTriggerEl: HTMLElement | null): Promise<void> {
+    await tick();
+    if (typeof document === 'undefined' || streamFetch.destroyed) return;
+    if (document.activeElement !== document.body) return;
+    if (
+      overflowTriggerEl &&
+      overflowTriggerEl.isConnected &&
+      !('disabled' in overflowTriggerEl && (overflowTriggerEl as HTMLButtonElement).disabled)
+    ) {
+      overflowTriggerEl.focus();
+      return;
+    }
+    if (streamHeadingEl?.isConnected) {
+      streamHeadingEl.focus();
+    }
+  }
+
+  async function handleBatchDismiss(
+    scope: BatchDismissScope,
+    overflowTriggerEl: HTMLElement | null,
+  ): Promise<void> {
+    if (batchInFlight || batchUndoInFlight > 0) return;
+    const filterKeyAtStart = currentFilterKey;
+    const previewController = new AbortController();
+    batchInFlight = true;
+    batchRequestBusy = true;
+    batchPreviewController = previewController;
+    let shouldRestoreFocus = false;
+
+    try {
+      const preview = await endpoints.items.dismissBatch(
+        buildBatchDismissPreviewPayload(scope),
+        previewController.signal,
+      );
+      if (batchPreviewController === previewController) {
+        batchPreviewController = null;
+      }
+      batchRequestBusy = false;
+      if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
+
+      if (preview.archived_count === 0 || preview.archived_ids.length === 0) {
+        toast.show(formatEmptyBatchDismissToast(scope, preview));
+        shouldRestoreFocus = true;
         return;
       }
-    }
-    batchBusy = true;
-    try {
-      const payload = hasNarrowingFilters
-        ? { item_ids: shownNewIds, feed_id: null, all_unread: false }
-        : feedParam
-          ? { item_ids: [], feed_id: feedParam, all_unread: false }
-          : { item_ids: [], feed_id: null, all_unread: true };
-      const res = await endpoints.items.dismissBatch(payload);
-      toast.show(`Dismissed ${res.archived_count} item${res.archived_count === 1 ? '' : 's'}`);
-      await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss items.', {
-        isError: true,
+
+      const confirmOpts = buildBatchDismissConfirmOptions(scope, preview);
+      const confirmed = await confirmDialog.ask({
+        ...confirmOpts,
+        triggerEl: overflowTriggerEl,
+        fallbackFocusEl: streamHeadingEl,
       });
+      if (!confirmed || streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
+
+      batchRequestBusy = true;
+      const res = await endpoints.items.dismissBatch(
+        buildBatchDismissCommitPayload(scope, preview.archived_ids),
+      );
+
+      if (streamFetch.destroyed) {
+        void refresh.syncUnread();
+        refresh.invalidateData();
+      } else {
+        pager.clearExcluded();
+        await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
+        shouldRestoreFocus = true;
+      }
+
+      if (res.archived_count === 0) {
+        if (!streamFetch.destroyed) {
+          toast.show(formatEmptyBatchDismissToast(scope, res));
+        }
+        return;
+      }
+
+      const archivedIds = res.archived_ids;
+      const remainingCount = preview.remaining_count;
+      toast.show(formatBatchDismissedToast(res.archived_count, remainingCount), {
+        durationMs: BATCH_DISMISS_UNDO_DURATION_MS,
+        onUndo:
+          archivedIds.length > 0
+            ? async () => {
+                const mountedAtStart = !streamFetch.destroyed;
+                if (mountedAtStart) {
+                  batchUndoInFlight += 1;
+                }
+                try {
+                  const restored = await endpoints.items.restoreBatch({
+                    item_ids: archivedIds,
+                  });
+                  if (!streamFetch.destroyed) {
+                    pager.clearExcluded();
+                    await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
+                  } else {
+                    void refresh.syncUnread();
+                    refresh.invalidateData();
+                  }
+                  toast.show(formatBatchRestoredToast(restored.restored_count));
+                } finally {
+                  if (mountedAtStart) {
+                    batchUndoInFlight = Math.max(0, batchUndoInFlight - 1);
+                  }
+                }
+              }
+            : undefined,
+      });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (!streamFetch.destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss items.', {
+          isError: true,
+        });
+        if (currentFilterKey === filterKeyAtStart) {
+          shouldRestoreFocus = true;
+        }
+      }
     } finally {
-      batchBusy = false;
+      if (batchPreviewController === previewController) {
+        batchPreviewController = null;
+      }
+      batchRequestBusy = false;
+      batchInFlight = false;
+      if (shouldRestoreFocus && !streamFetch.destroyed && currentFilterKey === filterKeyAtStart) {
+        void restoreFocusAfterBatch(overflowTriggerEl);
+      }
     }
   }
 
@@ -1044,7 +1171,7 @@
             size="md"
           />
         {/if}
-        <h2>{viewTitle}</h2>
+        <h2 bind:this={streamHeadingEl} tabindex="-1">{viewTitle}</h2>
         <span class="list-count-badge">{streamCountBadge}</span>
         {#if activeFeed && !activeFeed.show_in_inbox}
           <span class="badge badge-dismissed">Hidden from inbox</span>
@@ -1097,20 +1224,39 @@
         {/if}
 
         {#if canBatchDismiss}
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            disabled={batchBusy}
-            onclick={handleBatchDismiss}
-          >
-            {#if hasNarrowingFilters}
-              Dismiss Shown New ({shownNewIds.length})
-            {:else if feedParam}
-              Dismiss Feed New ({activeFeed?.unread_count ?? shownNewIds.length})
-            {:else}
-              Dismiss All New
-            {/if}
-          </button>
+          <InboxOverflowMenu
+            {hasNarrowingFilters}
+            shownNewCount={shownNewIds.length}
+            feedId={feedParam || null}
+            resetKey={currentFilterKey}
+            busy={overflowBusy}
+            onDismissShown={(triggerEl) =>
+              void handleBatchDismiss({ kind: 'shown', itemIds: [...shownNewIds] }, triggerEl)}
+            onDismissOlderThan={(days, triggerEl) =>
+              void handleBatchDismiss(
+                feedParam
+                  ? {
+                      kind: 'feed',
+                      feedId: feedParam,
+                      feedLabel: activeFeed ? displayFeedLabel(activeFeed) : 'this feed',
+                      olderThanDays: days,
+                    }
+                  : { kind: 'inbox', olderThanDays: days },
+                triggerEl,
+              )}
+            onDismissAll={(triggerEl) =>
+              void handleBatchDismiss(
+                feedParam
+                  ? {
+                      kind: 'feed',
+                      feedId: feedParam,
+                      feedLabel: activeFeed ? displayFeedLabel(activeFeed) : 'this feed',
+                      olderThanDays: null,
+                    }
+                  : { kind: 'inbox', olderThanDays: null },
+                triggerEl,
+              )}
+          />
         {/if}
       </div>
     </div>

@@ -79,10 +79,16 @@ class TopBarOverflowConsistencyTest {
         composeRule.onNodeWithTag("inbox_more_btn").performClick()
         composeRule.onNodeWithText("Dismiss All").assertExists()
         composeRule.onNodeWithTag("archive_all_btn").performClick()
-        assertFalse(dispatched.contains(MainAction.ArchiveVisibleEntries))
+        assertFalse(dispatched.any { it is MainAction.ArchiveVisibleEntries })
 
         composeRule.onNodeWithTag("confirm_archive_all_btn").performClick()
-        assertTrue(dispatched.contains(MainAction.ArchiveVisibleEntries))
+        assertTrue(
+            dispatched.any {
+                it is MainAction.ArchiveVisibleEntries &&
+                    it.olderThanDays == null &&
+                    it.expectedMaxCount == 1
+            }
+        )
     }
 
     @Test
@@ -127,7 +133,13 @@ class TopBarOverflowConsistencyTest {
         composeRule.onNodeWithTag("inbox_more_btn").performClick()
         composeRule.onNodeWithTag("archive_all_btn").performClick()
         composeRule.onNodeWithTag("confirm_archive_all_btn").performClick()
-        assertTrue(dispatched.contains(MainAction.ArchiveVisibleEntries))
+        assertTrue(
+            dispatched.any {
+                it is MainAction.ArchiveVisibleEntries &&
+                    it.olderThanDays == null &&
+                    it.expectedMaxCount == 1
+            }
+        )
     }
 
     @Test

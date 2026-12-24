@@ -4,6 +4,7 @@ export interface ToastItem {
   isError: boolean;
   undoLabel: string;
   onUndo?: () => void | Promise<void>;
+  durationMs: number;
 }
 
 const DEFAULT_DURATION_MS = 7_000;
@@ -24,12 +25,14 @@ class ToastStore {
     } = {},
   ): number {
     const id = this.#nextId++;
+    const durationMs = opts.durationMs ?? DEFAULT_DURATION_MS;
     const item: ToastItem = {
       id,
       message,
       isError: Boolean(opts.isError),
       undoLabel: opts.undoLabel ?? 'Undo',
       onUndo: opts.onUndo,
+      durationMs,
     };
 
     // Keep a small stack of up to MAX_TOASTS active toasts. Only deduplicate identical
@@ -53,7 +56,7 @@ class ToastStore {
     }
 
     this.items = next;
-    this.scheduleDismiss(id, opts.durationMs ?? DEFAULT_DURATION_MS);
+    this.scheduleDismiss(id, durationMs);
     return id;
   }
 
@@ -64,12 +67,13 @@ class ToastStore {
     this.items = [];
   }
 
-  scheduleDismiss(id: number, delayMs = DEFAULT_DURATION_MS): void {
+  scheduleDismiss(id: number, delayMs?: number): void {
     this.pause(id);
-    if (!this.items.some((t) => t.id === id)) return;
+    const found = this.items.find((t) => t.id === id);
+    if (!found) return;
     const t = setTimeout(() => {
       this.dismiss(id);
-    }, delayMs);
+    }, delayMs ?? found.durationMs);
     this.#timers.set(id, t);
   }
 

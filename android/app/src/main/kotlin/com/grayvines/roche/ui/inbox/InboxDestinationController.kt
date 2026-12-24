@@ -1,6 +1,10 @@
 package com.grayvines.roche.ui.inbox
 
+import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
+import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.DEFAULT_INBOX_PAGE_SIZE
+import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.InboxWindowData
 import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
@@ -21,6 +25,8 @@ import com.grayvines.roche.ui.shell.scopeOriginTab
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedTag
 import com.grayvines.roche.ui.shell.stateInDestination
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -91,7 +97,16 @@ private data class RetainedScopeSnapshot(
     val unscoped: List<InboxEntry>,
     val byFeed: Map<String, List<InboxEntry>>,
     val byTag: Map<String, List<InboxEntry>>,
-)
+    val unscopedSummary: InboxBatchDismissSummary?,
+    val summaryByTag: Map<String, InboxBatchDismissSummary>,
+) {
+    fun summaryForScope(feedId: String?, tag: String?): InboxBatchDismissSummary? =
+        when {
+            feedId != null -> null
+            tag != null -> summaryByTag[tag.lowercase(Locale.US)]
+            else -> unscopedSummary
+        }
+}
 
 /**
  * Bounded in-memory cache of the most recently hydrated unscoped and scoped Inbox slices for the
@@ -105,6 +120,8 @@ private class InboxRetainedScopeCache {
     private var fallbackByTag: Map<String, List<InboxEntry>> = emptyMap()
     private val scopedByFeed = LinkedHashMap<String, List<InboxEntry>>()
     private val scopedByTag = LinkedHashMap<String, List<InboxEntry>>()
+    private var unscopedSummary: InboxBatchDismissSummary? = null
+    private val scopedSummaryByTag = LinkedHashMap<String, InboxBatchDismissSummary>()
     private val windowByScope = LinkedHashMap<InboxPaginationKey, InboxWindowData>()
 
     @Synchronized
@@ -126,6 +143,7 @@ private class InboxRetainedScopeCache {
     fun recordAndSnapshot(
         query: InboxWindowQuery,
         effectiveVisible: List<InboxEntry>,
+        effectiveSummary: InboxBatchDismissSummary,
     ): RetainedScopeSnapshot {
         val filterKey = InboxFilterKey(query.filter, query.formatFilter)
         if (activeFilterKey != filterKey) {
@@ -135,16 +153,21 @@ private class InboxRetainedScopeCache {
             fallbackByTag = emptyMap()
             scopedByFeed.clear()
             scopedByTag.clear()
+            unscopedSummary = null
+            scopedSummaryByTag.clear()
         }
         when {
             query.selectedTag != null -> {
-                putBounded(scopedByTag, query.selectedTag.lowercase(Locale.US), effectiveVisible)
+                val normalizedTag = query.selectedTag.lowercase(Locale.US)
+                putBounded(scopedByTag, normalizedTag, effectiveVisible)
+                putBounded(scopedSummaryByTag, normalizedTag, effectiveSummary)
             }
             query.selectedFeedId != null -> {
                 putBounded(scopedByFeed, query.selectedFeedId, effectiveVisible)
             }
             else -> {
                 unscoped = effectiveVisible
+                unscopedSummary = effectiveSummary
                 val buckets =
                     buildInboxScopeBuckets(effectiveVisible, query.filter, query.formatFilter)
                 fallbackByFeed = buckets.entriesByFeedId
@@ -158,13 +181,15 @@ private class InboxRetainedScopeCache {
             unscoped = unscoped,
             byFeed = mergedByFeed,
             byTag = mergedByTag,
+            unscopedSummary = unscopedSummary,
+            summaryByTag = scopedSummaryByTag.toMap(),
         )
     }
 
-    private fun putBounded(
-        target: LinkedHashMap<String, List<InboxEntry>>,
+    private fun <V> putBounded(
+        target: LinkedHashMap<String, V>,
         key: String,
-        value: List<InboxEntry>,
+        value: V,
     ) {
         target.remove(key)
         target[key] = value
@@ -363,8 +388,42 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 effectiveVisible = effectiveVisible,
                 optimisticFavorites = local.optimisticFavorites,
             )
-        val retained = retainedScopes.recordAndSnapshot(window.query, effectiveVisible)
-        return InboxUiState(
+        val effectiveSummary =
+            adjustBatchDismissSummaryForOptimisticStars(
+                base = data.batchDismissSummary,
+                query = window.query,
+                loadedEntriesById = data.entryById,
+                audioQueueEntryIds = data.audioQueueEntryIds,
+                optimisticFavorites = local.optimisticFavorites,
+                lookupRecentEntry = env.domainStreams.recentEntries::get,
+            )
+        val retained =
+            retainedScopes.recordAndSnapshot(window.query, effectiveVisible, effectiveSummary)
+        return buildLoadedInboxState(
+            window = window,
+            data = data,
+            effectiveVisible = effectiveVisible,
+            effectiveById = effectiveById,
+            retained = retained,
+            settings = settings,
+            nav = nav,
+            local = local,
+            flags = flags,
+        )
+    }
+
+    private fun buildLoadedInboxState(
+        window: InboxWindowSnapshot,
+        data: InboxWindowData,
+        effectiveVisible: List<InboxEntry>,
+        effectiveById: Map<String, InboxEntry>,
+        retained: RetainedScopeSnapshot,
+        settings: Settings,
+        nav: InboxNavScopeKey,
+        local: InboxTransientFlags,
+        flags: InboxFeatureFlags,
+    ): InboxUiState =
+        InboxUiState(
             isInitialLoading = false,
             activeFilter = window.query.filter,
             activeFormatFilter = window.query.formatFilter,
@@ -383,7 +442,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             tags = data.tags,
             audioQueueEntryIds = data.audioQueueEntryIds,
             isManualRefreshing = flags.isManualRefreshing,
-            isSyncing = isSyncing,
+            isSyncing = local.isSyncing || flags.isSyncActive,
             inFlightOfflineEntryIds = flags.inFlightOfflineEntryIds,
             refreshingFeedIds = local.refreshingFeedIds,
             backfillingFeedId = local.backfillingFeedId,
@@ -391,9 +450,11 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             hasMore = data.hasMore,
             isLoadingMore = flags.isLoadingMore || window.isLoadingMore,
             hasAnyEntriesInScope = data.hasAnyInScope,
+            batchDismissSummary = retained.summaryForScope(nav.selectedFeedId, nav.selectedTag),
+            unscopedBatchDismissSummary = retained.unscopedSummary,
+            batchDismissSummaryByTag = retained.summaryByTag,
             settings = settings,
         )
-    }
 
     private fun loadingInboxState(
         window: InboxWindowSnapshot,
@@ -493,3 +554,108 @@ internal fun InboxWindowQuery.toPaginationKey(): InboxPaginationKey =
         selectedFeedId = selectedFeedId,
         selectedTag = selectedTag,
     )
+
+private class MutableSummaryCounts(
+    private val base: InboxBatchDismissSummary,
+    var dismissible: Int = base.dismissibleCount,
+    var older7d: Int = base.olderThan7DaysCount,
+    var older30d: Int = base.olderThan30DaysCount,
+    var protectedCount: Int = base.protectedCount,
+    var protectedOlder7d: Int = base.protectedOlderThan7DaysCount,
+    var protectedOlder30d: Int = base.protectedOlderThan30DaysCount,
+) {
+    fun toSummary(): InboxBatchDismissSummary {
+        val clampedDismissible = dismissible.coerceAtLeast(0)
+        val clampedOlder7d = older7d.coerceIn(0, clampedDismissible)
+        val clampedOlder30d = older30d.coerceIn(0, clampedOlder7d)
+        val clampedProtected = protectedCount.coerceAtLeast(0)
+        val clampedProtOlder7d = protectedOlder7d.coerceIn(0, clampedProtected)
+        val clampedProtOlder30d = protectedOlder30d.coerceIn(0, clampedProtOlder7d)
+        return base.copy(
+            dismissibleCount = clampedDismissible,
+            olderThan7DaysCount = clampedOlder7d,
+            olderThan30DaysCount = clampedOlder30d,
+            protectedCount = clampedProtected,
+            protectedOlderThan7DaysCount = clampedProtOlder7d,
+            protectedOlderThan30DaysCount = clampedProtOlder30d,
+        )
+    }
+}
+
+internal fun adjustBatchDismissSummaryForOptimisticStars(
+    base: InboxBatchDismissSummary,
+    query: InboxWindowQuery,
+    loadedEntriesById: Map<String, InboxEntry>,
+    audioQueueEntryIds: List<String>,
+    optimisticFavorites: Map<String, Boolean>,
+    lookupRecentEntry: (String) -> InboxEntry?,
+    nowInstant: Instant = Instant.now(),
+): InboxBatchDismissSummary {
+    if (
+        query.selectedFeedId != null ||
+            query.filter == InboxFilter.ARCHIVED ||
+            query.filter == InboxFilter.FINISHED
+    ) {
+        return InboxBatchDismissSummary()
+    }
+    if (query.filter != InboxFilter.STARRED || optimisticFavorites.isEmpty()) return base
+    val queueSet = audioQueueEntryIds.toHashSet()
+    val cutoff7d =
+        base.cutoff7dIso?.let(::parseIsoInstant)
+            ?: nowInstant.minus(BATCH_DISMISS_OLDER_THAN_7_DAYS.toLong(), ChronoUnit.DAYS)
+    val cutoff30d =
+        base.cutoff30dIso?.let(::parseIsoInstant)
+            ?: nowInstant.minus(BATCH_DISMISS_OLDER_THAN_30_DAYS.toLong(), ChronoUnit.DAYS)
+    val counts = MutableSummaryCounts(base)
+    for ((id, targetFav) in optimisticFavorites) {
+        val persisted =
+            if (targetFav) {
+                loadedEntriesById[id] ?: lookupRecentEntry(id)
+            } else {
+                loadedEntriesById[id]
+            } ?: continue
+        if (isOptimisticStarSummaryCandidate(persisted, targetFav, query)) {
+            applyOptimisticStarDelta(counts, persisted, targetFav, queueSet, cutoff7d, cutoff30d)
+        }
+    }
+    return counts.toSummary()
+}
+
+private fun isOptimisticStarSummaryCandidate(
+    persisted: InboxEntry,
+    targetFav: Boolean,
+    query: InboxWindowQuery,
+): Boolean =
+    persisted.isNew &&
+        persisted.inFeedInbox &&
+        persisted.isFavorite != targetFav &&
+        matchesScope(
+            entry = persisted.copy(isFavorite = true),
+            filter = query.filter,
+            selectedTag = query.selectedTag,
+            selectedFeedId = query.selectedFeedId,
+            formatFilter = query.formatFilter,
+        )
+
+private fun applyOptimisticStarDelta(
+    counts: MutableSummaryCounts,
+    persisted: InboxEntry,
+    targetFav: Boolean,
+    queueSet: Set<String>,
+    cutoff7d: Instant,
+    cutoff30d: Instant,
+) {
+    val delta = if (targetFav) 1 else -1
+    val effInstant = parseIsoInstant(persisted.publishedAt) ?: parseIsoInstant(persisted.createdAt)
+    val isOlder7d = effInstant != null && effInstant.isBefore(cutoff7d)
+    val isOlder30d = effInstant != null && effInstant.isBefore(cutoff30d)
+    if (persisted.isInProgress || persisted.id in queueSet) {
+        counts.protectedCount += delta
+        if (isOlder7d) counts.protectedOlder7d += delta
+        if (isOlder30d) counts.protectedOlder30d += delta
+    } else {
+        counts.dismissible += delta
+        if (isOlder7d) counts.older7d += delta
+        if (isOlder30d) counts.older30d += delta
+    }
+}

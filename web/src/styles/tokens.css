@@ -18,6 +18,9 @@
   --accent-fill: light-dark(#8f1d18, #a52b24);
   --accent-fill-hover: light-dark(#53120e, #87201a);
   --accent-on-fill: #fbf7ed;
+  --danger-fill: light-dark(#9e1c16, #b82c26);
+  --danger-fill-hover: light-dark(#6e110d, #96201b);
+  --danger-on-fill: #fbf7ed;
   --badge-bg: light-dark(#f1ead8, #2a241d);
   --shadow-art: light-dark(rgba(26, 22, 17, 0.14), rgba(0, 0, 0, 0.45));
 

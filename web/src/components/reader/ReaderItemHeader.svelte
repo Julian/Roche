@@ -248,7 +248,7 @@
           type="button"
           class="btn btn-small btn-ghost"
           title="Play next in Up Next"
-          aria-label="Play episode next"
+          aria-label="Play Next episode"
           disabled={audioQueueBusy}
           onclick={() => void onPlayNextInQueue()}
         >

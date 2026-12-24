@@ -75,12 +75,13 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
         if (vpWidth > 880) {
           await expect(page.locator('aside.inbox-sidebar')).toBeVisible();
           await expect(page.locator('aside.inbox-sidebar')).toContainText('Editorial Essays');
-          // Clicking a 0-unread feed must not render a "Dismiss Feed New (0)" button
+          // Clicking a 0-unread feed must not render inline dismiss or overflow actions controls
           await page
             .locator('aside.inbox-sidebar a', { hasText: 'Editorial Essays' })
             .click();
           await expect(page.locator('.home-stream-title-group h2')).toHaveText('Editorial Essays');
           await expect(page.locator('button', { hasText: /Dismiss Feed New/ })).toHaveCount(0);
+          await expect(page.locator('button[aria-label="More inbox actions"]')).toHaveCount(0);
           await expect(page.locator('a', { hasText: 'Show all items in Editorial Essays' })).toBeVisible();
           await page.locator('.active-filters a', { hasText: 'Clear filters' }).click();
           await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');

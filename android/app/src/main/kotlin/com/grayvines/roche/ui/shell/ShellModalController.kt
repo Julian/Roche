@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -47,6 +48,7 @@ private data class ModalDataPayload(
     val activeTab: AppTab = AppTab.HOME,
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
+    val feedBatchDismissSummary: InboxBatchDismissSummary? = null,
     val subscribedFeedIds: Set<String> = emptySet(),
     val boards: List<BoardSummary> = emptyList(),
     val boardItems: Map<String, List<BoardItemView>> = emptyMap(),
@@ -251,6 +253,7 @@ internal class ShellModalController(
             ModalDataPayload(
                 feeds = listOfNotNull(data.feed),
                 tags = data.tags,
+                feedBatchDismissSummary = data.batchDismissSummary,
                 backfillingFeedId = backfillingId,
                 feedBackfillCursors = cursors,
             )
@@ -458,6 +461,7 @@ internal class ShellModalController(
             activeTab = payload.activeTab,
             tags = payload.tags,
             feeds = payload.feeds,
+            feedBatchDismissSummary = payload.feedBatchDismissSummary,
             subscribedFeedIds =
                 payload.subscribedFeedIds.ifEmpty { payload.feeds.mapTo(HashSet()) { it.id } },
             boards = payload.boards,

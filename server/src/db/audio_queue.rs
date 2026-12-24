@@ -582,7 +582,10 @@ impl<'a> AudioQueueRepo<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
-    use roche_core::domain::{ArchiveBatchScope, AudioQueuePlacement, FeedType, ProgressSource};
+    use roche_core::domain::{
+        ArchiveBatchOptions, ArchiveBatchScope, AudioQueuePlacement, FeedType, ItemStatus,
+        ProgressSource,
+    };
     use url::Url;
 
     use super::*;
@@ -862,20 +865,47 @@ mod tests {
         .unwrap();
         assert!(autofin_tomb.is_some(), "auto-finish must auto-prune audio queue with tombstone");
 
-        // Auto-prune on batch dismiss records tombstone
-        db.items()
-            .archive_batch(&ArchiveBatchScope::Items { item_ids: vec![ep4.clone()], feed_id: None })
+        // Batch dismiss protects Audio Up Next items: leaves ep4 unread & queued with no tombstone
+        let batch_outcome = db
+            .items()
+            .archive_batch(
+                &ArchiveBatchScope::Items { item_ids: vec![ep4.clone()], feed_id: None },
+                ArchiveBatchOptions::default(),
+            )
             .await
             .unwrap();
-        let batch_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep4);
-        let batch_tomb: Option<String> = sqlx::query_scalar(
+        assert_eq!(batch_outcome.archived_count, 0);
+        assert_eq!(batch_outcome.archived_ids, Vec::<String>::new());
+        assert_eq!(batch_outcome.protected_count, 1);
+        assert_eq!(db.items().get(ep4).await.unwrap().unwrap().status, ItemStatus::Unread);
+        assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 2);
+        let ep4_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, ep4);
+        let pre_dismiss_tomb: Option<String> = sqlx::query_scalar(
             "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
         )
-        .bind(&batch_key)
+        .bind(&ep4_key)
         .fetch_optional(db.pool())
         .await
         .unwrap();
-        assert!(batch_tomb.is_some(), "batch dismiss must auto-prune audio queue with tombstone");
+        assert!(
+            pre_dismiss_tomb.is_none(),
+            "batch dismiss must not prune or tombstone Audio Up Next items"
+        );
+
+        // Single-item dismiss still auto-prunes Audio Up Next and records tombstone
+        assert!(db.items().dismiss(ep4).await.unwrap());
+        assert_eq!(db.items().get(ep4).await.unwrap().unwrap().status, ItemStatus::Archived);
+        let dismiss_tomb: Option<String> = sqlx::query_scalar(
+            "SELECT hlc FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&ep4_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(
+            dismiss_tomb.is_some(),
+            "single-item dismiss must auto-prune audio queue with tombstone"
+        );
 
         // Remaining item is ep3; clear removes it and writes tombstone
         assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 1);

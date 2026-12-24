@@ -139,6 +139,7 @@ private fun FeedContextSheetSlot(
     val hasMoreBackfill = state.feedBackfillCursors[contextFeed.id]?.hasMore != false
     FeedContextBottomSheet(
         feed = contextFeed,
+        batchDismissSummary = state.feedBatchDismissSummary,
         availableTags = state.tags.map { it.name },
         defaultVolumeBoost = state.settings.defaultVolumeBoost,
         isBackfilling = state.backfillingFeedId == contextFeed.id,

@@ -20,6 +20,7 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.deleteRecentAutoLogInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
+import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.ItemStateRow
 import com.grayvines.roche.data.local.ItemTagRow
 import com.grayvines.roche.data.local.PersistedHlcClock
@@ -120,6 +121,8 @@ internal constructor(
         selectedTag: String?,
         searchQuery: String,
         optimisticFavorites: Map<String, Boolean>,
+        olderThanDays: Int? = null,
+        cutoffIso: String? = null,
     ): List<String> =
         findMatchingUnreadIdsInDao(
             dao = dao,
@@ -129,6 +132,8 @@ internal constructor(
             selectedTag = selectedTag,
             searchQuery = searchQuery,
             optimisticFavorites = optimisticFavorites,
+            olderThanDays = olderThanDays,
+            cutoffIso = cutoffIso,
         )
 
     internal suspend fun searchWorkspace(
@@ -229,25 +234,16 @@ internal constructor(
         }
     }
 
-    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>) {
-        if (snapshots.isEmpty()) return
+    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>): Int {
+        if (snapshots.isEmpty()) return 0
         val nodeId = localPeerIdProvider()
-        val anyUpdated = database.inWriteTx {
-            snapshots.fold(false) { updated, snapshot ->
-                restoreStatusInTx(
-                    dao = dao,
-                    itemId = snapshot.itemId,
-                    status = snapshot.previousStatus,
-                    readAt = snapshot.previousReadAt,
-                    wasFinished = snapshot.wasFinished,
-                    previousProgress = snapshot.previousProgress,
-                    nodeId = nodeId,
-                ) || updated
-            }
+        val restoredCount = database.inWriteTx {
+            restoreBatchSnapshotsInTx(dao = dao, snapshots = snapshots, nodeId = nodeId)
         }
-        if (anyUpdated) {
+        if (restoredCount > 0) {
             mutationNotifier.notifyLocalMutation()
         }
+        return restoredCount
     }
 
     suspend fun setReadState(itemId: String, isRead: Boolean) {
@@ -368,28 +364,49 @@ internal constructor(
         entryIds: List<String>,
         feedId: String? = null,
         allUnread: Boolean = false,
+        olderThanDays: Int? = null,
+        cutoffIso: String? = null,
     ): List<ArchiveStateSnapshot> =
+        archiveBatchWithOutcome(
+                entryIds = entryIds,
+                feedId = feedId,
+                allUnread = allUnread,
+                olderThanDays = olderThanDays,
+                cutoffIso = cutoffIso,
+            )
+            .snapshots
+
+    internal suspend fun archiveBatchWithOutcome(
+        entryIds: List<String>,
+        feedId: String? = null,
+        allUnread: Boolean = false,
+        olderThanDays: Int? = null,
+        cutoffIso: String? = null,
+        expectedMaxCount: Int? = null,
+    ): BatchDismissOutcome =
         withContext(dispatchers.default) {
             val nodeId = localPeerIdProvider()
             val audioIdsToEvict = ArrayList<String>()
-            val snapshots = database.inWriteTx {
-                val targetIds = resolveArchiveBatchTargetIds(dao, entryIds, feedId, allUnread)
-                val unarchivedItems = dao.getUnarchivedItemStates().filter { it.id in targetIds }
-                if (unarchivedItems.isEmpty()) {
-                    emptyList()
-                } else {
-                    collectBatchDismissSnapshots(unarchivedItems, audioIdsToEvict).also {
-                        commitBatchDismissInDao(dao, unarchivedItems, nowUtcIso(), nodeId)
-                    }
-                }
+            val outcome = database.inWriteTx {
+                executeBatchDismissInTx(
+                    dao = dao,
+                    entryIds = entryIds,
+                    feedId = feedId,
+                    allUnread = allUnread,
+                    olderThanDays = olderThanDays,
+                    cutoffIso = cutoffIso,
+                    expectedMaxCount = expectedMaxCount,
+                    audioIdsToEvict = audioIdsToEvict,
+                    nodeId = nodeId,
+                )
             }
-            if (snapshots.isNotEmpty()) {
+            if (outcome.snapshots.isNotEmpty()) {
                 for (audioItemId in audioIdsToEvict) {
                     offlineCacheManager.setOfflineCacheState(itemId = audioItemId, enabled = false)
                 }
                 mutationNotifier.notifyLocalMutation()
             }
-            snapshots
+            outcome
         }
 
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
@@ -669,11 +686,20 @@ internal constructor(
 }
 
 internal const val DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT = 24
+internal const val BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE =
+    "New items arrived while confirming — please review and try again"
 private const val INBOX_ID_LOOKUP_CHUNK_SIZE = 450
+private const val INBOX_STATE_UNREAD = "unread"
+private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val AUDIO_CONTENT_TYPE = "audio"
 internal const val MIN_READ_PROGRESS = 0.0
 private const val MAX_READ_PROGRESS = 1.0
 private const val AUTO_FINISH_PROGRESS_THRESHOLD = 0.98
+
+internal data class BatchDismissOutcome(
+    val snapshots: List<ArchiveStateSnapshot> = emptyList(),
+    val abortedNewItemsArrived: Boolean = false,
+)
 
 internal data class ArchiveTransition(
     val snapshot: ArchiveStateSnapshot,
@@ -772,27 +798,198 @@ internal fun collectBatchDismissSnapshots(
     )
 }
 
+internal suspend fun executeBatchDismissInTx(
+    dao: RocheDao,
+    entryIds: List<String>,
+    feedId: String?,
+    allUnread: Boolean,
+    olderThanDays: Int?,
+    cutoffIso: String?,
+    expectedMaxCount: Int?,
+    audioIdsToEvict: MutableList<String>,
+    nodeId: String,
+): BatchDismissOutcome {
+    val targetIds =
+        resolveArchiveBatchTargetIds(
+            dao = dao,
+            entryIds = entryIds,
+            feedId = feedId,
+            allUnread = allUnread,
+            olderThanDays = olderThanDays,
+            cutoffIso = cutoffIso,
+        )
+    if (targetIds.isEmpty()) return BatchDismissOutcome()
+    val unarchivedItems =
+        targetIds.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMap { chunk ->
+            dao.getUnarchivedItemStatesByIds(chunk)
+        }
+    if (unarchivedItems.isEmpty()) return BatchDismissOutcome()
+    if (expectedMaxCount != null && unarchivedItems.size > expectedMaxCount) {
+        return BatchDismissOutcome(abortedNewItemsArrived = true)
+    }
+    val snapshots = collectBatchDismissSnapshots(unarchivedItems, audioIdsToEvict)
+    commitBatchDismissInDao(dao, unarchivedItems, nowUtcIso(), nodeId)
+    return BatchDismissOutcome(snapshots = snapshots)
+}
+
 internal suspend fun commitBatchDismissInDao(
     dao: RocheDao,
     items: List<ItemStateRow>,
     nowIso: String,
     nodeId: String,
 ) {
-    for (item in items) {
-        val isNonFeed = item.inboxState.equals("none", ignoreCase = true)
-        val nextReadAt =
-            if (isNonFeed) {
-                item.readAt?.takeIf { it.isNotBlank() } ?: nowIso
-            } else {
-                null
-            }
-        dao.setItemStatusAndReadAt(
-            item.id,
-            ItemStatus.ARCHIVED.wireValue,
-            nextReadAt,
-            nodeId,
+    if (items.isEmpty()) return
+    val ids = items.map { it.id }
+    val entriesById =
+        ids.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getEntrySyncProjectionsByIds(it) }
+            .associateBy { it.id }
+    val existingStatesById =
+        ids.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getEntryStatesByIds(it) }
+            .associateBy { it.entryId }
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    val updatedStates = items.mapNotNull { item ->
+        val isSyncable = entriesById[item.id]?.let { isEntryUrlSyncable(it.url) } == true
+        existingStatesById[item.id]?.copy(
+            inboxState = INBOX_STATE_DISMISSED,
+            readAt = null,
+            interactionUpdatedAt = nowIso,
+            updatedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = isSyncable,
         )
-        clearDirtyStateIfLocalOnlyInTx(dao, item.id)
+    }
+    for (chunk in updatedStates.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)) {
+        dao.updateEntryStates(chunk)
+    }
+}
+
+internal suspend fun restoreBatchSnapshotsInTx(
+    dao: RocheDao,
+    snapshots: List<ArchiveStateSnapshot>,
+    nodeId: String,
+): Int {
+    if (snapshots.isEmpty()) return 0
+    val (fallbackSnapshots, bulkSnapshots) =
+        snapshots.partition { it.wasFinished || it.previousStatus != ItemStatus.UNREAD }
+    var fallbackRestored = 0
+    for (snapshot in fallbackSnapshots) {
+        val restored =
+            restoreStatusInTx(
+                dao = dao,
+                itemId = snapshot.itemId,
+                status = snapshot.previousStatus,
+                readAt = snapshot.previousReadAt,
+                wasFinished = snapshot.wasFinished,
+                previousProgress = snapshot.previousProgress,
+                nodeId = nodeId,
+            )
+        if (restored) fallbackRestored++
+    }
+    return fallbackRestored + restoreUnreadBatchSnapshotsInTx(dao, bulkSnapshots, nodeId)
+}
+
+private data class DismissedLiveEntry(
+    val id: String,
+    val url: String?,
+    val state: EntryStateEntity,
+)
+
+private suspend fun loadDismissedLiveEntriesInTx(
+    dao: RocheDao,
+    ids: List<String>,
+): List<DismissedLiveEntry> {
+    if (ids.isEmpty()) return emptyList()
+    val entriesById =
+        ids.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getEntrySyncProjectionsByIds(it) }
+            .associateBy { it.id }
+    val statesById =
+        ids.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getEntryStatesByIds(it) }
+            .associateBy { it.entryId }
+    val finishedIds =
+        ids.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMapTo(HashSet()) {
+            dao.getFinishedEntryIdsIn(it)
+        }
+    return ids.mapNotNull { id ->
+        val entry = entriesById[id]
+        val existing = statesById[id]
+        val canRestore =
+            entry != null &&
+                entry.mergedIntoId.isNullOrBlank() &&
+                existing != null &&
+                existing.inboxState.equals(INBOX_STATE_DISMISSED, ignoreCase = true) &&
+                id !in finishedIds
+        if (canRestore) DismissedLiveEntry(id = id, url = entry.url, state = existing) else null
+    }
+}
+
+private suspend fun restoreUnreadBatchSnapshotsInTx(
+    dao: RocheDao,
+    snapshots: List<ArchiveStateSnapshot>,
+    nodeId: String,
+): Int {
+    if (snapshots.isEmpty()) return 0
+    val uniqueById = snapshots.associateBy { it.itemId }
+    val eligible = loadDismissedLiveEntriesInTx(dao, uniqueById.keys.toList())
+    if (eligible.isEmpty()) return 0
+    val nowIso = nowUtcIso()
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    val primaryRestores = eligible.map { item ->
+        val readAt = uniqueById[item.id]?.previousReadAt?.takeIf { it.isNotBlank() }
+        item.state.copy(
+            inboxState = INBOX_STATE_UNREAD,
+            readAt = readAt,
+            interactionUpdatedAt = nowIso,
+            updatedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = isEntryUrlSyncable(item.url),
+        )
+    }
+    val primaryIds = eligible.mapTo(HashSet(eligible.size)) { it.id }
+    val siblingRestores = buildDismissedSiblingRestoresInTx(dao, primaryIds, nowIso, hlc)
+    for (chunk in (primaryRestores + siblingRestores).chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)) {
+        dao.updateEntryStates(chunk)
+    }
+    return primaryRestores.size
+}
+
+private suspend fun collectDirectLinkedSiblingIdsInTx(
+    dao: RocheDao,
+    primaryIds: Set<String>,
+): List<String> {
+    val siblingIds = LinkedHashSet<String>()
+    for (chunk in primaryIds.toList().chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)) {
+        for (edge in dao.getActiveLiveEntryLinksForEntries(chunk)) {
+            if (edge.entryAId in primaryIds && edge.entryBId !in primaryIds) {
+                siblingIds.add(edge.entryBId)
+            }
+            if (edge.entryBId in primaryIds && edge.entryAId !in primaryIds) {
+                siblingIds.add(edge.entryAId)
+            }
+        }
+    }
+    return siblingIds.toList()
+}
+
+private suspend fun buildDismissedSiblingRestoresInTx(
+    dao: RocheDao,
+    primaryIds: Set<String>,
+    nowIso: String,
+    hlc: String,
+): List<EntryStateEntity> {
+    val sibList = collectDirectLinkedSiblingIdsInTx(dao, primaryIds)
+    return loadDismissedLiveEntriesInTx(dao, sibList).map { item ->
+        item.state.copy(
+            inboxState = INBOX_STATE_UNREAD,
+            readAt = null,
+            interactionUpdatedAt = nowIso,
+            updatedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = isEntryUrlSyncable(item.url),
+        )
     }
 }
 
@@ -863,13 +1060,26 @@ internal suspend fun resolveArchiveBatchTargetIds(
     entryIds: List<String>,
     feedId: String?,
     allUnread: Boolean,
-): Set<String> =
-    when {
-        entryIds.isNotEmpty() -> entryIds.toSet()
-        !feedId.isNullOrBlank() -> dao.getUnarchivedItemIdsForFeed(feedId).toSet()
-        allUnread -> dao.getUnarchivedInboxItemIds().toSet()
-        else -> emptySet()
+    olderThanDays: Int? = null,
+    cutoffIso: String? = null,
+): List<String> {
+    if (entryIds.isNotEmpty()) return entryIds.distinct().take(MAX_DISMISS_BATCH_IDS)
+    val effectiveCutoffIso = resolveBatchDismissCutoffIso(olderThanDays, cutoffIso)
+    return when {
+        !feedId.isNullOrBlank() ->
+            dao.getFeedScopedBatchDismissibleIds(
+                feedId = feedId,
+                cutoffIso = effectiveCutoffIso,
+                limit = MAX_DISMISS_BATCH_IDS,
+            )
+        allUnread ->
+            dao.getBatchDismissibleUnreadInboxIds(
+                cutoffIso = effectiveCutoffIso,
+                limit = MAX_DISMISS_BATCH_IDS,
+            )
+        else -> emptyList()
     }
+}
 
 internal suspend fun resetTeaserProgressInTx(
     dao: RocheDao,
@@ -906,10 +1116,14 @@ internal suspend fun resetTeaserProgressInTx(
     return false
 }
 
+private fun isEntryUrlSyncable(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim().orEmpty()
+    return !isLocalPdfUrl(trimmed) && (trimmed.isEmpty() || isSyncableItemUrl(trimmed))
+}
+
 private suspend fun isEntryStateSyncableInTx(dao: RocheDao, itemId: String): Boolean {
     val entry = dao.getEntryById(itemId) ?: return false
-    val rawUrl = entry.url?.trim().orEmpty()
-    return !isLocalPdfUrl(rawUrl) && (rawUrl.isEmpty() || isSyncableItemUrl(rawUrl))
+    return isEntryUrlSyncable(entry.url)
 }
 
 internal suspend fun clearDirtyStateIfLocalOnlyInTx(dao: RocheDao, itemId: String) {

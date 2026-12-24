@@ -1,5 +1,7 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.data.local.BatchDismissSummaryRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
 import com.grayvines.roche.model.FeedItem
@@ -7,10 +9,47 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.TagItem
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 internal const val DEFAULT_INBOX_PAGE_SIZE = 150
-private const val MAX_DISMISS_BATCH_IDS = 100_000
+internal const val BATCH_DISMISS_OLDER_THAN_7_DAYS = 7
+internal const val BATCH_DISMISS_OLDER_THAN_30_DAYS = 30
+internal const val MAX_DISMISS_BATCH_IDS = 100_000
 private const val SQL_IN_CLAUSE_CHUNK_SIZE = 450
+
+data class InboxBatchDismissSummary(
+    val dismissibleCount: Int = 0,
+    val olderThan7DaysCount: Int = 0,
+    val olderThan30DaysCount: Int = 0,
+    val protectedCount: Int = 0,
+    val protectedOlderThan7DaysCount: Int = 0,
+    val protectedOlderThan30DaysCount: Int = 0,
+    val cutoff7dIso: String? = null,
+    val cutoff30dIso: String? = null,
+    val isDismissibleCapped: Boolean = false,
+) {
+    fun dismissibleCountFor(olderThanDays: Int?): Int =
+        when (olderThanDays) {
+            BATCH_DISMISS_OLDER_THAN_7_DAYS -> olderThan7DaysCount
+            BATCH_DISMISS_OLDER_THAN_30_DAYS -> olderThan30DaysCount
+            else -> dismissibleCount
+        }
+
+    fun protectedCountFor(olderThanDays: Int?): Int =
+        when (olderThanDays) {
+            BATCH_DISMISS_OLDER_THAN_7_DAYS -> protectedOlderThan7DaysCount
+            BATCH_DISMISS_OLDER_THAN_30_DAYS -> protectedOlderThan30DaysCount
+            else -> protectedCount
+        }
+
+    fun cutoffIsoFor(olderThanDays: Int?): String? =
+        when (olderThanDays) {
+            BATCH_DISMISS_OLDER_THAN_7_DAYS -> cutoff7dIso
+            BATCH_DISMISS_OLDER_THAN_30_DAYS -> cutoff30dIso
+            else -> null
+        }
+}
 
 internal data class InboxWindowQuery(
     val filter: InboxFilter = InboxFilter.UNREAD,
@@ -28,6 +67,7 @@ internal data class InboxWindowData(
     val feeds: List<FeedItem> = emptyList(),
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
+    val batchDismissSummary: InboxBatchDismissSummary = InboxBatchDismissSummary(),
 )
 
 /**
@@ -38,6 +78,7 @@ internal suspend fun loadInboxWindowData(
     dao: RocheDao,
     query: InboxWindowQuery,
     recentCache: RecentEntryCache,
+    nowInstant: Instant = Instant.now(),
 ): InboxWindowData = dao.executeInReadTransaction {
     val safeLimit = query.limit.coerceAtLeast(1)
     val rawIds = queryInboxIdsForScope(dao, query, limit = safeLimit + 1)
@@ -45,6 +86,7 @@ internal suspend fun loadInboxWindowData(
     val pageIds = if (hasMore) rawIds.subList(0, safeLimit) else rawIds
     val hasAnyInScope =
         pageIds.isNotEmpty() || hasAnyInInboxScope(dao, query.selectedFeedId, query.selectedTag)
+    val batchDismissSummary = queryBatchDismissSummaryForScope(dao, query, nowInstant)
     val feedsAndTags = loadFeedsAndTagsDomainData(dao)
     val audioQueueIds = dao.getAudioQueueEntryIds()
     val feedsById = dao.getAllFeeds().associateBy { it.id }
@@ -67,8 +109,95 @@ internal suspend fun loadInboxWindowData(
         feeds = feedsAndTags.feeds,
         tags = feedsAndTags.tags,
         audioQueueEntryIds = audioQueueIds,
+        batchDismissSummary = batchDismissSummary,
     )
 }
+
+internal suspend fun queryFeedBatchDismissSummary(
+    dao: RocheDao,
+    feedId: String,
+    nowInstant: Instant = Instant.now(),
+): InboxBatchDismissSummary {
+    val cutoff7dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_7_DAYS)
+    val cutoff30dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_30_DAYS)
+    return dao.getFeedScopedBatchDismissSummary(
+            feedId = feedId,
+            starredOnly = false,
+            formatMode = InboxFormatFilter.ALL.toSqlFormatMode(),
+            cutoff7dIso = cutoff7dIso,
+            cutoff30dIso = cutoff30dIso,
+        )
+        .toDomainSummary(cutoff7dIso = cutoff7dIso, cutoff30dIso = cutoff30dIso)
+}
+
+private suspend fun queryBatchDismissSummaryForScope(
+    dao: RocheDao,
+    query: InboxWindowQuery,
+    nowInstant: Instant,
+): InboxBatchDismissSummary {
+    if (
+        query.selectedFeedId != null ||
+            query.filter == InboxFilter.ARCHIVED ||
+            query.filter == InboxFilter.FINISHED
+    ) {
+        return InboxBatchDismissSummary()
+    }
+    val cutoff7dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_7_DAYS)
+    val cutoff30dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_30_DAYS)
+    val formatMode = query.formatFilter.toSqlFormatMode()
+    val starredOnly = query.filter == InboxFilter.STARRED
+    val row =
+        when {
+            query.selectedTag != null ->
+                dao.getTagScopedBatchDismissSummary(
+                    tagName = query.selectedTag,
+                    starredOnly = starredOnly,
+                    formatMode = formatMode,
+                    cutoff7dIso = cutoff7dIso,
+                    cutoff30dIso = cutoff30dIso,
+                )
+            starredOnly ->
+                dao.getVisibleStarredBatchDismissSummary(
+                    formatMode = formatMode,
+                    cutoff7dIso = cutoff7dIso,
+                    cutoff30dIso = cutoff30dIso,
+                )
+            else ->
+                dao.getVisibleUnreadBatchDismissSummary(
+                    formatMode = formatMode,
+                    cutoff7dIso = cutoff7dIso,
+                    cutoff30dIso = cutoff30dIso,
+                )
+        }
+    return row.toDomainSummary(cutoff7dIso = cutoff7dIso, cutoff30dIso = cutoff30dIso)
+}
+
+internal fun resolveBatchDismissCutoffIso(
+    olderThanDays: Int?,
+    cutoffIso: String? = null,
+    nowInstant: Instant = Instant.now(),
+): String? =
+    cutoffIso?.trim()?.takeIf { it.isNotEmpty() }
+        ?: olderThanDays?.takeIf { it > 0 }?.let { formatBatchDismissCutoffIso(nowInstant, it) }
+
+private fun formatBatchDismissCutoffIso(nowInstant: Instant, days: Int): String =
+    formatUtcMillisIso(nowInstant.minus(days.toLong(), ChronoUnit.DAYS))
+
+private fun BatchDismissSummaryRow.toDomainSummary(
+    cutoff7dIso: String,
+    cutoff30dIso: String,
+): InboxBatchDismissSummary =
+    InboxBatchDismissSummary(
+        dismissibleCount = dismissibleCount.coerceAtMost(MAX_DISMISS_BATCH_IDS),
+        olderThan7DaysCount = olderThan7DaysCount.coerceAtMost(MAX_DISMISS_BATCH_IDS),
+        olderThan30DaysCount = olderThan30DaysCount.coerceAtMost(MAX_DISMISS_BATCH_IDS),
+        protectedCount = protectedCount,
+        protectedOlderThan7DaysCount = protectedOlderThan7DaysCount,
+        protectedOlderThan30DaysCount = protectedOlderThan30DaysCount,
+        cutoff7dIso = cutoff7dIso,
+        cutoff30dIso = cutoff30dIso,
+        isDismissibleCapped = dismissibleCount > MAX_DISMISS_BATCH_IDS,
+    )
 
 internal suspend fun findMatchingUnreadIdsInDao(
     dao: RocheDao,
@@ -78,22 +207,28 @@ internal suspend fun findMatchingUnreadIdsInDao(
     selectedTag: String?,
     searchQuery: String,
     optimisticFavorites: Map<String, Boolean>,
+    olderThanDays: Int? = null,
+    cutoffIso: String? = null,
+    nowInstant: Instant = Instant.now(),
 ): List<String> {
     if (filter == InboxFilter.ARCHIVED || filter == InboxFilter.FINISHED) return emptyList()
+    val effectiveCutoffIso = resolveBatchDismissCutoffIso(olderThanDays, cutoffIso, nowInstant)
     val afterStarFilter =
         if (filter == InboxFilter.STARRED && selectedFeedId == null && selectedTag == null) {
-            findGlobalStarredUnreadIdsInDao(dao, formatFilter, optimisticFavorites)
+            findGlobalStarredBatchDismissibleIdsInDao(
+                dao = dao,
+                formatFilter = formatFilter,
+                cutoffIso = effectiveCutoffIso,
+                optimisticFavorites = optimisticFavorites,
+            )
         } else {
             val unreadIds =
-                queryInboxIdsForScope(
+                queryBatchDismissibleIdsForScope(
                     dao = dao,
-                    query =
-                        InboxWindowQuery(
-                            filter = InboxFilter.UNREAD,
-                            formatFilter = formatFilter,
-                            selectedFeedId = selectedFeedId,
-                            selectedTag = selectedTag,
-                        ),
+                    formatFilter = formatFilter,
+                    selectedFeedId = selectedFeedId,
+                    selectedTag = selectedTag,
+                    cutoffIso = effectiveCutoffIso,
                     limit = MAX_DISMISS_BATCH_IDS,
                 )
             if (unreadIds.isEmpty()) {
@@ -111,21 +246,58 @@ internal suspend fun findMatchingUnreadIdsInDao(
         .map { it.id }
 }
 
-private suspend fun findGlobalStarredUnreadIdsInDao(
+private suspend fun queryBatchDismissibleIdsForScope(
     dao: RocheDao,
     formatFilter: InboxFormatFilter,
+    selectedFeedId: String?,
+    selectedTag: String?,
+    cutoffIso: String?,
+    limit: Int,
+): List<String> {
+    val formatMode = formatFilter.toSqlFormatMode()
+    return when {
+        selectedTag != null ->
+            dao.getTagScopedBatchDismissibleIds(
+                tagName = selectedTag,
+                formatMode = formatMode,
+                cutoffIso = cutoffIso,
+                limit = limit,
+            )
+        selectedFeedId != null ->
+            dao.getFeedScopedBatchDismissibleIds(
+                feedId = selectedFeedId,
+                formatMode = formatMode,
+                cutoffIso = cutoffIso,
+                limit = limit,
+            )
+        else ->
+            dao.getBatchDismissibleUnreadInboxIds(
+                formatMode = formatMode,
+                cutoffIso = cutoffIso,
+                limit = limit,
+            )
+    }
+}
+
+private suspend fun findGlobalStarredBatchDismissibleIdsInDao(
+    dao: RocheDao,
+    formatFilter: InboxFormatFilter,
+    cutoffIso: String?,
     optimisticFavorites: Map<String, Boolean>,
 ): List<String> {
+    val formatMode = formatFilter.toSqlFormatMode()
     val persistedStarredUnread =
-        dao.getVisibleStarredUnreadInboxIds(
-                formatMode = formatFilter.toSqlFormatMode(),
+        dao.getBatchDismissibleStarredInboxIds(
+                formatMode = formatMode,
+                cutoffIso = cutoffIso,
                 limit = MAX_DISMISS_BATCH_IDS,
             )
             .filterTo(LinkedHashSet()) { id -> optimisticFavorites[id] != false }
     if (optimisticFavorites.values.none { it }) return persistedStarredUnread.toList()
     val unreadIds =
-        dao.getVisibleUnreadInboxIds(
-            formatMode = formatFilter.toSqlFormatMode(),
+        dao.getBatchDismissibleUnreadInboxIds(
+            formatMode = formatMode,
+            cutoffIso = cutoffIso,
             limit = MAX_DISMISS_BATCH_IDS,
         )
     for (id in unreadIds) {

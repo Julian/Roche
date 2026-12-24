@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { confirmDialog } from './confirm.svelte';
+import {
+  confirmDialog,
+  matchesTypedConfirmation,
+  normalizeTypedConfirmation,
+} from './confirm.svelte';
 
 describe('ConfirmDialogStore', () => {
   afterEach(() => {
@@ -58,5 +62,38 @@ describe('ConfirmDialogStore', () => {
     await expect(pending).resolves.toBe(false);
     expect(confirmDialog.open).toBe(false);
     expect(confirmDialog.options).toBeNull();
+  });
+
+  it('stores typed confirmation options and normalizes spaces and commas cleanly', async () => {
+    const pending = confirmDialog.ask({
+      title: 'Dismiss 247 New Items',
+      message: 'Dismiss all 247 new items in Inbox?',
+      confirmLabel: 'Dismiss 247 Items',
+      destructive: true,
+      requireTypedText: '247',
+      requireTypedLabel: 'Type 247 to confirm',
+      requireTypedInputMode: 'numeric',
+    });
+
+    expect(confirmDialog.options?.requireTypedText).toBe('247');
+    expect(confirmDialog.options?.requireTypedLabel).toBe('Type 247 to confirm');
+    expect(confirmDialog.options?.requireTypedInputMode).toBe('numeric');
+
+    confirmDialog.cancel();
+    await expect(pending).resolves.toBe(false);
+
+    expect(normalizeTypedConfirmation(' 1,247 ')).toBe('1247');
+    expect(normalizeTypedConfirmation('2 4 7')).toBe('247');
+    expect(normalizeTypedConfirmation(' , , ')).toBe('');
+
+    expect(matchesTypedConfirmation('', undefined)).toBe(true);
+    expect(matchesTypedConfirmation('', '   ')).toBe(true);
+    expect(matchesTypedConfirmation('', ' , , ')).toBe(true);
+    expect(matchesTypedConfirmation('', '247')).toBe(false);
+    expect(matchesTypedConfirmation('24', '247')).toBe(false);
+    expect(matchesTypedConfirmation('247', '247')).toBe(true);
+    expect(matchesTypedConfirmation(' 247 ', '247')).toBe(true);
+    expect(matchesTypedConfirmation('1,247', '1247')).toBe(true);
+    expect(matchesTypedConfirmation('1 247', '1247')).toBe(true);
   });
 });

@@ -332,7 +332,11 @@ sealed interface MainAction {
 
     data object UndoLastArchive : EntryMutation
 
-    data object ArchiveVisibleEntries : EntryMutation
+    data class ArchiveVisibleEntries(
+        val olderThanDays: Int? = null,
+        val cutoffIso: String? = null,
+        val expectedMaxCount: Int? = null,
+    ) : EntryMutation
 
     data class ImportOpml(val opmlXml: String) : FeedManagementAction
 
@@ -404,7 +408,12 @@ sealed interface MainAction {
 
     data class ApplyTagToFeed(val feedId: String, val tagName: String) : FeedManagementAction
 
-    data class ArchiveFeedUnread(val feedId: String) : FeedManagementAction
+    data class ArchiveFeedUnread(
+        val feedId: String,
+        val olderThanDays: Int? = null,
+        val cutoffIso: String? = null,
+        val expectedMaxCount: Int? = null,
+    ) : FeedManagementAction
 
     data class ToggleFeedArchive(val feedId: String) : FeedManagementAction
 

@@ -5,6 +5,8 @@ package com.grayvines.roche.data.local
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.model.IN_PROGRESS_MAX_PROGRESS
+import com.grayvines.roche.model.IN_PROGRESS_MIN_PROGRESS
 
 internal const val DEFAULT_FTS_SEARCH_LIMIT = 150
 internal const val DEFAULT_FTS_TOKEN_ID_LIMIT = 600
@@ -375,6 +377,56 @@ internal const val IS_FINISHED_EXPR =
         "AND EXISTS (SELECT 1 FROM consumption_log cl_fins " +
         "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed')))"
 
+private const val ACTIVE_STARTED_LOG_FOR_E_EXPR =
+    "EXISTS (SELECT 1 FROM consumption_log cl_st " +
+        "WHERE cl_st.entryId = e.id AND cl_st.status = 'started' " +
+        "AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_term " +
+        "WHERE cl_term.entryId = cl_st.entryId " +
+        "AND cl_term.status IN ('consumed', 'abandoned') " +
+        "AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_term.ts), cl_term.ts) >= " +
+        "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_st.ts), cl_st.ts)))"
+
+private const val ACTIVE_STARTED_LOG_FOR_SIB_EXPR =
+    "EXISTS (SELECT 1 FROM consumption_log cl_st " +
+        "WHERE cl_st.entryId = e_sib.id AND cl_st.status = 'started' " +
+        "AND NOT EXISTS (" +
+        "SELECT 1 FROM consumption_log cl_term " +
+        "WHERE cl_term.entryId = cl_st.entryId " +
+        "AND cl_term.status IN ('consumed', 'abandoned') " +
+        "AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_term.ts), cl_term.ts) >= " +
+        "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_st.ts), cl_st.ts)))"
+
+private const val IS_SELF_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR =
+    "((COALESCE(es.progress, 0.0) >= $IN_PROGRESS_MIN_PROGRESS " +
+        "AND COALESCE(es.progress, 0.0) < $IN_PROGRESS_MAX_PROGRESS) " +
+        "OR $ACTIVE_STARTED_LOG_FOR_E_EXPR " +
+        "OR EXISTS (SELECT 1 FROM collection_entries ce_up " +
+        "WHERE ce_up.collectionId = '$UP_NEXT_COLLECTION_ID' AND ce_up.entryId = e.id))"
+
+private const val IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR =
+    "((COALESCE(es_sib.progress, 0.0) >= $IN_PROGRESS_MIN_PROGRESS " +
+        "AND COALESCE(es_sib.progress, 0.0) < $IN_PROGRESS_MAX_PROGRESS) " +
+        "OR $ACTIVE_STARTED_LOG_FOR_SIB_EXPR " +
+        "OR EXISTS (SELECT 1 FROM collection_entries ce_up " +
+        "WHERE ce_up.collectionId = '$UP_NEXT_COLLECTION_ID' AND ce_up.entryId = e_sib.id))"
+
+internal const val IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR =
+    "($IS_SELF_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
+        "AND $IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR) " +
+        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
+        "AND $IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR))"
+
+internal const val ENTRY_EFFECTIVE_TS_NORM_EXPR =
+    "COALESCE(" +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.publishedAt), '')), " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.createdAt), '')))"
+
+internal const val OLDER_THAN_CUTOFF_PREDICATE =
+    "(:cutoffIso IS NULL " +
+        "OR $ENTRY_EFFECTIVE_TS_NORM_EXPR < strftime('%Y-%m-%dT%H:%M:%fZ', :cutoffIso))"
+
 internal const val HACKER_NEWS_ID_SUBQUERY =
     "(SELECT ei_hn.value FROM entry_identifiers ei_hn " +
         "WHERE ei_hn.entryId = e.id AND ei_hn.scheme = 'hacker_news' " +
@@ -647,21 +699,6 @@ internal const val VISIBLE_STARRED_INBOX_IDS_SQL =
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
-internal const val VISIBLE_STARRED_UNREAD_INBOX_IDS_SQL =
-    "SELECT e.id FROM collection_entries ce_st " +
-        "INNER JOIN entries e ON e.id = ce_st.entryId " +
-        "INNER JOIN entry_state es ON es.entryId = e.id " +
-        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-        "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
-        "AND e.mergedIntoId IS NULL " +
-        "AND es.inboxState = 'unread' " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
-        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
-        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
-        "$INBOX_ORDER_BY_DESC LIMIT :limit"
-
 internal const val VISIBLE_FINISHED_INBOX_IDS_SQL =
     "WITH group_consumed_ids(entryId) AS (" +
         "SELECT DISTINCT cl.entryId FROM consumption_log cl " +
@@ -718,6 +755,125 @@ internal const val TAG_SCOPED_INBOX_IDS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         "AND $INBOX_STATUS_FILTER_PREDICATE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+private const val BATCH_DISMISS_SUMMARY_OUTER_PREFIX =
+    "SELECT " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected = 0 THEN 1 ELSE 0 END), 0) AS dismissibleCount, " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected = 0 " +
+        "AND sub.effTs < strftime('%Y-%m-%dT%H:%M:%fZ', :cutoff7dIso) " +
+        "THEN 1 ELSE 0 END), 0) AS olderThan7DaysCount, " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected = 0 " +
+        "AND sub.effTs < strftime('%Y-%m-%dT%H:%M:%fZ', :cutoff30dIso) " +
+        "THEN 1 ELSE 0 END), 0) AS olderThan30DaysCount, " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected != 0 THEN 1 ELSE 0 END), 0) AS protectedCount, " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected != 0 " +
+        "AND sub.effTs < strftime('%Y-%m-%dT%H:%M:%fZ', :cutoff7dIso) " +
+        "THEN 1 ELSE 0 END), 0) AS protectedOlderThan7DaysCount, " +
+        "COALESCE(SUM(CASE WHEN sub.isProtected != 0 " +
+        "AND sub.effTs < strftime('%Y-%m-%dT%H:%M:%fZ', :cutoff30dIso) " +
+        "THEN 1 ELSE 0 END), 0) AS protectedOlderThan30DaysCount " +
+        "FROM ("
+
+private const val BATCH_DISMISS_SUMMARY_COLUMNS =
+    "e.id AS id, " +
+        "CASE WHEN $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR THEN 1 ELSE 0 END AS isProtected, " +
+        "$ENTRY_EFFECTIVE_TS_NORM_EXPR AS effTs "
+
+private const val VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE =
+    "FROM entry_state es " +
+        "INNER JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.inboxState = 'unread' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
+        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE "
+
+private const val VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE =
+    "FROM collection_entries ce_st " +
+        "INNER JOIN entries e ON e.id = ce_st.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.inboxState = 'unread' " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
+        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE "
+
+private const val FEED_SCOPED_BATCH_DISMISS_FROM_WHERE =
+    "FROM collection_entries ce_sc " +
+        "INNER JOIN entries e ON e.id = ce_sc.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE ce_sc.collectionId = :feedId " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.inboxState = 'unread' " +
+        "AND $FEED_ID_SUBQUERY = :feedId " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE "
+
+private const val TAG_SCOPED_BATCH_DISMISS_FROM_WHERE =
+    "FROM collection_specs cs_tg " +
+        "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+        "INNER JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
+        "INNER JOIN entries e ON e.id = ce_tg.entryId " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
+        "AND LOWER(te_tg.title) = LOWER(:tagName) " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.inboxState = 'unread' " +
+        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
+        "AND NOT $IS_FINISHED_EXPR " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE "
+
+internal const val VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL =
+    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
+        "$VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE) sub"
+
+internal const val VISIBLE_STARRED_BATCH_DISMISS_SUMMARY_SQL =
+    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
+        "$VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE) sub"
+
+internal const val FEED_SCOPED_BATCH_DISMISS_SUMMARY_SQL =
+    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
+        "$FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND (:starredOnly = 0 OR $IS_FAVORITE_EXPR)) sub"
+
+internal const val TAG_SCOPED_BATCH_DISMISS_SUMMARY_SQL =
+    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT DISTINCT $BATCH_DISMISS_SUMMARY_COLUMNS" +
+        "$TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND (:starredOnly = 0 OR $IS_FAVORITE_EXPR)) sub"
+
+internal const val BATCH_DISMISSIBLE_UNREAD_INBOX_IDS_SQL =
+    "SELECT e.id $VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+        "AND $OLDER_THAN_CUTOFF_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val BATCH_DISMISSIBLE_STARRED_INBOX_IDS_SQL =
+    "SELECT e.id $VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+        "AND $OLDER_THAN_CUTOFF_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val FEED_SCOPED_BATCH_DISMISSIBLE_IDS_SQL =
+    "SELECT e.id $FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+        "AND $OLDER_THAN_CUTOFF_PREDICATE " +
+        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+
+internal const val TAG_SCOPED_BATCH_DISMISSIBLE_IDS_SQL =
+    "SELECT DISTINCT e.id $TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+        "AND $OLDER_THAN_CUTOFF_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val IN_PROGRESS_READER_ENTRY_IDS_SQL =

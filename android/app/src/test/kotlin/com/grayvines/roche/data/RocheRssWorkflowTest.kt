@@ -126,20 +126,23 @@ class RocheRssWorkflowTest {
             assertEquals(listOf("Item A"), (parsedBlocks[4] as ArticleBlock.ListBlock).itemsHtml)
             assertEquals("Plain snippet", extractInboxSnippet("  Plain\nsnippet  "))
 
-            // 3. Batch archive updates Room entry_state to dismissed and marks dirty for peer sync
+            // 3. Batch archive updates Room entry_state to dismissed and marks dirty for peer
+            // sync, while protecting in-progress item-1 (readProgress = 0.35)
             val archivedCount =
                 batchRepo.inbox
                     .archiveBatchWithSnapshots(
-                        entryIds = listOf("item-1", "item-2"),
+                        entryIds = listOf("item-1", "item-2", "item-3"),
                         allUnread = false,
                     )
                     .size
             assertEquals(2, archivedCount)
-            assertEquals("dismissed", database.dao().getEntryStateById("item-1")?.inboxState)
-            assertTrue(database.dao().getEntryStateById("item-1")?.isLocalDirty == true)
+            assertEquals("unread", database.dao().getEntryStateById("item-1")?.inboxState)
+            assertEquals("dismissed", database.dao().getEntryStateById("item-2")?.inboxState)
+            assertTrue(database.dao().getEntryStateById("item-2")?.isLocalDirty == true)
             val afterBatch = batchRepo.loadTestWorkspaceSnapshot().entries.associateBy { it.id }
-            assertTrue(afterBatch.getValue("item-1").isArchived)
+            assertFalse(afterBatch.getValue("item-1").isArchived)
             assertTrue(afterBatch.getValue("item-2").isArchived)
+            assertTrue(afterBatch.getValue("item-3").isArchived)
 
             // 4. Offline exportOpml falls back to local OPML 2.0 XML generation
             val exportedXml = batchRepo.feeds.exportOpml().getOrThrow()

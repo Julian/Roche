@@ -33,6 +33,8 @@ import uniffi.roche_core_ffi.simulcastMaxGroupSize
 
 private const val DEFAULT_CANDIDATE_LIMIT = 20
 private const val MAX_CANDIDATE_LIMIT = 50
+private const val BATCH_SIMULCAST_CHUNK_SIZE = 450
+private const val MAX_BATCH_MERGE_HOPS = 8
 
 class SimulcastRepository
 internal constructor(
@@ -209,6 +211,21 @@ internal constructor(
     suspend fun getLiveLinkedSiblingIds(entryId: String): List<String> = database.inReadTx {
         val canon = followMergedIdInDao(dao, entryId.trim()) ?: entryId.trim()
         dao.getLiveLinkedComponentSiblingIds(canon)
+    }
+
+    /**
+     * Returns the **1-hop** live (non-merged, non-soft-deleted) `'linked'` simulcast siblings for
+     * all [entryIds] in a single read transaction, matching `IS_GROUP_DISMISSED_ES_EXPR` and
+     * `IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR` semantics (never traversing 2-hop edges across
+     * explicitly `'rejected'` pairs).
+     */
+    suspend fun getDirectLiveLinkedSiblingIdsForEntries(entryIds: Collection<String>): Set<String> {
+        val cleanInput =
+            entryIds.mapNotNullTo(LinkedHashSet()) { raw ->
+                raw.trim().takeIf { it.isNotEmpty() }
+            }
+        if (cleanInput.isEmpty()) return emptySet()
+        return database.inReadTx { collectDirectLiveLinkedSiblingsBatchInTx(dao, cleanInput) }
     }
 
     private suspend fun linkEntriesInTx(
@@ -518,6 +535,58 @@ internal constructor(
         }
         return resolved
     }
+}
+
+internal suspend fun collectDirectLiveLinkedSiblingsBatchInTx(
+    dao: RocheDao,
+    cleanInput: Set<String>,
+): Set<String> {
+    val canonicalSeeds = resolveCanonicalEntryIdsBatchInTx(dao, cleanInput)
+    val edges =
+        canonicalSeeds.toList().chunked(BATCH_SIMULCAST_CHUNK_SIZE).flatMap { chunk ->
+            dao.getActiveLiveEntryLinksForEntries(chunk)
+        }
+    val siblings = LinkedHashSet<String>()
+    for (edge in edges) {
+        if (edge.entryAId in canonicalSeeds && edge.entryBId !in canonicalSeeds) {
+            siblings.add(edge.entryBId)
+        }
+        if (edge.entryBId in canonicalSeeds && edge.entryAId !in canonicalSeeds) {
+            siblings.add(edge.entryAId)
+        }
+    }
+    siblings.removeAll(cleanInput)
+    return siblings
+}
+
+private suspend fun resolveCanonicalEntryIdsBatchInTx(
+    dao: RocheDao,
+    rawIds: Set<String>,
+): Set<String> {
+    val resolved = LinkedHashSet<String>(rawIds.size)
+    var currentMap = rawIds.associateWith { it }.toMutableMap()
+    var hop = 0
+    while (currentMap.isNotEmpty() && hop < MAX_BATCH_MERGE_HOPS) {
+        hop++
+        val targets = currentMap.values.distinct()
+        val entriesById =
+            targets
+                .chunked(BATCH_SIMULCAST_CHUNK_SIZE)
+                .flatMap { dao.getEntrySyncProjectionsByIds(it) }
+                .associateBy { it.id }
+        val nextMap = LinkedHashMap<String, String>()
+        for ((origin, cur) in currentMap) {
+            val mergedInto = entriesById[cur]?.mergedIntoId?.trim().orEmpty()
+            if (mergedInto.isEmpty() || mergedInto == cur) {
+                resolved.add(cur)
+            } else {
+                nextMap[origin] = mergedInto
+            }
+        }
+        currentMap = nextMap
+    }
+    resolved.addAll(currentMap.values)
+    return resolved
 }
 
 private fun toLinkCandidate(row: LinkCandidateRow): LinkCandidate =

@@ -954,6 +954,9 @@ async fn test_sync_status_inbox_pagination_and_dismiss_batch() {
     )
     .unwrap();
     assert_eq!(batch_archive_body["archived_count"], 1);
+    assert_eq!(batch_archive_body["archived_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(batch_archive_body["protected_count"], 0);
+    assert_eq!(batch_archive_body["remaining_count"], 0);
 }
 
 #[tokio::test]
@@ -4994,6 +4997,9 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
         serde_json::from_slice(&to_bytes(dismiss_all_resp.into_body(), usize::MAX).await.unwrap())
             .unwrap();
     assert_eq!(dismiss_all_json["archived_count"], 1);
+    assert_eq!(dismiss_all_json["archived_ids"], serde_json::json!([visible_item.id]));
+    assert_eq!(dismiss_all_json["protected_count"], 0);
+    assert_eq!(dismiss_all_json["remaining_count"], 0);
     assert_eq!(
         db.items().get(&visible_item.id).await.unwrap().unwrap().status,
         crate::domain::ItemStatus::Archived
@@ -5022,6 +5028,9 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
     )
     .unwrap();
     assert_eq!(dismiss_hidden_json["archived_count"], 1);
+    assert_eq!(dismiss_hidden_json["archived_ids"], serde_json::json!([hidden_item.id]));
+    assert_eq!(dismiss_hidden_json["protected_count"], 0);
+    assert_eq!(dismiss_hidden_json["remaining_count"], 0);
     assert_eq!(
         db.items().get(&hidden_item.id).await.unwrap().unwrap().status,
         crate::domain::ItemStatus::Archived
@@ -5588,4 +5597,375 @@ async fn test_compressed_problem_json_enforces_exact_route_body_limit() {
     )
     .await;
     assert_eq!(ok_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_safe_batch_dismiss_dry_run_age_cutoff_restore_and_large_payload() {
+    use roche_core::{
+        domain::{ContentType, FeedType, ItemStatus, MAX_BATCH_DISMISS_IDS, ProgressSource},
+        hlc::compare_hlc,
+        time::duration_days,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-batch", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let feed_url = Url::parse("https://batch-api.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Rss, &feed_url, Some("Batch API Feed"), None).await.unwrap();
+
+    let now = roche_core::UtcDateTime::now();
+    let older_pub = now - duration_days(40);
+    let old_pub = now - duration_days(20);
+    let recent_pub = now - duration_days(2);
+
+    let old_a = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Unread A",
+            url: &Url::parse("https://batch-api.example.com/old-a").unwrap(),
+            author: None,
+            published_at: Some(older_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    // Tiny progress (< 0.03): dismissible and preserved on restore
+    assert!(
+        db.items()
+            .update_with_source(
+                &old_a.id,
+                None,
+                None,
+                Some(0.02),
+                crate::domain::ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    let old_b = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old Unread B",
+            url: &Url::parse("https://batch-api.example.com/old-b").unwrap(),
+            author: None,
+            published_at: Some(old_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    let old_in_progress = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&feed.id),
+            title: "Old In Progress",
+            url: &Url::parse("https://batch-api.example.com/old-in-progress").unwrap(),
+            author: None,
+            published_at: Some(old_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    assert!(
+        db.items()
+            .update_with_source(
+                &old_in_progress.id,
+                None,
+                None,
+                Some(0.25),
+                crate::domain::ReadAtPatch::Unchanged,
+                Some(ProgressSource::Reader),
+            )
+            .await
+            .unwrap()
+    );
+
+    let recent_item = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&feed.id),
+            title: "Recent Unread",
+            url: &Url::parse("https://batch-api.example.com/recent").unwrap(),
+            author: None,
+            published_at: Some(recent_pub),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+
+    // 1. Validation: older_than_days == 0 and > 36500 return 400 Bad Request; unknown feed_id returns 404
+    for bad_days in [0u32, 36_501u32] {
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/items/dismiss-batch")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "all_unread": true,
+                            "older_than_days": bad_days,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let missing_feed_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"feed_id":"no-such-feed"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_feed_resp.status(), StatusCode::NOT_FOUND);
+
+    // > MAX_BATCH_DISMISS_IDS (5,000) unique item_ids returns 400 Bad Request on both endpoints
+    let too_many_ids: Vec<String> =
+        (0..=MAX_BATCH_DISMISS_IDS).map(|i| format!("id-{i:05}")).collect();
+    let too_many_body = serde_json::json!({ "item_ids": &too_many_ids }).to_string();
+    for uri in ["/api/v1/items/dismiss-batch", "/api/v1/items/restore-batch"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(too_many_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri} must reject > 5000 unique IDs");
+    }
+
+    // 2. dry_run: true with older_than_days: 7 reports exact counts and oldest-first archived_ids
+    //    with zero DB mutations
+    let dry_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "all_unread": true,
+                        "older_than_days": 7,
+                        "dry_run": true,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry_resp.status(), StatusCode::OK);
+    let dry_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(dry_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(dry_json["archived_count"], 2);
+    assert_eq!(dry_json["archived_ids"], serde_json::json!([old_a.id, old_b.id]));
+    assert_eq!(dry_json["protected_count"], 1);
+    assert_eq!(dry_json["remaining_count"], 0);
+    assert_eq!(db.items().get(&old_a.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+    assert_eq!(db.items().get(&old_b.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+
+    // 3. Real dismiss with older_than_days: 7 dismisses old_a and old_b in exact dry_run order,
+    //    protects old_in_progress, and keeps recent_item unread
+    let real_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "all_unread": true,
+                        "older_than_days": 7,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(real_resp.status(), StatusCode::OK);
+    let real_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(real_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(real_json["archived_count"], 2);
+    assert_eq!(real_json["protected_count"], 1);
+    assert_eq!(real_json["remaining_count"], 0);
+    assert_eq!(real_json["archived_ids"], dry_json["archived_ids"]);
+    let archived_ids: Vec<String> = real_json["archived_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        db.items().get(&old_in_progress.id).await.unwrap().unwrap().status,
+        ItemStatus::Unread
+    );
+    assert_eq!(db.items().get(&recent_item.id).await.unwrap().unwrap().status, ItemStatus::Unread);
+
+    let dismiss_hlc_a: String =
+        sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+            .bind(&old_a.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    // Finish old_b before calling restore-batch so we verify restore skips consumed items
+    db.items().finish_reader_item(&old_b.id, None).await.unwrap();
+
+    // 4. POST /api/v1/items/restore-batch requires auth and rejects empty/blank item_ids with 400
+    let unauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/restore-batch")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"item_ids":["x"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    for empty_body in ["{}", r#"{"item_ids":[]}"#, r#"{"item_ids":["  ",""]}"#] {
+        let empty_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/items/restore-batch")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(empty_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // 5. Large (> 64 KiB) restore-batch payload containing archived_ids + 4,000 filler UUIDs
+    //    succeeds under API_BATCH_BODY_LIMIT (512 KiB), restores old_a (preserving 0.02 progress
+    //    and advancing HLC), and skips finished old_b.
+    let mut large_ids: Vec<String> = archived_ids;
+    for idx in 0..4_000usize {
+        large_ids.push(format!("00000000-0000-4000-8000-{idx:012}"));
+    }
+    let large_restore_body = serde_json::json!({ "item_ids": &large_ids }).to_string();
+    assert!(
+        large_restore_body.len() > super::API_STANDARD_BODY_LIMIT
+            && large_restore_body.len() < super::API_BATCH_BODY_LIMIT,
+        "expected large restore payload between 64 KiB and 512 KiB, got {} bytes",
+        large_restore_body.len()
+    );
+
+    let restore_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/restore-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(large_restore_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let restore_json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(restore_resp.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(restore_json["restored_count"], 1);
+
+    let restored_a = db.items().get(&old_a.id).await.unwrap().unwrap();
+    assert_eq!(restored_a.status, ItemStatus::Unread);
+    assert!((restored_a.read_progress - 0.02).abs() < f64::EPSILON);
+    let restore_hlc_a: String =
+        sqlx::query_scalar("SELECT hlc FROM entry_state WHERE entry_id = ?")
+            .bind(&old_a.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(compare_hlc(&restore_hlc_a, &dismiss_hlc_a).is_gt());
+    assert!(db.items().get(&old_b.id).await.unwrap().unwrap().is_finished);
+
+    // 6. Large (> 64 KiB) dismiss-batch payload also succeeds under API_BATCH_BODY_LIMIT (512 KiB),
+    //    and payloads > 512 KiB return 413 Payload Too Large with max_bytes = API_BATCH_BODY_LIMIT.
+    let large_dismiss_body =
+        serde_json::json!({ "item_ids": &large_ids, "dry_run": true }).to_string();
+    assert!(large_dismiss_body.len() > super::API_STANDARD_BODY_LIMIT);
+    let large_dismiss_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/dismiss-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(large_dismiss_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(large_dismiss_resp.status(), StatusCode::OK);
+    let large_dismiss_json: serde_json::Value = serde_json::from_slice(
+        &to_bytes(large_dismiss_resp.into_body(), usize::MAX).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(large_dismiss_json["archived_count"], 1);
+
+    let oversized_body = format!("{{\"item_ids\":[\"{}\"]}}", "x".repeat(520 * 1024));
+    let oversized_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/items/restore-batch")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(oversized_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_payload_too_large_problem(
+        oversized_resp,
+        u64::try_from(super::API_BATCH_BODY_LIMIT).unwrap(),
+    )
+    .await;
 }

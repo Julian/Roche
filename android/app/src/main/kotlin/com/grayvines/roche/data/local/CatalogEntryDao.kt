@@ -200,6 +200,9 @@ interface CatalogEntryDao {
     @Query("SELECT * FROM entries WHERE id IN (:ids)")
     suspend fun getEntriesByIds(ids: List<String>): List<EntryEntity>
 
+    @Query("SELECT id, url, mergedIntoId FROM entries WHERE id IN (:ids)")
+    suspend fun getEntrySyncProjectionsByIds(ids: List<String>): List<EntrySyncProjection>
+
     @Query("SELECT * FROM entries WHERE id = :id LIMIT 1")
     suspend fun getEntryById(id: String): EntryEntity?
 
@@ -336,3 +339,9 @@ interface CatalogEntryDao {
     @Query("DELETE FROM entry_identifiers WHERE entryId = :entryId")
     suspend fun deleteIdentifiersForEntry(entryId: String)
 }
+
+data class EntrySyncProjection(
+    val id: String,
+    val url: String?,
+    val mergedIntoId: String?,
+)

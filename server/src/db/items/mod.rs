@@ -32,6 +32,7 @@ use super::{
     entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
 };
 
+pub use batch::ArchiveBatchOutcome;
 pub use fts::MAX_SEARCH_QUERY_CHARS;
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
 

@@ -15,6 +15,7 @@ export const MIN_K = 2;
 export const MAX_K_DEFAULT = 5;
 export const MAX_SIMULCAST_GROUP_SIZE = 6;
 export const MAX_DEARROW_BATCH_VIDEO_IDS = 100;
+export const MAX_BATCH_DISMISS_IDS = 5000;
 
 export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
 
@@ -138,9 +139,13 @@ export type SaveItemRequest = { url: string, title?: string | null, tags?: Array
 
 export type UpdateItemRequest = { status?: ItemStatus | null, is_favorite?: boolean | null, read_progress?: number | null, progress_source?: ProgressSource | null, };
 
-export type ArchiveBatchRequest = { item_ids?: Array<string>, feed_id?: string | null, all_unread?: boolean, };
+export type ArchiveBatchRequest = { item_ids?: Array<string>, feed_id?: string | null, all_unread?: boolean, older_than_days?: number | null, dry_run?: boolean, };
 
-export type ArchiveBatchResponse = { archived_count: number, };
+export type ArchiveBatchResponse = { archived_count: number, archived_ids: Array<string>, protected_count: number, remaining_count: number, };
+
+export type RestoreBatchRequest = { item_ids: Array<string>, };
+
+export type RestoreBatchResponse = { restored_count: number, };
 
 export type AddItemTagRequest = { tag_id?: string | null, name?: string | null, };
 

@@ -26,13 +26,13 @@ mod tests;
 mod tv_devices;
 pub mod tx;
 
-#[cfg(test)]
-pub use crate::domain::ArchiveBatchScope;
 pub use crate::domain::{
     ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, EntryKind,
     EntryTriageState, FeedType, HexColor, IN_PROGRESS_MIN_PROGRESS, InboxState, ItemSortField,
     ItemStatus, ItemStatusFilter, MediaType, READER_AUTO_READ_THRESHOLD, ReadAtPatch, SortOrder,
 };
+#[cfg(test)]
+pub use crate::domain::{ArchiveBatchOptions, ArchiveBatchScope};
 pub use antennapod::{PreparedAntennaPodImport, apply_antennapod_import};
 pub use audio_queue::AudioQueueRepo;
 #[cfg(test)]
@@ -71,7 +71,8 @@ pub use feeds::{
 #[cfg(test)]
 pub use items::NewItem;
 pub use items::{
-    Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput, set_favorite_membership_in_tx,
+    ArchiveBatchOutcome, Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput,
+    set_favorite_membership_in_tx,
 };
 pub use maintenance::{
     DbCompactReport, PeriodicMaintenanceReport, PodcastCollisionRepairReport,
