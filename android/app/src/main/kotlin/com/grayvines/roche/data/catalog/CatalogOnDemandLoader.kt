@@ -706,6 +706,7 @@ private suspend fun resolveSmallListSettlement(
         subtitle = match.entry.subtitleLine,
         thumbnailUrl = match.entry.thumbnailUrl,
         neighbors = neighbors,
+        url = match.entry.url,
     )
 }
 

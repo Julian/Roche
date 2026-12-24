@@ -31,6 +31,8 @@ import type {
   CreateBoardRequest,
   CreateCollectionRequest,
   CreateFeedRequest,
+  DeArrowBrandingRequest,
+  DeArrowBrandingResponse,
   DiaryPagePayload,
   DiaryPageQuery,
   EntryDetailRichPayload,
@@ -611,6 +613,15 @@ export const endpoints = {
     },
     undoComparison(id: string): Promise<void> {
       return api.post<void>(`/api/v1/catalog/comparisons/${enc(id)}/undo`);
+    },
+  },
+
+  dearrow: {
+    branding(
+      body: DeArrowBrandingRequest,
+      signal?: AbortSignal,
+    ): Promise<DeArrowBrandingResponse> {
+      return api.post<DeArrowBrandingResponse>('/api/v1/dearrow/branding', body, { signal });
     },
   },
 };

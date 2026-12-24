@@ -350,15 +350,17 @@ internal fun EntryLandscapeThumbnail(
     cornerRadius: Dp = 0.dp,
     showBorder: Boolean = false,
     showDurationBadge: Boolean = true,
+    deArrow: DeArrowUiResult? = null,
 ) {
     val colors = LocalRocheColors.current
     val shape = if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else RectangleShape
-    val fallbackThumbnailUrl =
-        remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
+    val resolvedDeArrow = deArrow ?: rememberInboxEntryDeArrow(entry)
     val painter =
         rememberEntryThumbnailPainter(
             serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = fallbackThumbnailUrl,
+            thumbnailUrl = resolvedDeArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = resolvedDeArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = resolvedDeArrow.isDeArrowThumbnail,
             offlineItemId = entry.id,
         )
     val sizeModifier =
@@ -386,22 +388,35 @@ internal fun EntryLandscapeThumbnail(
             )
         }
         if (showDurationBadge && videoDuration != null) {
-            Text(
-                text = videoDuration,
-                color = Color.White,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                modifier =
-                    Modifier.align(Alignment.BottomEnd)
-                        .padding(3.dp)
-                        .clip(RocheShapes.Pill)
-                        .background(VideoDurationBadgeScrim)
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                        .testTag("video_duration_badge_${entry.id}"),
+            VideoDurationOverlayBadge(
+                videoDuration = videoDuration,
+                entryId = entry.id,
+                modifier = Modifier.align(Alignment.BottomEnd),
             )
         }
     }
+}
+
+@Composable
+private fun VideoDurationOverlayBadge(
+    videoDuration: String,
+    entryId: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = videoDuration,
+        color = Color.White,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 9.5.sp,
+        lineHeight = 11.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        modifier =
+            modifier
+                .padding(3.dp)
+                .clip(RocheShapes.Pill)
+                .background(VideoDurationBadgeScrim)
+                .padding(horizontal = 4.dp, vertical = 1.dp)
+                .testTag("video_duration_badge_$entryId"),
+    )
 }

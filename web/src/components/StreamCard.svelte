@@ -242,6 +242,7 @@
     >
       <ArtworkTileFrame
         src={ctrl.tileArtworkUrl}
+        fallbackSrc={ctrl.tileArtworkFallbackUrl}
         showLabels={true}
         {aspect}
         title={ctrl.plainTitle}
@@ -269,7 +270,7 @@
         rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
         onclick={ctrl.handleVideoPrimaryClick}
       >
-        <MathTitle html={titleHtml} text={ctrl.plainTitle} />
+        <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
         {#if ctrl.canCastYouTube}
           <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
         {:else if ctrl.opensExternally}
@@ -326,11 +327,12 @@
     <div class="visual-gallery-surface stream-gallery-surface">
       <ArtworkTileFrame
         src={ctrl.tileArtworkUrl}
+        fallbackSrc={ctrl.tileArtworkFallbackUrl}
         showLabels={false}
         {aspect}
         hasBottomOverlay={Boolean(ctrl.durationText)}
         title={ctrl.plainTitle}
-        {titleHtml}
+        titleHtml={ctrl.displayTitleHtml}
         kicker={sleeveKicker}
         subtitle={sleeveSubtitle}
       >
@@ -365,7 +367,7 @@
 
       <div class="visual-gallery-scrim stream-gallery-scrim" aria-hidden="true">
         <span class="visual-scrim-title">
-          <MathTitle html={titleHtml} text={ctrl.plainTitle} />
+          <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
           {#if ctrl.canCastYouTube}
             <span class="scrim-tv-mark"><Icons name="tv" size={13} /></span>
           {/if}

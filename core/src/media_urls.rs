@@ -146,7 +146,7 @@ pub(crate) fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
     Url::parse(&format!("https://arxiv.org/pdf/{arxiv_id}.pdf")).ok()
 }
 
-fn is_youtube_web_host(host: Option<&str>) -> bool {
+pub(crate) fn is_youtube_web_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube.com")
@@ -159,7 +159,7 @@ fn is_youtube_web_host(host: Option<&str>) -> bool {
 /// Returns `true` for privacy-enhanced `YouTube` embed hosts (`youtube-nocookie.com` and
 /// `www.youtube-nocookie.com`).
 #[must_use]
-fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
+pub(crate) fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube-nocookie.com")
@@ -168,7 +168,7 @@ fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
 }
 
 #[must_use]
-fn is_youtu_be_host(host: Option<&str>) -> bool {
+pub(crate) fn is_youtu_be_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtu.be") || trimmed.eq_ignore_ascii_case("www.youtu.be")
@@ -461,7 +461,7 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
     }
     let host = url.host_str()?;
     if is_youtube_web_host(Some(host)) || is_youtube_nocookie_host(Some(host)) {
-        if url.path() == "/watch" {
+        if url.path().eq_ignore_ascii_case("/watch") {
             for (key, value) in url.query_pairs() {
                 if key == "v" && is_valid_youtube_video_id(&value) {
                     return Some(value.into_owned());
@@ -469,7 +469,10 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
             }
         } else if let Some(mut segments) = url.path_segments()
             && let Some(prefix) = segments.next()
-            && matches!(prefix, "shorts" | "embed" | "v" | "live")
+            && (prefix.eq_ignore_ascii_case("shorts")
+                || prefix.eq_ignore_ascii_case("embed")
+                || prefix.eq_ignore_ascii_case("v")
+                || prefix.eq_ignore_ascii_case("live"))
             && let Some(candidate) = segments.next()
             && is_valid_youtube_video_id(candidate)
         {

@@ -14,6 +14,7 @@ export const READER_AUTO_READ_THRESHOLD = 0.98;
 export const MIN_K = 2;
 export const MAX_K_DEFAULT = 5;
 export const MAX_SIMULCAST_GROUP_SIZE = 6;
+export const MAX_DEARROW_BATCH_VIDEO_IDS = 100;
 
 export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
 
@@ -361,3 +362,15 @@ export type TvQueueResponse = { ok: boolean, video_id: string, };
 export type ControlTvRequest = { action: TvControlAction, position_seconds?: number | null, volume?: number | null, };
 
 export type TvControlResponse = { ok: boolean, playback: TvPlaybackState | null, };
+
+export type DeArrowTitleSource = "crowdsourced" | "formatted" | "original";
+
+export type DeArrowThumbnailSource = "crowdsourced" | "fallback_frame" | "original";
+
+export type DeArrowBranding = { video_id: string, title: string | null, title_is_original: boolean, thumbnail_timestamp: number | null, thumbnail_is_original: boolean, thumbnail_is_crowdsourced: boolean, thumbnail_url: string | null, };
+
+export type DeArrowPresentation = { video_id: string, display_title: string, title_source: DeArrowTitleSource, primary_thumbnail_url: string | null, fallback_thumbnail_url: string | null, thumbnail_source: DeArrowThumbnailSource, has_override: boolean, };
+
+export type DeArrowBrandingRequest = { video_ids: Array<string>, };
+
+export type DeArrowBrandingResponse = { entries: { [key in string]: DeArrowBranding }, failed_ids: Array<string>, };

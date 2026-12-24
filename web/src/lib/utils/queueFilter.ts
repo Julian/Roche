@@ -29,6 +29,7 @@ export function filterQueueRows(
   query: string,
   kindFilter: string,
   titlePlain?: Readonly<Record<string, string>>,
+  resolveDisplayTitle?: (url: string | null | undefined, originalTitle: string) => string,
 ): RankedEntryRow[] {
   const normalizedKind = kindFilter.trim();
   const hasKindFilter = normalizedKind !== '' && normalizedKind !== 'all';
@@ -45,11 +46,14 @@ export function filterQueueRows(
     if (tokens.length === 0) {
       return true;
     }
+    const basePlain = titlePlain?.[row.entry.id] ?? row.entry.title;
+    const displayTitle = resolveDisplayTitle?.(row.entry.url, basePlain);
     const host = extractDisplayHost(row.entry.url);
     return matchesTokens(
       [
         row.entry.title,
         titlePlain?.[row.entry.id],
+        displayTitle,
         row.entry.creators.join(' '),
         host,
         row.entry.url,
@@ -65,6 +69,7 @@ export function filterInProgressRows(
   query: string,
   kindFilter: string,
   titlePlain?: Readonly<Record<string, string>>,
+  resolveDisplayTitle?: (url: string | null | undefined, originalTitle: string) => string,
 ): InProgressRow[] {
   const normalizedKind = kindFilter.trim();
   const hasKindFilter = normalizedKind !== '' && normalizedKind !== 'all';
@@ -81,10 +86,13 @@ export function filterInProgressRows(
         return false;
       }
       if (tokens.length === 0) return true;
+      const basePlain = titlePlain?.[row.item.id] ?? row.item.title;
+      const displayTitle = resolveDisplayTitle?.(row.item.url, basePlain);
       return matchesTokens(
         [
           row.item.title,
           titlePlain?.[row.item.id],
+          displayTitle,
           row.item.author,
           row.item.feed_title,
           extractDisplayHost(row.item.url),
@@ -98,10 +106,13 @@ export function filterInProgressRows(
       return false;
     }
     if (tokens.length === 0) return true;
+    const basePlain = titlePlain?.[row.entry.id] ?? row.entry.title;
+    const displayTitle = resolveDisplayTitle?.(row.entry.url, basePlain);
     return matchesTokens(
       [
         row.entry.title,
         titlePlain?.[row.entry.id],
+        displayTitle,
         row.entry.creators.join(' '),
         extractDisplayHost(row.entry.url),
         row.entry.url,

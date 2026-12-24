@@ -1,8 +1,12 @@
 <script lang="ts">
+  import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
+  import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
+  import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import Icons from '../Icons.svelte';
 
   interface Props {
     thumbnailUrl: string | null;
+    fallbackThumbnailUrl?: string | null;
     itemHref: string | null;
     channelName: string | null;
     durationDisplay: string | null;
@@ -10,6 +14,12 @@
     isStaticVideo?: boolean;
     canCastYouTube: boolean;
     activeTvDeviceName: string | null;
+    dearrowCanToggleOriginal?: boolean;
+    dearrowShowingOriginal?: boolean;
+    dearrowOverrideScope?: DeArrowOverrideScope;
+    dearrowOverrideSummary?: string | null;
+    onPrimaryThumbnailFailed?: (failedSrc: string | null) => void;
+    onToggleDeArrowOriginal?: () => void;
     onVideoLinkClick: (e: MouseEvent) => void;
     onCastVideo: () => void;
     onQueueVideoOnTv: () => void;
@@ -17,6 +27,7 @@
 
   let {
     thumbnailUrl,
+    fallbackThumbnailUrl = null,
     itemHref,
     channelName,
     durationDisplay,
@@ -24,10 +35,22 @@
     isStaticVideo = false,
     canCastYouTube,
     activeTvDeviceName,
+    dearrowCanToggleOriginal = false,
+    dearrowShowingOriginal = false,
+    dearrowOverrideScope = 'both',
+    dearrowOverrideSummary = null,
+    onPrimaryThumbnailFailed,
+    onToggleDeArrowOriginal,
     onVideoLinkClick,
     onCastVideo,
     onQueueVideoOnTv,
   }: Props = $props();
+
+  const thumb = createFallbackImageState({
+    getSrc: () => thumbnailUrl,
+    getFallbackSrc: () => fallbackThumbnailUrl,
+    onPrimaryFailed: (failedSrc) => onPrimaryThumbnailFailed?.(failedSrc),
+  });
 </script>
 
 {#if isStaticVideo}
@@ -46,8 +69,17 @@
       {/if}
     </div>
 
-    {#if itemHref || canCastYouTube}
+    {#if itemHref || canCastYouTube || dearrowCanToggleOriginal}
       <div class="video-static-actions">
+        {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+          <DeArrowOriginalToggle
+            showingOriginal={dearrowShowingOriginal}
+            size="small"
+            scope={dearrowOverrideScope}
+            overrideSummary={dearrowOverrideSummary}
+            onclick={onToggleDeArrowOriginal}
+          />
+        {/if}
         {#if canCastYouTube}
           <button
             type="button"
@@ -81,7 +113,26 @@
   </div>
 {:else}
   <div class="reader-media-box video-hero-card">
-    {#if thumbnailUrl}
+    {#if thumb.hasAnyCandidate}
+      {#snippet thumbContent()}
+        {#if thumb.hasImage && thumb.activeSrc}
+          {#key thumb.activeSrc}
+            {@const expectedSrc = thumb.activeSrc}
+            <img
+              class="video-hero-thumb"
+              src={expectedSrc}
+              alt=""
+              loading="lazy"
+              referrerpolicy="no-referrer"
+              onerror={() => thumb.handleError(expectedSrc)}
+            />
+          {/key}
+        {:else}
+          <div class="video-hero-thumb video-hero-thumb-placeholder" aria-hidden="true">
+            <Icons name="film" size={24} />
+          </div>
+        {/if}
+      {/snippet}
       {#if itemHref}
         <a
           class="video-hero-thumb-link"
@@ -92,23 +143,11 @@
           aria-hidden="true"
           onclick={onVideoLinkClick}
         >
-          <img
-            class="video-hero-thumb"
-            src={thumbnailUrl}
-            alt=""
-            loading="lazy"
-            referrerpolicy="no-referrer"
-          />
+          {@render thumbContent()}
         </a>
       {:else}
         <div class="video-hero-thumb-link">
-          <img
-            class="video-hero-thumb"
-            src={thumbnailUrl}
-            alt=""
-            loading="lazy"
-            referrerpolicy="no-referrer"
-          />
+          {@render thumbContent()}
         </div>
       {/if}
     {/if}
@@ -126,7 +165,7 @@
           {/if}
         </div>
       {/if}
-      {#if itemHref || canCastYouTube}
+      {#if itemHref || canCastYouTube || dearrowCanToggleOriginal}
         <div class="video-hero-actions">
           {#if canCastYouTube}
             <button
@@ -157,6 +196,15 @@
               {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
               <span class="sr-only"> (opens in new tab)</span>
             </a>
+          {/if}
+          {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+            <DeArrowOriginalToggle
+              showingOriginal={dearrowShowingOriginal}
+              size="default"
+              scope={dearrowOverrideScope}
+              overrideSummary={dearrowOverrideSummary}
+              onclick={onToggleDeArrowOriginal}
+            />
           {/if}
         </div>
       {/if}
@@ -223,6 +271,14 @@
     border-radius: 2px;
     border: 1px solid var(--rule);
     display: block;
+  }
+
+  .video-hero-thumb-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--paper-deep);
+    color: var(--ink-faint);
   }
 
   .video-hero-body {

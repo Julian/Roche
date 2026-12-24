@@ -94,6 +94,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -1071,12 +1072,13 @@ private fun BoardStoryTitleBlock(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(item.url, item.title, null)
     val metadataText = remember(item) { formatBoardStoryMetadata(item) }
     val titleSpacing = if (ultraDense) 3.dp else 4.dp
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(titleSpacing)) {
         BoardStoryHeadlineText(
-            title = item.title,
+            title = deArrow.displayTitle,
             isDimmed = item.isSeen || item.isFinished,
             ultraDense = ultraDense,
         )

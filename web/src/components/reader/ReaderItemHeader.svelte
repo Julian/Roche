@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { ItemReaderPayload } from '../../lib/api/types';
+  import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { formatShortDate, safeHttpHref } from '../../lib/utils/format';
   import type { ReaderItemMeta } from '../../lib/utils/readerItem';
   import type { TocHeading } from '../../lib/utils/readerProse';
+  import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
@@ -13,6 +15,13 @@
   interface Props {
     data: ItemReaderPayload;
     meta: ReaderItemMeta;
+    displayTitlePlain?: string;
+    displayTitleHtml?: string;
+    dearrowCanToggleOriginal?: boolean;
+    dearrowShowingOriginal?: boolean;
+    dearrowOverrideScope?: DeArrowOverrideScope;
+    dearrowOverrideSummary?: string | null;
+    onToggleDeArrowOriginal?: () => void;
     backHref: string;
     backLabel: string;
     showProseTools: boolean;
@@ -48,6 +57,13 @@
   let {
     data,
     meta,
+    displayTitlePlain,
+    displayTitleHtml,
+    dearrowCanToggleOriginal = false,
+    dearrowShowingOriginal = false,
+    dearrowOverrideScope = 'both',
+    dearrowOverrideSummary = null,
+    onToggleDeArrowOriginal,
     backHref,
     backLabel,
     showProseTools,
@@ -166,10 +182,16 @@
         rel="noopener noreferrer"
         onclick={meta.isPrimaryTitleYouTube ? onVideoLinkClick : undefined}
       >
-        <MathTitle html={data.title_html} text={data.title_plain} />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+        <MathTitle
+          html={displayTitlePlain !== undefined ? displayTitleHtml : data.title_html}
+          text={displayTitlePlain ?? data.title_plain}
+        />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
       </a>
     {:else}
-      <MathTitle html={data.title_html} text={data.title_plain} />
+      <MathTitle
+        html={displayTitlePlain !== undefined ? displayTitleHtml : data.title_html}
+        text={displayTitlePlain ?? data.title_plain}
+      />
     {/if}
   {/snippet}
 
@@ -258,6 +280,15 @@
       >
         {fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
       </button>
+    {/if}
+    {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+      <DeArrowOriginalToggle
+        showingOriginal={dearrowShowingOriginal}
+        size="small"
+        scope={dearrowOverrideScope}
+        overrideSummary={dearrowOverrideSummary}
+        onclick={onToggleDeArrowOriginal}
+      />
     {/if}
   {/snippet}
 </ReaderTopBar>

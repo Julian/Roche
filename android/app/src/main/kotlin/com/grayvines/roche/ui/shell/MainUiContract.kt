@@ -465,6 +465,8 @@ sealed interface MainAction {
 
     data class SetShowCollectionDrawsOnHome(val enabled: Boolean) : DisplayPreferenceAction
 
+    data class SetDeArrowEnabled(val enabled: Boolean) : DisplayPreferenceAction
+
     data class UpdateViewMode(
         val scopeKey: String,
         val change: ViewModeChange,

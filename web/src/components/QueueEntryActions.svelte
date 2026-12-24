@@ -8,6 +8,7 @@
     layout: 'row' | 'grid' | 'gallery';
     entryId: string;
     plainTitle: string;
+    castTitle?: string;
     channel?: string | null;
     isReader?: boolean;
     ytVideoId?: string | null;
@@ -26,6 +27,7 @@
     layout,
     entryId,
     plainTitle,
+    castTitle,
     channel = null,
     isReader = false,
     ytVideoId = null,
@@ -57,7 +59,7 @@
     void smartTube.queueVideo({
       videoId: ytVideoId,
       itemId: isReader ? entryId : null,
-      title: plainTitle,
+      title: castTitle ?? plainTitle,
       channel,
     });
   }

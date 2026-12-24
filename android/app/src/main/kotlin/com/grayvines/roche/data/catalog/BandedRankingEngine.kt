@@ -769,6 +769,7 @@ internal class BandedRankingEngine(
             subtitle = entry.subtitleLine,
             thumbnailUrl = entry.thumbnailUrl,
             neighbors = placement.neighbors,
+            url = entry.url,
         )
     }
 

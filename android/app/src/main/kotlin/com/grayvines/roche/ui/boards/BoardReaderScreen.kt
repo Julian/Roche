@@ -60,6 +60,7 @@ import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.ui.components.CommentBubbleIcon
+import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -69,6 +70,7 @@ import com.grayvines.roche.ui.components.RocheMetaPillLabel
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
 import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
 import com.grayvines.roche.ui.reader.ReaderEndCardShell
@@ -642,16 +644,28 @@ private fun BoardReaderArticleHeader(
 ) {
     val colors = LocalRocheColors.current
     val scale = LocalReaderFontScale.current
+    val deArrow = rememberDeArrowUi(item.url, item.title, null)
     val metadataText = remember(item) { formatBoardStoryMetadata(item) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SelectionContainer {
             Text(
-                text = remember(item.title) { formatInlineMathAnnotated(item.title) },
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = (22.5f * scale).sp,
                 lineHeight = (29f * scale).sp,
                 fontWeight = FontWeight.Medium,
+            )
+        }
+        val onToggleDeArrow = deArrow.onToggleShowOriginal
+        if (deArrow.hasTitleOverride && onToggleDeArrow != null) {
+            DeArrowToggleButton(
+                isShowingOriginal = deArrow.isShowingOriginal,
+                onToggle = onToggleDeArrow,
+                testTag = "board_reader_dearrow_toggle_btn",
             )
         }
         BoardReaderHeaderBadges(item = item)

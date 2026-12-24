@@ -6,6 +6,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.dearrow.DeArrowRepository
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
@@ -90,6 +91,15 @@ class AppGraph(context: Context) : AutoCloseable {
     val pdfDocumentStore: PdfDocumentStore by lazy { PdfDocumentStore(cacheRoot = offlineCacheDir) }
 
     val articleBlockCache: ArticleBlockCache by lazy { ArticleBlockCache() }
+
+    val deArrowRepository: DeArrowRepository by lazy {
+        DeArrowRepository(
+            publicWebFetcher = publicWebFetcher,
+            settingsRepository = settings,
+            scope = appScope,
+            cacheDir = appContext.cacheDir,
+        )
+    }
 
     internal val serverConnectivity: ServerConnectivityState by lazy {
         ServerConnectivityState(isVpnActive = networkTierProvider::isVpnTransportActive)

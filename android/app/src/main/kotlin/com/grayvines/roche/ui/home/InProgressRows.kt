@@ -54,6 +54,8 @@ import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.drawLeftAccentBar
+import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -216,8 +218,8 @@ internal fun InProgressReaderRow(
     val colors = LocalRocheColors.current
     val rowBg = if (isPlayingAudio) colors.accentBlue.copy(alpha = 0.12f) else Color.Transparent
     var menuExpanded by rememberSaveable("${testTagPrefix}_${entry.id}") { mutableStateOf(false) }
-
-    val hasThumbSource = entry.hasThumbnailSource()
+    val deArrow = rememberInboxEntryDeArrow(entry)
+    val hasThumbSource = entry.hasThumbnailSource() || !deArrow.primaryThumbnailUrl.isNullOrBlank()
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -242,14 +244,17 @@ internal fun InProgressReaderRow(
                 width = 76.dp,
                 minHeight = 52.dp,
                 showDurationBadge = false,
+                deArrow = deArrow,
             )
         }
         InProgressReaderMetaColumn(
             entry = entry,
+            displayTitle = deArrow.displayTitle,
             modifier = Modifier.weight(1f).padding(vertical = 7.dp),
         )
         InProgressReaderActions(
             entry = entry,
+            displayTitle = deArrow.displayTitle,
             isPlayingAudio = isPlayingAudio,
             onPlayAudio = onPlayAudio,
             menuExpanded = menuExpanded,
@@ -266,6 +271,7 @@ internal fun InProgressReaderRow(
 @Composable
 private fun InProgressReaderMetaColumn(
     entry: InboxEntry,
+    displayTitle: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
@@ -277,7 +283,7 @@ private fun InProgressReaderMetaColumn(
         }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
             color = colors.textPrimary,
             fontFamily = headlineFamily,
             fontSize = 14.5.sp,
@@ -299,6 +305,7 @@ private fun InProgressReaderMetaColumn(
 @Composable
 private fun InProgressReaderActions(
     entry: InboxEntry,
+    displayTitle: String,
     isPlayingAudio: Boolean,
     onPlayAudio: (() -> Unit)?,
     menuExpanded: Boolean,
@@ -311,10 +318,10 @@ private fun InProgressReaderActions(
 ) {
     val colors = LocalRocheColors.current
     val playingFlag = LocalIsAudioActuallyPlaying.current ?: true
+    val cleanTitle = remember(displayTitle) { stripInlineMathDelimiters(displayTitle) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (onPlayAudio != null) {
             val showPause = isPlayingAudio && playingFlag
-            val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
             RocheIconActionButton(
                 contentDescription = if (showPause) "Pause $cleanTitle" else "Play $cleanTitle",
                 onClick = onPlayAudio,
@@ -326,6 +333,7 @@ private fun InProgressReaderActions(
         }
         InProgressReaderOverflowMenu(
             entry = entry,
+            cleanTitle = cleanTitle,
             menuExpanded = menuExpanded,
             onMenuExpandedChange = onMenuExpandedChange,
             onFinish = onFinish,
@@ -340,6 +348,7 @@ private fun InProgressReaderActions(
 @Composable
 private fun InProgressReaderOverflowMenu(
     entry: InboxEntry,
+    cleanTitle: String,
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
     onFinish: () -> Unit,
@@ -349,7 +358,6 @@ private fun InProgressReaderOverflowMenu(
     testTagPrefix: String,
 ) {
     val colors = LocalRocheColors.current
-    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     Box {
         RocheIconActionButton(
             contentDescription = "Options for $cleanTitle",
@@ -409,8 +417,14 @@ internal fun InProgressStartedCatalogRow(
         rememberSaveable("${testTagPrefix}_cat_${item.entryId}") {
             mutableStateOf(false)
         }
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.url,
+            originalTitle = item.title,
+            originalThumbnailUrl = item.thumbnailUrl,
+        )
     RocheCatalogEntryRow(
-        title = item.title,
+        title = deArrow.displayTitle,
         onClick = onOpen,
         onLongClick = onOpenContextSheet,
         onLongClickLabel = "More entry actions",
@@ -422,7 +436,9 @@ internal fun InProgressStartedCatalogRow(
         modifier = Modifier.testTag("${testTagPrefix}_${item.entryId}"),
         leadingContent = {
             CatalogCoverThumbnail(
-                thumbnailUrl = item.thumbnailUrl,
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                 kind = item.kind,
                 size = 38.dp,
                 cornerRadius = RocheCornerRadius.Small,
@@ -438,7 +454,7 @@ internal fun InProgressStartedCatalogRow(
             )
             StartedCatalogOverflowMenu(
                 entryId = item.entryId,
-                title = item.title,
+                title = deArrow.displayTitle,
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it },
                 onFinishAndRank = onFinishAndRank,

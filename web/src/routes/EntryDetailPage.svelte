@@ -12,6 +12,10 @@
   } from '../lib/api/types';
   import { returnToEntryBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
+  import {
+    dearrow,
+    deriveDeArrowToggleState,
+  } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
@@ -98,6 +102,28 @@
 
   let isStarred = $derived(Boolean(data?.parent_lists.some((p) => p.slug === 'starred')));
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
+  let failedHeroThumbSrc = $state<string | null>(null);
+  let dearrowState = $derived.by(() => {
+    if (!data) return null;
+    return dearrow.resolve({
+      url: data.detail.entry.url,
+      originalTitle: data.title_plain,
+      originalThumbnailUrl: data.detail.entry.thumbnail_url,
+      titleHtml: data.title_html,
+    });
+  });
+  let dearrowToggle = $derived(
+    deriveDeArrowToggleState(dearrowState, {
+      showTitle: true,
+      showThumbnail: true,
+      failedThumbnailSrc: failedHeroThumbSrc,
+    }),
+  );
+  $effect(() => {
+    if (data && dearrowState?.title) {
+      router.setTitle(dearrowState.title);
+    }
+  });
   let albumTracks = $derived(isAlbum ? (data?.tracks ?? []) : []);
   let totalAlbumMs = $derived(
     albumTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0),
@@ -283,7 +309,7 @@
   async function handleStarToggle(): Promise<void> {
     if (!data || busy) return;
     const entryId = data.detail.entry.id;
-    const entryTitle = data.title_plain;
+    const entryTitle = dearrowState?.title || data.title_plain;
     const wasStarred = isStarred;
     busy = true;
     let toggled = false;
@@ -551,6 +577,22 @@
       <EntryHero
         bind:this={heroRef}
         {data}
+        displayTitlePlain={dearrowState?.title}
+        displayTitleHtml={dearrowState?.titleHtml}
+        primaryThumbnailUrl={dearrowState?.thumbnailUrl}
+        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? null}
+        dearrowCanToggleOriginal={dearrowToggle.canToggle}
+        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
+        dearrowOverrideScope={dearrowToggle.scope}
+        dearrowOverrideSummary={dearrowToggle.summary}
+        onPrimaryThumbnailFailed={(failedSrc) => {
+          failedHeroThumbSrc = failedSrc;
+        }}
+        onToggleDeArrowOriginal={() => {
+          if (dearrowState?.videoId) {
+            dearrow.toggleShowOriginal(dearrowState.videoId);
+          }
+        }}
         {backHref}
         {backLabel}
         {isArtist}

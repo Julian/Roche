@@ -59,6 +59,8 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -517,8 +519,8 @@ private fun HomeInboxPreviewRow(
     testTagPrefix: String = "home_inbox_item",
 ) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    val hasThumbSource = entry.hasThumbnailSource()
+    val deArrow = rememberInboxEntryDeArrow(entry)
+    val hasThumbSource = entry.hasThumbnailSource() || !deArrow.primaryThumbnailUrl.isNullOrBlank()
     val rowBg = if (isPlayingAudio) colors.accentBlue.copy(alpha = 0.12f) else Color.Transparent
 
     Row(
@@ -543,35 +545,48 @@ private fun HomeInboxPreviewRow(
                 entry = entry,
                 width = 84.dp,
                 minHeight = 52.dp,
+                deArrow = deArrow,
             )
         }
-        Column(
+        HomeInboxPreviewTextColumn(
+            entry = entry,
+            displayTitle = deArrow.displayTitle,
             modifier = Modifier.weight(1f).padding(vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
-                color = if (entry.isNew) colors.textPrimary else colors.textSecondary,
-                fontFamily = headlineFamily,
-                fontSize = 14.5.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val durationSuffix =
-                entry.duration
-                    ?.trim()
-                    ?.takeIf { entry.isVideo && it.isNotEmpty() }
-                    ?.let { " · $it" }
-                    .orEmpty()
-            EntrySourceMetadataRow(
-                entry = entry,
-                trailingMetaText = "· ${entry.formattedPublishedLabel}$durationSuffix",
-                showOfflineIndicator = true,
-                showStarDot = entry.isFavorite,
-            )
-        }
+        )
+    }
+}
+
+@Composable
+private fun HomeInboxPreviewTextColumn(
+    entry: InboxEntry,
+    displayTitle: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val headlineFamily = currentHeadlineFontFamily()
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
+            color = if (entry.isNew) colors.textPrimary else colors.textSecondary,
+            fontFamily = headlineFamily,
+            fontSize = 14.5.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val durationSuffix =
+            entry.duration
+                ?.trim()
+                ?.takeIf { entry.isVideo && it.isNotEmpty() }
+                ?.let { " · $it" }
+                .orEmpty()
+        EntrySourceMetadataRow(
+            entry = entry,
+            trailingMetaText = "· ${entry.formattedPublishedLabel}$durationSuffix",
+            showOfflineIndicator = true,
+            showStarDot = entry.isFavorite,
+        )
     }
 }
 
@@ -846,6 +861,7 @@ private fun HomeWantCatalogPreviewRow(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
+    val deArrow = rememberDeArrowUi(item.entry.url, item.entry.title, item.entry.thumbnailUrl)
     val horizontalPadding = if (isCompactColumn) 10.dp else 12.dp
     val titleFontSize = if (isCompactColumn) 13.5.sp else 14.sp
     val titleLineHeight = if (isCompactColumn) 18.sp else 19.sp
@@ -877,7 +893,10 @@ private fun HomeWantCatalogPreviewRow(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = remember(item.entry.title) { formatInlineMathAnnotated(item.entry.title) },
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
                 color = colors.textPrimary,
                 fontFamily = headlineFamily,
                 fontSize = titleFontSize,

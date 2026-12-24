@@ -31,6 +31,7 @@ private const val HEADER_COOKIE = "Cookie"
 private const val HEADER_CONTENT_TYPE = "Content-Type"
 private const val ENCODING_IDENTITY = "identity"
 private const val MARKUP_SNIFF_BYTES = 64
+private const val HTTP_NO_CONTENT = 204
 private const val MARKUP_PAYLOAD_ERROR = "Blocked markup image payload"
 
 /**
@@ -119,15 +120,19 @@ internal class ImageSecurityInterceptor(private val maxBytes: Long = MAX_IMAGE_B
         if (!response.isSuccessful) {
             return null
         }
+        if (response.code == HTTP_NO_CONTENT) {
+            return "Empty image response (HTTP 204)"
+        }
         val contentType = response.header(HEADER_CONTENT_TYPE)
         if (!isAllowedImageContentType(contentType)) {
             return "Blocked non-image Content-Type: $contentType"
         }
         val declaredLength = response.body.contentLength()
-        return if (declaredLength > maxBytes) {
-            "Image Content-Length $declaredLength exceeds $maxBytes byte limit"
-        } else {
-            null
+        return when {
+            declaredLength == 0L -> "Empty image response body"
+            declaredLength > maxBytes ->
+                "Image Content-Length $declaredLength exceeds $maxBytes byte limit"
+            else -> null
         }
     }
 }

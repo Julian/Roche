@@ -6613,5 +6613,375 @@
         "expected": false
       }
     ]
-  }
+  },
+  "dearrow_fallback_titles": [
+    {
+      "raw": "WHY EVERYTHING YOU KNOW ABOUT RUST IS WRONG!!!",
+      "expected": "Why Everything You Know About Rust Is Wrong"
+    },
+    {
+      "raw": "I Built an INSANE Custom Keyboard with USB-C",
+      "expected": "I Built an Insane Custom Keyboard with USB-C"
+    },
+    {
+      "raw": "HOW TO USE HTTP AND DNS IN 2026",
+      "expected": "How to Use HTTP and DNS in 2026"
+    },
+    {
+      "raw": "IS THIS THE END OF LINUX?!",
+      "expected": "Is This the End of Linux?"
+    },
+    {
+      "raw": "Using macOS and iOS with TypeScript (Part II)",
+      "expected": "Using macOS and iOS with TypeScript (Part II)"
+    },
+    {
+      "raw": "NASA Launches New AI Model for 4K Video",
+      "expected": "NASA Launches New AI Model for 4K Video"
+    },
+    {
+      "raw": "THE FUTURE OF GPU COMPUTING: A DEEP DIVE",
+      "expected": "The Future of GPU Computing: A Deep Dive"
+    },
+    {
+      "raw": "WAIT FOR IT!!",
+      "expected": "Wait for It"
+    },
+    {
+      "raw": "Hello World!",
+      "expected": "Hello World!"
+    },
+    {
+      "raw": "MULTI-THREADED ENGINE IN C++ (PART IV)",
+      "expected": "Multi-Threaded Engine in C++ (Part IV)"
+    },
+    {
+      "raw": "Using AI/ML in Production",
+      "expected": "Using AI/ML in Production"
+    },
+    {
+      "raw": "Migrating from HTTP/2 to HTTP/3",
+      "expected": "Migrating from HTTP/2 to HTTP/3"
+    },
+    {
+      "raw": "Understanding TCP/IP Networking",
+      "expected": "Understanding TCP/IP Networking"
+    },
+    {
+      "raw": "Building a UI/UX System",
+      "expected": "Building a UI/UX System"
+    },
+    {
+      "raw": "Setting up CI/CD Pipelines",
+      "expected": "Setting up CI/CD Pipelines"
+    },
+    {
+      "raw": "N.A.S.A. Launch Coverage",
+      "expected": "N.A.S.A. Launch Coverage"
+    },
+    {
+      "raw": "My AMAZING macOS-ONLY App",
+      "expected": "My Amazing macOS-Only App"
+    },
+    {
+      "raw": "I Built an INSANE iPhone-PRO Case",
+      "expected": "I Built an Insane iPhone-Pro Case"
+    },
+    {
+      "raw": "I AM QUITTING YOUTUBE!!!",
+      "expected": "I Am Quitting Youtube"
+    },
+    {
+      "raw": "THE LAST OF US REVIEW!!!",
+      "expected": "The Last of Us Review"
+    },
+    {
+      "raw": "MAC AND CHEESE RECIPE!!!",
+      "expected": "Mac and Cheese Recipe"
+    },
+    {
+      "raw": "THE BEST '90S GAMES!!!",
+      "expected": "The Best '90s Games"
+    },
+    {
+      "raw": "1ST PLACE ON MY 2ND TRY!!!",
+      "expected": "1st Place on My 2nd Try"
+    },
+    {
+      "raw": "24HRS CHALLENGE — 30DAYS LATER",
+      "expected": "24hrs Challenge — 30days Later"
+    },
+    {
+      "raw": "NASA'S NEW ROCKET!!!",
+      "expected": "NASA's New Rocket"
+    },
+    {
+      "raw": "WHY GPUS AND APIS MATTER!!!",
+      "expected": "Why GPUs and APIs Matter"
+    },
+    {
+      "raw": "WHY LLMS FAIL!!!",
+      "expected": "Why LLMs Fail"
+    },
+    {
+      "raw": "THE FUTURE OF A.I.!!!",
+      "expected": "The Future of A.I."
+    },
+    {
+      "raw": "U.S. ECONOMY!!!",
+      "expected": "U.S. Economy"
+    },
+    {
+      "raw": "MY PH.D. JOURNEY!!!",
+      "expected": "My Ph.D. Journey"
+    },
+    {
+      "raw": "STOP !!! WATCH THIS",
+      "expected": "Stop Watch This"
+    },
+    {
+      "raw": "WAIT!!THE TRUTH",
+      "expected": "Wait the Truth"
+    },
+    {
+      "raw": "Chess Brilliant Move (!!)",
+      "expected": "Chess Brilliant Move (!!)"
+    },
+    {
+      "raw": "WAIT—THE TRUTH",
+      "expected": "Wait—The Truth"
+    },
+    {
+      "raw": "AI—THE FUTURE",
+      "expected": "AI—The Future"
+    },
+    {
+      "raw": "I WON!",
+      "expected": "I Won!"
+    },
+    {
+      "raw": "A CAR!",
+      "expected": "A Car!"
+    },
+    {
+      "raw": "\uFEFFWHY RUST IS FAST",
+      "expected": "Why Rust Is Fast"
+    },
+    {
+      "raw": "U.S.'S ECONOMY!!!",
+      "expected": "U.S.'s Economy"
+    },
+    {
+      "raw": "A.I.'S FUTURE!!!",
+      "expected": "A.I.'s Future"
+    },
+    {
+      "raw": "MY PH.D'S THESIS!!!",
+      "expected": "My Ph.D's Thesis"
+    },
+    {
+      "raw": "MY PH.D.'S THESIS!!!",
+      "expected": "My Ph.D.'s Thesis"
+    }
+  ],
+  "dearrow_thumbnail_urls": [
+    {
+      "video_id": "dQw4w9WgXcQ",
+      "timestamp": null,
+      "expected": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ"
+    },
+    {
+      "video_id": "dQw4w9WgXcQ",
+      "timestamp": 145.5,
+      "expected": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=145.5"
+    },
+    {
+      "video_id": "dQw4w9WgXcQ",
+      "timestamp": 12.0,
+      "expected": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=12"
+    },
+    {
+      "video_id": "dQw4w9WgXcQ",
+      "timestamp": 0.0,
+      "expected": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=0"
+    },
+    {
+      "video_id": "dQw4w9WgXcQ",
+      "timestamp": -5.0,
+      "expected": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ"
+    },
+    {
+      "video_id": "bad",
+      "timestamp": 10.0,
+      "expected": null
+    }
+  ],
+  "dearrow_presentations": [
+    {
+      "name": "pending_keeps_original",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "SHOCKING VIDEO!!!",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": false,
+      "branding": null,
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "SHOCKING VIDEO!!!",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "fallback_thumbnail_url": null,
+        "thumbnail_source": "original",
+        "has_override": false
+      }
+    },
+    {
+      "name": "crowdsourced_title_and_thumb",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "SHOCKING VIDEO!!!",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": true,
+      "branding": {
+        "video_id": "dQw4w9WgXcQ",
+        "title": "Benchmarks of the New Compiler",
+        "title_is_original": false,
+        "thumbnail_timestamp": 42.5,
+        "thumbnail_is_original": false,
+        "thumbnail_is_crowdsourced": true,
+        "thumbnail_url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=42.5"
+      },
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "Benchmarks of the New Compiler",
+        "title_source": "crowdsourced",
+        "primary_thumbnail_url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=42.5",
+        "fallback_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "thumbnail_source": "crowdsourced",
+        "has_override": true
+      }
+    },
+    {
+      "name": "title_is_original_and_thumbnail_is_original",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "ALL CAPS BUT APPROVED!!!",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": true,
+      "branding": {
+        "video_id": "dQw4w9WgXcQ",
+        "title": null,
+        "title_is_original": true,
+        "thumbnail_timestamp": null,
+        "thumbnail_is_original": true,
+        "thumbnail_is_crowdsourced": false,
+        "thumbnail_url": null
+      },
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "ALL CAPS BUT APPROVED!!!",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "fallback_thumbnail_url": null,
+        "thumbnail_source": "original",
+        "has_override": false
+      }
+    },
+    {
+      "name": "double_space_original_no_spurious_override",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "Normal  Title",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": true,
+      "branding": {
+        "video_id": "dQw4w9WgXcQ",
+        "title": null,
+        "title_is_original": false,
+        "thumbnail_timestamp": null,
+        "thumbnail_is_original": true,
+        "thumbnail_is_crowdsourced": false,
+        "thumbnail_url": null
+      },
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "Normal  Title",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "fallback_thumbnail_url": null,
+        "thumbnail_source": "original",
+        "has_override": false
+      }
+    },
+    {
+      "name": "blank_branding_thumb_falls_back_to_frame_and_hqdefault",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "Clean Title",
+      "original_thumbnail_url": null,
+      "branding_loaded": true,
+      "branding": {
+        "video_id": "dQw4w9WgXcQ",
+        "title": null,
+        "title_is_original": true,
+        "thumbnail_timestamp": null,
+        "thumbnail_is_original": false,
+        "thumbnail_is_crowdsourced": false,
+        "thumbnail_url": "   "
+      },
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "Clean Title",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ",
+        "fallback_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "thumbnail_source": "fallback_frame",
+        "has_override": true
+      }
+    },
+    {
+      "name": "show_original_preserves_has_override",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "SHOCKING VIDEO!!!",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": true,
+      "branding": null,
+      "show_original": true,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "SHOCKING VIDEO!!!",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "fallback_thumbnail_url": null,
+        "thumbnail_source": "original",
+        "has_override": true
+      }
+    },
+    {
+      "name": "mismatched_branding_video_id_ignored",
+      "video_id": "dQw4w9WgXcQ",
+      "original_title": "Clean Title",
+      "original_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "branding_loaded": true,
+      "branding": {
+        "video_id": "9bZkp7q19f0",
+        "title": "Wrong Video Title",
+        "title_is_original": false,
+        "thumbnail_timestamp": 10.0,
+        "thumbnail_is_original": false,
+        "thumbnail_is_crowdsourced": true,
+        "thumbnail_url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=9bZkp7q19f0&time=10"
+      },
+      "show_original": false,
+      "expected": {
+        "video_id": "dQw4w9WgXcQ",
+        "display_title": "Clean Title",
+        "title_source": "original",
+        "primary_thumbnail_url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ",
+        "fallback_thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "thumbnail_source": "fallback_frame",
+        "has_override": true
+      }
+    }
+  ]
 }

@@ -3,6 +3,7 @@
   import { router } from './lib/router.svelte';
   import { auth } from './lib/stores/auth.svelte';
   import { audioQueue } from './lib/stores/audioQueue.svelte';
+  import { dearrow } from './lib/stores/dearrow.svelte';
   import { feedPrefs } from './lib/stores/feedPrefs.svelte';
   import { theme } from './lib/stores/theme.svelte';
   import { player } from './lib/stores/player.svelte';
@@ -78,6 +79,7 @@
 
   onMount(() => {
     theme.init();
+    dearrow.init();
     router.init();
 
     void auth.bootstrap().then((status) => {

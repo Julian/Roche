@@ -85,6 +85,7 @@ import com.grayvines.roche.model.resolveInboxDefaultViewConfig
 import com.grayvines.roche.model.resolveInboxViewModeScopeKey
 import com.grayvines.roche.model.resolveViewModeConfig
 import com.grayvines.roche.reader.extractInboxSnippet
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
@@ -110,6 +111,7 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.shouldAutoLoadMore
@@ -1386,9 +1388,63 @@ private fun InboxEntryRowSurface(
     onPlayAudio: (() -> Unit)?,
     onDownloadOffline: (() -> Unit)?,
 ) {
-    val colors = LocalRocheColors.current
-    val hasThumb = rememberHasThumbnailSource(entry)
+    val deArrow = rememberInboxEntryDeArrow(entry)
+    val hasThumb = rememberHasThumbnailSource(entry) || !deArrow.primaryThumbnailUrl.isNullOrBlank()
     val textVerticalPadding = if (ultraDense) 6.dp else 8.dp
+    Row(
+        modifier =
+            Modifier.inboxRowSurfaceModifier(
+                entry = entry,
+                layout = layout,
+                hasThumb = hasThumb,
+                isPlayingAudio = isPlayingAudio,
+                isQueuedNextAudio = isQueuedNextAudio,
+                onOpen = onOpen,
+                onLongPress = onLongPress,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        InboxEntryLeadingVisuals(
+            entry = entry,
+            deArrow = deArrow,
+            hasThumbnail = hasThumb,
+            ultraDense = ultraDense,
+            showLeadingStarButton = layout.showLeadingStarButton,
+            onToggleStar = onToggleStar,
+        )
+        InboxEntryTextColumn(
+            entry = entry,
+            displayTitle = deArrow.displayTitle,
+            ultraDense = ultraDense,
+            showCompactStarDot = layout.showCompactStarDot,
+            modifier = Modifier.weight(1f).padding(vertical = textVerticalPadding),
+        )
+        EntryTrailingActionButtons(
+            entry = entry,
+            displayTitle = deArrow.displayTitle,
+            isPlayingAudio = isPlayingAudio,
+            showArchiveButton = layout.showTrailingArchiveButton,
+            isDownloadingOffline = isDownloadingOffline,
+            onPlayAudio = onPlayAudio,
+            onDownloadOffline = onDownloadOffline,
+            onToggleArchive = onToggleArchive,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.inboxRowSurfaceModifier(
+    entry: InboxEntry,
+    layout: InboxRowLayout,
+    hasThumb: Boolean,
+    isPlayingAudio: Boolean,
+    isQueuedNextAudio: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+): Modifier {
+    val colors = LocalRocheColors.current
     val startPadding =
         when {
             layout.showLeadingStarButton -> 4.dp
@@ -1399,52 +1455,23 @@ private fun InboxEntryRowSurface(
     val (rowBackground, leftAccentColor) =
         resolveInboxRowHighlight(colors, isPlayingAudio, isQueuedNextAudio)
     val rowStateLabel = buildInboxRowStateLabel(entry, isPlayingAudio, isQueuedNextAudio)
-
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .heightIn(min = 48.dp)
-                .background(rowBackground)
-                .drawLeftAccentBar(leftAccentColor)
-                .combinedClickable(
-                    onClick = onOpen,
-                    onLongClick = onLongPress,
-                    onLongClickLabel = "More entry actions",
-                )
-                .semantics {
-                    if (rowStateLabel.isNotEmpty()) {
-                        stateDescription = rowStateLabel
-                    }
-                }
-                .padding(start = startPadding, end = endPadding)
-                .testTag("entry_row_${entry.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        InboxEntryLeadingVisuals(
-            entry = entry,
-            hasThumbnail = hasThumb,
-            ultraDense = ultraDense,
-            showLeadingStarButton = layout.showLeadingStarButton,
-            onToggleStar = onToggleStar,
+    return fillMaxWidth()
+        .height(IntrinsicSize.Min)
+        .heightIn(min = 48.dp)
+        .background(rowBackground)
+        .drawLeftAccentBar(leftAccentColor)
+        .combinedClickable(
+            onClick = onOpen,
+            onLongClick = onLongPress,
+            onLongClickLabel = "More entry actions",
         )
-        InboxEntryTextColumn(
-            entry = entry,
-            ultraDense = ultraDense,
-            showCompactStarDot = layout.showCompactStarDot,
-            modifier = Modifier.weight(1f).padding(vertical = textVerticalPadding),
-        )
-        EntryTrailingActionButtons(
-            entry = entry,
-            isPlayingAudio = isPlayingAudio,
-            showArchiveButton = layout.showTrailingArchiveButton,
-            isDownloadingOffline = isDownloadingOffline,
-            onPlayAudio = onPlayAudio,
-            onDownloadOffline = onDownloadOffline,
-            onToggleArchive = onToggleArchive,
-        )
-    }
+        .semantics {
+            if (rowStateLabel.isNotEmpty()) {
+                stateDescription = rowStateLabel
+            }
+        }
+        .padding(start = startPadding, end = endPadding)
+        .testTag("entry_row_${entry.id}")
 }
 
 internal fun InboxEntry.hasThumbnailSource(): Boolean =
@@ -1459,19 +1486,25 @@ private fun rememberHasThumbnailSource(entry: InboxEntry): Boolean =
 @Composable
 private fun InboxEntryLeadingVisuals(
     entry: InboxEntry,
+    deArrow: DeArrowUiResult,
     hasThumbnail: Boolean,
     ultraDense: Boolean,
     showLeadingStarButton: Boolean,
     onToggleStar: () -> Unit,
 ) {
     if (showLeadingStarButton) {
-        EntryLeadingStarButton(entry = entry, onToggleStar = onToggleStar)
+        EntryLeadingStarButton(
+            entry = entry,
+            displayTitle = deArrow.displayTitle,
+            onToggleStar = onToggleStar,
+        )
     }
     if (hasThumbnail) {
         EntryLandscapeThumbnail(
             entry = entry,
             width = if (ultraDense) 68.dp else 96.dp,
             minHeight = if (ultraDense) 48.dp else 64.dp,
+            deArrow = deArrow,
         )
     }
 }
@@ -1509,10 +1542,11 @@ private fun buildInboxRowStateLabel(
 @Composable
 private fun EntryLeadingStarButton(
     entry: InboxEntry,
+    displayTitle: String,
     onToggleStar: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
+    val cleanTitle = remember(displayTitle) { stripInlineMathDelimiters(displayTitle) }
     val starDescription = if (entry.isFavorite) "Unstar $cleanTitle" else "Star $cleanTitle"
     val starTint = if (entry.isFavorite) colors.accentEcru else colors.textMuted
 
@@ -1533,6 +1567,7 @@ private fun EntryLeadingStarButton(
 @Composable
 private fun EntryTrailingActionButtons(
     entry: InboxEntry,
+    displayTitle: String,
     isPlayingAudio: Boolean,
     showArchiveButton: Boolean,
     isDownloadingOffline: Boolean,
@@ -1547,7 +1582,7 @@ private fun EntryTrailingActionButtons(
         entry.isPlayableAudio && !entry.isCachedOffline && onDownloadOffline != null
     if (!showInlinePlay && !showAudioDownload && !showArchiveButton) return
 
-    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
+    val cleanTitle = remember(displayTitle) { stripInlineMathDelimiters(displayTitle) }
     val dismissDescription =
         if (entry.isDismissed) "Mark $cleanTitle new" else "Dismiss $cleanTitle"
 
@@ -1558,6 +1593,7 @@ private fun EntryTrailingActionButtons(
         if (showInlinePlay) {
             EntryInlinePlayActionButton(
                 entry = entry,
+                cleanTitle = cleanTitle,
                 isPlayingAudio = isPlayingAudio,
                 onPlayAudio = onPlayAudio,
             )
@@ -1565,6 +1601,7 @@ private fun EntryTrailingActionButtons(
         if (showAudioDownload) {
             EntryDownloadActionButton(
                 entry = entry,
+                cleanTitle = cleanTitle,
                 isDownloadingOffline = isDownloadingOffline,
                 onDownloadOffline = onDownloadOffline,
             )
@@ -1589,13 +1626,13 @@ private fun EntryTrailingActionButtons(
 @Composable
 private fun EntryInlinePlayActionButton(
     entry: InboxEntry,
+    cleanTitle: String,
     isPlayingAudio: Boolean,
     onPlayAudio: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val playingFlag = LocalIsAudioActuallyPlaying.current ?: true
     val showPause = isPlayingAudio && playingFlag
-    val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
     RocheIconActionButton(
         contentDescription = if (showPause) "Pause $cleanTitle" else "Play $cleanTitle",
         onClick = onPlayAudio,
@@ -1611,6 +1648,7 @@ internal val LocalIsAudioActuallyPlaying = compositionLocalOf<Boolean?> { null }
 @Composable
 private fun EntryDownloadActionButton(
     entry: InboxEntry,
+    cleanTitle: String,
     isDownloadingOffline: Boolean,
     onDownloadOffline: () -> Unit,
 ) {
@@ -1627,7 +1665,6 @@ private fun EntryDownloadActionButton(
             )
         }
     } else {
-        val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
         RocheIconActionButton(
             contentDescription = "Download $cleanTitle",
             onClick = onDownloadOffline,
@@ -1642,6 +1679,7 @@ private fun EntryDownloadActionButton(
 @Composable
 private fun InboxEntryTextColumn(
     entry: InboxEntry,
+    displayTitle: String,
     ultraDense: Boolean,
     showCompactStarDot: Boolean,
     modifier: Modifier = Modifier,
@@ -1653,7 +1691,7 @@ private fun InboxEntryTextColumn(
         }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        InboxEntryHeadlineRow(entry = entry, ultraDense = ultraDense)
+        InboxEntryHeadlineRow(entry = entry, displayTitle = displayTitle, ultraDense = ultraDense)
         val (trailingBadge, trailingBadgeColor) =
             when {
                 entry.isFinished -> "✓ Finished" to colors.accentVerdigris
@@ -1701,7 +1739,11 @@ private fun InboxEntryTextColumn(
 }
 
 @Composable
-private fun InboxEntryHeadlineRow(entry: InboxEntry, ultraDense: Boolean) {
+private fun InboxEntryHeadlineRow(
+    entry: InboxEntry,
+    displayTitle: String,
+    ultraDense: Boolean,
+) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
     val titleColor =
@@ -1727,7 +1769,7 @@ private fun InboxEntryHeadlineRow(entry: InboxEntry, ultraDense: Boolean) {
             )
         }
         Text(
-            text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
             color = titleColor,
             fontFamily = headlineFamily,
             fontSize = titleSize,

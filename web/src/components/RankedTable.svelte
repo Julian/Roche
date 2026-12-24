@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -56,7 +57,13 @@
       {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
       {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
       {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
-      {@const plainTitle = titlePlain[row.entry.id] ?? row.entry.title}
+      {@const dearrowState = dearrow.resolve({
+        url: row.entry.url,
+        originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
+        originalThumbnailUrl: row.entry.thumbnail_url,
+        titleHtml: titleHtml[row.entry.id],
+      })}
+      {@const plainTitle = dearrowState.title}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
           {#if row.is_unranked}
@@ -76,11 +83,16 @@
         {/if}
         <td class="work-col">
           <div class="work-cell">
-            <RowThumbnail src={row.entry.thumbnail_url} title={plainTitle} href={primaryHref} />
+            <RowThumbnail
+              src={dearrowState.thumbnailUrl}
+              fallbackSrc={dearrowState.fallbackThumbnailUrl}
+              title={plainTitle}
+              href={primaryHref}
+            />
             <div class="work-info">
               <div class="work-title-row">
                 <a class="work-title" href={primaryHref}>
-                  <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
                 </a>
                 {#if isPodcastFeed}
                   <a

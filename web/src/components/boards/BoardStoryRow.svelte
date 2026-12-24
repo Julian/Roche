@@ -4,6 +4,7 @@
     READER_AUTO_READ_THRESHOLD,
     type BoardItemView,
   } from '../../lib/api/types';
+  import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
     clampExcerpt,
     formatCommentsLabel,
@@ -46,6 +47,14 @@
     onRestore,
   }: Props = $props();
 
+  let dearrowState = $derived(
+    dearrow.resolve({
+      url: story.url,
+      originalTitle: plainTitle,
+      titleHtml: story.title_html,
+    }),
+  );
+  let displayTitle = $derived(dearrowState.title);
   let linkedFeedLabel = $derived(story.linked_feed_title?.trim() ?? '');
   let cleanAuthor = $derived(story.author?.trim() ?? '');
   let discHref = $derived(safeHttpHref(story.discussion_url));
@@ -73,7 +82,7 @@
     type="button"
     class="btn btn-small btn-ghost btn-icon inbox-star-btn"
     class:is-starred={story.is_favorite}
-    aria-label={story.is_favorite ? `Unstar ${plainTitle}` : `Star ${plainTitle}`}
+    aria-label={story.is_favorite ? `Unstar ${displayTitle}` : `Star ${displayTitle}`}
     aria-pressed={story.is_favorite}
     disabled={busy}
     onclick={() => void onStar(story)}
@@ -88,7 +97,7 @@
         href={readerHref}
         onclick={() => onOpenStory(story)}
       >
-        <MathTitle html={story.title_html} text={plainTitle} />
+        <MathTitle html={dearrowState.titleHtml} text={displayTitle} />
       </a>
       <button
         type="button"
@@ -97,8 +106,8 @@
         data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
         title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
         aria-label={story.in_want_to_read
-          ? `Remove ${plainTitle} from Queue`
-          : `Add ${plainTitle} to Queue`}
+          ? `Remove ${displayTitle} from Queue`
+          : `Add ${displayTitle} to Queue`}
         aria-pressed={story.in_want_to_read}
         disabled={busy}
         onclick={() => void onQueue(story)}
@@ -163,7 +172,7 @@
         type="button"
         class="btn btn-small btn-ghost"
         data-board-action="board-restore"
-        aria-label={`Restore ${plainTitle}`}
+        aria-label={`Restore ${displayTitle}`}
         onclick={() => void onRestore(story)}
       >
         <Icons name="restore" />
@@ -175,7 +184,7 @@
         class="btn btn-small btn-ghost btn-quiet"
         data-board-action="board-dismiss"
         title="Dismiss story"
-        aria-label={`Dismiss ${plainTitle}`}
+        aria-label={`Dismiss ${displayTitle}`}
         onclick={() => void onDismiss(story)}
       >
         <Icons name="dismiss" />

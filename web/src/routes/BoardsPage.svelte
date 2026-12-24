@@ -4,6 +4,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { Board, BoardItemView } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -82,7 +83,9 @@
     return items.filter((item) => {
       if (hiddenIds.has(item.external_id)) return false;
       if (!q) return true;
-      return `${item.title} ${storyTitlePlain[item.external_id] ?? ''} ${item.domain ?? ''} ${item.author ?? ''} ${item.linked_feed_title ?? ''}`
+      const basePlain = storyTitlePlain[item.external_id] ?? item.title;
+      const dearrowTitle = dearrow.peekTitle(item.url, basePlain);
+      return `${item.title} ${basePlain} ${dearrowTitle} ${item.domain ?? ''} ${item.author ?? ''} ${item.linked_feed_title ?? ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -433,7 +436,10 @@
         }
       }
 
-      const shortTitle = clampExcerpt(storyTitlePlain[extId] ?? story.title, 48);
+      const shortTitle = clampExcerpt(
+        dearrow.peekTitle(story.url, storyTitlePlain[extId] ?? story.title),
+        48,
+      );
       toast.show(`Dismissed '${shortTitle}'`, {
         onUndo: async () => {
           const runUndo = async (): Promise<void> => {
@@ -541,7 +547,10 @@
     busyStoryIds = new Set([...busyStoryIds, extId]);
     items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: next } : i));
     try {
-      const shortTitle = clampExcerpt(storyTitlePlain[extId] ?? story.title, 48);
+      const shortTitle = clampExcerpt(
+        dearrow.peekTitle(story.url, storyTitlePlain[extId] ?? story.title),
+        48,
+      );
       if (!next && story.linked_entry_id) {
         await removeItemFromQueue(story.linked_entry_id, { url: story.url });
         toast.show(`Removed '${shortTitle}' from Queue`, {

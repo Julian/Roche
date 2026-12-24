@@ -132,6 +132,14 @@ pub trait FeedFetcher: Send + Sync + 'static {
         }
     }
 
+    fn fetch_json_no_retry(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<String>> + Send {
+        self.fetch_text_bounded(url, max_bytes)
+    }
+
     fn fetch_feed_conditional(
         &self,
         url: &Url,
@@ -247,6 +255,7 @@ mod boxed_fetcher {
     define_boxed_feed_fetcher! {
         fn fetch_feed<'a>(&self, url: &'a Url) -> Result<String>;
         fn fetch_text_bounded<'a>(&self, url: &'a Url, max_bytes: usize) -> Result<String>;
+        fn fetch_json_no_retry<'a>(&self, url: &'a Url, max_bytes: usize) -> Result<String>;
         fn fetch_feed_conditional<'a>(
             &self,
             url: &'a Url,
@@ -314,6 +323,11 @@ impl DynFeedFetcher {
         Self(DynFeedFetcherInner::Offline)
     }
 
+    #[must_use]
+    pub const fn is_offline(&self) -> bool {
+        matches!(self.0, DynFeedFetcherInner::Offline)
+    }
+
     #[cfg(test)]
     #[must_use]
     pub fn new(fetcher: impl FeedFetcher) -> Self {
@@ -328,6 +342,10 @@ impl FeedFetcher for DynFeedFetcher {
 
     async fn fetch_text_bounded(&self, url: &Url, max_bytes: usize) -> Result<String> {
         dispatch_dyn_fetcher!(self, fetch_text_bounded(url, max_bytes))
+    }
+
+    async fn fetch_json_no_retry(&self, url: &Url, max_bytes: usize) -> Result<String> {
+        dispatch_dyn_fetcher!(self, fetch_json_no_retry(url, max_bytes))
     }
 
     async fn fetch_feed_conditional(
@@ -408,6 +426,14 @@ impl FeedFetcher for OfflineFeedFetcher {
         std::future::ready(Err(Self::reject(url)))
     }
 
+    fn fetch_json_no_retry(
+        &self,
+        url: &Url,
+        _max_bytes: usize,
+    ) -> impl Future<Output = Result<String>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
     fn fetch_feed_conditional(
         &self,
         url: &Url,
@@ -457,6 +483,10 @@ impl FeedFetcher for HttpFeedFetcher {
 
     async fn fetch_text_bounded(&self, url: &Url, max_bytes: usize) -> Result<String> {
         Ok(Self::fetch_with_retry(|| self.client.fetch_text(url, max_bytes)).await?)
+    }
+
+    async fn fetch_json_no_retry(&self, url: &Url, max_bytes: usize) -> Result<String> {
+        Ok(self.client.fetch_json_text(url, max_bytes).await?)
     }
 
     async fn fetch_feed_conditional(

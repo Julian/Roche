@@ -8,6 +8,7 @@
     TierLetter,
   } from '../../lib/api/types';
   import { formatTrackDuration } from '../../lib/utils/dates';
+  import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
     buildEntryReturnHref,
     computeDiscogTypeCounts,
@@ -116,7 +117,8 @@
   includeDataAttr = false,
   customHref?: string,
 )}
-  {@const plainTitle = data.child_title_plain[child.id] ?? child.title}
+  {@const childDearrow = dearrow.resolveEntry(child, data.child_title_plain, data.child_title_html)}
+  {@const plainTitle = childDearrow.title}
   {@const useContain = aspectForEntryKind(child.kind) !== sectionAspect}
   <li class="disco-tile">
     <a
@@ -125,7 +127,8 @@
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
     >
       <ArtworkTileFrame
-        src={child.thumbnail_url}
+        src={childDearrow.thumbnailUrl}
+        fallbackSrc={childDearrow.fallbackThumbnailUrl}
         showLabels={true}
         aspect={sectionAspect}
         fit={useContain ? 'contain' : 'cover'}
@@ -134,7 +137,7 @@
       />
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle html={data.child_title_html[child.id]} text={plainTitle} />
+          <MathTitle html={childDearrow.titleHtml} text={plainTitle} />
         </div>
         <div class="disco-sub byline-tabular">
           {formatReleaseMeta(releaseType, child.release_year, child.kind)}

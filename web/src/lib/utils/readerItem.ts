@@ -82,7 +82,7 @@ export interface ReaderAudioPlayPayload {
   itemId: string;
   feedId: string | null;
   title: string;
-  titleHtml: string;
+  titleHtml: string | null;
   feed: string | null;
   audioUrl: string | null;
   artworkUrl: string | null;
@@ -474,8 +474,10 @@ export function buildAudioPlayPayload(params: {
   meta: ReaderItemMeta;
   triggerEl: HTMLElement;
   startTimeSeconds?: number;
+  titleOverride?: string;
+  titleHtmlOverride?: string | null;
 }): ReaderAudioPlayPayload {
-  const { data, meta, triggerEl, startTimeSeconds } = params;
+  const { data, meta, triggerEl, startTimeSeconds, titleOverride, titleHtmlOverride } = params;
   const audioSource = data.audio_source;
   const targetItemId = audioSource?.entry_id ?? data.detail.id;
   const targetFeedId = audioSource
@@ -504,8 +506,8 @@ export function buildAudioPlayPayload(params: {
   return {
     itemId: targetItemId,
     feedId: targetFeedId,
-    title: data.title_plain,
-    titleHtml: data.title_html,
+    title: titleOverride?.trim() || data.title_plain,
+    titleHtml: titleHtmlOverride !== undefined ? titleHtmlOverride : data.title_html,
     feed: targetFeed,
     audioUrl: targetAudioUrl,
     artworkUrl: targetArtworkUrl,

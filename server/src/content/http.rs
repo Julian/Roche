@@ -286,6 +286,7 @@ pub enum ConditionalTextResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FetchValidation {
     Raw,
+    JsonText,
     HtmlText,
     PdfMagic,
 }
@@ -304,6 +305,7 @@ struct FetchedResponseBody {
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
 const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+const JSON_ACCEPT: &str = "application/json, */*;q=0.5";
 const HTML_ACCEPT: &str = "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8";
 const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 
@@ -659,6 +661,17 @@ impl SafeHttpClient {
         ))
     }
 
+    pub async fn fetch_json_text(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<String, HttpFetchError> {
+        let body =
+            self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::JsonText).await?;
+        Ok(String::from_utf8(body.bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
+    }
+
     pub async fn fetch_text_conditional(
         &self,
         url: &Url,
@@ -914,6 +927,12 @@ impl SafeHttpClient {
             req = req.header(
                 reqwest::header::COOKIE,
                 reqwest::header::HeaderValue::from_static(YOUTUBE_CONSENT_COOKIE),
+            );
+        }
+        if validation == FetchValidation::JsonText {
+            req = req.header(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static(JSON_ACCEPT),
             );
         }
         if validation == FetchValidation::HtmlText {
@@ -2414,6 +2433,23 @@ mod tests {
             html_req.headers().get(reqwest::header::ACCEPT).and_then(|v| v.to_str().ok()),
             Some(HTML_ACCEPT),
             "HTML fetches must send HTML-first Accept header"
+        );
+        let json_req = safe
+            .build_public_get_request(&safe.client, &target, FetchValidation::JsonText)
+            .build()
+            .unwrap();
+        assert_eq!(
+            json_req.headers().get(reqwest::header::ACCEPT).and_then(|v| v.to_str().ok()),
+            Some(JSON_ACCEPT),
+            "JsonText fetches must send JSON-first Accept header"
+        );
+        let loopback_err = safe
+            .fetch_json_text(&Url::parse("http://127.0.0.1/api/branding/5f6b").unwrap(), 1024)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(loopback_err, HttpFetchError::BlockedUrl(_)),
+            "fetch_json_text must block loopback URLs via SSRF guard, got: {loopback_err:?}"
         );
         let raw_req = safe
             .build_public_get_request(&safe.client, &target, FetchValidation::Raw)

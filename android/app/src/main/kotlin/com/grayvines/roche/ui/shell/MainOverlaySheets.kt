@@ -116,6 +116,7 @@ private fun LinkEntrySheetSlot(
     val sourceEntry = state.entryById[linkModal.entryId]
     LinkEntryBottomSheet(
         sourceEntryTitle = sourceEntry?.title.orEmpty(),
+        sourceEntryUrl = sourceEntry?.url,
         query = linkModal.query,
         candidates = state.linkEntryCandidates,
         isLoading = state.isLinkEntrySearching,

@@ -54,6 +54,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.formatHumanByteSize
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.OfflineUiState
@@ -371,6 +372,7 @@ private fun OfflineVaultMetaColumn(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, null)
     val sizePart =
         cachedBytes?.takeIf { it > 0L }?.let { " · ${formatHumanByteSize(it)}" }.orEmpty()
     val playedLabel =
@@ -384,7 +386,10 @@ private fun OfflineVaultMetaColumn(
         }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
-            text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+            text =
+                remember(deArrow.displayTitle) {
+                    formatInlineMathAnnotated(deArrow.displayTitle)
+                },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 15.sp,

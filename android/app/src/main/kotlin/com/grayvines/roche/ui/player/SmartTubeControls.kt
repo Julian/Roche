@@ -51,6 +51,7 @@ import com.grayvines.roche.ui.components.RewindIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
+import com.grayvines.roche.ui.components.rememberDeArrowUiByVideoId
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -99,32 +100,50 @@ fun DockedSmartTubeMiniBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             CastConnectedIcon(tint = colors.accentVerdigris, size = 18.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                val displayTitle = playback.title.ifBlank { "YouTube Video" }
-                Text(
-                    text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
-                    color = colors.textPrimary,
-                    fontFamily = currentHeadlineFontFamily(),
-                    fontSize = 13.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val timePart =
-                    if (playback.durationSec > 0.0) {
-                        " · ${playback.formattedElapsed} / ${playback.formattedDuration}"
-                    } else {
-                        ""
-                    }
-                Text(
-                    text = "$tvName$timePart",
-                    color = colors.accentVerdigris,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            SmartTubeMiniBarMetaColumn(
+                playback = playback,
+                tvName = tvName,
+                modifier = Modifier.weight(1f),
+            )
             SmartTubeMiniBarActions(playback = playback, onAction = onAction)
         }
+    }
+}
+
+@Composable
+private fun SmartTubeMiniBarMetaColumn(
+    playback: SmartTubePlaybackState,
+    tvName: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val rawTitle = playback.title.ifBlank { "YouTube Video" }
+    val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle)
+    val timePart =
+        if (playback.durationSec > 0.0) {
+            " · ${playback.formattedElapsed} / ${playback.formattedDuration}"
+        } else {
+            ""
+        }
+    Column(modifier = modifier) {
+        Text(
+            text =
+                remember(deArrow.displayTitle) {
+                    formatInlineMathAnnotated(deArrow.displayTitle)
+                },
+            color = colors.textPrimary,
+            fontFamily = currentHeadlineFontFamily(),
+            fontSize = 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "$tvName$timePart",
+            color = colors.accentVerdigris,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -232,9 +251,13 @@ private fun SmartTubeRemoteHeader(tvName: String, playback: SmartTubePlaybackSta
                 fontWeight = FontWeight.Medium,
             )
         }
-        val displayTitle = playback.title.ifBlank { "YouTube Video" }
+        val rawTitle = playback.title.ifBlank { "YouTube Video" }
+        val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle)
         Text(
-            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
+            text =
+                remember(deArrow.displayTitle) {
+                    formatInlineMathAnnotated(deArrow.displayTitle)
+                },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 18.sp,

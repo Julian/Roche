@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
 import type { FeedType, Item } from '../api/types';
+import { smartTube } from '../cast/smarttube.svelte';
+import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
 import { toast } from '../stores/toast.svelte';
 import { createStreamItemController } from './streamItem.svelte';
@@ -172,5 +175,84 @@ describe('createStreamItemController', () => {
         audioUrl: 'https://cdn.example/ep.mp3',
       }),
     );
+  });
+
+  it('applies DeArrow title, thumbnail fallback, and clears raw titleHtml on handlePlay', async () => {
+    vi.useFakeTimers();
+    try {
+      dearrow.resetForTests();
+      const playSpy = vi.spyOn(player, 'playOrToggle').mockImplementation(() => {});
+      vi.spyOn(endpoints.dearrow, 'branding').mockResolvedValue({
+        entries: {
+          dQw4w9WgXcQ: {
+            video_id: 'dQw4w9WgXcQ',
+            title: 'Clean Technical Talk',
+            title_is_original: false,
+            thumbnail_timestamp: 12.5,
+            thumbnail_is_original: false,
+            thumbnail_is_crowdsourced: true,
+            thumbnail_url:
+              'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=12.5',
+          },
+        },
+        failed_ids: [],
+      });
+
+      const item = makeItem({
+        title: 'SHOCKING TALK!!!',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        entry_kind: 'video',
+        content_type: 'video',
+        audio_url: 'https://cdn.example/talk.mp3',
+        thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      });
+
+      dearrow.setEnabled(true);
+      const ctrl = createStreamItemController({
+        get item() {
+          return item;
+        },
+        get titleHtml() {
+          return '<em>SHOCKING TALK!!!</em>';
+        },
+      });
+
+      // Trigger lookup then settle debounce
+      expect(ctrl.plainTitle).toBe('SHOCKING TALK!!!');
+      await vi.advanceTimersByTimeAsync(35);
+
+      expect(ctrl.plainTitle).toBe('Clean Technical Talk');
+      expect(ctrl.displayTitleHtml).toBeUndefined();
+      expect(ctrl.tileArtworkUrl).toBe(
+        'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=12.5',
+      );
+      expect(ctrl.tileArtworkFallbackUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+
+      const triggerEl = {} as HTMLElement;
+      ctrl.handlePlay({ currentTarget: triggerEl } as unknown as MouseEvent);
+      expect(playSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Clean Technical Talk',
+          titleHtml: null,
+        }),
+      );
+
+      // SmartTube casting/queueing must receive the ORIGINAL title so SmartTubeBar can reactively
+      // apply or revert DeArrow on its own.
+      const castClickSpy = vi.spyOn(smartTube, 'handleYouTubeLinkClick').mockImplementation(() => {});
+      const queueTvSpy = vi.spyOn(smartTube, 'queueVideo').mockResolvedValue(true);
+      ctrl.handleVideoPrimaryClick({} as MouseEvent);
+      expect(castClickSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ title: 'SHOCKING TALK!!!' }),
+      );
+      ctrl.handleQueueOnTv();
+      expect(queueTvSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ videoId: 'dQw4w9WgXcQ', title: 'SHOCKING TALK!!!' }),
+      );
+    } finally {
+      dearrow.resetForTests();
+      vi.useRealTimers();
+    }
   });
 });

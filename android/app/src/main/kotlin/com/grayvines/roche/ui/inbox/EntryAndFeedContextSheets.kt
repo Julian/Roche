@@ -75,6 +75,7 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
 import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -207,6 +208,7 @@ private fun ContextSheetHeaderAndTags(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberInboxEntryDeArrow(entry)
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -215,7 +217,10 @@ private fun ContextSheetHeaderAndTags(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+                    text =
+                        remember(deArrow.displayTitle) {
+                            formatInlineMathAnnotated(deArrow.displayTitle)
+                        },
                     color = colors.textPrimary,
                     fontFamily = currentHeadlineFontFamily(),
                     fontSize = 17.5.sp,
@@ -339,10 +344,11 @@ private fun ContextSheetActionsList(
         )
     }
     if (confirmDeleteEntry) {
+        val deArrow = rememberInboxEntryDeArrow(entry)
         DestructiveConfirmDialog(
             title = "Delete entry?",
             message =
-                "Permanently delete \"${stripInlineMathDelimiters(entry.title)}\" from your library?",
+                "Permanently delete \"${stripInlineMathDelimiters(deArrow.displayTitle)}\" from your library?",
             confirmLabel = "Delete",
             onDismiss = { confirmDeleteEntry = false },
             onConfirm = {

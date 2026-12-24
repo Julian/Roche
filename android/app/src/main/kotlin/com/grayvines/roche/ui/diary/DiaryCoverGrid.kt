@@ -244,6 +244,7 @@ private fun DiaryCoverTile(
             kind = diary.kind,
             thumbnailUrl = diary.thumbnailUrl,
             accessibilityLabel = accessibilityLabel,
+            url = diary.url,
             onLongClickLabel = DIARY_EDIT_LONG_CLICK_LABEL,
         )
     if (presentation.config.isCoverWall) {

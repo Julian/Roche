@@ -317,6 +317,7 @@ data class RankSettlementSummary(
     val subtitle: String = "",
     val thumbnailUrl: String? = null,
     val neighbors: List<RankedCatalogEntry> = emptyList(),
+    val url: String? = null,
 )
 
 data class CollectionDrawStepResult(

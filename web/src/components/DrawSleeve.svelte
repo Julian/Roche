@@ -4,8 +4,10 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { entryKindLabel } from '../lib/utils/format';
   import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -104,7 +106,14 @@
   let drawnHref = $derived(
     drawn ? resolveCatalogEntryHref(drawn, { subscribedFeedIds }) : '',
   );
-  let drawnPlainTitle = $derived(drawn ? (titlePlain[drawn.id] ?? drawn.title) : '');
+  let drawnDearrow = $derived(
+    drawn ? dearrow.resolveEntry(drawn, titlePlain, titleHtml) : null,
+  );
+  let drawnPlainTitle = $derived(drawnDearrow?.title ?? '');
+  const coverImg = createFallbackImageState({
+    getSrc: () => drawnDearrow?.thumbnailUrl ?? null,
+    getFallbackSrc: () => drawnDearrow?.fallbackThumbnailUrl ?? null,
+  });
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
     generator.total_pool > 0 ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100)) : 0,
@@ -125,7 +134,9 @@
       skipNotes = '';
       pendingNextDrawer = null;
       openDrawer = null;
-      toast.show(`Finished '${res.completed_title_plain || res.completed_entry.title}' — ready to rank`);
+      toast.show(
+        `Finished '${dearrow.peekTitle(res.completed_entry.url, res.completed_title_plain || res.completed_entry.title)}' — ready to rank`,
+      );
       router.navigate(
         `/rank/${encodeURIComponent(listSlug)}?focus=${encodeURIComponent(res.completed_entry.id)}`,
       );
@@ -150,7 +161,9 @@
       skipNotes = '';
       pendingNextDrawer = null;
       openDrawer = null;
-      toast.show(`Skipped '${res.completed_title_plain || drawnPlainTitle}' & drew next work`);
+      toast.show(
+        `Skipped '${dearrow.peekTitle(drawn.url, res.completed_title_plain || drawnPlainTitle)}' & drew next work`,
+      );
       await onUpdated?.();
     } catch (err) {
       toast.show(err instanceof ApiError ? err.message : 'Unable to skip draw.', {
@@ -191,14 +204,18 @@
           class="sleeve-art-link"
           aria-label={drawnPlainTitle}
         >
-          {#if drawn.thumbnail_url}
-            <img
-              class="album-cover"
-              src={drawn.thumbnail_url}
-              alt=""
-              loading="lazy"
-              referrerpolicy="no-referrer"
-            />
+          {#if coverImg.hasImage && coverImg.activeSrc}
+            {#key coverImg.activeSrc}
+              {@const expectedSrc = coverImg.activeSrc}
+              <img
+                class="album-cover"
+                src={expectedSrc}
+                alt=""
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                onerror={() => coverImg.handleError(expectedSrc)}
+              />
+            {/key}
           {:else}
             <div class="album-cover-placeholder" aria-hidden="true">
               {entryKindLabel(drawn.kind).slice(0, 1)}
@@ -209,7 +226,7 @@
         <div class="sleeve-info">
           <h3 class="album-title">
             <a href={drawnHref}>
-              <MathTitle html={titleHtml[drawn.id]} text={drawnPlainTitle} />
+              <MathTitle html={drawnDearrow?.titleHtml} text={drawnPlainTitle} />
             </a>
           </h3>
 

@@ -4,6 +4,10 @@
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import {
+    dearrow,
+    deriveDeArrowToggleState,
+  } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { safeHttpHref } from '../lib/utils/format';
@@ -35,6 +39,7 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
+  let failedHeroThumbSrc = $state<string | null>(null);
   let linkModalOpen = $state(false);
   let linkModalTriggerEl = $state<HTMLElement | null>(null);
 
@@ -52,6 +57,41 @@
 
   let data = $derived(ctrl.data);
   let meta = $derived(ctrl.meta);
+  let dearrowState = $derived.by(() => {
+    if (!data) return null;
+    const videoUrl = meta.videoHref ?? data.detail.url;
+    return dearrow.resolve({
+      videoId: meta.youtubeVideoId,
+      url: videoUrl,
+      originalTitle: data.title_plain,
+      originalThumbnailUrl: meta.videoThumbnailUrl,
+      titleHtml: data.title_html,
+    });
+  });
+  let displayTitlePlain = $derived(
+    meta.isPrimaryTitleYouTube && dearrowState ? dearrowState.title : (data?.title_plain ?? ''),
+  );
+  let displayTitleHtml = $derived(
+    meta.isPrimaryTitleYouTube && dearrowState ? dearrowState.titleHtml : data?.title_html,
+  );
+  let dearrowToggle = $derived(
+    deriveDeArrowToggleState(dearrowState, {
+      showTitle: meta.isPrimaryTitleYouTube,
+      showThumbnail: !meta.isStaticVideo && Boolean(meta.videoSrc || meta.hasVideoHero),
+      failedThumbnailSrc: failedHeroThumbSrc,
+      ignoreThumbnailFailure: Boolean(meta.videoSrc),
+    }),
+  );
+  let safeDeArrowPoster = $derived(
+    dearrowState?.hasThumbnailOverride && !dearrowState.isShowingOriginal
+      ? safeHttpHref(dearrowState.thumbnailUrl)
+      : null,
+  );
+  $effect(() => {
+    if (data && meta.isPrimaryTitleYouTube && displayTitlePlain) {
+      router.setTitle(displayTitlePlain);
+    }
+  });
   let canCastYouTube = $derived(Boolean(smartTube.activeDevice && meta.youtubeVideoId));
   let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
   let videoFeedPref = $derived(meta.isVideoPodcast ? feedPrefs.get(meta.videoFeedId) : null);
@@ -104,7 +144,7 @@
   $effect(() =>
     reader.bindProse(proseEl, contentHtml, {
       idPrefix: 'sec',
-      getFallbackTitle: () => (data ? data.title_plain : null),
+      getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
 
@@ -142,6 +182,8 @@
         meta,
         triggerEl,
         startTimeSeconds,
+        titleOverride: meta.isPrimaryTitleYouTube ? displayTitlePlain : undefined,
+        titleHtmlOverride: meta.isPrimaryTitleYouTube ? (displayTitleHtml ?? null) : undefined,
       }),
     );
   }
@@ -203,6 +245,17 @@
     <ReaderItemHeader
       {data}
       {meta}
+      {displayTitlePlain}
+      {displayTitleHtml}
+      dearrowCanToggleOriginal={Boolean((meta.videoSrc || !meta.hasVideoHero) && dearrowToggle.canToggle)}
+      dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
+      dearrowOverrideScope={dearrowToggle.scope}
+      dearrowOverrideSummary={dearrowToggle.summary}
+      onToggleDeArrowOriginal={() => {
+        if (dearrowState?.videoId) {
+          dearrow.toggleShowOriginal(dearrowState.videoId);
+        }
+      }}
       backHref={ctrl.returnTo}
       backLabel={ctrl.backLabel}
       {showProseTools}
@@ -251,7 +304,7 @@
         itemId={meta.videoEntryId ?? data.detail.id}
         src={meta.videoSrc}
         fallbackHref={meta.directVideoUrl ?? meta.videoSrc}
-        poster={meta.videoPoster}
+        poster={safeDeArrowPoster ?? meta.videoPoster}
         readProgress={meta.effectiveProgress}
         isVideoPodcast={meta.isVideoPodcast}
         playbackRate={videoPlayback.playbackRate}
@@ -262,7 +315,8 @@
       />
     {:else if meta.hasVideoHero}
       <ReaderVideoHero
-        thumbnailUrl={meta.videoThumbnailUrl}
+        thumbnailUrl={dearrowState?.thumbnailUrl ?? meta.videoThumbnailUrl}
+        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? null}
         itemHref={meta.videoHref}
         channelName={meta.videoHeroChannelName}
         durationDisplay={meta.videoDurationDisplay}
@@ -270,6 +324,18 @@
         isStaticVideo={meta.isStaticVideo}
         {canCastYouTube}
         {activeTvDeviceName}
+        dearrowCanToggleOriginal={dearrowToggle.canToggle}
+        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
+        dearrowOverrideScope={dearrowToggle.scope}
+        dearrowOverrideSummary={dearrowToggle.summary}
+        onPrimaryThumbnailFailed={(failedSrc) => {
+          failedHeroThumbSrc = failedSrc;
+        }}
+        onToggleDeArrowOriginal={() => {
+          if (dearrowState?.videoId) {
+            dearrow.toggleShowOriginal(dearrowState.videoId);
+          }
+        }}
         onVideoLinkClick={ctrl.handleVideoLinkClick}
         onCastVideo={ctrl.castCurrentVideo}
         onQueueVideoOnTv={ctrl.queueCurrentVideoOnTv}
@@ -324,7 +390,7 @@
     <LinkEntryModal
       open={linkModalOpen}
       entryId={data.detail.id}
-      entryTitle={data.title_plain}
+      entryTitle={displayTitlePlain || data.title_plain}
       busy={ctrl.linkBusy}
       returnFocusEl={linkModalTriggerEl}
       onLink={ctrl.linkCounterpart}

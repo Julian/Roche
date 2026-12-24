@@ -82,6 +82,7 @@ import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
@@ -1277,13 +1278,19 @@ private fun WantQueueRow(
 ) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable(item.entry.id) { mutableStateOf(false) }
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.entry.url,
+            originalTitle = item.entry.title,
+            originalThumbnailUrl = item.entry.thumbnailUrl,
+        )
     val meta =
         remember(item.entry, item.addedAt, duration) {
             buildWantMetaLine(item, duration = duration)
         }
 
     RocheCatalogEntryRow(
-        title = item.entry.title,
+        title = deArrow.displayTitle,
         onClick = onOpen ?: onOpenContextSheet,
         onLongClick = onOpenContextSheet,
         onLongClickLabel = "More entry actions",
@@ -1314,7 +1321,7 @@ private fun WantQueueRow(
             HeaderActionButton(label = "✓ Done", onClick = onFinish, horizontalPadding = 10.dp)
             WantQueueRowOverflowMenu(
                 entryId = item.entry.id,
-                title = item.entry.title,
+                title = deArrow.displayTitle,
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it },
                 onOpenDetails = onOpenDetails,

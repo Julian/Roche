@@ -4,6 +4,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry, RankSessionPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -83,7 +84,7 @@
   function cardTitle(cardId: string): string {
     const entry = entriesById.get(cardId);
     if (!entry) return 'item';
-    return data?.title_plain[entry.id] ?? entry.title;
+    return dearrow.peekTitle(entry.url, data?.title_plain[entry.id] ?? entry.title);
   }
 
   function announceCardPosition(cardId: string, buckets = board.buckets): void {
@@ -690,12 +691,10 @@
   {#if data.settled}
     <section class="settled-card" aria-label="Ranking settled">
       {#if data.focus_row}
+        {@const focusDearrow = dearrow.resolveEntry(data.focus_row.entry, data.title_plain, data.title_html)}
         <div class="album-kicker">Placement Settled</div>
         <h3 class="settled-title">
-          <MathTitle
-            html={data.title_html[data.focus_row.entry.id]}
-            text={data.title_plain[data.focus_row.entry.id] ?? data.focus_row.entry.title}
-          />
+          <MathTitle html={focusDearrow.titleHtml} text={focusDearrow.title} />
         </h3>
         <p class="lede mb-md">
           Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
@@ -789,7 +788,8 @@
               {#each bucket as cardId (cardId)}
                 {@const entry = entriesById.get(cardId)}
                 {#if entry}
-                  {@const plainTitle = data.title_plain[entry.id] ?? entry.title}
+                  {@const cardDearrow = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
+                  {@const plainTitle = cardDearrow.title}
                   {@const rankNum = rankNums.get(cardId) ?? bIdx + 1}
                   {@const tied = isCardTied(board.buckets, cardId)}
                   {@const tiedWithAbove = isTiedWithAbove(board.buckets, cardId)}
@@ -820,7 +820,8 @@
                     <span class="rank-pos">{tied ? `=${rankNum}` : rankNum}</span>
 
                     <RowThumbnail
-                      src={entry.thumbnail_url}
+                      src={cardDearrow.thumbnailUrl}
+                      fallbackSrc={cardDearrow.fallbackThumbnailUrl}
                       title={plainTitle}
                       surface="paper"
                     />
@@ -829,10 +830,7 @@
                       <div class="rank-card-body">
                         <div class="rank-card-title">
                           <a href={`/entries/${encodeURIComponent(entry.id)}`} target="_blank" rel="noopener">
-                            <MathTitle
-                              html={data.title_html[entry.id]}
-                              text={data.title_plain[entry.id] ?? entry.title}
-                            />
+                            <MathTitle html={cardDearrow.titleHtml} text={plainTitle} />
                           </a>
                           {#if cardId === board.focusId}
                             <span class="badge">Focus</span>
@@ -938,13 +936,14 @@
             {#each excludedList as [exId] (exId)}
               {@const exEntry = entriesById.get(exId)}
               {#if exEntry}
+                {@const exDearrow = dearrow.resolveEntry(exEntry, data.title_plain, data.title_html)}
                 <button
                   type="button"
                   class="pill js-rank-restore-chip"
                   disabled={busy}
                   onclick={() => handleRestore(exId)}
                 >
-                  + {data.title_plain[exEntry.id] ?? exEntry.title}
+                  + {exDearrow.title}
                 </button>
               {/if}
             {/each}

@@ -59,7 +59,9 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.drawPodcastArtworkCanvas
 import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.replaceAccessibilityTitle
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.InboxUiState
@@ -225,11 +227,16 @@ internal fun ReaderCoverBookplateTile(
     onLongClick: () -> Unit,
 ) {
     val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
+    val effectiveAccessibility =
+        replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
     val painter =
         rememberGridCoverPainter(
             serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = primaryThumb,
-            fallbackThumbnailUrl = fallbackThumb,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = fallbackThumb,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = entry.id,
             contentScale = style.bookplateContentScale,
         )
@@ -241,7 +248,7 @@ internal fun ReaderCoverBookplateTile(
                 .clip(RocheShapes.Card)
                 .coverTileInteraction(
                     testTag = testTag,
-                    accessibilityLabel = accessibilityLabel,
+                    accessibilityLabel = effectiveAccessibility,
                     onClick = onClick,
                     onLongClick = onLongClick,
                 ),
@@ -251,7 +258,9 @@ internal fun ReaderCoverBookplateTile(
             painter = painter,
             shape = RocheShapes.Card,
             contentScale = style.bookplateContentScale,
-            fallbackContent = { InboxGridArtworkFallback(entry = entry) },
+            fallbackContent = {
+                InboxGridArtworkFallback(entry = entry, displayTitle = deArrow.displayTitle)
+            },
             overlayContent = {
                 InboxCoverOverlays(
                     entry = entry,
@@ -260,7 +269,7 @@ internal fun ReaderCoverBookplateTile(
                 )
             },
         )
-        ReaderGridCaptionBlock(entry = entry, style = style)
+        ReaderGridCaptionBlock(entry = entry, displayTitle = deArrow.displayTitle, style = style)
     }
 }
 
@@ -276,11 +285,16 @@ internal fun ReaderCoverGalleryTile(
     onLongClick: () -> Unit,
 ) {
     val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
+    val effectiveAccessibility =
+        replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
     val painter =
         rememberGridCoverPainter(
             serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = primaryThumb,
-            fallbackThumbnailUrl = fallbackThumb,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = fallbackThumb,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = entry.id,
             contentScale = ContentScale.Crop,
         )
@@ -301,14 +315,14 @@ internal fun ReaderCoverGalleryTile(
         modifier =
             Modifier.coverTileInteraction(
                 testTag = testTag,
-                accessibilityLabel = accessibilityLabel,
+                accessibilityLabel = effectiveAccessibility,
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
         fallbackContent = {
             ArchivalTypographicSleeve(
                 kicker = sleeveKicker,
-                title = entry.title,
+                title = deArrow.displayTitle,
                 creator = entry.author.orEmpty(),
                 bottomPadding = bottomClearance,
                 topEndPadding = topEndClearance,
@@ -366,14 +380,14 @@ private fun rememberInboxCoverThumbnailUrls(entry: InboxEntry): Pair<String?, St
     }
 
 @Composable
-private fun InboxGridArtworkFallback(entry: InboxEntry) {
+private fun InboxGridArtworkFallback(entry: InboxEntry, displayTitle: String = entry.title) {
     val colors = LocalRocheColors.current
     if (entry.isPlayableAudio) {
         Canvas(modifier = Modifier.fillMaxSize().clearAndSetSemantics {}) {
             drawPodcastArtworkCanvas(colors)
         }
     } else {
-        GridMonogramArtworkFallback(title = entry.title, kind = entry.entryKind)
+        GridMonogramArtworkFallback(title = displayTitle, kind = entry.entryKind)
     }
 }
 
@@ -472,7 +486,11 @@ private fun resolveInboxCoverDurationLabel(entry: InboxEntry): String? {
 }
 
 @Composable
-private fun ReaderGridCaptionBlock(entry: InboxEntry, style: ReaderCoverTileStyle) {
+private fun ReaderGridCaptionBlock(
+    entry: InboxEntry,
+    displayTitle: String,
+    style: ReaderCoverTileStyle,
+) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
     val metaLine =
@@ -484,7 +502,11 @@ private fun ReaderGridCaptionBlock(entry: InboxEntry, style: ReaderCoverTileStyl
         verticalArrangement = Arrangement.spacedBy(3.dp),
         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
     ) {
-        ReaderGridTitleRow(entry = entry, showUnreadState = style.showUnreadState)
+        ReaderGridTitleRow(
+            entry = entry,
+            displayTitle = displayTitle,
+            showUnreadState = style.showUnreadState,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -514,7 +536,11 @@ private fun ReaderGridCaptionBlock(entry: InboxEntry, style: ReaderCoverTileStyl
 }
 
 @Composable
-private fun ReaderGridTitleRow(entry: InboxEntry, showUnreadState: Boolean) {
+private fun ReaderGridTitleRow(
+    entry: InboxEntry,
+    displayTitle: String,
+    showUnreadState: Boolean,
+) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
     val titleColor =
@@ -523,7 +549,7 @@ private fun ReaderGridTitleRow(entry: InboxEntry, showUnreadState: Boolean) {
             entry.isDismissed -> colors.textMuted
             else -> colors.textSecondary
         }
-    val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
+    val formattedTitle = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) }
     Row(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.Top,

@@ -4,6 +4,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -292,12 +293,10 @@
         {:else}
           <ul class="catalog-search-list">
             {#each data.search_entries as entry (entry.id)}
+              {@const dearrowState = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
               <li>
                 <a class="entry-link" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
-                  <MathTitle
-                    html={data.title_html[entry.id]}
-                    text={data.title_plain[entry.id] ?? entry.title}
-                  />
+                  <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />
                 </a>
                 <span class="badge">{entryKindLabel(entry.kind)}</span>
                 {#if entry.creators.length > 0 || entry.release_year}

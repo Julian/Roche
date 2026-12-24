@@ -19,6 +19,10 @@ use crate::{
         resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
         resolve_winning_generator_state,
     },
+    dearrow::{
+        DeArrowBranding, DeArrowPresentation, dearrow_thumbnail_url, format_dearrow_fallback_title,
+        resolve_dearrow_presentation,
+    },
     document_meta::{
         extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text,
         is_placeholder_entry_title, normalize_isbn,
@@ -465,6 +469,31 @@ struct SyncUrlAndTombstoneFilteringSuite {
 }
 
 #[derive(Deserialize)]
+struct DeArrowFallbackTitleVector {
+    raw: String,
+    expected: String,
+}
+
+#[derive(Deserialize)]
+struct DeArrowThumbnailUrlVector {
+    video_id: String,
+    timestamp: Option<f64>,
+    expected: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeArrowPresentationVector {
+    name: String,
+    video_id: String,
+    original_title: String,
+    original_thumbnail_url: Option<String>,
+    branding_loaded: bool,
+    branding: Option<DeArrowBranding>,
+    show_original: bool,
+    expected: DeArrowPresentation,
+}
+
+#[derive(Deserialize)]
 struct CoreCrossStackVectors {
     url_classification: Vec<UrlClassificationVector>,
     ssrf_url_validation: SsrfValidationSuite,
@@ -486,6 +515,9 @@ struct CoreCrossStackVectors {
     generator_and_collection_entry_merge: GeneratorAndCollectionEntrySuite,
     collection_memberships_digest: Vec<CollectionMembershipsDigestVector>,
     sync_url_and_tombstone_filtering: SyncUrlAndTombstoneFilteringSuite,
+    dearrow_fallback_titles: Vec<DeArrowFallbackTitleVector>,
+    dearrow_thumbnail_urls: Vec<DeArrowThumbnailUrlVector>,
+    dearrow_presentations: Vec<DeArrowPresentationVector>,
 }
 
 fn load_core_vectors() -> CoreCrossStackVectors {
@@ -1284,5 +1316,43 @@ fn test_cross_stack_sync_url_and_tombstone_filtering() {
             case.entity_type,
             case.natural_key
         );
+    }
+}
+
+#[test]
+fn test_cross_stack_dearrow_vectors() {
+    let vectors = load_core_vectors();
+    assert!(vectors.dearrow_fallback_titles.len() >= 30);
+    for case in &vectors.dearrow_fallback_titles {
+        assert_eq!(
+            format_dearrow_fallback_title(&case.raw),
+            case.expected,
+            "dearrow fallback title mismatch for {:?}",
+            case.raw
+        );
+    }
+
+    assert!(vectors.dearrow_thumbnail_urls.len() >= 5);
+    for case in &vectors.dearrow_thumbnail_urls {
+        assert_eq!(
+            dearrow_thumbnail_url(&case.video_id, case.timestamp),
+            case.expected,
+            "dearrow thumbnail url mismatch for ({:?}, {:?})",
+            case.video_id,
+            case.timestamp
+        );
+    }
+
+    assert!(vectors.dearrow_presentations.len() >= 5);
+    for case in &vectors.dearrow_presentations {
+        let actual = resolve_dearrow_presentation(
+            &case.video_id,
+            &case.original_title,
+            case.original_thumbnail_url.as_deref(),
+            case.branding_loaded,
+            case.branding.as_ref(),
+            case.show_original,
+        );
+        assert_eq!(actual, case.expected, "dearrow presentation mismatch for '{}'", case.name);
     }
 }

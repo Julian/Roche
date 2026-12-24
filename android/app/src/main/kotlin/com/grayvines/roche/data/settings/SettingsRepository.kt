@@ -177,6 +177,7 @@ internal constructor(
         prefs[KEY_DEFAULT_VOLUME_BOOST] = updated.defaultVolumeBoost.wireValue
         prefs[KEY_SMART_REWIND_ENABLED] = updated.smartRewindEnabled
         prefs[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] = updated.showCollectionDrawsOnHome
+        prefs[KEY_DEARROW_ENABLED] = updated.deArrowEnabled
         prefs[KEY_RANK_CLUSTER_SIZE] = updated.rankClusterSize
         if (updated.viewModeOverrides.isEmpty()) {
             prefs.remove(KEY_VIEW_MODE_OVERRIDES)
@@ -275,6 +276,7 @@ internal constructor(
                     VolumeBoost.fromWireValueOrDefault(this[KEY_DEFAULT_VOLUME_BOOST]),
                 smartRewindEnabled = this[KEY_SMART_REWIND_ENABLED] ?: true,
                 showCollectionDrawsOnHome = this[KEY_SHOW_COLLECTION_DRAWS_ON_HOME] ?: true,
+                deArrowEnabled = this[KEY_DEARROW_ENABLED] ?: false,
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
                 viewModeOverrides = decodeViewModeOverrides(this[KEY_VIEW_MODE_OVERRIDES]),
                 hasUndecryptableToken = rawStoredToken.isNotEmpty() && decodedToken.isEmpty(),
@@ -301,6 +303,7 @@ internal constructor(
         internal val KEY_SMART_REWIND_ENABLED = booleanPreferencesKey("smart_rewind_enabled")
         internal val KEY_SHOW_COLLECTION_DRAWS_ON_HOME =
             booleanPreferencesKey("show_collection_draws_on_home")
+        internal val KEY_DEARROW_ENABLED = booleanPreferencesKey("dearrow_enabled")
         internal val KEY_RANK_CLUSTER_SIZE = intPreferencesKey("rank_cluster_size")
         internal val KEY_VIEW_MODE_OVERRIDES = stringPreferencesKey("view_mode_overrides")
 

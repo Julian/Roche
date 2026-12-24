@@ -77,6 +77,7 @@ internal class SettingsFeatureModel(
                 is MainAction.SetSwipeToArchive -> current.copy(swipeToArchive = action.enabled)
                 is MainAction.SetShowCollectionDrawsOnHome ->
                     current.copy(showCollectionDrawsOnHome = action.enabled)
+                is MainAction.SetDeArrowEnabled -> current.copy(deArrowEnabled = action.enabled)
                 is MainAction.UpdateViewMode -> applyViewModeUpdate(current, action)
             }
         }

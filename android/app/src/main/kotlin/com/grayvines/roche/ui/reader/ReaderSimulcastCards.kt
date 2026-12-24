@@ -47,6 +47,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -155,6 +156,7 @@ internal fun ReaderStaticVideoStrip(
     val canCastYoutube =
         isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
     val subtitle = rememberStaticVideoSubtitle(videoEntry)
+    val deArrow = rememberDeArrowUi(videoEntry.url, videoEntry.title, null)
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_static_video_strip")) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -164,7 +166,9 @@ internal fun ReaderStaticVideoStrip(
             ReaderStaticVideoLabelColumn(subtitle = subtitle, modifier = Modifier.weight(1f))
             if (externalUrl != null) {
                 val cleanTitle =
-                    remember(videoEntry.title) { stripInlineMathDelimiters(videoEntry.title) }
+                    remember(deArrow.displayTitle) {
+                        stripInlineMathDelimiters(deArrow.displayTitle)
+                    }
                 ReaderStaticVideoActionButtons(
                     title = cleanTitle,
                     externalUrl = externalUrl,
@@ -310,7 +314,9 @@ private fun LinkedSourceSheetRow(
     onUnlink: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
-    val cleanTitle = remember(source.title) { stripInlineMathDelimiters(source.title) }
+    val deArrow = rememberDeArrowUi(source.url, source.title, null)
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
     val meta =
         listOfNotNull(

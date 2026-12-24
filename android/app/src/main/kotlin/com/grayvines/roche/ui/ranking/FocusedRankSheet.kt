@@ -73,6 +73,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.dashedRoundBorder
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -738,8 +739,11 @@ private fun ExcludedCandidateChip(
         } else {
             Modifier.border(1.dp, colors.border, chipShape)
         }
-    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
-    val formattedTitle = remember(candidate.title) { formatInlineMathAnnotated(candidate.title) }
+    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, null)
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val formattedTitle =
+        remember(deArrow.displayTitle) { formatInlineMathAnnotated(deArrow.displayTitle) }
     Box(
         contentAlignment = Alignment.Center,
         modifier =

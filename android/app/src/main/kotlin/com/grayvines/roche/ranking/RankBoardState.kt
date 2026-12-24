@@ -18,6 +18,7 @@ data class RankClusterCandidate(
     val variance: Double,
     val selectionPriority: Int = 0,
     val musicLaunchSnapshot: CollectionDrawSnapshot? = null,
+    val url: String? = null,
 )
 
 internal data class RankBoardState(
