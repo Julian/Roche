@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { EntryDetailRichPayload, WebExternalLink } from '../../lib/api/types';
+  import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
   import { podcastEpisodesHref } from '../../lib/utils/entryDetail';
   import {
@@ -8,8 +9,10 @@
     faviconInitial,
     isIconAssetUrl,
   } from '../../lib/utils/format';
+  import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import { aspectForEntryKind } from '../../lib/utils/viewMode';
   import CreatorLinks from '../CreatorLinks.svelte';
+  import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
@@ -17,6 +20,16 @@
 
   interface Props {
     data: EntryDetailRichPayload;
+    displayTitlePlain?: string;
+    displayTitleHtml?: string;
+    primaryThumbnailUrl?: string | null;
+    fallbackThumbnailUrl?: string | null;
+    dearrowCanToggleOriginal?: boolean;
+    dearrowShowingOriginal?: boolean;
+    dearrowOverrideScope?: DeArrowOverrideScope;
+    dearrowOverrideSummary?: string | null;
+    onPrimaryThumbnailFailed?: (failedSrc: string | null) => void;
+    onToggleDeArrowOriginal?: () => void;
     backHref: string;
     backLabel: string;
     isArtist: boolean;
@@ -40,6 +53,16 @@
 
   let {
     data,
+    displayTitlePlain,
+    displayTitleHtml,
+    primaryThumbnailUrl,
+    fallbackThumbnailUrl = null,
+    dearrowCanToggleOriginal = false,
+    dearrowShowingOriginal = false,
+    dearrowOverrideScope = 'both',
+    dearrowOverrideSummary = null,
+    onPrimaryThumbnailFailed,
+    onToggleDeArrowOriginal,
     backHref,
     backLabel,
     isArtist,
@@ -65,25 +88,35 @@
   let bioEl = $state<HTMLDivElement | null>(null);
   let bioExpanded = $state(false);
   let bioOverflows = $state(false);
-  let failedHeroSrc = $state<string | null>(null);
 
   export function focusEditButton(): void {
     editTriggerBtn?.focus();
   }
 
+  let entry = $derived(data.detail.entry);
+  let effectivePrimaryThumb = $derived(
+    primaryThumbnailUrl !== undefined ? primaryThumbnailUrl : entry.thumbnail_url,
+  );
+  const heroImg = createFallbackImageState({
+    getSrc: () => effectivePrimaryThumb,
+    getFallbackSrc: () => fallbackThumbnailUrl,
+    onPrimaryFailed: (failedSrc) => onPrimaryThumbnailFailed?.(failedSrc),
+  });
+
   export function resetFailedImage(): void {
-    failedHeroSrc = null;
+    heroImg.reset();
   }
 
-  let entry = $derived(data.detail.entry);
+  let resolvedTitlePlain = $derived(displayTitlePlain ?? data.title_plain);
+  let resolvedTitleHtml = $derived(
+    displayTitlePlain !== undefined ? displayTitleHtml : data.title_html,
+  );
   let episodesHref = $derived(data.is_subscribed_feed ? podcastEpisodesHref(entry.id) : null);
   let doiVal = $derived(entry.identifiers.find((i) => i.scheme === 'doi')?.value);
   let arxivVal = $derived(entry.identifiers.find((i) => i.scheme === 'arxiv')?.value);
   let isbnVal = $derived(entry.identifiers.find((i) => i.scheme === 'isbn')?.value);
 
-  let hasHeroImage = $derived(
-    Boolean(entry.thumbnail_url && failedHeroSrc !== entry.thumbnail_url),
-  );
+  let hasHeroImage = $derived(heroImg.hasImage);
 
   let isPublicationIconArt = $derived(
     entry.kind === 'publication' && isIconAssetUrl(entry.thumbnail_url),
@@ -105,7 +138,7 @@
       lastEntryId = entryId;
       bioExpanded = false;
       bioOverflows = false;
-      failedHeroSrc = null;
+      heroImg.reset();
     }
   });
 
@@ -190,36 +223,32 @@
   class:is-artist-hero={isArtist}
 >
   {#if isArtist}
-    {#if hasHeroImage && entry.thumbnail_url}
-      {#key entry.thumbnail_url}
-        {@const expectedSrc = entry.thumbnail_url}
+    {#if heroImg.hasImage && heroImg.activeSrc}
+      {#key heroImg.activeSrc}
+        {@const expectedSrc = heroImg.activeSrc}
         <img
           class="entry-art is-portrait"
           src={expectedSrc}
           alt=""
           referrerpolicy="no-referrer"
-          onerror={() => {
-            if (entry.thumbnail_url === expectedSrc) failedHeroSrc = expectedSrc;
-          }}
+          onerror={() => heroImg.handleError(expectedSrc)}
         />
       {/key}
     {:else}
       <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
-        {faviconInitial(data.title_plain)}
+        {faviconInitial(resolvedTitlePlain)}
       </div>
     {/if}
-  {:else if hasHeroImage && entry.thumbnail_url && !isPublicationIconArt}
-    {#key entry.thumbnail_url}
-      {@const expectedSrc = entry.thumbnail_url}
+  {:else if heroImg.hasImage && heroImg.activeSrc && !isPublicationIconArt}
+    {#key heroImg.activeSrc}
+      {@const expectedSrc = heroImg.activeSrc}
       <img
         class="entry-art"
         class:is-poster={isPosterHero}
         src={expectedSrc}
         alt=""
         referrerpolicy="no-referrer"
-        onerror={() => {
-          if (entry.thumbnail_url === expectedSrc) failedHeroSrc = expectedSrc;
-        }}
+        onerror={() => heroImg.handleError(expectedSrc)}
       />
     {/key}
   {/if}
@@ -232,7 +261,7 @@
     <h2 class:entry-title-with-icon={isPublicationIconArt}>
       {#if isPublicationIconArt}
         <FeedFavicon
-          title={data.title_plain}
+          title={resolvedTitlePlain}
           candidates={data.favicon_candidates}
           size="lg"
         />
@@ -240,7 +269,7 @@
       <span class="entry-title-text">
         {#if episodesHref}
           <a class="entry-title-link" href={episodesHref}>
-            <MathTitle html={data.title_html} text={data.title_plain} />
+            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />
           </a>
         {:else if entryHref}
           <a
@@ -249,11 +278,11 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
             <span class="sr-only"> (opens in new tab)</span>
           </a>
         {:else}
-          <MathTitle html={data.title_html} text={data.title_plain} />
+          <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />
         {/if}
       </span>
     </h2>
@@ -330,6 +359,15 @@
           <a class="btn btn-primary btn-small" href={`/reader/${encodeURIComponent(entry.id)}`}>
             Open in Reader →
           </a>
+        {/if}
+        {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+          <DeArrowOriginalToggle
+            showingOriginal={dearrowShowingOriginal}
+            size="small"
+            scope={dearrowOverrideScope}
+            overrideSummary={dearrowOverrideSummary}
+            onclick={onToggleDeArrowOriginal}
+          />
         {/if}
         <button
           type="button"

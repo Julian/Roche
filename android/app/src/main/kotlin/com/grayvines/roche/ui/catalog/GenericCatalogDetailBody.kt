@@ -28,8 +28,11 @@ import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.aspectBucketForKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.CoverArtworkFrame
+import com.grayvines.roche.ui.components.DeArrowToggleButton
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberGridCoverPainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -126,6 +129,12 @@ private fun GenericCatalogDetailHero(
     onPlaySong: (() -> Unit)? = null,
 ) {
     val entry = model.entry
+    val deArrow =
+        rememberDeArrowUi(
+            url = entry.url,
+            originalTitle = entry.title,
+            originalThumbnailUrl = entry.thumbnailUrl,
+        )
     val genresLine = remember(model.genres) { model.genres.take(3).joinToString(" · ") }
     val formattedPubDate =
         remember(entry.publishedAt) {
@@ -135,41 +144,55 @@ private fun GenericCatalogDetailHero(
                 }
             }
         }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onPlaySong != null) {
-            AlbumHeroCoverButton(entry = entry, onClick = onPlaySong)
-        } else if (aspectBucketForKind(entry.kind) == CoverAspectBucket.PORTRAIT) {
-            GenericPortraitHeroCover(entry = entry)
-        } else {
-            CatalogCoverThumbnail(
-                thumbnailUrl = entry.thumbnailUrl,
-                kind = entry.kind,
-                size = 72.dp,
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onPlaySong != null) {
+                AlbumHeroCoverButton(entry = entry, onClick = onPlaySong)
+            } else if (aspectBucketForKind(entry.kind) == CoverAspectBucket.PORTRAIT) {
+                GenericPortraitHeroCover(entry = entry, deArrow = deArrow)
+            } else {
+                CatalogCoverThumbnail(
+                    thumbnailUrl = deArrow.primaryThumbnailUrl,
+                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                    kind = entry.kind,
+                    size = 72.dp,
+                )
+            }
+            GenericCatalogHeroMetaColumn(
+                entry = entry,
+                displayTitle = deArrow.displayTitle,
+                genresLine = genresLine,
+                formattedPubDate = formattedPubDate,
+                onPlaySong = onPlaySong,
+                modifier = Modifier.weight(1f),
+            )
+            HeroCompactRankBadge(
+                appearance = model.primaryAppearance,
+                onClick = { startFocusedRank(model.primaryAppearance, entry.id, onAction) },
             )
         }
-        GenericCatalogHeroMetaColumn(
-            entry = entry,
-            genresLine = genresLine,
-            formattedPubDate = formattedPubDate,
-            onPlaySong = onPlaySong,
-            modifier = Modifier.weight(1f),
-        )
-        HeroCompactRankBadge(
-            appearance = model.primaryAppearance,
-            onClick = { startFocusedRank(model.primaryAppearance, entry.id, onAction) },
-        )
+        deArrow.onToggleShowOriginal?.let { toggle ->
+            DeArrowToggleButton(
+                isShowingOriginal = deArrow.isShowingOriginal,
+                onToggle = toggle,
+                testTag = "catalog_detail_dearrow_toggle_btn",
+            )
+        }
     }
 }
 
 @Composable
-private fun GenericPortraitHeroCover(entry: CatalogEntryItem) {
+private fun GenericPortraitHeroCover(entry: CatalogEntryItem, deArrow: DeArrowUiResult) {
     val painter =
         rememberGridCoverPainter(
-            thumbnailUrl = entry.thumbnailUrl,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             contentScale = ContentScale.Crop,
         )
     CoverArtworkFrame(
@@ -178,13 +201,16 @@ private fun GenericPortraitHeroCover(entry: CatalogEntryItem) {
         shape = RocheShapes.Card,
         contentScale = ContentScale.Crop,
         modifier = Modifier.width(64.dp).testTag("catalog_detail_portrait_cover"),
-        fallbackContent = { GridMonogramArtworkFallback(title = entry.title, kind = entry.kind) },
+        fallbackContent = {
+            GridMonogramArtworkFallback(title = deArrow.displayTitle, kind = entry.kind)
+        },
     )
 }
 
 @Composable
 private fun GenericCatalogHeroMetaColumn(
     entry: CatalogEntryItem,
+    displayTitle: String,
     genresLine: String,
     formattedPubDate: String?,
     onPlaySong: (() -> Unit)?,
@@ -208,7 +234,7 @@ private fun GenericCatalogHeroMetaColumn(
             letterSpacing = 0.8.sp,
         )
         HeroTitleWithYear(
-            title = entry.title,
+            title = displayTitle,
             releaseYear = if (formattedPubDate == null) entry.releaseYear else null,
             onClick = onPlaySong,
             testTag = onPlaySong?.let { "catalog_detail_play_title" },

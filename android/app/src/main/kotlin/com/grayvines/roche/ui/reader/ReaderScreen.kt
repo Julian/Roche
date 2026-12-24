@@ -68,6 +68,7 @@ import com.grayvines.roche.reader.mapBlockHeadingIndices
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
+import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
@@ -75,6 +76,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.SiteFaviconBadge
+import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -753,6 +755,11 @@ private fun LazyListScope.readerPreBodyItems(
     callbacks: ReaderArticleCallbacks,
     onOpenLinkedSheet: () -> Unit = {},
 ) {
+    val videoEntry = content.simulcast.videoEntry
+    val videoHeroHandlesPrimaryDeArrow =
+        videoEntry != null &&
+            !content.simulcast.isStaticVideo &&
+            hasMatchingDeArrowVideoId(entry.url, videoEntry.url)
     item(key = "reader_header") {
         Box(modifier = proseModifier) {
             ReaderHeaderItem(
@@ -760,6 +767,7 @@ private fun LazyListScope.readerPreBodyItems(
                 isLocalPdf = content.metrics.isLocalPdf,
                 catalogReleaseYear = catalogReleaseYear,
                 simulcastBundle = content.simulcast.bundle,
+                showDeArrowTitleToggle = !videoHeroHandlesPrimaryDeArrow,
                 dividerColor = dividerColor,
                 onSelectFeed = callbacks.onSelectFeed,
                 onSelectTag = callbacks.onSelectTag,
@@ -803,6 +811,17 @@ private fun LazyListScope.readerPreBodyItems(
     }
 }
 
+private fun hasMatchingDeArrowVideoId(primaryUrl: String, videoUrl: String): Boolean {
+    if (
+        !primaryUrl.contains("youtu", ignoreCase = true) ||
+            !videoUrl.contains("youtu", ignoreCase = true)
+    ) {
+        return false
+    }
+    val primaryId = uniffi.roche_core_ffi.dearrowExtractVideoId(primaryUrl) ?: return false
+    return primaryId == uniffi.roche_core_ffi.dearrowExtractVideoId(videoUrl)
+}
+
 @Composable
 private fun ReaderVideoMediaSlot(
     openedEntry: InboxEntry,
@@ -811,6 +830,10 @@ private fun ReaderVideoMediaSlot(
     callbacks: ReaderArticleCallbacks,
     modifier: Modifier = Modifier,
 ) {
+    val isPrimaryTitleYouTube =
+        remember(openedEntry.url, videoEntry.url) {
+            hasMatchingDeArrowVideoId(openedEntry.url, videoEntry.url)
+        }
     if (isStaticVideo) {
         ReaderStaticVideoStrip(
             videoEntry = videoEntry,
@@ -824,6 +847,7 @@ private fun ReaderVideoMediaSlot(
             videoEntry.copy(isFinished = openedEntry.isFinished, status = openedEntry.status)
         ReaderVideoHeroCard(
             entry = syncedVideoEntry,
+            isPrimaryTitleYouTube = isPrimaryTitleYouTube,
             onWatchExternal = callbacks.onWatchVideo,
             onMarkFinished = callbacks.onMarkFinished,
             onUnfinish = callbacks.onUnfinish,
@@ -980,6 +1004,7 @@ private fun ReaderHeaderItem(
     isLocalPdf: Boolean,
     catalogReleaseYear: Int?,
     simulcastBundle: ReaderSimulcastBundle?,
+    showDeArrowTitleToggle: Boolean,
     dividerColor: Color,
     onSelectFeed: (String) -> Unit,
     onSelectTag: (String) -> Unit,
@@ -991,6 +1016,7 @@ private fun ReaderHeaderItem(
             entry = entry,
             isLocalPdf = isLocalPdf,
             catalogReleaseYear = catalogReleaseYear,
+            showDeArrowTitleToggle = showDeArrowTitleToggle,
             onSelectFeed = onSelectFeed,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -1195,21 +1221,34 @@ internal fun ReaderArticleHeader(
     entry: InboxEntry,
     isLocalPdf: Boolean = isLocalPdfUrl(entry.url),
     catalogReleaseYear: Int? = null,
+    showDeArrowTitleToggle: Boolean = true,
     onSelectFeed: (String) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     val scale = LocalReaderFontScale.current
     val headlineFamily = currentHeadlineFontFamily()
+    val deArrow = rememberInboxEntryDeArrow(entry)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SelectionContainer {
             Text(
-                text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
                 color = colors.textPrimary,
                 fontFamily = headlineFamily,
                 fontSize = (23f * scale).sp,
                 lineHeight = (29.5f * scale).sp,
                 fontWeight = FontWeight.Medium,
+            )
+        }
+        val onToggleDeArrow = deArrow.onToggleShowOriginal
+        if (showDeArrowTitleToggle && deArrow.hasTitleOverride && onToggleDeArrow != null) {
+            DeArrowToggleButton(
+                isShowingOriginal = deArrow.isShowingOriginal,
+                onToggle = onToggleDeArrow,
+                testTag = "reader_header_dearrow_toggle_btn",
             )
         }
         FlowRow(
@@ -1227,23 +1266,7 @@ internal fun ReaderArticleHeader(
                 fontWeight = FontWeight.Normal,
             )
             if (!isLocalPdf && entry.url.isNotBlank()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier =
-                        Modifier.minimumInteractiveComponentSize()
-                            .clip(RocheShapes.Small)
-                            .clickable { onOpenExternalUrl(entry.url) }
-                            .semantics { role = Role.Button }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                            .testTag("reader_byline_original_btn"),
-                ) {
-                    Text(
-                        text = "Original ↗",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                }
+                ReaderOriginalExternalButton(onClick = { onOpenExternalUrl(entry.url) })
             }
             visibleExternalDiscussions(entry).forEachIndexed { idx, link ->
                 ReaderDiscussionLinkPill(
@@ -1253,6 +1276,28 @@ internal fun ReaderArticleHeader(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderOriginalExternalButton(onClick: () -> Unit) {
+    val colors = LocalRocheColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RocheShapes.Small)
+                .clickable(onClick = onClick)
+                .semantics { role = Role.Button }
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .testTag("reader_byline_original_btn"),
+    ) {
+        Text(
+            text = "Original ↗",
+            color = colors.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Normal,
+        )
     }
 }
 

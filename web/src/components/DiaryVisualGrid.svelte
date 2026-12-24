@@ -5,6 +5,7 @@
     EntryKind,
     TierLetter,
   } from '../lib/api/types';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
@@ -149,7 +150,14 @@
       >
         {#each group.entries as log (log.id)}
           {@const tier = diaryTiers[log.entry.id]}
-          {@const plainTitle = titlePlain[log.entry.id] ?? log.entry.title}
+          {@const dearrowState = dearrow.resolve({
+            url: log.entry.url,
+            originalTitle: titlePlain[log.entry.id] ?? log.entry.title,
+            originalThumbnailUrl: log.entry.thumbnail_url,
+            titleHtml: titleHtml[log.entry.id],
+          })}
+          {@const plainTitle = dearrowState.title}
+          {@const resolvedTitleHtml = dearrowState.titleHtml}
           {@const entryHref = resolveCatalogEntryHref(log.entry, {
             subscribedFeedIds,
             returnTo,
@@ -178,7 +186,8 @@
                 aria-hidden="true"
               >
                 <ArtworkTileFrame
-                  src={log.entry.thumbnail_url}
+                  src={dearrowState.thumbnailUrl}
+                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   showLabels={true}
                   aspect={isCircularTile ? 'square' : aspect}
                   fit={useContain ? 'contain' : 'cover'}
@@ -190,7 +199,7 @@
 
               <div class="visual-grid-caption diary-grid-caption">
                 <a class="visual-grid-title diary-grid-title" href={entryHref}>
-                  <MathTitle html={titleHtml[log.entry.id]} text={plainTitle} />
+                  <MathTitle html={resolvedTitleHtml} text={plainTitle} />
                 </a>
 
                 <div class="visual-grid-meta diary-grid-meta">
@@ -221,13 +230,14 @@
             >
               <div class="visual-gallery-surface diary-gallery-surface">
                 <ArtworkTileFrame
-                  src={log.entry.thumbnail_url}
+                  src={dearrowState.thumbnailUrl}
+                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   showLabels={false}
                   {aspect}
                   fit="cover"
                   {focalTop}
                   title={plainTitle}
-                  titleHtml={titleHtml[log.entry.id]}
+                  titleHtml={resolvedTitleHtml}
                   kicker={sleeveKicker}
                   subtitle={creatorText}
                 />
@@ -242,7 +252,7 @@
 
                 <div class="visual-gallery-scrim" aria-hidden="true">
                   <span class="visual-scrim-title">
-                    <MathTitle html={titleHtml[log.entry.id]} text={plainTitle} />
+                    <MathTitle html={resolvedTitleHtml} text={plainTitle} />
                   </span>
                   <span class="visual-scrim-meta">
                     {#if dateLabel}

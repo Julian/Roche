@@ -35,6 +35,7 @@ internal data class CatalogCoverTileSpec(
     val kind: EntryKind,
     val thumbnailUrl: String?,
     val accessibilityLabel: String,
+    val url: String? = null,
     val fallbackThumbnailUrl: String? = null,
     val serverMediaId: String? = null,
     val offlineItemId: String? = null,
@@ -60,6 +61,9 @@ internal fun CatalogCoverBookplateTile(
     leadingMeta: (@Composable RowScope.(BookplateCaptionTypography) -> Unit)? = null,
     trailingMeta: (@Composable RowScope.(BookplateCaptionTypography) -> Unit)? = null,
 ) {
+    val deArrow = rememberDeArrowUi(spec.url, spec.title, spec.thumbnailUrl)
+    val effectiveAccessibilityLabel =
+        replaceAccessibilityTitle(spec.accessibilityLabel, spec.title, deArrow.displayTitle)
     val style =
         resolveCatalogBookplateArtworkStyle(
             kind = spec.kind,
@@ -69,8 +73,10 @@ internal fun CatalogCoverBookplateTile(
     val painter =
         rememberGridCoverPainter(
             serverMediaId = spec.serverMediaId,
-            thumbnailUrl = spec.thumbnailUrl,
-            fallbackThumbnailUrl = spec.fallbackThumbnailUrl,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = spec.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = spec.offlineItemId,
             contentScale = style.contentScale,
         )
@@ -83,7 +89,7 @@ internal fun CatalogCoverBookplateTile(
                 .clip(RocheShapes.Card)
                 .coverTileInteraction(
                     testTag = spec.testTag,
-                    accessibilityLabel = spec.accessibilityLabel,
+                    accessibilityLabel = effectiveAccessibilityLabel,
                     onClick = onClick,
                     onLongClick = onLongClick,
                     onLongClickLabel = spec.onLongClickLabel,
@@ -96,12 +102,12 @@ internal fun CatalogCoverBookplateTile(
             contentScale = style.contentScale,
             alignment = style.alignment,
             fallbackContent = {
-                GridMonogramArtworkFallback(title = spec.title, kind = spec.kind)
+                GridMonogramArtworkFallback(title = deArrow.displayTitle, kind = spec.kind)
             },
             overlayContent = overlayContent,
         )
         CatalogCoverBookplateCaptionBlock(
-            title = spec.title,
+            title = deArrow.displayTitle,
             subtitle = subtitle,
             centered = style.isCircularArtist,
             leadingMeta = leadingMeta,
@@ -187,13 +193,18 @@ internal fun CatalogCoverGalleryTile(
     onLongClick: () -> Unit,
     content: (@Composable BoxScope.() -> Unit)? = null,
 ) {
+    val deArrow = rememberDeArrowUi(spec.url, spec.title, spec.thumbnailUrl)
+    val effectiveAccessibilityLabel =
+        replaceAccessibilityTitle(spec.accessibilityLabel, spec.title, deArrow.displayTitle)
     val alignment =
         if (usesPortraitFocalAlignment(spec.kind)) PORTRAIT_FOCAL_ALIGNMENT else Alignment.Center
     val painter =
         rememberGridCoverPainter(
             serverMediaId = spec.serverMediaId,
-            thumbnailUrl = spec.thumbnailUrl,
-            fallbackThumbnailUrl = spec.fallbackThumbnailUrl,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = spec.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = spec.offlineItemId,
             contentScale = ContentScale.Crop,
         )
@@ -208,7 +219,7 @@ internal fun CatalogCoverGalleryTile(
         modifier =
             Modifier.coverTileInteraction(
                 testTag = spec.testTag,
-                accessibilityLabel = spec.accessibilityLabel,
+                accessibilityLabel = effectiveAccessibilityLabel,
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onLongClickLabel = spec.onLongClickLabel,
@@ -216,7 +227,7 @@ internal fun CatalogCoverGalleryTile(
         fallbackContent = {
             ArchivalTypographicSleeve(
                 kicker = sleeve.kicker,
-                title = spec.title,
+                title = deArrow.displayTitle,
                 creator = sleeve.creator,
                 topPadding = sleeve.topPadding,
                 bottomPadding = sleeve.bottomPadding,

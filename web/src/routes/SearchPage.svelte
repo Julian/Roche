@@ -3,6 +3,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { RichSearchPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
@@ -134,12 +135,14 @@
         <h3>Catalog Works ({r.catalog_entries.length})</h3>
         <ul class="search-results-list">
           {#each r.catalog_entries as entry (entry.id)}
+            {@const da = dearrow.resolve({
+              url: entry.url,
+              originalTitle: data.title_plain[entry.id] ?? entry.title,
+              titleHtml: data.title_html[entry.id],
+            })}
             <li>
               <a class="result-title" href={resolveCatalogEntryHref(entry, { subscribedFeedIds })}>
-                <MathTitle
-                  html={data.title_html[entry.id]}
-                  text={data.title_plain[entry.id] ?? entry.title}
-                />
+                <MathTitle html={da.titleHtml} text={da.title} />
               </a>
               <span class="badge">{entryKindLabel(entry.kind)}</span>
               {#if entry.creators.length > 0 || entry.release_year}
@@ -188,12 +191,14 @@
               readerItemIds: readerIds,
               returnTo: router.fullPath,
             })}
+            {@const da = dearrow.resolve({
+              url: item.entry.url,
+              originalTitle: data.title_plain[item.entry.id] ?? item.entry.title,
+              titleHtml: data.title_html[item.entry.id],
+            })}
             <li>
               <a class="result-title" {href}>
-                <MathTitle
-                  html={data.title_html[item.entry.id]}
-                  text={data.title_plain[item.entry.id] ?? item.entry.title}
-                />
+                <MathTitle html={da.titleHtml} text={da.title} />
               </a>
               <span class="badge badge-started">{item.queue_title}</span>
               {#if item.entry.creators.length > 0}
@@ -214,15 +219,17 @@
           {#each r.inbox_items as item (item.id)}
             {@const feedTitleText = item.feed_title?.trim() ?? ''}
             {@const sourceLabel = feedTitleText || 'Saved'}
+            {@const da = dearrow.resolve({
+              url: item.url,
+              originalTitle: data.title_plain[item.id] ?? item.title,
+              titleHtml: data.title_html[item.id],
+            })}
             <li>
               <a
                 class="result-title"
                 href={`/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
               >
-                <MathTitle
-                  html={data.title_html[item.id]}
-                  text={data.title_plain[item.id] ?? item.title}
-                />
+                <MathTitle html={da.titleHtml} text={da.title} />
               </a>
               {#if item.is_finished}
                 <span class="badge badge-finished">✓ Finished</span>
@@ -252,12 +259,14 @@
         <h3>Diary ({r.diary_logs.length})</h3>
         <ul class="search-results-list">
           {#each r.diary_logs as log (log.id)}
+            {@const da = dearrow.resolve({
+              url: log.entry.url,
+              originalTitle: data.title_plain[log.entry.id] ?? log.entry.title,
+              titleHtml: data.title_html[log.entry.id],
+            })}
             <li>
               <a class="result-title" href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}>
-                <MathTitle
-                  html={data.title_html[log.entry.id]}
-                  text={data.title_plain[log.entry.id] ?? log.entry.title}
-                />
+                <MathTitle html={da.titleHtml} text={da.title} />
               </a>
               <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
               <div class="result-meta">

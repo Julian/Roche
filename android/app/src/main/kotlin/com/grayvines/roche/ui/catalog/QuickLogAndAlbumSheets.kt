@@ -39,6 +39,7 @@ import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SheetActionFooter
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.DrawNoteDialogState
 import com.grayvines.roche.ui.shell.MainAction
@@ -110,8 +111,13 @@ private fun DrawNoteSheetHeader(
         fontWeight = FontWeight.Normal,
     )
     if (draw != null) {
+        val deArrow = rememberDeArrowUi(draw.url, draw.title, null)
         val subtitle =
-            if (draw.creator.isNotBlank()) "${draw.title} — ${draw.creator}" else draw.title
+            if (draw.creator.isNotBlank()) {
+                "${deArrow.displayTitle} — ${draw.creator}"
+            } else {
+                deArrow.displayTitle
+            }
         Text(
             text = subtitle,
             color = colors.textSecondary,

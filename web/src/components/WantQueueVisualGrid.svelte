@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { entryKindLabel } from '../lib/utils/format';
   import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
@@ -122,9 +123,11 @@
     {@const inProgressBadge = inProgressBadgeById[row.entry.id]}
     {@const finishedTarget = finishedRows[row.entry.id] ?? null}
     {@const busy = Boolean(busyEntryIds[row.entry.id])}
+    {@const dearrowState = dearrow.resolveEntry(row.entry, titlePlain, titleHtml)}
     {@const meta = deriveWantEntryMeta({
       entry: row.entry,
-      titlePlain: titlePlain[row.entry.id],
+      titlePlain: dearrowState.title,
+      castTitle: titlePlain[row.entry.id] ?? row.entry.title,
       isReader,
       subscribedFeedIds,
       returnTo,
@@ -167,7 +170,8 @@
           onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
         >
           <ArtworkTileFrame
-            src={row.entry.thumbnail_url}
+            src={dearrowState.thumbnailUrl}
+            fallbackSrc={dearrowState.fallbackThumbnailUrl}
             showLabels={true}
             aspect={isCircularTile ? 'square' : aspect}
             fit={useContain ? 'contain' : 'cover'}
@@ -198,7 +202,7 @@
             rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
             onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
           >
-            <MathTitle html={titleHtml[row.entry.id]} text={meta.plainTitle} />{#if meta.canCastTv}<span
+            <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
                 class="tv-cast-mark"
                 aria-hidden="true"><Icons name="tv" /></span
               ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span
@@ -231,6 +235,7 @@
               layout="grid"
               entryId={row.entry.id}
               plainTitle={meta.plainTitle}
+              castTitle={meta.tvCastTarget.title}
               channel={row.entry.creators[0] ?? null}
               {isReader}
               ytVideoId={meta.ytVideoId}
@@ -253,7 +258,8 @@
       >
         <div class="visual-gallery-surface want-gallery-surface">
           <ArtworkTileFrame
-            src={row.entry.thumbnail_url}
+            src={dearrowState.thumbnailUrl}
+            fallbackSrc={dearrowState.fallbackThumbnailUrl}
             showLabels={false}
             {aspect}
             fit="cover"
@@ -261,7 +267,7 @@
             hasTopOverlay={hasGalleryTopOverlay}
             hasBottomOverlay={Boolean(meta.videoDuration)}
             title={meta.plainTitle}
-            titleHtml={titleHtml[row.entry.id]}
+            titleHtml={dearrowState.titleHtml}
             kicker={sleeveKicker}
             subtitle={creatorText}
           >
@@ -315,6 +321,7 @@
               layout="gallery"
               entryId={row.entry.id}
               plainTitle={meta.plainTitle}
+              castTitle={meta.tvCastTarget.title}
               channel={row.entry.creators[0] ?? null}
               {isReader}
               ytVideoId={meta.ytVideoId}
@@ -330,7 +337,7 @@
 
           <div class="visual-gallery-scrim" aria-hidden="true">
             <span class="visual-scrim-title">
-              <MathTitle html={titleHtml[row.entry.id]} text={meta.plainTitle} />
+              <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />
             </span>
             <span class="visual-scrim-meta">
               {#if showPriorityRank}

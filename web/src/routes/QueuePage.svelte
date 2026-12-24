@@ -10,6 +10,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -292,14 +293,26 @@
   let visibleInProgress = $derived.by(() => {
     if (!data) return [];
     if (selectedQueue !== 'all') return [];
-    return filterInProgressRows(data.in_progress, filterQuery, selectedKind, data.title_plain);
+    return filterInProgressRows(
+      data.in_progress,
+      filterQuery,
+      selectedKind,
+      data.title_plain,
+      (url, originalTitle) => dearrow.peekTitle(url, originalTitle),
+    );
   });
 
   let visibleQueues = $derived.by(() =>
     queueFilteredSource
       .map((qview) => ({
         ...qview,
-        rows: filterQueueRows(qview.rows, filterQuery, selectedKind, data?.title_plain),
+        rows: filterQueueRows(
+          qview.rows,
+          filterQuery,
+          selectedKind,
+          data?.title_plain,
+          (url, originalTitle) => dearrow.peekTitle(url, originalTitle),
+        ),
         totalCount: qview.rows.length,
       }))
       .filter((qview) => qview.rows.length > 0),

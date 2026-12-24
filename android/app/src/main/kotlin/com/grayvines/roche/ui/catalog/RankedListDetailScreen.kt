@@ -66,6 +66,7 @@ import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveTierColor
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -788,8 +789,14 @@ private fun RankedEntryTableRow(
     onRemoveFromList: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.entry.url,
+            originalTitle = item.entry.title,
+            originalThumbnailUrl = item.entry.thumbnailUrl,
+        )
     RocheCatalogEntryRow(
-        title = item.entry.title,
+        title = deArrow.displayTitle,
         subtitle = item.entry.subtitleLine,
         onClick = onOpen ?: onOpenContextSheet,
         onLongClick = onOpenContextSheet,
@@ -813,12 +820,26 @@ private fun RankedEntryTableRow(
                 textAlign = TextAlign.End,
                 modifier = Modifier.width(24.dp),
             )
-            if (!item.entry.thumbnailUrl.isNullOrBlank() || item.entry.kind == EntryKind.ALBUM) {
-                CatalogCoverThumbnail(item.entry.thumbnailUrl, item.entry.kind, size = 36.dp)
+            if (
+                !deArrow.primaryThumbnailUrl.isNullOrBlank() || item.entry.kind == EntryKind.ALBUM
+            ) {
+                CatalogCoverThumbnail(
+                    thumbnailUrl = deArrow.primaryThumbnailUrl,
+                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                    kind = item.entry.kind,
+                    size = 36.dp,
+                )
             }
         },
         trailingContent = {
-            RankedEntryTrailingCluster(item, isWide, showQualityMeta, onRemoveFromList)
+            RankedEntryTrailingCluster(
+                item = item,
+                displayTitle = deArrow.displayTitle,
+                isWide = isWide,
+                showQualityMeta = showQualityMeta,
+                onRemoveFromList = onRemoveFromList,
+            )
         },
     )
 }
@@ -826,6 +847,7 @@ private fun RankedEntryTableRow(
 @Composable
 private fun RankedEntryTrailingCluster(
     item: RankedCatalogEntry,
+    displayTitle: String,
     isWide: Boolean,
     showQualityMeta: Boolean,
     onRemoveFromList: (() -> Unit)?,
@@ -858,7 +880,7 @@ private fun RankedEntryTrailingCluster(
     }
     if (onRemoveFromList != null) {
         RocheIconActionButton(
-            contentDescription = "Remove ${stripInlineMathDelimiters(item.entry.title)} from list",
+            contentDescription = "Remove ${stripInlineMathDelimiters(displayTitle)} from list",
             outlined = false,
             onClick = onRemoveFromList,
             modifier = Modifier.testTag("companion_remove_list_entry_${item.entry.id}"),

@@ -8,6 +8,7 @@ use std::{
 
 use roche_core::{
     boards::{BoardOrderMode, BoardType, DiscussionLink},
+    dearrow::{DeArrowBranding, DeArrowPresentation, DeArrowThumbnailSource, DeArrowTitleSource},
     domain::{
         AudioQueuePlacement, CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier,
         EntryKind, EntryTriageState, FeedType, HexColor, InboxState, ItemSortField, ItemStatus,
@@ -32,6 +33,7 @@ use super::{
         GeneratorAdvanceResponse, GeneratorUpdateRequest, MergeEntryRequest, UpdateDiaryLogRequest,
         UpsertEntryResponse,
     },
+    dearrow::DeArrowBrandingRequest,
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, SaveItemRequest,
@@ -71,11 +73,11 @@ use crate::{
     },
     service::{
         BoardDismissOutcome, BoardPromoteResult, BoardReaderFallbackReason, BoardReaderView,
-        CreateBoardInput, DiscoveredEntryLinkView, EntryListAppearance, EntryQueueToggleOutcome,
-        FeedBackfillResult, FeedLinkSuggestionView, InProgressRow, ItemDetail, QuickLogInput,
-        RankedCollectionView, RankedEntryRow, SimulcastScanReport, SyncStatus, TvControlAction,
-        TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult, UpdateEntryPatch,
-        UpdateFeedInput, WorkspaceSearchResults,
+        CreateBoardInput, DeArrowBrandingResponse, DiscoveredEntryLinkView, EntryListAppearance,
+        EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView, InProgressRow,
+        ItemDetail, QuickLogInput, RankedCollectionView, RankedEntryRow, SimulcastScanReport,
+        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
+        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -126,7 +128,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const READER_AUTO_READ_THRESHOLD = {auto_read};\n\
          export const MIN_K = {min_k};\n\
          export const MAX_K_DEFAULT = {max_k};\n\
-         export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n",
+         export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n\
+         export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n",
         wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
         wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
         wtw_slug = want_to_watch_videos_slug,
@@ -135,6 +138,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         min_k = roche_core::ranking::MIN_K,
         max_k = roche_core::ranking::MAX_K_DEFAULT,
         max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
+        max_dearrow_batch = roche_core::dearrow::MAX_DEARROW_BATCH_VIDEO_IDS,
     );
 
     // --- Domain Enums ---
@@ -327,6 +331,14 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<TvQueueResult>(&cfg, &mut bundle);
     push_decl::<ControlTvRequest>(&cfg, &mut bundle);
     push_decl::<TvControlResult>(&cfg, &mut bundle);
+
+    // --- DeArrow YouTube Branding ---
+    push_decl::<DeArrowTitleSource>(&cfg, &mut bundle);
+    push_decl::<DeArrowThumbnailSource>(&cfg, &mut bundle);
+    push_decl::<DeArrowBranding>(&cfg, &mut bundle);
+    push_decl::<DeArrowPresentation>(&cfg, &mut bundle);
+    push_decl::<DeArrowBrandingRequest>(&cfg, &mut bundle);
+    push_decl::<DeArrowBrandingResponse>(&cfg, &mut bundle);
 
     let normalized = bundle.content.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     bundle.content = format!("{}\n", normalized.trim_end());

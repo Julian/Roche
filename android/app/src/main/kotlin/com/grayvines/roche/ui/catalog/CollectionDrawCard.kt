@@ -61,6 +61,7 @@ import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -69,6 +70,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.MainAction
@@ -201,23 +203,27 @@ private fun CollectionDrawUpperBody(
     onSkip: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.imageUrl ?: draw.thumbnailUrl)
     if (isCompactColumn) {
         CollectionDrawCompactHeader(
             draw = draw,
+            deArrow = deArrow,
             isResolvingMusic = isResolvingMusic,
             onOpenCover = onOpenCover,
             onSkip = onSkip,
             onOpenExternalUrl = onOpenExternalUrl,
         )
-        CollectionDrawCompactMeta(draw = draw, onOpenDetail = onOpenDetail)
+        CollectionDrawCompactMeta(draw = draw, deArrow = deArrow, onOpenDetail = onOpenDetail)
     } else {
         CollectionDrawTitleRow(
             draw = draw,
+            deArrow = deArrow,
             onOpenDetail = onOpenDetail,
             onSkip = onSkip,
         )
         CollectionDrawMediaRow(
             draw = draw,
+            deArrow = deArrow,
             isResolvingMusic = isResolvingMusic,
             onOpenCover = onOpenCover,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -228,6 +234,7 @@ private fun CollectionDrawUpperBody(
 @Composable
 private fun CollectionDrawCompactHeader(
     draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
     isResolvingMusic: Boolean,
     onOpenCover: () -> Unit,
     onSkip: () -> Unit,
@@ -240,16 +247,17 @@ private fun CollectionDrawCompactHeader(
     ) {
         CollectionDrawCompactCover(
             draw = draw,
+            deArrow = deArrow,
             isResolvingMusic = isResolvingMusic,
             coverSize = 84.dp,
             onClick = onOpenCover,
         )
         Column(horizontalAlignment = Alignment.End) {
-            CollectionDrawSkipButton(title = draw.title, onClick = onSkip)
+            CollectionDrawSkipButton(title = deArrow.displayTitle, onClick = onSkip)
             val wikiUrl = draw.wikipediaUrl
             if (!wikiUrl.isNullOrBlank()) {
                 CollectionDrawWikiIconButton(
-                    title = draw.title,
+                    title = deArrow.displayTitle,
                     onClick = { onOpenExternalUrl(wikiUrl) },
                 )
             }
@@ -260,12 +268,13 @@ private fun CollectionDrawCompactHeader(
 @Composable
 private fun CollectionDrawCompactMeta(
     draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
     onOpenDetail: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val titleText =
         rememberDrawTitleText(
-            title = draw.title,
+            title = deArrow.displayTitle,
             releaseDate = draw.releaseDate,
             titleFontSize = 15.sp,
         )
@@ -367,12 +376,13 @@ private fun rememberDrawTitleText(
 @Composable
 private fun CollectionDrawTitleRow(
     draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
     onOpenDetail: () -> Unit,
     onSkip: () -> Unit,
 ) {
     val titleText =
         rememberDrawTitleText(
-            title = draw.title,
+            title = deArrow.displayTitle,
             releaseDate = draw.releaseDate,
             titleFontSize = 16.5.sp,
         )
@@ -398,13 +408,14 @@ private fun CollectionDrawTitleRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        CollectionDrawSkipButton(title = draw.title, onClick = onSkip)
+        CollectionDrawSkipButton(title = deArrow.displayTitle, onClick = onSkip)
     }
 }
 
 @Composable
 private fun CollectionDrawMediaRow(
     draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
     isResolvingMusic: Boolean,
     onOpenCover: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -419,6 +430,7 @@ private fun CollectionDrawMediaRow(
     ) {
         CollectionDrawCompactCover(
             draw = draw,
+            deArrow = deArrow,
             isResolvingMusic = isResolvingMusic,
             onClick = onOpenCover,
         )
@@ -458,7 +470,7 @@ private fun CollectionDrawMediaRow(
                 val wikiUrl = draw.wikipediaUrl
                 if (!wikiUrl.isNullOrBlank()) {
                     CollectionDrawWikiIconButton(
-                        title = draw.title,
+                        title = deArrow.displayTitle,
                         onClick = { onOpenExternalUrl(wikiUrl) },
                     )
                 }
@@ -657,6 +669,7 @@ private fun CompactRankButton(
 @Composable
 private fun CollectionDrawCompactCover(
     draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
     isResolvingMusic: Boolean,
     onClick: () -> Unit,
     coverSize: Dp = 74.dp,
@@ -665,11 +678,13 @@ private fun CollectionDrawCompactCover(
     val shape = RocheShapes.Small
     val painter =
         rememberHighResImagePainter(
-            primaryKey = draw.imageUrl,
-            fallbackKey = draw.thumbnailUrl,
+            primaryKey = deArrow.primaryThumbnailUrl,
+            fallbackKey = deArrow.fallbackThumbnailUrl ?: draw.imageUrl,
+            secondaryFallbackKey = draw.thumbnailUrl,
             filterQuality = FilterQuality.Medium,
         )
-    val cleanTitle = remember(draw.title) { stripInlineMathDelimiters(draw.title) }
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
     val desc =
         (if (cleanCreator.isNotBlank()) "$cleanTitle by $cleanCreator" else cleanTitle).ifBlank {
@@ -699,26 +714,40 @@ private fun CollectionDrawCompactCover(
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) { drawVinylSleeveArtwork(colors) }
         }
-        if (isResolvingMusic) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    Modifier.fillMaxSize()
-                        .background(Color(0x99141413))
-                        .testTag("collection_draw_resolving_spinner"),
-            ) {
-                CircularProgressIndicator(
-                    color = colors.accentVerdigris,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        } else if (draw.isMusicKind) {
-            AlbumCoverPlayBadge(
-                accentColor = colors.accentVerdigris,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
+        CollectionDrawCoverStatusOverlay(
+            isResolvingMusic = isResolvingMusic,
+            isMusicKind = draw.isMusicKind,
+            modifier = Modifier.align(Alignment.BottomEnd),
+        )
+    }
+}
+
+@Composable
+private fun CollectionDrawCoverStatusOverlay(
+    isResolvingMusic: Boolean,
+    isMusicKind: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    if (isResolvingMusic) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.fillMaxSize()
+                    .background(Color(0x99141413))
+                    .testTag("collection_draw_resolving_spinner"),
+        ) {
+            CircularProgressIndicator(
+                color = colors.accentVerdigris,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(22.dp),
             )
         }
+    } else if (isMusicKind) {
+        AlbumCoverPlayBadge(
+            accentColor = colors.accentVerdigris,
+            modifier = modifier.padding(4.dp),
+        )
     }
 }
 
@@ -832,6 +861,7 @@ internal fun ActiveCollectionDrawListCard(
 ) {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
+    val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.thumbnailUrl ?: draw.imageUrl)
     val yearSuffix = draw.releaseDate.take(4).takeIf { it.length == 4 }?.let { "  $it" }.orEmpty()
     RocheSurfaceCard {
         Column(
@@ -848,14 +878,16 @@ internal fun ActiveCollectionDrawListCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CatalogCoverThumbnail(
-                    thumbnailUrl = draw.thumbnailUrl ?: draw.imageUrl,
+                    thumbnailUrl = deArrow.primaryThumbnailUrl,
+                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                     kind = draw.kind,
                     size = 44.dp,
                 )
                 val formattedDrawTitle =
-                    remember(draw.title, yearSuffix) {
+                    remember(deArrow.displayTitle, yearSuffix) {
                         buildAnnotatedString {
-                            append(formatInlineMathAnnotated(draw.title))
+                            append(formatInlineMathAnnotated(deArrow.displayTitle))
                             append(yearSuffix)
                         }
                     }

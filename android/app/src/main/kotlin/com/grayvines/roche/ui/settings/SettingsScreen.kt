@@ -442,6 +442,21 @@ internal fun SettingsAppearancePage(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                RocheSectionHeader(label = "YouTube")
+                RocheSurfaceCard {
+                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        SettingToggleRow(
+                            title = "DeArrow for YouTube",
+                            subtitle =
+                                "Replace clickbait YouTube titles and thumbnails with crowdsourced alternatives and clean video frames",
+                            checked = state.settings.deArrowEnabled,
+                            onCheckedChange = { onAction(MainAction.SetDeArrowEnabled(it)) },
+                            modifier = Modifier.testTag("dearrow_youtube_toggle"),
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 RocheSectionHeader(label = "Podcast Playback")
                 RocheSurfaceCard {
                     PodcastPlaybackSettingsContent(state = state, onAction = onAction)

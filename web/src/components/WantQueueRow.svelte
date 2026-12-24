@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { entryKindLabel, extractDisplayHost } from '../lib/utils/format';
   import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
@@ -54,10 +55,19 @@
     onRemove,
   }: Props = $props();
 
+  let dearrowState = $derived(
+    dearrow.resolve({
+      url: row.entry.url,
+      originalTitle: titlePlain ?? row.entry.title,
+      originalThumbnailUrl: row.entry.thumbnail_url,
+      titleHtml,
+    }),
+  );
   let meta = $derived(
     deriveWantEntryMeta({
       entry: row.entry,
-      titlePlain,
+      titlePlain: dearrowState.title,
+      castTitle: titlePlain ?? row.entry.title,
       isReader,
       isSubscribedFeed,
       returnTo,
@@ -90,7 +100,8 @@
     <span class="queue-rank-num">{row.rank > 0 ? row.rank : index + 1}</span>
   {/if}
   <RowThumbnail
-    src={row.entry.thumbnail_url}
+    src={dearrowState.thumbnailUrl}
+    fallbackSrc={dearrowState.fallbackThumbnailUrl}
     title={meta.plainTitle}
     href={meta.primaryHref}
     target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
@@ -106,7 +117,7 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
         >
-          <MathTitle html={titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
               class="tv-cast-mark"
               aria-hidden="true"><Icons name="tv" /></span
             ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span
@@ -167,6 +178,7 @@
         layout="row"
         entryId={row.entry.id}
         plainTitle={meta.plainTitle}
+        castTitle={meta.tvCastTarget.title}
         channel={row.entry.creators[0] ?? null}
         {isReader}
         ytVideoId={meta.ytVideoId}

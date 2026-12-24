@@ -91,6 +91,7 @@ import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberSyncedTextFieldState
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -624,6 +625,7 @@ private fun SearchDiaryMatchRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(log.url, log.title, log.thumbnailUrl)
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -643,7 +645,10 @@ private fun SearchDiaryMatchRow(
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = remember(log.title) { formatInlineMathAnnotated(log.title) },
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 14.sp,
@@ -795,6 +800,12 @@ private fun SearchCatalogMatchRow(
     onLongClick: () -> Unit,
 ) {
     val entry = match.entry
+    val deArrow =
+        rememberDeArrowUi(
+            url = entry.url,
+            originalTitle = entry.title,
+            originalThumbnailUrl = entry.thumbnailUrl,
+        )
     val sub =
         remember(entry) {
             listOf(entry.kind.displayLabel, entry.subtitleLine)
@@ -802,7 +813,7 @@ private fun SearchCatalogMatchRow(
                 .joinToString(" · ")
         }
     RocheCatalogEntryRow(
-        title = entry.title,
+        title = deArrow.displayTitle,
         subtitle = sub,
         onClick = onClick,
         onLongClick = onLongClick,
@@ -811,7 +822,9 @@ private fun SearchCatalogMatchRow(
         modifier = Modifier.testTag("search_catalog_match_${entry.id}"),
         leadingContent = {
             CatalogCoverThumbnail(
-                thumbnailUrl = entry.thumbnailUrl,
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                 kind = entry.kind,
                 size = 38.dp,
             )

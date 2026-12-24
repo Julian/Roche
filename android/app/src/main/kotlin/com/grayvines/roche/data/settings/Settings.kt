@@ -32,6 +32,7 @@ data class Settings(
     val defaultVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     val smartRewindEnabled: Boolean = true,
     val showCollectionDrawsOnHome: Boolean = true,
+    val deArrowEnabled: Boolean = false,
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
     val viewModeOverrides: Map<String, ViewModeOverride> = emptyMap(),
     val hasUndecryptableToken: Boolean = false,
@@ -46,6 +47,7 @@ data class Settings(
             "defaultPlaybackSpeed=$defaultPlaybackSpeed, skipSilenceEnabled=$skipSilenceEnabled, " +
             "defaultVolumeBoost=$defaultVolumeBoost, smartRewindEnabled=$smartRewindEnabled, " +
             "showCollectionDrawsOnHome=$showCollectionDrawsOnHome, " +
+            "deArrowEnabled=$deArrowEnabled, " +
             "rankClusterSize=$rankClusterSize, " +
             "viewModeOverrides=${viewModeOverrides.size}, " +
             "hasUndecryptableToken=$hasUndecryptableToken)"

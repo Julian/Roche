@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 
   let playback = $derived(smartTube.activePlayback);
-  let playbackTitle = $derived(playback?.title ?? '');
+  let dearrowPlayback = $derived(
+    playback ? dearrow.resolveByVideoId(playback.videoId, playback.title) : null,
+  );
+  let playbackTitle = $derived(dearrowPlayback?.title ?? playback?.title ?? '');
   let playbackChannel = $derived(playback?.channel ?? '');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);

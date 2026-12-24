@@ -294,4 +294,35 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
       await cdp.detach().catch(() => {});
     }
   });
+
+  test('Masthead DeArrow toggle preserves static aria-label, toggles aria-pressed, and passes axe in light & dark modes', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    await gotoAndAssertOk(page, ctx.server.baseUrl, '/', '/');
+
+    const toggleBtn = page.locator('#roche-dearrow-toggle');
+    await expect(toggleBtn).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute('aria-label', 'DeArrow for YouTube');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute('aria-label', 'DeArrow for YouTube');
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+    await assertNoHorizontalOverflow(page, 'DeArrow enabled (light)');
+    await assertAccessible(page, 'DeArrow enabled (light)');
+
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await flushCssTransitions(page);
+    await assertNoHorizontalOverflow(page, 'DeArrow enabled (dark)');
+    await assertAccessible(page, 'DeArrow enabled (dark)');
+
+    // Restore defaults
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    await page.locator('#roche-theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await flushCssTransitions(page);
+  });
 });

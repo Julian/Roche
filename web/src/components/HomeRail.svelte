@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, HomePayload } from '../lib/api/types';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
     consumptionStatusLabel,
@@ -119,7 +120,8 @@
       <ul class="home-diary-list">
         {#each data.recent_diary as log (log.id)}
           {@const tier = data.diary_tiers[log.entry.id]}
-          {@const plainTitle = data.title_plain[log.entry.id] ?? log.entry.title}
+          {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
+          {@const plainTitle = dearrowState.title}
           {@const extHref = videoExternalHref(log.entry)}
           {@const detailsHref = readerIds.has(log.entry.id)
             ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
@@ -134,14 +136,14 @@
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} /><span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
                 </a>
               {:else}
                 <a
                   class="home-diary-title"
                   href={resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
                 >
-                  <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
                 </a>
               {/if}
               {#if log.entry.creators.length > 0 || extHref}
@@ -156,7 +158,7 @@
                     <a
                       class="home-diary-details"
                       href={detailsHref}
-                      aria-label={`Details for ${data.title_plain[log.entry.id] ?? log.entry.title}`}
+                      aria-label={`Details for ${plainTitle}`}
                     >
                       Details
                     </a>

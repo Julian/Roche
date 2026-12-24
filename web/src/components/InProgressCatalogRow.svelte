@@ -3,6 +3,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
@@ -49,10 +50,20 @@
 
   let busy = $state(false);
 
+  let dearrowState = $derived(
+    dearrow.resolve({
+      url: entry.url,
+      originalTitle: titlePlain ?? entry.title,
+      originalThumbnailUrl: entry.thumbnail_url,
+      titleHtml,
+    }),
+  );
+
   let meta = $derived(
     deriveWantEntryMeta({
       entry,
-      titlePlain,
+      titlePlain: dearrowState.title,
+      castTitle: titlePlain ?? entry.title,
       isReader,
       isSubscribedFeed,
       returnTo,
@@ -119,7 +130,8 @@
   data-entry-id={entry.id}
 >
   <RowThumbnail
-    src={entry.thumbnail_url}
+    src={dearrowState.thumbnailUrl}
+    fallbackSrc={dearrowState.fallbackThumbnailUrl}
     title={meta.plainTitle}
     href={meta.primaryHref}
     target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
@@ -137,7 +149,7 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={handleVideoPrimaryClick}
         >
-          <MathTitle html={titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
         </a>
         {#if finishedRankTarget}
           <span class="badge badge-finished">{meta.isVideo ? '✓ Watched' : '✓ Finished'}</span>
@@ -180,6 +192,7 @@
         layout="row"
         entryId={entry.id}
         plainTitle={meta.plainTitle}
+        castTitle={meta.tvCastTarget.title}
         channel={entry.creators[0] ?? null}
         {isReader}
         ytVideoId={meta.ytVideoId}

@@ -50,7 +50,9 @@ import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.ranking.RankClusterCandidate
+import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.drawLeftAccentBar
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
@@ -79,6 +81,7 @@ internal fun RankCandidateCard(
     onPlayMusic: (() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, candidate.thumbnailUrl)
     val canTie = itemIndexInBucket > 0 || bucketIndex > 0
     val isTiedWithAbove = itemIndexInBucket > 0
     val cardA11yActions =
@@ -112,6 +115,7 @@ internal fun RankCandidateCard(
         val stackControls = (canTie || canExclude) && (isCompactTied || maxWidth < 356.dp)
         RankCandidateCardBody(
             candidate = candidate,
+            deArrow = deArrow,
             flatIndex = flatIndex,
             isFocused = isFocused,
             isCompactTied = isCompactTied,
@@ -122,7 +126,7 @@ internal fun RankCandidateCard(
             },
             trailingControls = {
                 RankCardTrailingControls(
-                    title = candidate.title,
+                    title = deArrow.displayTitle,
                     flatIndex = flatIndex,
                     canTie = canTie,
                     isTiedWithAbove = isTiedWithAbove,
@@ -138,6 +142,7 @@ internal fun RankCandidateCard(
 @Composable
 private fun RankCandidateCardBody(
     candidate: RankClusterCandidate,
+    deArrow: DeArrowUiResult,
     flatIndex: Int,
     isFocused: Boolean,
     isCompactTied: Boolean,
@@ -150,20 +155,6 @@ private fun RankCandidateCardBody(
     val endPad = if (isCompactTied) 7.dp else 9.dp
     val gap = if (isCompactTied) 7.dp else 9.dp
     val thumbSize = if (isCompactTied) 38.dp else 44.dp
-    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
-    val contentClickModifier =
-        if (onPlayMusic != null) {
-            Modifier.minimumInteractiveComponentSize()
-                .clip(RocheShapes.Control)
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "Play $cleanTitle in music app",
-                    onClick = onPlayMusic,
-                )
-                .testTag("rank_candidate_play_$flatIndex")
-        } else {
-            Modifier
-        }
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -175,19 +166,17 @@ private fun RankCandidateCardBody(
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             dragHandle()
-            Row(
-                modifier = Modifier.weight(1f).then(contentClickModifier),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                RankCoverThumb(
-                    thumbnailUrl = candidate.thumbnailUrl,
-                    fallbackLabel = cleanTitle,
-                    size = thumbSize,
-                    showPlayBadge = onPlayMusic != null,
-                )
-                RankCandidateTextBlock(candidate, isFocused, isCompactTied, Modifier.weight(1f))
-            }
+            RankCandidateContentRow(
+                candidate = candidate,
+                deArrow = deArrow,
+                flatIndex = flatIndex,
+                isFocused = isFocused,
+                isCompactTied = isCompactTied,
+                gap = gap,
+                thumbSize = thumbSize,
+                onPlayMusic = onPlayMusic,
+                modifier = Modifier.weight(1f),
+            )
             if (!stackControls) {
                 trailingControls()
             }
@@ -201,6 +190,56 @@ private fun RankCandidateCardBody(
                 trailingControls()
             }
         }
+    }
+}
+
+@Composable
+private fun RankCandidateContentRow(
+    candidate: RankClusterCandidate,
+    deArrow: DeArrowUiResult,
+    flatIndex: Int,
+    isFocused: Boolean,
+    isCompactTied: Boolean,
+    gap: Dp,
+    thumbSize: Dp,
+    onPlayMusic: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val contentClickModifier =
+        if (onPlayMusic != null) {
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RocheShapes.Control)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Play $cleanTitle in music app",
+                    onClick = onPlayMusic,
+                )
+                .testTag("rank_candidate_play_$flatIndex")
+        } else {
+            Modifier
+        }
+    Row(
+        modifier = modifier.then(contentClickModifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        RankCoverThumb(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            fallbackLabel = cleanTitle,
+            size = thumbSize,
+            showPlayBadge = onPlayMusic != null,
+        )
+        RankCandidateTextBlock(
+            displayTitle = deArrow.displayTitle,
+            subtitle = candidate.subtitle,
+            isFocused = isFocused,
+            isCompactTied = isCompactTied,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -348,7 +387,8 @@ private fun RankDragGripHandle(
 
 @Composable
 private fun RankCandidateTextBlock(
-    candidate: RankClusterCandidate,
+    displayTitle: String,
+    subtitle: String,
     isFocused: Boolean,
     isCompactTied: Boolean,
     modifier: Modifier = Modifier,
@@ -363,7 +403,7 @@ private fun RankCandidateTextBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = remember(candidate.title) { formatInlineMathAnnotated(candidate.title) },
+                text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = titleSize,
@@ -377,9 +417,9 @@ private fun RankCandidateTextBlock(
                 PlacingPillBadge()
             }
         }
-        if (candidate.subtitle.isNotBlank()) {
+        if (subtitle.isNotBlank()) {
             Text(
-                text = candidate.subtitle,
+                text = subtitle,
                 color = colors.textSecondary,
                 fontSize = 11.5.sp,
                 maxLines = 1,
@@ -494,6 +534,8 @@ internal fun FloatingDraggedRankCard(
     val density = LocalDensity.current
     val cardWidthDp = with(density) { drag.widthPx.toDp() }
     val shape = RocheShapes.Card
+    val deArrow =
+        rememberDeArrowUi(drag.candidate.url, drag.candidate.title, drag.candidate.thumbnailUrl)
     Row(
         modifier =
             Modifier.zIndex(10f)
@@ -515,12 +557,15 @@ internal fun FloatingDraggedRankCard(
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         RankCoverThumb(
-            thumbnailUrl = drag.candidate.thumbnailUrl,
-            fallbackLabel = stripInlineMathDelimiters(drag.candidate.title),
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            fallbackLabel = stripInlineMathDelimiters(deArrow.displayTitle),
             size = 44.dp,
         )
         RankCandidateTextBlock(
-            candidate = drag.candidate,
+            displayTitle = deArrow.displayTitle,
+            subtitle = drag.candidate.subtitle,
             isFocused = isFocused,
             isCompactTied = false,
             modifier = Modifier.weight(1f),
@@ -534,10 +579,17 @@ internal fun RankCoverThumb(
     fallbackLabel: String,
     size: Dp,
     showPlayBadge: Boolean = false,
+    fallbackThumbnailUrl: String? = null,
+    preferPrimaryPublicUrl: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Small
-    val painter = rememberEntryThumbnailPainter(thumbnailUrl = thumbnailUrl)
+    val painter =
+        rememberEntryThumbnailPainter(
+            thumbnailUrl = thumbnailUrl,
+            fallbackThumbnailUrl = fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+        )
     Box(
         contentAlignment = Alignment.Center,
         modifier =

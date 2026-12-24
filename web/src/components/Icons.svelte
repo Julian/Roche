@@ -30,7 +30,8 @@
     | 'more_dots'
     | 'cast'
     | 'tv'
-    | 'eye_off';
+    | 'eye_off'
+    | 'dearrow';
 
   interface Props {
     name: IconName;
@@ -202,6 +203,12 @@
     <path d="M6.4 6.4a2.25 2.25 0 0 0 3.2 3.2" />
     <path d="M10.7 11.4A6.7 6.7 0 0 1 8 12c-3.1 0-5.4-2.3-6.2-4 .45-.95 1.25-1.95 2.3-2.75" />
     <path d="M6.2 4.2A6.6 6.6 0 0 1 8 4c3.1 0 5.4 2.3 6.2 4-.35.75-.95 1.55-1.75 2.25" />
+  </svg>
+{:else if name === 'dearrow'}
+  <svg class={className} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3 13 6.2 9.8M9.8 6.2 13 3" />
+    <path d="M8.75 3H13v4.25" />
+    <path d="M2.75 2.75 13.25 13.25" />
   </svg>
 {:else}
   <svg class={className} width={size ?? 14} height={size ?? 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

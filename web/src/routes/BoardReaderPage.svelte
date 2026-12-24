@@ -10,6 +10,7 @@
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
+  import { dearrow, deriveDeArrowToggleState } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
     formatCommentsLabel,
@@ -19,6 +20,7 @@
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
+  import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
@@ -52,6 +54,21 @@
   let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), defaultBack));
 
   let item = $derived(data?.view.item ?? null);
+  let dearrowState = $derived.by(() => {
+    if (!data || !item) return null;
+    return dearrow.resolve({
+      url: item.url,
+      originalTitle: data.title_plain,
+      titleHtml: data.title_html,
+    });
+  });
+  let displayTitlePlain = $derived(dearrowState?.title ?? data?.title_plain ?? '');
+  let displayTitleHtml = $derived(dearrowState ? dearrowState.titleHtml : data?.title_html);
+  $effect(() => {
+    if (data && displayTitlePlain) {
+      router.setTitle(displayTitlePlain);
+    }
+  });
   let itemHref = $derived(safeHttpHref(item?.url));
   let discHref = $derived(safeHttpHref(item?.discussion_url));
   let hasProse = $derived(Boolean(data?.content_html));
@@ -143,7 +160,7 @@
   $effect(() =>
     reader.bindProse(proseEl, contentHtml, {
       idPrefix: 'bsec',
-      getFallbackTitle: () => (data ? data.title_plain : null),
+      getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
 
@@ -477,11 +494,31 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            <MathTitle html={data.title_html} text={data.title_plain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
+            <MathTitle html={displayTitleHtml} text={displayTitlePlain} /><span class="title-ext-mark" aria-hidden="true">↗</span>
           </a>
         {:else}
-          <MathTitle html={data.title_html} text={data.title_plain} />
+          <MathTitle html={displayTitleHtml} text={displayTitlePlain} />
         {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet quickToolsBefore()}
+      {@const dearrowToggle = deriveDeArrowToggleState(dearrowState, {
+        showTitle: true,
+        showThumbnail: false,
+      })}
+      {#if dearrowToggle.canToggle && dearrowState?.videoId}
+        <DeArrowOriginalToggle
+          showingOriginal={dearrowState.isShowingOriginal}
+          size="small"
+          scope={dearrowToggle.scope}
+          overrideSummary={dearrowToggle.summary}
+          onclick={() => {
+            if (dearrowState?.videoId) {
+              dearrow.toggleShowOriginal(dearrowState.videoId);
+            }
+          }}
+        />
       {/if}
     {/snippet}
 

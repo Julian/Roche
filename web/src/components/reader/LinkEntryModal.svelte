@@ -3,6 +3,7 @@
   import { ApiError } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { LinkCandidateItem } from '../../lib/api/types';
+  import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
     formatLinkCandidateMetaParts,
     resolveLinkModalKeyAction,
@@ -183,8 +184,9 @@
     if (busy || linkingEntryId !== null) return;
     linkErrorMsg = null;
     linkingEntryId = candidate.entry_id;
+    const displayTitle = dearrow.peekTitle(candidate.url, candidate.title);
     try {
-      const res = await onLink(candidate.entry_id, candidate.title);
+      const res = await onLink(candidate.entry_id, displayTitle);
       if (res.ok) {
         handleClose();
       } else {
@@ -288,6 +290,7 @@
       aria-label="Candidate entries"
     >
       {#each candidates as cand, idx (cand.entry_id)}
+        {@const candDearrow = dearrow.resolve({ url: cand.url, originalTitle: cand.title })}
         {@const metaParts = formatLinkCandidateMetaParts(cand)}
         {@const isLinkingThis = linkingEntryId === cand.entry_id}
         {@const isDisabled = busy || linkingEntryId !== null}
@@ -319,7 +322,7 @@
           }}
         >
           <span class="link-candidate-main">
-            <span class="link-candidate-title">{cand.title}</span>
+            <span class="link-candidate-title">{candDearrow.title}</span>
             {#if metaParts.length > 0}
               <span class="link-candidate-meta">{metaParts.join(' · ')}</span>
             {/if}

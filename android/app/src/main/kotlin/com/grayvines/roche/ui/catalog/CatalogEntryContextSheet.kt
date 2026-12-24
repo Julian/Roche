@@ -43,6 +43,7 @@ import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -311,6 +312,7 @@ private fun CatalogEntryContextHeader(
     tier: Char?,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, entry.thumbnailUrl)
     val metaLine =
         remember(entry.kind, entry.subtitleLine) {
             listOf(entry.kind.displayLabel, entry.subtitleLine)
@@ -322,16 +324,21 @@ private fun CatalogEntryContextHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!entry.thumbnailUrl.isNullOrBlank() || entry.kind == EntryKind.ALBUM) {
+        if (!deArrow.primaryThumbnailUrl.isNullOrBlank() || entry.kind == EntryKind.ALBUM) {
             CatalogCoverThumbnail(
-                thumbnailUrl = entry.thumbnailUrl,
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                 kind = entry.kind,
                 size = 44.dp,
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = remember(entry.title) { formatInlineMathAnnotated(entry.title) },
+                text =
+                    remember(deArrow.displayTitle) {
+                        formatInlineMathAnnotated(deArrow.displayTitle)
+                    },
                 color = colors.textPrimary,
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 17.5.sp,

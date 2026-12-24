@@ -8,6 +8,7 @@
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -93,11 +94,13 @@
     if (!data) return [];
     const q = localFilter.trim().toLowerCase();
     const visible = q
-      ? data.entries.filter((e) =>
-          `${e.entry.title} ${data?.title_plain[e.entry.id] ?? ''} ${e.entry.creators.join(' ')} ${e.notes ?? ''}`
+      ? data.entries.filter((e) => {
+          const basePlain = data?.title_plain[e.entry.id] ?? e.entry.title;
+          const dearrowTitle = dearrow.peekTitle(e.entry.url, basePlain);
+          return `${e.entry.title} ${basePlain} ${dearrowTitle} ${e.entry.creators.join(' ')} ${e.notes ?? ''}`
             .toLowerCase()
-            .includes(q),
-        )
+            .includes(q);
+        })
       : data.entries;
     const groups: Array<{ label: string; entries: ConsumptionLogView[] }> = [];
     for (const log of visible) {
@@ -338,7 +341,13 @@
           <ul class="diary-list">
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
-              {@const plainTitle = data.title_plain[log.entry.id] ?? log.entry.title}
+              {@const dearrowState = dearrow.resolve({
+                url: log.entry.url,
+                originalTitle: data.title_plain[log.entry.id] ?? log.entry.title,
+                originalThumbnailUrl: log.entry.thumbnail_url,
+                titleHtml: data.title_html[log.entry.id],
+              })}
+              {@const plainTitle = dearrowState.title}
               {@const entryHref = resolveCatalogEntryHref(log.entry, {
                 subscribedFeedIds,
                 returnTo: router.fullPath,
@@ -347,7 +356,8 @@
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
 
                 <RowThumbnail
-                  src={log.entry.thumbnail_url}
+                  src={dearrowState.thumbnailUrl}
+                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   title={plainTitle}
                   href={entryHref}
                   class="diary-thumb-slot"
@@ -359,7 +369,7 @@
                       class="diary-title"
                       href={entryHref}
                     >
-                      <MathTitle html={data.title_html[log.entry.id]} text={plainTitle} />
+                      <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
                     </a>
                     {#if log.status !== 'consumed'}
                       <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>

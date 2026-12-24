@@ -5,6 +5,7 @@ import {
   type Item,
 } from '../api/types';
 import { smartTube } from '../cast/smarttube.svelte';
+import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
 import { isPlayableAudioItem } from './audio';
 import {
@@ -74,19 +75,42 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     isPlayingThis = $derived(player.isItemPlaying(props.item.id));
     isDismissed = $derived(props.item.status === 'archived' && !props.item.is_finished);
     isFinished = $derived(props.item.is_finished);
-    plainTitle = $derived(props.titlePlain ?? props.item.title);
+    #basePlainTitle = $derived(props.titlePlain ?? props.item.title);
+    dearrowState = $derived(
+      dearrow.resolve({
+        url: props.item.url,
+        originalTitle: this.#basePlainTitle,
+        originalThumbnailUrl: props.item.thumbnail_url,
+        titleHtml: props.titleHtml,
+      }),
+    );
+    plainTitle = $derived(this.dearrowState.title);
+    displayTitleHtml = $derived(this.dearrowState.titleHtml);
+    rowThumbnailUrl = $derived(this.dearrowState.thumbnailUrl);
+    rowThumbnailFallbackUrl = $derived(this.dearrowState.fallbackThumbnailUrl);
     feedTitleText = $derived(props.item.feed_title?.trim() ?? '');
     #effectiveFeedThumbnailUrl = $derived(
       props.item.feed_thumbnail_url || props.feedThumbnailUrl || null,
     );
     // Only fall back to feed-level artwork for 1:1 podcast show art on tiles (avoids cropping square YouTube avatars into 16:9 frames).
-    tileArtworkUrl = $derived(
+    #baseTileArtworkUrl = $derived(
       resolveItemAudioArtworkUrl(
         props.item.thumbnail_url,
         this.#effectiveFeedThumbnailUrl,
         props.item.entry_kind,
         props.feedType === 'podcast' ? 'podcast' : null,
       ),
+    );
+    #useDeArrowTileThumb = $derived(
+      this.dearrowState.thumbnailSource !== 'original' && Boolean(this.dearrowState.thumbnailUrl),
+    );
+    tileArtworkUrl = $derived(
+      this.#useDeArrowTileThumb ? this.dearrowState.thumbnailUrl : this.#baseTileArtworkUrl,
+    );
+    tileArtworkFallbackUrl = $derived(
+      this.#useDeArrowTileThumb
+        ? (this.#baseTileArtworkUrl ?? this.dearrowState.fallbackThumbnailUrl)
+        : null,
     );
     #audioArtworkUrl = $derived(
       resolveItemAudioArtworkUrl(
@@ -249,7 +273,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         itemId: item.id,
         feedId: item.feed_id,
         title: this.plainTitle,
-        titleHtml: props.titleHtml ?? null,
+        titleHtml: this.displayTitleHtml ?? null,
         feed: this.feedTitleText || null,
         audioUrl: item.audio_url,
         artworkUrl: this.#audioArtworkUrl,
@@ -266,7 +290,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       smartTube.handleYouTubeLinkClick(e, {
         url: item.url,
         itemId: item.id,
-        title: this.plainTitle,
+        title: this.#basePlainTitle,
         channel: this.feedTitleText || (item.author?.trim() || null),
         readProgress: item.read_progress,
         duration: item.duration,
@@ -280,7 +304,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       void smartTube.queueVideo({
         videoId,
         itemId: item.id,
-        title: this.plainTitle,
+        title: this.#basePlainTitle,
         channel: this.feedTitleText || (item.author?.trim() || null),
       });
     };

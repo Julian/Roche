@@ -5,6 +5,7 @@ import { chromecast } from '../cast/chromecast.svelte';
 import { router } from '../router.svelte';
 import { audioQueue } from './audioQueue.svelte';
 import { confirmDialog } from './confirm.svelte';
+import { dearrow } from './dearrow.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { refresh } from './refresh.svelte';
@@ -35,6 +36,7 @@ class AuthStore {
       this.authenticated = false;
       this.csrfToken = null;
       this.initialized = true;
+      dearrow.setAuthenticated(false);
       return {
         authenticated: false,
         csrf_token: null,
@@ -53,6 +55,7 @@ class AuthStore {
     this.tailscaleEnabled = status.tailscale_enabled;
     this.tailscaleUser = status.tailscale_user;
     this.initialized = true;
+    dearrow.setAuthenticated(status.authenticated);
     if (status.authenticated) {
       this.sessionExpiredBanner = false;
     }
@@ -72,6 +75,7 @@ class AuthStore {
     confirmDialog.reset();
     this.authenticated = false;
     this.csrfToken = null;
+    dearrow.setAuthenticated(false);
     refresh.reset();
     smartTube.reset();
     audioQueue.reset();
@@ -99,6 +103,7 @@ class AuthStore {
     this.csrfToken = res.csrf_token;
     this.sessionExpiredBanner = false;
     this.initialized = true;
+    dearrow.setAuthenticated(res.authenticated);
     if (res.authenticated) {
       void smartTube.loadDevices();
       void audioQueue.load(true);
@@ -112,6 +117,7 @@ class AuthStore {
     this.csrfToken = res.csrf_token;
     this.sessionExpiredBanner = false;
     this.initialized = true;
+    dearrow.setAuthenticated(res.authenticated);
     if (res.authenticated) {
       void smartTube.loadDevices();
       void audioQueue.load(true);
@@ -127,6 +133,7 @@ class AuthStore {
       this.authenticated = false;
       this.csrfToken = null;
       this.sessionExpiredBanner = false;
+      dearrow.setAuthenticated(false);
       refresh.reset();
       player.close();
       audioQueue.reset();

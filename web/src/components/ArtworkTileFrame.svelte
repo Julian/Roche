@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { faviconInitial } from '../lib/utils/format';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
@@ -7,6 +8,7 @@
 
   interface Props {
     src?: string | null;
+    fallbackSrc?: string | null;
     forceFallback?: boolean;
     showLabels?: boolean;
     aspect: ArtworkAspect;
@@ -26,6 +28,7 @@
 
   let {
     src = null,
+    fallbackSrc = null,
     forceFallback = false,
     showLabels = true,
     aspect,
@@ -45,25 +48,22 @@
 
   let frameMode = $derived<'grid' | 'gallery'>(showLabels ? 'grid' : 'gallery');
 
-  let failedSrc = $state<string | null>(null);
-  let safeSrc = $derived(!forceFallback ? safeUsableArtworkUrl(src) : null);
-  let hasImage = $derived(Boolean(safeSrc && failedSrc !== safeSrc));
-  let initial = $derived(faviconInitial(title));
-
-  $effect(() => {
-    void safeSrc;
-    failedSrc = null;
+  const img = createFallbackImageState({
+    getSrc: () => (!forceFallback ? src : null),
+    getFallbackSrc: () => (!forceFallback ? fallbackSrc : null),
+    sanitize: safeUsableArtworkUrl,
   });
+  let initial = $derived(faviconInitial(title));
 </script>
 
 <div
   class={`art-frame art-aspect-${aspect} art-mode-${frameMode} ${className}`.trim()}
   class:is-circular={circular && showLabels}
-  class:is-fallback={!hasImage}
+  class:is-fallback={!img.hasImage}
 >
-  {#if hasImage && safeSrc}
-    {#key safeSrc}
-      {@const expectedSrc = safeSrc}
+  {#if img.hasImage && img.activeSrc}
+    {#key img.activeSrc}
+      {@const expectedSrc = img.activeSrc}
       <img
         class="art-img"
         class:is-contain={fit === 'contain'}
@@ -74,11 +74,7 @@
         decoding="async"
         draggable="false"
         referrerpolicy="no-referrer"
-        onerror={() => {
-          if (safeSrc === expectedSrc) {
-            failedSrc = expectedSrc;
-          }
-        }}
+        onerror={() => img.handleError(expectedSrc)}
       />
     {/key}
   {:else if fallback}

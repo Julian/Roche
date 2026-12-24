@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { faviconInitial, safeHttpHref } from '../lib/utils/format';
+  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
+  import { faviconInitial } from '../lib/utils/format';
 
   type BaseProps = {
     src?: string | null;
+    fallbackSrc?: string | null;
     title?: string | null;
     surface?: 'deep' | 'paper';
     class?: string;
@@ -24,6 +26,7 @@
 
   let {
     src = null,
+    fallbackSrc = null,
     title = '',
     href = null,
     target,
@@ -33,21 +36,17 @@
     onclick,
   }: Props = $props();
 
-  let failedSrc = $state<string | null>(null);
-  let safeSrc = $derived(safeHttpHref(src));
-  let hasImage = $derived(Boolean(safeSrc && failedSrc !== safeSrc));
-  let initial = $derived(faviconInitial(title ?? ''));
-
-  $effect(() => {
-    void safeSrc;
-    failedSrc = null;
+  const img = createFallbackImageState({
+    getSrc: () => src,
+    getFallbackSrc: () => fallbackSrc,
   });
+  let initial = $derived(faviconInitial(title ?? ''));
 </script>
 
 {#snippet inner()}
-  {#if hasImage && safeSrc}
-    {#key safeSrc}
-      {@const expectedSrc = safeSrc}
+  {#if img.hasImage && img.activeSrc}
+    {#key img.activeSrc}
+      {@const expectedSrc = img.activeSrc}
       <img
         class="row-thumb-img"
         src={expectedSrc}
@@ -56,11 +55,7 @@
         decoding="async"
         draggable="false"
         referrerpolicy="no-referrer"
-        onerror={() => {
-          if (safeSrc === expectedSrc) {
-            failedSrc = expectedSrc;
-          }
-        }}
+        onerror={() => img.handleError(expectedSrc)}
       />
     {/key}
   {:else}
@@ -74,7 +69,7 @@
   <a
     {href}
     class={`row-thumb ${className}`.trim()}
-    class:is-placeholder={!hasImage}
+    class:is-placeholder={!img.hasImage}
     {target}
     {rel}
     tabindex="-1"
@@ -86,7 +81,7 @@
 {:else}
   <span
     class={`row-thumb ${className}`.trim()}
-    class:is-placeholder={!hasImage}
+    class:is-placeholder={!img.hasImage}
     aria-hidden="true"
   >
     {@render inner()}

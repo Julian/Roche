@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { ReaderLinkedSource } from '../../lib/api/types';
+  import { dearrow } from '../../lib/stores/dearrow.svelte';
   import { safeHttpHref } from '../../lib/utils/format';
   import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
   import {
@@ -158,6 +159,7 @@
 
       <ul class="linked-sources-list">
         {#each sources as src (src.entry_id)}
+          {@const srcDearrow = dearrow.resolve({ url: src.url, originalTitle: src.title })}
           {@const label = formatLinkedSourceLabel(src)}
           {@const accessibleLabel = formatLinkedSourceAccessibleLabel(src, sources)}
           {@const formatTag = linkedSourceFormatTag(src)}
@@ -184,7 +186,7 @@
                 {/if}
               </div>
               <div class="linked-source-row-sub">
-                <span class="linked-source-row-title">{src.title}</span>
+                <span class="linked-source-row-title">{srcDearrow.title}</span>
                 {#if dur || originLabel}
                   <span class="linked-source-row-meta">
                     {#if dur}{dur}{/if}

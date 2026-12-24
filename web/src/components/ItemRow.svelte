@@ -190,7 +190,8 @@
 >
   {#if !compact}
     <RowThumbnail
-      src={item.thumbnail_url}
+      src={ctrl.rowThumbnailUrl}
+      fallbackSrc={ctrl.rowThumbnailFallbackUrl}
       title={ctrl.plainTitle}
       href={ctrl.primaryHref}
       target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
@@ -224,7 +225,7 @@
         rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
         onclick={ctrl.handleVideoPrimaryClick}
       >
-        <MathTitle html={titleHtml} text={ctrl.plainTitle} />
+        <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
         {#if ctrl.canCastYouTube}
           <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
         {:else if ctrl.opensExternally}

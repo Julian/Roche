@@ -30,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -44,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImagePainter
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.CoverAspectBucket
@@ -341,7 +340,7 @@ internal fun RocheCoverLazyGrid(
 @Composable
 internal fun CoverArtworkFrame(
     aspectRatio: Float,
-    painter: AsyncImagePainter?,
+    painter: Painter?,
     fallbackContent: @Composable BoxScope.() -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = RocheShapes.Card,
@@ -353,12 +352,7 @@ internal fun CoverArtworkFrame(
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
-    val isPainterLoaded =
-        if (painter != null) {
-            painter.state.collectAsState().value is AsyncImagePainter.State.Success
-        } else {
-            false
-        }
+    val isPainterLoaded = painter != null
     val shouldDrawBorder = if (isPainterLoaded) showBorderWhenLoaded else showBorderWhenFallback
     val borderMod = if (shouldDrawBorder) Modifier.border(1.dp, colors.border, shape) else Modifier
     val contentAlphaMod = if (artworkAlpha < 1f) Modifier.alpha(artworkAlpha) else Modifier

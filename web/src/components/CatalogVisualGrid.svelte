@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow, TierLetter } from '../lib/api/types';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import {
@@ -94,7 +95,14 @@
       {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
       {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
       {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
-      {@const plainTitle = titlePlain[row.entry.id] ?? row.entry.title}
+      {@const dearrowState = dearrow.resolve({
+        url: row.entry.url,
+        originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
+        originalThumbnailUrl: row.entry.thumbnail_url,
+        titleHtml: titleHtml[row.entry.id],
+      })}
+      {@const plainTitle = dearrowState.title}
+      {@const resolvedTitleHtml = dearrowState.titleHtml}
       {@const creatorText = row.entry.creators.join(', ')}
       {@const isCircularTile = circularPortrait && showLabels && row.entry.kind === 'artist'}
       {@const itemAspect = aspectForEntryKind(row.entry.kind)}
@@ -117,7 +125,8 @@
             aria-hidden="true"
           >
             <ArtworkTileFrame
-              src={row.entry.thumbnail_url}
+              src={dearrowState.thumbnailUrl}
+              fallbackSrc={dearrowState.fallbackThumbnailUrl}
               showLabels={true}
               aspect={isCircularTile ? 'square' : aspect}
               fit={useContain ? 'contain' : 'cover'}
@@ -130,7 +139,7 @@
           <div class="visual-grid-caption catalog-caption">
             <div class="catalog-title-row">
               <a class="visual-grid-title catalog-title-link" href={primaryHref}>
-                <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
+                <MathTitle html={resolvedTitleHtml} text={plainTitle} />
               </a>
               {#if showRemove}
                 <button
@@ -185,13 +194,14 @@
         <li class="catalog-tile is-gallery" data-entry-id={row.entry.id}>
           <div class="visual-gallery-surface catalog-gallery-surface">
             <ArtworkTileFrame
-              src={row.entry.thumbnail_url}
+              src={dearrowState.thumbnailUrl}
+              fallbackSrc={dearrowState.fallbackThumbnailUrl}
               showLabels={false}
               {aspect}
               fit="cover"
               {focalTop}
               title={plainTitle}
-              titleHtml={titleHtml[row.entry.id]}
+              titleHtml={resolvedTitleHtml}
               kicker={sleeveKicker}
               subtitle={creatorText}
             />
@@ -206,7 +216,7 @@
 
             <div class="visual-gallery-scrim" aria-hidden="true">
               <span class="visual-scrim-title">
-                <MathTitle html={titleHtml[row.entry.id]} text={plainTitle} />
+                <MathTitle html={resolvedTitleHtml} text={plainTitle} />
               </span>
               <span class="visual-scrim-meta">
                 {#if rankedMode && !row.is_unranked}

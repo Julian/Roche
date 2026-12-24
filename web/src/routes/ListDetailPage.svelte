@@ -4,6 +4,7 @@
   import { endpoints } from '../lib/api/endpoints';
   import type { ListDetailPayload, ListStatusFilter, TierLetter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
@@ -156,11 +157,13 @@
     if (!data) return [];
     const q = localFilter.trim().toLowerCase();
     if (!q || q === qParam.trim().toLowerCase()) return data.view.rows;
-    return data.view.rows.filter((r) =>
-      `${r.entry.title} ${data?.title_plain[r.entry.id] ?? ''} ${r.entry.creators.join(' ')} ${r.entry.release_year ?? ''}`
+    return data.view.rows.filter((r) => {
+      const basePlain = data?.title_plain[r.entry.id] ?? r.entry.title;
+      const dearrowTitle = dearrow.peekTitle(r.entry.url, basePlain);
+      return `${r.entry.title} ${basePlain} ${dearrowTitle} ${r.entry.creators.join(' ')} ${r.entry.release_year ?? ''}`
         .toLowerCase()
-        .includes(q),
-    );
+        .includes(q);
+    });
   });
 
   let circularArtistGrid = $derived(

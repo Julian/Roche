@@ -54,6 +54,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -548,8 +549,14 @@ private fun StarredCatalogEntryRow(
     onOpenContextSheet: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow =
+        rememberDeArrowUi(
+            url = item.entry.url,
+            originalTitle = item.entry.title,
+            originalThumbnailUrl = item.entry.thumbnailUrl,
+        )
     RocheCatalogEntryRow(
-        title = item.entry.title,
+        title = deArrow.displayTitle,
         onClick = onOpen ?: onOpenContextSheet,
         onLongClick = onOpenContextSheet,
         onLongClickLabel = "More entry actions",
@@ -560,43 +567,49 @@ private fun StarredCatalogEntryRow(
         modifier = Modifier.testTag("starred_catalog_row_${item.entry.id}"),
         leadingContent = {
             RocheIconActionButton(
-                contentDescription = "Unstar ${stripInlineMathDelimiters(item.entry.title)}",
+                contentDescription = "Unstar ${stripInlineMathDelimiters(deArrow.displayTitle)}",
                 onClick = onUnstar,
                 outlined = false,
             ) {
                 StarIcon(tint = colors.accentEcru, isStarred = true, size = 17.dp)
             }
-            if (!item.entry.thumbnailUrl.isNullOrBlank()) {
+            if (!deArrow.primaryThumbnailUrl.isNullOrBlank()) {
                 CatalogCoverThumbnail(
-                    thumbnailUrl = item.entry.thumbnailUrl,
+                    thumbnailUrl = deArrow.primaryThumbnailUrl,
+                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                     kind = item.entry.kind,
                     size = 38.dp,
                 )
             }
         },
-        subtitleContent = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RocheMetaPill(
-                    text = item.entry.kind.displayLabel,
-                    textColor = colors.textSecondary,
-                    backgroundColor = colors.surfaceElevated,
-                    borderColor = colors.border,
-                )
-                if (item.entry.subtitleLine.isNotBlank()) {
-                    Text(
-                        text = item.entry.subtitleLine,
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-        },
+        subtitleContent = { StarredCatalogSubtitleRow(item = item) },
         trailingContent = item.tier?.let { tier -> { TierBadgePill(tier = tier) } },
     )
+}
+
+@Composable
+private fun StarredCatalogSubtitleRow(item: RankedCatalogEntry) {
+    val colors = LocalRocheColors.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RocheMetaPill(
+            text = item.entry.kind.displayLabel,
+            textColor = colors.textSecondary,
+            backgroundColor = colors.surfaceElevated,
+            borderColor = colors.border,
+        )
+        if (item.entry.subtitleLine.isNotBlank()) {
+            Text(
+                text = item.entry.subtitleLine,
+                color = colors.textSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
 }

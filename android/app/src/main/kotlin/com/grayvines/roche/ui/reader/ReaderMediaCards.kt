@@ -46,15 +46,19 @@ import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.RocheImageModel
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -82,6 +86,7 @@ internal fun ReaderVideoHeroCard(
     onWatchExternal: (String) -> Unit,
     onMarkFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    isPrimaryTitleYouTube: Boolean = true,
     onUnfinish: () -> Unit = {},
     onToggleDismiss: () -> Unit = {},
     isSmartTubeConnected: Boolean = false,
@@ -90,12 +95,24 @@ internal fun ReaderVideoHeroCard(
     val externalUrl = entry.url.takeIf { it.isNotBlank() }
     val canCastYoutube =
         isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
+    val baseHeroUrl = resolveVideoHeroThumbnailUrl(entry)
+    val deArrow =
+        rememberDeArrowUi(
+            url = entry.url,
+            originalTitle = entry.title,
+            originalThumbnailUrl = baseHeroUrl,
+        )
+    val canToggleDeArrow =
+        isPrimaryTitleYouTube && deArrow.hasTitleOverride || deArrow.hasThumbnailOverride
     Column(
         modifier = modifier.fillMaxWidth().testTag("reader_video_hero_card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         VideoHeroThumbnailSurface(
             entry = entry,
+            displayTitle = deArrow.displayTitle,
+            primaryThumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
             externalUrl = externalUrl,
             canCastYoutube = canCastYoutube,
             onWatchExternal = onWatchExternal,
@@ -109,6 +126,8 @@ internal fun ReaderVideoHeroCard(
             onMarkFinished = onMarkFinished,
             onUnfinish = onUnfinish,
             onToggleDismiss = onToggleDismiss,
+            deArrowShowingOriginal = deArrow.isShowingOriginal,
+            onToggleDeArrowOriginal = if (canToggleDeArrow) deArrow.onToggleShowOriginal else null,
         )
     }
 }
@@ -116,30 +135,31 @@ internal fun ReaderVideoHeroCard(
 @Composable
 private fun VideoHeroThumbnailSurface(
     entry: InboxEntry,
+    displayTitle: String,
+    primaryThumbnailUrl: String?,
+    fallbackThumbnailUrl: String?,
     externalUrl: String?,
     canCastYoutube: Boolean,
     onWatchExternal: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val highResUrl = resolveVideoHeroThumbnailUrl(entry)
     val heroModels =
-        remember(highResUrl, entry.thumbnailMediaId, entry.id) {
-            buildEntryImageModels(
-                leadingPublicUrls = listOf(highResUrl),
-                serverMediaId = entry.thumbnailMediaId,
-                offlineItemId = entry.id,
-            )
-        }
+        rememberVideoHeroImageModels(
+            entry = entry,
+            primaryThumbnailUrl = primaryThumbnailUrl,
+            fallbackThumbnailUrl = fallbackThumbnailUrl,
+        )
     val heroPainter =
         rememberFallbackImagePainter(models = heroModels, targetSizePx = TARGET_INLINE_IMAGE_PX)
     val shape = RocheShapes.Artwork
+    val cleanTitle = remember(displayTitle) { stripInlineMathDelimiters(displayTitle) }
     val clickModifier =
         if (externalUrl != null) {
             val desc =
                 if (canCastYoutube) {
-                    "Cast video to TV: ${entry.title}"
+                    "Cast video to TV: $cleanTitle"
                 } else {
-                    "Watch video: ${entry.title}"
+                    "Watch video: $cleanTitle"
                 }
             Modifier.clickable { onWatchExternal(externalUrl) }
                 .semantics {
@@ -173,6 +193,20 @@ private fun VideoHeroThumbnailSurface(
         VideoHeroOverlayBadges(duration = entry.duration)
     }
 }
+
+@Composable
+private fun rememberVideoHeroImageModels(
+    entry: InboxEntry,
+    primaryThumbnailUrl: String?,
+    fallbackThumbnailUrl: String?,
+): List<RocheImageModel> =
+    remember(primaryThumbnailUrl, fallbackThumbnailUrl, entry.thumbnailMediaId, entry.id) {
+        buildEntryImageModels(
+            leadingPublicUrls = listOf(primaryThumbnailUrl, fallbackThumbnailUrl),
+            serverMediaId = entry.thumbnailMediaId,
+            offlineItemId = entry.id,
+        )
+    }
 
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.VideoHeroOverlayBadges(duration: String?) {
@@ -243,6 +277,8 @@ private fun VideoHeroActionRow(
     onMarkFinished: () -> Unit,
     onUnfinish: () -> Unit,
     onToggleDismiss: () -> Unit,
+    deArrowShowingOriginal: Boolean,
+    onToggleDeArrowOriginal: (() -> Unit)?,
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,6 +297,13 @@ private fun VideoHeroActionRow(
             onUnfinish = onUnfinish,
             onToggleDismiss = onToggleDismiss,
         )
+        if (onToggleDeArrowOriginal != null) {
+            DeArrowToggleButton(
+                isShowingOriginal = deArrowShowingOriginal,
+                onToggle = onToggleDeArrowOriginal,
+                testTag = "reader_dearrow_toggle_btn",
+            )
+        }
     }
 }
 

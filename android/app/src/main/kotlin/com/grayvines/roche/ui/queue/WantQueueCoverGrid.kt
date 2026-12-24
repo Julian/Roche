@@ -686,6 +686,7 @@ private fun WantQueueCoverTile(
             serverMediaId = spec.matchedEntry?.thumbnailMediaId,
             offlineItemId = spec.matchedEntry?.id,
             accessibilityLabel = accessibilityLabel,
+            url = entry.url,
         )
     if (presentation.config.isCoverWall) {
         WantQueueGalleryTile(

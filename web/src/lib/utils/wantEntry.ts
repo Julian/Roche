@@ -12,6 +12,7 @@ import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from './video';
 export interface WantEntryMetaInput {
   entry: CatalogEntry;
   titlePlain?: string;
+  castTitle?: string;
   isReader?: boolean;
   isSubscribedFeed?: boolean;
   subscribedFeedIds?: ReadonlySet<string>;
@@ -75,7 +76,7 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
   const tvCastTarget: CastableVideoTarget = {
     url: entry.url,
     itemId: input.isReader ? entry.id : null,
-    title: plainTitle,
+    title: input.castTitle ?? plainTitle,
     channel: entry.creators[0] ?? null,
     readProgress: input.inProgressFraction !== undefined ? inProgressFraction : undefined,
     duration: durationSeconds,

@@ -70,6 +70,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
@@ -612,9 +613,15 @@ private fun DiaryLogRow(
     onEdit: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow =
+        rememberDeArrowUi(
+            url = diary.url,
+            originalTitle = diary.title,
+            originalThumbnailUrl = diary.thumbnailUrl,
+        )
     val meta = remember(diary.creators, diary.releaseYear) { formatDiaryMetaLine(diary) }
     RocheCatalogEntryRow(
-        title = diary.title,
+        title = deArrow.displayTitle,
         onClick = onOpen ?: onEdit,
         onLongClick = onEdit,
         onLongClickLabel = "Edit diary entry",
@@ -624,7 +631,9 @@ private fun DiaryLogRow(
         modifier = Modifier.testTag("diary_row_${diary.id}"),
         leadingContent = {
             CatalogCoverThumbnail(
-                thumbnailUrl = diary.thumbnailUrl,
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
                 kind = diary.kind,
                 size = 36.dp,
             )
@@ -634,7 +643,7 @@ private fun DiaryLogRow(
             DiaryTrailingBadge(diary = diary)
             RocheIconActionButton(
                 contentDescription =
-                    "Edit diary entry for ${stripInlineMathDelimiters(diary.title)}",
+                    "Edit diary entry for ${stripInlineMathDelimiters(deArrow.displayTitle)}",
                 outlined = false,
                 onClick = onEdit,
                 modifier = Modifier.testTag("diary_edit_btn_${diary.id}"),
@@ -715,6 +724,7 @@ internal fun EditDiaryLogDialog(
             dateText = dateText,
             notesText = notesText,
         )
+    val deArrow = rememberDeArrowUi(log.url, log.title, log.thumbnailUrl)
     RocheFormAlertDialog(
         title = "Edit Diary Entry",
         hasUnsavedChanges = hasUnsavedChanges,
@@ -722,7 +732,7 @@ internal fun EditDiaryLogDialog(
         onDismiss = onDismiss,
         text = {
             EditDiaryDialogFields(
-                title = log.title,
+                title = deArrow.displayTitle,
                 status = status,
                 dateText = dateText,
                 isDateValid = isDateValid,
@@ -755,13 +765,14 @@ private fun DeleteDiaryConfirmDialog(
     onDelete: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(log.url, log.title, log.thumbnailUrl)
     RocheAlertDialog(
         title = "Delete diary entry?",
         onDismissRequest = onDismiss,
         text = {
             Text(
                 text =
-                    "Remove this ${log.status.displayLabel.lowercase()} log for \"${stripInlineMathDelimiters(log.title)}\"?",
+                    "Remove this ${log.status.displayLabel.lowercase()} log for \"${stripInlineMathDelimiters(deArrow.displayTitle)}\"?",
                 color = colors.textSecondary,
             )
         },

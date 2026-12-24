@@ -1,6 +1,7 @@
 mod auth;
 mod boards;
 mod catalog;
+mod dearrow;
 pub mod enrich;
 mod error;
 mod feeds;
@@ -42,6 +43,7 @@ pub use self::{
         SongDedupProgress, SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
         UpdateEntryPatch, WantQueueSort,
     },
+    dearrow::{DeArrowBrandingResponse, DeArrowCache, DeArrowService},
     error::AppError,
     feeds::{
         FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions, FeedBackfillResult,
@@ -216,6 +218,7 @@ pub struct RocheService {
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
     favicon_cooldown: FaviconDiscoveryCooldown,
+    dearrow_cache: DeArrowCache,
     board_reader_cache: BoardReaderCache,
     task_tracker: TaskTracker,
     ep_cache: EpScoreCache,
@@ -245,6 +248,7 @@ impl RocheService {
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
             favicon_cooldown: FaviconDiscoveryCooldown::new(),
+            dearrow_cache: DeArrowCache::new(),
             board_reader_cache: BoardReaderCache::new(),
             task_tracker: TaskTracker::new(),
             ep_cache: EpScoreCache::new(),
@@ -414,6 +418,11 @@ impl RocheService {
     #[must_use]
     pub const fn smarttube(&self) -> SmartTubeService<'_> {
         SmartTubeService { service: self }
+    }
+
+    #[must_use]
+    pub const fn dearrow(&self) -> DeArrowService<'_> {
+        DeArrowService { service: self }
     }
 
     #[must_use]

@@ -1829,6 +1829,7 @@ internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): Ran
             entry
                 .takeIf { it.kind == EntryKind.ALBUM || it.kind == EntryKind.SONG }
                 ?.toMusicLaunchSnapshot(),
+        url = entry.url,
     )
 
 private const val WANT_SLUG_PREFIX = "want:"

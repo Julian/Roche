@@ -37,6 +37,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -68,6 +69,7 @@ internal fun RankSettlementSheetBody(
             letterSpacing = 0.8.sp,
         )
         SettlementHeroRow(
+            url = settlement.url,
             title = settlement.title,
             subtitle = settlement.subtitle,
             thumbnailUrl = settlement.thumbnailUrl,
@@ -103,20 +105,30 @@ internal fun RankSettlementSheetBody(
 
 @Composable
 private fun SettlementHeroRow(
+    url: String?,
     title: String,
     subtitle: String,
     thumbnailUrl: String?,
 ) {
     val colors = LocalRocheColors.current
-    val cleanTitle = remember(title) { stripInlineMathDelimiters(title) }
-    val formattedTitle = remember(title) { formatInlineMathAnnotated(title) }
+    val deArrow = rememberDeArrowUi(url, title, thumbnailUrl)
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val formattedTitle =
+        remember(deArrow.displayTitle) { formatInlineMathAnnotated(deArrow.displayTitle) }
     val cleanSubtitle = remember(subtitle) { stripInlineMathDelimiters(subtitle) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RankCoverThumb(thumbnailUrl = thumbnailUrl, fallbackLabel = cleanTitle, size = 64.dp)
+        RankCoverThumb(
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            fallbackLabel = cleanTitle,
+            size = 64.dp,
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = formattedTitle,
@@ -226,6 +238,7 @@ private fun SettlementNeighborsSection(
 @Composable
 private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(row.entry.url, row.entry.title, null)
     val bg = if (isFocus) colors.accentBlue.copy(alpha = 0.11f) else Color.Transparent
     Row(
         modifier =
@@ -241,7 +254,7 @@ private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
             modifier = Modifier.width(30.dp),
         )
         val formattedRowTitle =
-            remember(row.entry.title) { formatInlineMathAnnotated(row.entry.title) }
+            remember(deArrow.displayTitle) { formatInlineMathAnnotated(deArrow.displayTitle) }
         Text(
             text = formattedRowTitle,
             color = colors.textPrimary,

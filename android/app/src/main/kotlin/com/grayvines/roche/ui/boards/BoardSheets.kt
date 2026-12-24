@@ -56,6 +56,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -619,10 +620,14 @@ private fun BoardStoryContextSheetBody(
 @Composable
 private fun BoardStoryContextHeader(item: BoardItemView) {
     val colors = LocalRocheColors.current
+    val deArrow = rememberDeArrowUi(item.url, item.title, null)
     val metaLine = remember(item) { formatBoardStoryMetadata(item) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = remember(item.title) { formatInlineMathAnnotated(item.title) },
+            text =
+                remember(deArrow.displayTitle) {
+                    formatInlineMathAnnotated(deArrow.displayTitle)
+                },
             color = colors.textPrimary,
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 17.5.sp,

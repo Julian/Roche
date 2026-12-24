@@ -1,10 +1,12 @@
 <script lang="ts">
   import { router, type NavSection } from '../lib/router.svelte';
   import { chromecast } from '../lib/cast/chromecast.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { theme } from '../lib/stores/theme.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { pageSearch, registerGlobalSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { toast } from '../lib/stores/toast.svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import Icons from './Icons.svelte';
 
@@ -57,6 +59,15 @@
     const q = searchValue.trim();
     searchOpen = false;
     router.navigate(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+  }
+
+  function toggleDeArrow(): void {
+    dearrow.toggle();
+    toast.show(
+      dearrow.enabled
+        ? 'DeArrow enabled for YouTube titles & thumbnails'
+        : 'DeArrow disabled — showing original YouTube titles & thumbnails',
+    );
   }
 
   function toggleMobileSearch(): void {
@@ -131,8 +142,8 @@
       <button
         type="button"
         id="roche-cast-btn"
-        class="util-btn cast-util-btn"
-        class:is-cast-active={castActive}
+        class="util-btn util-toggle-btn"
+        class:is-toggle-active={castActive}
         title={castLabel}
         aria-label={castLabel}
         aria-haspopup="dialog"
@@ -140,7 +151,25 @@
       >
         <Icons name="cast" />
         {#if castActive}
-          <span class="cast-active-dot" aria-hidden="true"></span>
+          <span class="util-active-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
+        id="roche-dearrow-toggle"
+        class="util-btn util-toggle-btn"
+        class:is-toggle-active={dearrow.enabled}
+        title={dearrow.enabled
+          ? 'DeArrow for YouTube: On — click to disable crowdsourced titles & thumbnails'
+          : 'DeArrow for YouTube: Off — click to replace clickbait titles & thumbnails'}
+        aria-label="DeArrow for YouTube"
+        aria-pressed={dearrow.enabled}
+        onclick={toggleDeArrow}
+      >
+        <Icons name="dearrow" />
+        {#if dearrow.enabled}
+          <span class="util-active-dot" aria-hidden="true"></span>
         {/if}
       </button>
 
@@ -276,15 +305,17 @@
     color: var(--ink);
   }
 
-  .cast-util-btn {
+  .util-toggle-btn {
     position: relative;
   }
 
-  .cast-util-btn.is-cast-active {
+  .util-toggle-btn.is-toggle-active {
     color: var(--accent);
+    background: var(--paper-deep);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--rule));
   }
 
-  .cast-active-dot {
+  .util-active-dot {
     position: absolute;
     top: 4px;
     right: 4px;
@@ -292,6 +323,24 @@
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
+  }
+
+  @media (forced-colors: active) {
+    .util-toggle-btn.is-toggle-active {
+      border-color: Highlight;
+      border-width: 2px;
+      color: Highlight;
+    }
+
+    .util-toggle-btn.is-toggle-active:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .util-active-dot {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
   }
 
   @media (pointer: coarse) {
@@ -340,6 +389,18 @@
     header.masthead {
       padding-bottom: 0.7rem;
       margin-bottom: 1.35rem;
+    }
+    .masthead-top {
+      gap: 0.4rem 0.3rem;
+    }
+    header.masthead h1 {
+      font-size: 1.65rem;
+    }
+    .masthead-utils {
+      gap: 0.12rem;
+    }
+    .util-btn {
+      padding: 0.2rem 0.34rem;
     }
     .masthead-search {
       display: none;

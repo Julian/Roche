@@ -241,6 +241,43 @@ describe('filterInProgressRows', () => {
       rowIds(filterInProgressRows(taggedInProgress, 'principia josé silva', 'all', titlePlain)),
     ).toEqual(['cat-tagged']);
   });
+
+  it('matches DeArrow display titles via resolveDisplayTitle while keeping original title searchable', () => {
+    const ytRows = [
+      makeRow('yt-1', {
+        entry: {
+          kind: 'video',
+          title: 'SHOCKING CLICKBAIT!!!',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        },
+      }),
+    ];
+    const resolveTitle = (_url: string | null | undefined, orig: string) =>
+      orig === 'SHOCKING CLICKBAIT!!!' ? 'Rust Memory Model Benchmarks' : orig;
+
+    expect(filterQueueRows(ytRows, 'benchmarks', 'all', undefined, resolveTitle).map((r) => r.entry.id)).toEqual([
+      'yt-1',
+    ]);
+    expect(filterQueueRows(ytRows, 'clickbait', 'all', undefined, resolveTitle).map((r) => r.entry.id)).toEqual([
+      'yt-1',
+    ]);
+
+    const ytInProgress: InProgressRow[] = [
+      {
+        source: 'item',
+        activity_at: '2026-05-10T10:00:00Z',
+        item: makeItem('yt-item', {
+          entry_kind: 'video',
+          content_type: 'video',
+          title: 'SHOCKING CLICKBAIT!!!',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        }),
+      },
+    ];
+    expect(
+      rowIds(filterInProgressRows(ytInProgress, 'benchmarks', 'all', undefined, resolveTitle)),
+    ).toEqual(['yt-item']);
+  });
 });
 
 describe('formatQueuedRelativeTime', () => {

@@ -2,6 +2,7 @@ mod audio_queue;
 mod auth;
 mod boards;
 mod catalog;
+mod dearrow;
 mod error;
 mod feeds;
 pub mod http_auth;
@@ -299,6 +300,8 @@ impl ApiRoutes {
             .route("/api/v1/tags", get(tags::tags_list))
             // Sync
             .route("/api/v1/sync/status", get(sync::sync_status))
+            // DeArrow YouTube branding proxy/cache
+            .route("/api/v1/dearrow/branding", post(dearrow::dearrow_branding_post))
             // SmartTube / TV casting
             .route("/api/v1/tv/devices", get(tv::tv_devices_list))
             .route("/api/v1/tv/devices/pair", post(tv::tv_devices_pair))

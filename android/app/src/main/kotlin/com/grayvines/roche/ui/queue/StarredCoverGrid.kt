@@ -299,6 +299,7 @@ private fun StarredCatalogTileHost(
             kind = entry.kind,
             thumbnailUrl = entry.thumbnailUrl,
             accessibilityLabel = accessibilityLabel,
+            url = entry.url,
         )
     if (presentation.config.isCoverWall) {
         val sleeveKicker =

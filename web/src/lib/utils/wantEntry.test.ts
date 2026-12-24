@@ -67,14 +67,15 @@ describe('deriveWantEntryMeta', () => {
 
     const meta = deriveWantEntryMeta({
       entry: yt,
-      titlePlain: 'Math Talk Live',
+      titlePlain: 'Clean DeArrow Title',
+      castTitle: 'Math Talk Live',
       isReader: true,
       returnTo: '/queue?q=math',
       inProgressFraction: 0.42,
       hasActiveTvDevice: true,
     });
 
-    expect(meta.plainTitle).toBe('Math Talk Live');
+    expect(meta.plainTitle).toBe('Clean DeArrow Title');
     expect(meta.detailsHref).toBe('/reader/vid-1?return_to=%2Fqueue%3Fq%3Dmath');
     expect(meta.isVideo).toBe(true);
     expect(meta.opensExternally).toBe(true);

@@ -5,6 +5,7 @@
   import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
+  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -527,7 +528,7 @@
     if (!item.feed_id) return;
     void runGuardedStreamAction(`queue:${item.id}`, async () => {
       await toggleItemQueue(item, {
-        titlePlain: streamTitlePlain[item.id],
+        titlePlain: dearrow.peekTitle(item.url, streamTitlePlain[item.id] ?? item.title),
         onOptimistic: (next) => {
           items = items.map((i) => (i.id === item.id ? { ...i, in_want_to_read: next } : i));
         },
@@ -541,6 +542,7 @@
 
   function handleStreamPrimaryAction(item: Item): void {
     const isDismissed = item.status === 'archived' && !item.is_finished;
+    const displayTitle = dearrow.peekTitle(item.url, streamTitlePlain[item.id] ?? item.title);
     void runGuardedStreamAction(`triage:${item.id}`, async () => {
       if (isDismissed) {
         await restoreItem(item, {
@@ -548,13 +550,13 @@
         });
       } else if (!item.is_finished && !item.feed_id) {
         await finishItem(item, {
-          titlePlain: streamTitlePlain[item.id],
+          titlePlain: displayTitle,
           onRemoved: () => handleStreamItemRemoved(item.id, 'finish'),
           onRestored: handleStreamItemRestored,
         });
       } else if (!item.is_finished) {
         await dismissItem(item, {
-          titlePlain: streamTitlePlain[item.id],
+          titlePlain: displayTitle,
           onRemoved: () => handleStreamItemRemoved(item.id, 'dismiss'),
           onRestored: handleStreamItemRestored,
         });

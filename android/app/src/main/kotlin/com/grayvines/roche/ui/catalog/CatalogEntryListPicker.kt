@@ -50,6 +50,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TrackUnsavedChanges
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -126,6 +127,7 @@ internal fun CatalogContextListPickerBody(
             "No additional custom lists — create one below."
         }
 
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, entry.thumbnailUrl)
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -137,7 +139,7 @@ internal fun CatalogContextListPickerBody(
     ) {
         CatalogListPickerHeader(
             headingLabel = if (isMove) "Move to List" else "Add to List",
-            entryTitle = entry.title,
+            entryTitle = deArrow.displayTitle,
             onBack = onBack,
         )
         CatalogPickerListsCard(

@@ -33,6 +33,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -45,12 +46,16 @@ internal fun LinkEntryBottomSheet(
     onQueryChange: (String) -> Unit,
     onLinkTarget: (String) -> Unit,
     onDismiss: () -> Unit,
+    sourceEntryUrl: String? = null,
     isLoading: Boolean = false,
     errorMessage: String? = null,
 ) {
     val colors = LocalRocheColors.current
+    val sourceDeArrow = rememberDeArrowUi(sourceEntryUrl, sourceEntryTitle, null)
     val cleanSourceTitle =
-        remember(sourceEntryTitle) { stripInlineMathDelimiters(sourceEntryTitle) }
+        remember(sourceDeArrow.displayTitle) {
+            stripInlineMathDelimiters(sourceDeArrow.displayTitle)
+        }
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -141,7 +146,9 @@ private fun LinkCandidateRow(
     onLink: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val cleanTitle = remember(candidate.title) { stripInlineMathDelimiters(candidate.title) }
+    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, null)
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val meta =
         remember(candidate) {
             listOfNotNull(

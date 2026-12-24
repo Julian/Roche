@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
@@ -370,46 +372,85 @@ internal fun rememberFaviconPainter(candidates: List<String>): AsyncImagePainter
 internal fun rememberEntryThumbnailPainter(
     serverMediaId: String? = null,
     thumbnailUrl: String? = null,
+    fallbackThumbnailUrl: String? = null,
+    secondaryFallbackThumbnailUrl: String? = null,
+    preferPrimaryPublicUrl: Boolean = false,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Low,
-): AsyncImagePainter? {
-    val models =
-        remember(serverMediaId, thumbnailUrl, offlineItemId) {
-            buildEntryImageModels(
-                serverMediaId = serverMediaId,
-                fallbackPublicUrls = listOf(thumbnailUrl),
-                offlineItemId = offlineItemId,
-            )
-        }
-    return rememberFallbackImagePainter(
-        models = models,
+): Painter? =
+    rememberEntryImagePainter(
+        serverMediaId = serverMediaId,
+        thumbnailUrl = thumbnailUrl,
+        fallbackThumbnailUrl = fallbackThumbnailUrl,
+        secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
+        preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+        offlineItemId = offlineItemId,
         targetSizePx = TARGET_THUMBNAIL_PX,
         contentScale = contentScale,
         filterQuality = filterQuality,
     )
-}
 
 @Composable
 internal fun rememberGridCoverPainter(
     serverMediaId: String? = null,
     thumbnailUrl: String? = null,
     fallbackThumbnailUrl: String? = null,
+    secondaryFallbackThumbnailUrl: String? = null,
+    preferPrimaryPublicUrl: Boolean = false,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Medium,
-): AsyncImagePainter? {
+): Painter? =
+    rememberEntryImagePainter(
+        serverMediaId = serverMediaId,
+        thumbnailUrl = thumbnailUrl,
+        fallbackThumbnailUrl = fallbackThumbnailUrl,
+        secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
+        preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+        offlineItemId = offlineItemId,
+        targetSizePx = TARGET_GRID_COVER_PX,
+        contentScale = contentScale,
+        filterQuality = filterQuality,
+    )
+
+@Composable
+private fun rememberEntryImagePainter(
+    serverMediaId: String?,
+    thumbnailUrl: String?,
+    fallbackThumbnailUrl: String?,
+    secondaryFallbackThumbnailUrl: String?,
+    preferPrimaryPublicUrl: Boolean,
+    offlineItemId: String?,
+    targetSizePx: Int,
+    contentScale: ContentScale,
+    filterQuality: FilterQuality,
+): Painter? {
     val models =
-        remember(serverMediaId, thumbnailUrl, fallbackThumbnailUrl, offlineItemId) {
+        remember(
+            serverMediaId,
+            thumbnailUrl,
+            fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl,
+            preferPrimaryPublicUrl,
+            offlineItemId,
+        ) {
             buildEntryImageModels(
+                leadingPublicUrls =
+                    if (preferPrimaryPublicUrl) listOf(thumbnailUrl) else emptyList(),
                 serverMediaId = serverMediaId,
-                fallbackPublicUrls = listOf(thumbnailUrl, fallbackThumbnailUrl),
+                fallbackPublicUrls =
+                    if (preferPrimaryPublicUrl) {
+                        listOf(fallbackThumbnailUrl, secondaryFallbackThumbnailUrl)
+                    } else {
+                        listOf(thumbnailUrl, fallbackThumbnailUrl, secondaryFallbackThumbnailUrl)
+                    },
                 offlineItemId = offlineItemId,
             )
         }
     return rememberFallbackImagePainter(
         models = models,
-        targetSizePx = TARGET_GRID_COVER_PX,
+        targetSizePx = targetSizePx,
         contentScale = contentScale,
         filterQuality = filterQuality,
     )
@@ -419,14 +460,15 @@ internal fun rememberGridCoverPainter(
 internal fun rememberHighResImagePainter(
     primaryKey: String?,
     fallbackKey: String? = null,
+    secondaryFallbackKey: String? = null,
     offlineItemId: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Low,
-): AsyncImagePainter? {
+): Painter? {
     val models =
-        remember(primaryKey, fallbackKey, offlineItemId) {
+        remember(primaryKey, fallbackKey, secondaryFallbackKey, offlineItemId) {
             buildPublicImageModels(
-                urls = listOf(primaryKey, fallbackKey),
+                urls = listOf(primaryKey, fallbackKey, secondaryFallbackKey),
                 offlineItemId = offlineItemId,
             )
         }
@@ -444,10 +486,12 @@ internal fun rememberFallbackImagePainter(
     targetSizePx: Int = TARGET_THUMBNAIL_PX,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Low,
-): AsyncImagePainter? {
+): Painter? {
     if (models.isEmpty()) return null
     val engine = LocalRocheImageEngine.current ?: return null
     var modelIndex by remember(models, engine) { mutableIntStateOf(0) }
+    var retainedSuccess by
+        remember(engine) { mutableStateOf<Pair<RocheImageModel, Painter>?>(null) }
     val currentModel = models[modelIndex.coerceIn(0, models.lastIndex)]
     val context = LocalPlatformContext.current
     val request =
@@ -467,16 +511,31 @@ internal fun rememberFallbackImagePainter(
             filterQuality = filterQuality,
         )
     val state by painter.state.collectAsState()
-    val matchedSuccess =
-        (state as? AsyncImagePainter.State.Success)?.result?.request?.data == currentModel
+    val matchedSuccessPainter =
+        (state as? AsyncImagePainter.State.Success)
+            ?.takeIf { it.result.request.data == currentModel }
+            ?.painter
     val matchedError =
         (state as? AsyncImagePainter.State.Error)?.result?.request?.data == currentModel
-    LaunchedEffect(matchedError, modelIndex, models) {
-        if (matchedError && modelIndex < models.lastIndex) {
-            modelIndex++
+    LaunchedEffect(matchedSuccessPainter, matchedError, modelIndex, currentModel, models) {
+        if (matchedSuccessPainter != null) {
+            retainedSuccess = currentModel to matchedSuccessPainter
+        } else if (retainedSuccess?.first !in models) {
+            retainedSuccess = null
+        }
+        if (matchedError) {
+            if (modelIndex < models.lastIndex) {
+                modelIndex++
+            } else {
+                retainedSuccess = null
+            }
         }
     }
-    return if (matchedSuccess) painter else null
+    return when {
+        matchedSuccessPainter != null -> matchedSuccessPainter
+        retainedSuccess?.first in models -> retainedSuccess?.second
+        else -> null
+    }
 }
 
 private const val ARTICLE_SUN_ALPHA = 0.35f
