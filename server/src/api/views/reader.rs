@@ -762,7 +762,8 @@ async fn build_item_reader_payload(
         || audio_media_id.is_some()
         || detail.item.content_type == ContentType::Audio
         || has_direct_video_url
-        || video_media_id.is_some();
+        || video_media_id.is_some()
+        || video_source.as_ref().is_some_and(|v| v.youtube_video_id.is_some());
     let mut chapters = if !podcast_meta.chapters.is_empty() {
         podcast_meta.chapters
     } else if has_audio_or_video {

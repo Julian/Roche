@@ -51,9 +51,9 @@
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch, isAbortError, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
+    externalOnlyVideoHref,
     isVideoItem,
     shouldAutoBackfillYouTube,
-    videoExternalHref,
   } from '../lib/utils/video';
   import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
   import {
@@ -643,7 +643,7 @@
           ) {
             return;
           }
-          const extHref = videoExternalHref(item);
+          const extHref = externalOnlyVideoHref(item);
           if (extHref) {
             window.open(extHref, '_blank', 'noopener,noreferrer');
           } else {

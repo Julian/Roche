@@ -1,8 +1,15 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
+  import { player } from '../../lib/stores/player.svelte';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
+  import { formatClockDuration } from '../../lib/utils/format';
+  import { safeHttpHref } from '../../lib/utils/urlSecurity';
+  import { computeVideoResumeSeconds } from '../../lib/utils/video';
+  import { isValidYouTubeVideoId } from '../../lib/utils/youtubeEmbed';
   import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import Icons from '../Icons.svelte';
+  import YouTubeEmbedPlayer from '../YouTubeEmbedPlayer.svelte';
 
   interface Props {
     thumbnailUrl: string | null;
@@ -11,6 +18,15 @@
     channelName: string | null;
     durationDisplay: string | null;
     isYouTubeVideo: boolean;
+    youtubeVideoId?: string | null;
+    titlePlain?: string;
+    itemId?: string | null;
+    readProgress?: number;
+    durationSeconds?: number | null;
+    resetKey?: number;
+    currentTime?: number;
+    playing?: boolean;
+    embedActive?: boolean;
     isStaticVideo?: boolean;
     canCastYouTube: boolean;
     activeTvDeviceName: string | null;
@@ -20,9 +36,10 @@
     dearrowOverrideSummary?: string | null;
     onPrimaryThumbnailFailed?: (failedSrc: string | null) => void;
     onToggleDeArrowOriginal?: () => void;
-    onVideoLinkClick: (e: MouseEvent) => void;
+    onVideoLinkClick?: (e: MouseEvent) => void;
     onCastVideo: () => void;
     onQueueVideoOnTv: () => void;
+    onPlayStart?: () => void;
   }
 
   let {
@@ -32,6 +49,15 @@
     channelName,
     durationDisplay,
     isYouTubeVideo,
+    youtubeVideoId = null,
+    titlePlain = '',
+    itemId = null,
+    readProgress = 0,
+    durationSeconds = null,
+    resetKey = 0,
+    currentTime = $bindable(-1),
+    playing = $bindable(false),
+    embedActive = $bindable(false),
     isStaticVideo = false,
     canCastYouTube,
     activeTvDeviceName,
@@ -44,69 +70,322 @@
     onVideoLinkClick,
     onCastVideo,
     onQueueVideoOnTv,
+    onPlayStart,
   }: Props = $props();
+
+  let validYoutubeVideoId = $derived(isValidYouTubeVideoId(youtubeVideoId) ? youtubeVideoId : null);
+  let safeItemHref = $derived(safeHttpHref(itemHref));
+  let canEmbedYouTube = $derived(Boolean(validYoutubeVideoId));
+  let embedKey = $derived(`${validYoutubeVideoId ?? ''}\0${resetKey}`);
+  let embedLaunch = $state<{ key: string; startSeconds: number | null } | null>(null);
+  let isEmbedMounted = $derived(Boolean(validYoutubeVideoId) && embedLaunch?.key === embedKey);
+  let explicitStartSeconds = $derived(
+    embedLaunch?.key === embedKey ? embedLaunch.startSeconds : null,
+  );
+  let embedRef = $state<ReturnType<typeof YouTubeEmbedPlayer> | null>(null);
+  let staticStageId = $derived(
+    validYoutubeVideoId ? `static-video-stage-${validYoutubeVideoId}` : undefined,
+  );
+  let lastEmbedKey: string | null = null;
+
+  let resumeSeconds = $derived(computeVideoResumeSeconds(readProgress, durationSeconds));
+  let resumeDisplay = $derived(
+    resumeSeconds !== undefined ? formatClockDuration(resumeSeconds) : null,
+  );
+  let playButtonAriaLabel = $derived.by(() => {
+    const cleanTitle = titlePlain.trim();
+    if (resumeDisplay) {
+      return cleanTitle
+        ? `Resume ${resumeDisplay}: ${cleanTitle}`
+        : `Resume ${resumeDisplay}`;
+    }
+    return cleanTitle ? `Play video: ${cleanTitle}` : 'Play YouTube video';
+  });
+  let showEmbedFooterBar = $derived(
+    Boolean(channelName || durationDisplay || safeItemHref || canCastYouTube || dearrowCanToggleOriginal),
+  );
 
   const thumb = createFallbackImageState({
     getSrc: () => thumbnailUrl,
     getFallbackSrc: () => fallbackThumbnailUrl,
     onPrimaryFailed: (failedSrc) => onPrimaryThumbnailFailed?.(failedSrc),
   });
+
+  // Synchronously keep bound `embedActive` and playback state aligned when navigating between videos.
+  $effect.pre(() => {
+    const currentKey = embedKey;
+    if (lastEmbedKey !== null && lastEmbedKey !== currentKey) {
+      embedLaunch = null;
+      playing = false;
+      currentTime = -1;
+    }
+    lastEmbedKey = currentKey;
+    embedActive = isEmbedMounted;
+  });
+
+  export function pause(): void {
+    embedRef?.pause();
+    playing = false;
+  }
+
+  export function seekAndPlay(startSec: number): void {
+    if (!canEmbedYouTube || !Number.isFinite(startSec)) return;
+    const clamped = Math.max(0, startSec);
+    if (player.isPlaying) {
+      player.pause();
+    }
+    onPlayStart?.();
+    if (isEmbedMounted && embedRef) {
+      embedRef.seekAndPlay(clamped);
+    } else {
+      currentTime = clamped;
+      embedLaunch = { key: embedKey, startSeconds: clamped };
+    }
+  }
+
+  async function startEmbed(): Promise<void> {
+    if (!canEmbedYouTube) return;
+    if (player.isPlaying) {
+      player.pause();
+    }
+    onPlayStart?.();
+    embedLaunch = { key: embedKey, startSeconds: null };
+    await tick();
+    embedRef?.focus();
+  }
+
+  async function toggleStaticEmbed(): Promise<void> {
+    if (!canEmbedYouTube) return;
+    if (isEmbedMounted) {
+      embedLaunch = null;
+      playing = false;
+      return;
+    }
+    await startEmbed();
+  }
+
+  function handleCastClick(): void {
+    embedRef?.pause();
+    onCastVideo();
+  }
+
+  function handleExternalWatchClick(): void {
+    embedRef?.pause();
+  }
 </script>
 
 {#if isStaticVideo}
-  <div class="reader-media-box video-static-strip" role="region" aria-label="Secondary video upload">
-    <div class="video-static-info">
-      <span class="video-static-label">
-        {isYouTubeVideo ? 'YouTube upload (static image)' : 'Video upload (static image)'}
-      </span>
-      {#if channelName}
-        <span aria-hidden="true">·</span>
-        <span class="video-static-channel">{channelName}</span>
-      {/if}
-      {#if durationDisplay}
-        <span aria-hidden="true">·</span>
-        <span class="video-hero-duration">{durationDisplay}</span>
+  <div class="reader-media-box video-static-wrap" role="region" aria-label="Secondary video upload">
+    <div class="video-static-strip">
+      <div class="video-static-info">
+        <span class="video-static-label">
+          {isYouTubeVideo ? 'YouTube upload (static image)' : 'Video upload (static image)'}
+        </span>
+        {#if channelName}
+          <span aria-hidden="true">·</span>
+          <span class="video-static-channel">{channelName}</span>
+        {/if}
+        {#if durationDisplay}
+          <span aria-hidden="true">·</span>
+          <span class="video-hero-duration">{durationDisplay}</span>
+        {/if}
+      </div>
+
+      {#if canEmbedYouTube || safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
+        <div class="video-static-actions">
+          {#if canEmbedYouTube}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              aria-expanded={isEmbedMounted}
+              aria-controls={isEmbedMounted ? staticStageId : undefined}
+              onclick={() => void toggleStaticEmbed()}
+            >
+              {#if isEmbedMounted}
+                Hide video
+              {:else}
+                <span aria-hidden="true">▶</span> Play video
+              {/if}
+            </button>
+          {/if}
+          {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+            <DeArrowOriginalToggle
+              showingOriginal={dearrowShowingOriginal}
+              size="small"
+              scope={dearrowOverrideScope}
+              overrideSummary={dearrowOverrideSummary}
+              onclick={onToggleDeArrowOriginal}
+            />
+          {/if}
+          {#if canCastYouTube}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              onclick={handleCastClick}
+            >
+              <Icons name="tv" />
+              <span>Cast to {activeTvDeviceName}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              onclick={onQueueVideoOnTv}
+            >
+              + TV Queue
+            </button>
+          {/if}
+          {#if safeItemHref}
+            <a
+              class="btn btn-small btn-ghost"
+              href={safeItemHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onclick={handleExternalWatchClick}
+            >
+              {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
+              <span class="sr-only"> (opens in new tab)</span>
+            </a>
+          {/if}
+        </div>
       {/if}
     </div>
 
-    {#if itemHref || canCastYouTube || dearrowCanToggleOriginal}
-      <div class="video-static-actions">
-        {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
-          <DeArrowOriginalToggle
-            showingOriginal={dearrowShowingOriginal}
-            size="small"
-            scope={dearrowOverrideScope}
-            overrideSummary={dearrowOverrideSummary}
-            onclick={onToggleDeArrowOriginal}
-          />
+    {#if isEmbedMounted && validYoutubeVideoId}
+      <div id={staticStageId} class="video-stage video-static-stage">
+        <YouTubeEmbedPlayer
+          bind:this={embedRef}
+          bind:currentTime
+          bind:playing
+          videoId={validYoutubeVideoId}
+          title={titlePlain || 'YouTube video'}
+          {itemId}
+          {readProgress}
+          {durationSeconds}
+          startSeconds={explicitStartSeconds}
+          externalHref={safeItemHref}
+          {resetKey}
+          {onPlayStart}
+        />
+      </div>
+    {/if}
+  </div>
+{:else if canEmbedYouTube && validYoutubeVideoId}
+  <div class="reader-media-box video-embed-card" role="region" aria-label="YouTube video player">
+    <div class="video-stage">
+      {#if isEmbedMounted}
+        <YouTubeEmbedPlayer
+          bind:this={embedRef}
+          bind:currentTime
+          bind:playing
+          videoId={validYoutubeVideoId}
+          title={titlePlain || 'YouTube video'}
+          {itemId}
+          {readProgress}
+          {durationSeconds}
+          startSeconds={explicitStartSeconds}
+          externalHref={safeItemHref}
+          {resetKey}
+          {onPlayStart}
+        />
+      {:else}
+        <button
+          type="button"
+          class="video-facade-btn"
+          aria-label={playButtonAriaLabel}
+          onclick={() => void startEmbed()}
+        >
+          {#if thumb.hasImage && thumb.activeSrc}
+            {#key thumb.activeSrc}
+              {@const expectedSrc = thumb.activeSrc}
+              <img
+                class="video-facade-thumb"
+                src={expectedSrc}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                onerror={() => thumb.handleError(expectedSrc)}
+              />
+            {/key}
+          {:else}
+            <span class="video-facade-placeholder" aria-hidden="true">
+              <Icons name="film" size={32} />
+            </span>
+          {/if}
+          <span class="video-facade-play" aria-hidden="true">
+            <span class="video-facade-play-triangle"></span>
+          </span>
+        </button>
+        {#if resumeDisplay}
+          <span class="video-facade-badge video-facade-resume" aria-hidden="true">
+            Resume {resumeDisplay}
+          </span>
         {/if}
-        {#if canCastYouTube}
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            onclick={onCastVideo}
-          >
-            <Icons name="tv" />
-            <span>Cast to {activeTvDeviceName}</span>
-          </button>
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            onclick={onQueueVideoOnTv}
-          >
-            + TV Queue
-          </button>
+        {#if durationDisplay}
+          <span class="video-facade-badge video-facade-duration" aria-hidden="true">
+            {durationDisplay}
+          </span>
         {/if}
-        {#if itemHref}
-          <a
-            class="btn btn-small btn-ghost"
-            href={itemHref}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
-            <span class="sr-only"> (opens in new tab)</span>
-          </a>
+      {/if}
+    </div>
+
+    {#if showEmbedFooterBar}
+      <div class="video-embed-bar">
+        {#if channelName || durationDisplay}
+          <div class="video-hero-meta">
+            {#if channelName}
+              <span class="video-hero-channel">{channelName}</span>
+            {/if}
+            {#if channelName && durationDisplay}
+              <span aria-hidden="true">·</span>
+            {/if}
+            {#if durationDisplay}
+              <span class="video-hero-duration">{durationDisplay}</span>
+            {/if}
+          </div>
+        {/if}
+
+        {#if safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
+          <div class="video-hero-actions">
+            {#if canCastYouTube}
+              <button
+                type="button"
+                class="btn btn-small btn-primary"
+                onclick={handleCastClick}
+              >
+                <Icons name="tv" />
+                <span>Cast to {activeTvDeviceName}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                onclick={onQueueVideoOnTv}
+              >
+                + TV Queue
+              </button>
+            {/if}
+            {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+              <DeArrowOriginalToggle
+                showingOriginal={dearrowShowingOriginal}
+                size="small"
+                scope={dearrowOverrideScope}
+                overrideSummary={dearrowOverrideSummary}
+                onclick={onToggleDeArrowOriginal}
+              />
+            {/if}
+            {#if safeItemHref}
+              <a
+                class="btn btn-small btn-ghost"
+                href={safeItemHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onclick={handleExternalWatchClick}
+              >
+                Watch on YouTube ↗
+                <span class="sr-only"> (opens in new tab)</span>
+              </a>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -133,10 +412,10 @@
           </div>
         {/if}
       {/snippet}
-      {#if itemHref}
+      {#if safeItemHref}
         <a
           class="video-hero-thumb-link"
-          href={itemHref}
+          href={safeItemHref}
           target={canCastYouTube ? undefined : '_blank'}
           rel="noopener noreferrer"
           tabindex="-1"
@@ -165,13 +444,13 @@
           {/if}
         </div>
       {/if}
-      {#if itemHref || canCastYouTube || dearrowCanToggleOriginal}
+      {#if safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
         <div class="video-hero-actions">
           {#if canCastYouTube}
             <button
               type="button"
               class="btn btn-primary"
-              onclick={onCastVideo}
+              onclick={handleCastClick}
             >
               <Icons name="tv" />
               <span>Cast to {activeTvDeviceName}</span>
@@ -184,12 +463,12 @@
               + TV Queue
             </button>
           {/if}
-          {#if itemHref}
+          {#if safeItemHref}
             <a
               class="btn"
               class:btn-primary={!canCastYouTube}
               class:btn-ghost={canCastYouTube}
-              href={itemHref}
+              href={safeItemHref}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -213,11 +492,143 @@
 {/if}
 
 <style>
+  .video-embed-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    border-radius: 2px;
+  }
+
+  .video-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: 2px;
+    border: 1px solid var(--rule);
+    overflow: hidden;
+  }
+
+  .video-stage:has(.video-facade-btn:focus-visible),
+  .video-stage:has(:global(.yt-embed-frame:focus-visible)) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .video-facade-btn {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: #000;
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  .video-facade-btn:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px #fbf7ed;
+  }
+
+  .video-facade-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 180ms ease, filter 180ms ease;
+  }
+
+  .video-facade-btn:hover .video-facade-thumb,
+  .video-facade-btn:focus-visible .video-facade-thumb {
+    filter: brightness(0.9);
+  }
+
+  .video-facade-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--paper-deep);
+    color: var(--ink-faint);
+  }
+
+  .video-facade-play {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 4rem;
+    height: 4rem;
+    border-radius: 999px;
+    background: rgba(20, 17, 13, 0.8);
+    border: 2px solid rgba(251, 247, 237, 0.94);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 140ms ease, background-color 140ms ease;
+  }
+
+  .video-facade-play-triangle {
+    width: 0;
+    height: 0;
+    margin-left: 0.25rem;
+    border-style: solid;
+    border-width: 0.72rem 0 0.72rem 1.25rem;
+    border-color: transparent transparent transparent #fbf7ed;
+  }
+
+  .video-facade-btn:hover .video-facade-play,
+  .video-facade-btn:focus-visible .video-facade-play {
+    background: rgba(20, 17, 13, 0.94);
+    transform: scale(1.06);
+  }
+
+  .video-facade-badge {
+    position: absolute;
+    bottom: 0.65rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 2px;
+    background: rgba(20, 17, 13, 0.92);
+    color: #fbf7ed;
+    border: 1px solid rgba(251, 247, 237, 0.22);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    pointer-events: none;
+  }
+
+  .video-facade-resume {
+    left: 0.65rem;
+  }
+
+  .video-facade-duration {
+    right: 0.65rem;
+  }
+
+  .video-embed-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.85rem;
+  }
+
   .video-hero-card {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 1rem 1.25rem;
+    border-radius: 2px;
+  }
+
+  .video-static-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    padding: 0.55rem 0.85rem;
     border-radius: 2px;
   }
 
@@ -227,8 +638,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.55rem 0.85rem;
-    padding: 0.55rem 0.85rem;
-    border-radius: 2px;
+  }
+
+  .video-static-stage {
+    margin-bottom: 0.2rem;
   }
 
   .video-static-info {
@@ -314,5 +727,21 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
+  }
+
+  @media (max-width: 600px) {
+    .video-embed-card {
+      padding: 0.7rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .video-stage:has(.video-facade-btn:focus-visible),
+    .video-stage:has(:global(.yt-embed-frame:focus-visible)) {
+      outline: 2px solid Highlight;
+    }
+    .video-facade-badge {
+      border-color: CanvasText;
+    }
   }
 </style>

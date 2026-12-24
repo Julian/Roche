@@ -229,7 +229,10 @@ async fn test_spa_assets_etag_immutable_cache_and_login_csrf_logout() {
         "script-src 'self' https://www.gstatic.com/cv/js/sender/v1/ https://www.gstatic.com/cast/sdk/libs/sender/ https://www.gstatic.com/eureka/clank/"
     ));
     assert!(csp.contains("style-src 'self'"));
+    assert!(csp.contains("frame-src 'self' https://www.youtube-nocookie.com/embed/"));
+    assert!(!csp.contains("youtube.com"));
     assert!(!csp.contains("'unsafe-inline'"));
+    assert_eq!(login_resp.headers().get(header::REFERRER_POLICY).unwrap(), "same-origin");
     let login_html = read_body_text(login_resp).await;
     assert!(login_html.contains("<html lang=\"en\" data-theme=\"dark\">"));
     assert!(login_html.contains("<div id=\"app\"></div>"));

@@ -131,6 +131,7 @@
       (!compact && ctrl.canCastYouTube && Boolean(ctrl.youtubeVideoId) && !finishedRankTarget) ||
       queueMode ||
       ctrl.opensExternally ||
+      ctrl.canCastYouTube ||
       ctrl.isDismissed ||
       !ctrl.isFinished,
   );
@@ -294,7 +295,7 @@
       {#if item.published_at || item.created_at}
         <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
       {/if}
-      {#if queueMode && ctrl.opensExternally}
+      {#if queueMode && (ctrl.opensExternally || ctrl.canCastYouTube)}
         <a
           class="byline-discussion-link"
           href={ctrl.readerHref}
@@ -436,7 +437,7 @@
         <Icons name="dismiss" />
       </button>
     {:else}
-      {#if ctrl.opensExternally}
+      {#if ctrl.opensExternally || ctrl.canCastYouTube}
         <a
           class="btn btn-small btn-ghost btn-quiet"
           href={ctrl.readerHref}
@@ -472,7 +473,7 @@
           <span aria-hidden="true">✓</span> Done<span class="sr-only">: {ctrl.plainTitle}</span>
         </button>
       {:else if !ctrl.isFinished}
-        {#if ctrl.opensExternally}
+        {#if ctrl.isVideo}
           <button
             type="button"
             class="btn btn-small btn-ghost btn-quiet"

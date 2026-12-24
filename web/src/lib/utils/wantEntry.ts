@@ -7,7 +7,7 @@ import type { CastableVideoTarget } from '../cast/smarttube.svelte';
 import { isSubscribedPodcast, podcastEpisodesHref } from './entryDetail';
 import { formatClockDuration, formatShortDate } from './format';
 import { formatQueuedRelativeTime } from './queueFilter';
-import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from './video';
+import { externalOnlyVideoHref, extractYouTubeVideoId, isVideoItem } from './video';
 
 export interface WantEntryMetaInput {
   entry: CatalogEntry;
@@ -57,7 +57,7 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
     ? `${baseDetails}?return_to=${encodeURIComponent(input.returnTo)}`
     : baseDetails;
   const isVideo = isVideoItem(entry);
-  const extVideoHref = videoExternalHref(entry);
+  const extVideoHref = externalOnlyVideoHref(entry);
   const ytVideoId = extractYouTubeVideoId(entry.url);
   const canCastTv = Boolean(input.hasActiveTvDevice && ytVideoId);
   const opensExternally = Boolean(extVideoHref);
@@ -71,7 +71,7 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
       : typeof entry.metadata?.duration_seconds === 'number'
         ? entry.metadata.duration_seconds
         : null);
-  const videoDuration = opensExternally ? formatClockDuration(durationSeconds) : null;
+  const videoDuration = isVideo ? formatClockDuration(durationSeconds) : null;
   const inProgressFraction = input.inProgressFraction ?? 0;
   const tvCastTarget: CastableVideoTarget = {
     url: entry.url,

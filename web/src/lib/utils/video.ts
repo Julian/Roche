@@ -12,6 +12,12 @@ import {
   type FeedBackfillResponse,
 } from '../api/types';
 import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './urlSecurity';
+import {
+  createYouTubeEmbedIframe,
+  isValidYouTubeVideoId,
+  YOUTUBE_PLAYER_STATE,
+  YouTubeEmbedBridge,
+} from './youtubeEmbed';
 
 const YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -26,8 +32,6 @@ const YOUTUBE_HOSTS = new Set([
 
 const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
 const YOUTUBE_VIDEO_PATH_PREFIXES = new Set(['shorts', 'embed', 'v', 'live']);
-// Intentionally stricter than Rust's 1..=64 check so cast/embed video IDs remain canonical 11-char IDs.
-const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 export interface VideoLikeItem {
   content_type?: ContentType | null;
@@ -93,12 +97,12 @@ export function extractYouTubeVideoId(rawUrl: string | null | undefined): string
   const segments = parsed.pathname.slice(1).split('/');
   if (YOUTUBE_SHORT_HOSTS.has(host)) {
     const first = segments[0] ?? '';
-    return YOUTUBE_VIDEO_ID_RE.test(first) ? first : null;
+    return isValidYouTubeVideoId(first) ? first : null;
   }
   const lowerPath = parsed.pathname.toLowerCase();
   if (lowerPath === '/watch') {
     for (const candidate of parsed.searchParams.getAll('v')) {
-      if (YOUTUBE_VIDEO_ID_RE.test(candidate)) {
+      if (isValidYouTubeVideoId(candidate)) {
         return candidate;
       }
     }
@@ -107,7 +111,7 @@ export function extractYouTubeVideoId(rawUrl: string | null | undefined): string
   const prefix = segments[0]?.toLowerCase() ?? '';
   if (YOUTUBE_VIDEO_PATH_PREFIXES.has(prefix)) {
     const candidate = segments[1] ?? '';
-    return YOUTUBE_VIDEO_ID_RE.test(candidate) ? candidate : null;
+    return isValidYouTubeVideoId(candidate) ? candidate : null;
   }
   return null;
 }
@@ -157,6 +161,17 @@ export function isVideoItem(item: VideoLikeItem | null | undefined): boolean {
 export function videoExternalHref(item: VideoLikeItem | null | undefined): string | null {
   if (!isVideoItem(item)) return null;
   return safeHttpHref(item?.url);
+}
+
+/**
+ * Returns a safe external http(s) URL for video items that cannot play in Roche's embedded
+ * YouTube player (e.g., Vimeo or generic external video links). Embeddable YouTube videos
+ * return `null` so list/grid clicks route in-app to the reader player instead of a new tab.
+ */
+export function externalOnlyVideoHref(item: VideoLikeItem | null | undefined): string | null {
+  const href = videoExternalHref(item);
+  if (!href) return null;
+  return extractYouTubeVideoId(href) ? null : href;
 }
 
 /**
@@ -302,25 +317,115 @@ function resolveVideoEmbedTitle(
   return fallbackTitle?.trim() || 'Video';
 }
 
+export interface ProseVideoEmbedHandle {
+  cleanup: () => void;
+  pauseAll: () => void;
+}
+
 export function attachProseVideoEmbedHandlers(
   container: HTMLElement,
   getFallbackTitle: () => string | null | undefined,
   onYouTubeClick?: (e: MouseEvent, target: { url: string; title: string }) => void,
-): () => void {
+  onEmbedPlay?: (iframe: HTMLIFrameElement) => void,
+): ProseVideoEmbedHandle {
+  const activeBridges = new Set<YouTubeEmbedBridge>();
+
+  const pauseAll = (except?: YouTubeEmbedBridge): void => {
+    for (const bridge of activeBridges) {
+      if (bridge !== except) {
+        bridge.pause();
+      }
+    }
+  };
+
   for (const anchor of container.querySelectorAll<HTMLAnchorElement>('figure.video-embed a[href]')) {
-    if (!anchor.getAttribute('target')) {
+    const figure = anchor.closest('figure.video-embed');
+    const isEmbeddablePoster = Boolean(
+      figure && anchor.parentElement === figure && extractYouTubeVideoId(anchor.href),
+    );
+    if (isEmbeddablePoster) {
+      anchor.removeAttribute?.('target');
+      const title = resolveVideoEmbedTitle(figure, getFallbackTitle());
+      anchor.setAttribute('aria-label', `Play video: ${title}`);
+    } else if (!anchor.getAttribute('target')) {
       anchor.setAttribute('target', '_blank');
     }
     anchor.setAttribute('rel', 'noopener noreferrer');
   }
-  if (!onYouTubeClick) return () => {};
+
   const onProseClick = (e: MouseEvent): void => {
     const target = e.target instanceof Element ? e.target.closest('figure.video-embed a[href]') : null;
     if (!(target instanceof HTMLAnchorElement)) return;
-    if (!extractYouTubeVideoId(target.href)) return;
-    const title = resolveVideoEmbedTitle(target.closest('figure.video-embed'), getFallbackTitle());
-    onYouTubeClick(e, { url: target.href, title });
+    const videoId = extractYouTubeVideoId(target.href);
+    if (!videoId) return;
+    const figure = target.closest('figure.video-embed');
+    const title = resolveVideoEmbedTitle(figure, getFallbackTitle());
+    onYouTubeClick?.(e, { url: target.href, title });
+    if (e.defaultPrevented) return;
+    // Only upgrade the poster link (`figure.video-embed > a`) on unmodified left-clicks;
+    // figcaption links stay external fallbacks (`Watch on YouTube ↗`).
+    if (!figure || target.parentElement !== figure || !isUnmodifiedPrimaryClick(e)) return;
+    const iframe = createYouTubeEmbedIframe({
+      videoId,
+      title,
+      autoplay: true,
+      enableJsApi: true,
+      className: 'video-embed-iframe',
+    });
+    if (!iframe) return;
+    e.preventDefault();
+
+    pauseAll();
+
+    const playerWrap = document.createElement('div');
+    playerWrap.className = 'video-embed-player';
+
+    const frameWrap = document.createElement('div');
+    frameWrap.className = 'video-embed-frame-wrap';
+    frameWrap.appendChild(iframe);
+    playerWrap.appendChild(frameWrap);
+
+    const bridge = new YouTubeEmbedBridge(iframe, {
+      onStateChange: (state) => {
+        if (state === YOUTUBE_PLAYER_STATE.PLAYING) {
+          pauseAll(bridge);
+          onEmbedPlay?.(iframe);
+        }
+      },
+    });
+    activeBridges.add(bridge);
+
+    const controls = document.createElement('div');
+    controls.className = 'video-embed-controls';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn-small btn-ghost video-embed-close-btn';
+    closeBtn.textContent = 'Close player';
+    closeBtn.setAttribute('aria-label', `Close player: ${title}`);
+    closeBtn.addEventListener('click', () => {
+      bridge.destroy();
+      activeBridges.delete(bridge);
+      playerWrap.replaceWith(target);
+      target.focus?.();
+    });
+    controls.appendChild(closeBtn);
+    playerWrap.appendChild(controls);
+
+    target.replaceWith(playerWrap);
+    bridge.start();
+    iframe.focus?.();
+    onEmbedPlay?.(iframe);
   };
+
   container.addEventListener('click', onProseClick);
-  return () => container.removeEventListener('click', onProseClick);
+  return {
+    pauseAll: () => pauseAll(),
+    cleanup: () => {
+      container.removeEventListener('click', onProseClick);
+      for (const bridge of activeBridges) {
+        bridge.destroy();
+      }
+      activeBridges.clear();
+    },
+  };
 }

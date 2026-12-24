@@ -1,5 +1,6 @@
-import { onMount } from 'svelte';
+import { onMount, untrack } from 'svelte';
 import { modals } from '../stores/modals.svelte';
+import { player } from '../stores/player.svelte';
 import { smartTube } from '../cast/smarttube.svelte';
 import {
   DEFAULT_READER_FONT,
@@ -25,6 +26,7 @@ export interface ReaderDwellOptions {
   onDismiss: () => void | Promise<void>;
   getDiscussionHref?: () => string | null;
   onBack: () => void;
+  onProseVideoPlay?: () => void;
   /** Injectable viewport metrics for unit tests; defaults to `window`/`document`. */
   getScrollSnapshot?: () => ScrollProgressSnapshot;
   /** Injectable visibility check for unit tests; defaults to `document.visibilityState === 'visible'`. */
@@ -56,6 +58,7 @@ export class ReaderDwellController {
 
   #options: ReaderDwellOptions;
   #shortDwellTimer: ReturnType<typeof setTimeout> | null = null;
+  #pauseProseVideos: (() => void) | null = null;
   #unmounted = false;
 
   constructor(options: ReaderDwellOptions) {
@@ -131,12 +134,17 @@ export class ReaderDwellController {
     });
   };
 
+  pauseProseVideos = (): void => {
+    this.#pauseProseVideos?.();
+  };
+
   bindProse(
     proseEl: HTMLElement | null,
     contentHtml: string | null | undefined,
     opts: { idPrefix?: string; getFallbackTitle: () => string | null | undefined },
   ): (() => void) | undefined {
     this.activeTocId = null;
+    this.#pauseProseVideos = null;
     if (!proseEl || !contentHtml) {
       this.tocItems = [];
       return undefined;
@@ -147,18 +155,34 @@ export class ReaderDwellController {
       onYouTubeClick: (e, target) => {
         if (!smartTube.activeDevice) return;
         smartTube.handleYouTubeLinkClick(e, target);
+        if (e.defaultPrevented) {
+          this.pauseProseVideos();
+        }
+      },
+      onEmbedPlay: () => {
+        if (player.isPlaying) {
+          player.pause();
+        }
+        this.#options.onProseVideoPlay?.();
       },
       onActiveHeadingChange: (id) => {
         this.activeTocId = id;
       },
     });
     this.tocItems = result.tocItems;
-    return result.cleanup;
+    this.#pauseProseVideos = result.pauseVideoEmbeds;
+    return () => {
+      if (this.#pauseProseVideos === result.pauseVideoEmbeds) {
+        this.#pauseProseVideos = null;
+      }
+      result.cleanup();
+    };
   }
 
   destroy(): void {
     this.#options.onFlushProgress?.(true);
     this.#unmounted = true;
+    this.#pauseProseVideos = null;
     this.clearShortDwell();
   }
 
@@ -177,6 +201,14 @@ export class ReaderDwellController {
  */
 export function createReaderDwell(options: ReaderDwellOptions): ReaderDwellController {
   const controller = new ReaderDwellController(options);
+  let wasAudioPlaying = untrack(() => player.isPlaying);
+  $effect(() => {
+    const audioPlaying = player.isPlaying;
+    if (audioPlaying && !wasAudioPlaying) {
+      controller.pauseProseVideos();
+    }
+    wasAudioPlaying = audioPlaying;
+  });
   onMount(() => {
     controller.initFontSize();
     window.addEventListener('scroll', controller.handleScroll, { passive: true });

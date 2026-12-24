@@ -162,7 +162,7 @@
       <Icons name="tv" size={13} />
     </button>
   {/if}
-  {#if ctrl.opensExternally}
+  {#if ctrl.opensExternally || ctrl.canCastYouTube}
     <a
       class={detailsClass}
       href={ctrl.readerHref}
@@ -197,7 +197,7 @@
       <span aria-hidden="true">✓</span>
     </button>
   {:else if !ctrl.isFinished}
-    {#if ctrl.opensExternally}
+    {#if ctrl.isVideo}
       <button
         type="button"
         class={btnClass}

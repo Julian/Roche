@@ -36,6 +36,7 @@ import {
   isYouTubeUrl,
   resolveDirectVideoUrl,
 } from './video';
+import { isValidYouTubeVideoId } from './youtubeEmbed';
 
 export interface ReaderItemMeta {
   isFinished: boolean;
@@ -135,8 +136,11 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const itemHref = safeHttpHref(data?.detail.url);
   const isPrimaryTitleYouTube = Boolean(extractYouTubeVideoId(data?.detail.url));
 
+  const validSourceYtId = isValidYouTubeVideoId(videoSource?.youtube_video_id)
+    ? videoSource.youtube_video_id
+    : null;
   const youtubeVideoId =
-    videoSource?.youtube_video_id ??
+    validSourceYtId ??
     extractYouTubeVideoId(videoSource?.url) ??
     extractYouTubeVideoId(data?.detail.url);
   const isYouTubeVideo = Boolean(
@@ -465,15 +469,24 @@ export function resolveActiveChapterIndex(params: {
   hasData: boolean;
   chapters: readonly PodcastChapter[];
   isAudioLoaded: boolean;
+  isAudioPlaying?: boolean;
   audioCurrentTime: number | null;
   hasVideoSrc: boolean;
+  isVideoPlaying?: boolean;
   videoCurrentTime: number;
 }): number {
   if (!params.hasData || params.chapters.length === 0) return -1;
-  if (params.isAudioLoaded && params.audioCurrentTime !== null) {
-    return findActiveChapterIndex(params.chapters, params.audioCurrentTime);
+  const hasVideoPos = params.hasVideoSrc && params.videoCurrentTime >= 0;
+  if (params.isVideoPlaying && hasVideoPos) {
+    return findActiveChapterIndex(params.chapters, params.videoCurrentTime);
   }
-  if (params.hasVideoSrc && params.videoCurrentTime >= 0) {
+  if (params.isAudioLoaded && params.audioCurrentTime !== null) {
+    if (params.isAudioPlaying || !hasVideoPos) {
+      return findActiveChapterIndex(params.chapters, params.audioCurrentTime);
+    }
+    return findActiveChapterIndex(params.chapters, params.videoCurrentTime);
+  }
+  if (hasVideoPos) {
     return findActiveChapterIndex(params.chapters, params.videoCurrentTime);
   }
   return -1;

@@ -82,6 +82,7 @@
     videoDuration: string | null;
     inProgressBadge?: string;
     finishedTarget: FinishedRowTarget | null;
+    isVideo: boolean;
     opensExternally: boolean;
     canCastTv: boolean;
   }): string {
@@ -91,7 +92,7 @@
     if (opts.videoDuration) parts.push(opts.videoDuration);
     if (showPriorityRank) parts.push(`Priority #${opts.rankNum}`);
     if (opts.finishedTarget) {
-      parts.push(opts.opensExternally ? 'Watched' : 'Finished');
+      parts.push(opts.isVideo ? 'Watched' : 'Finished');
     } else if (opts.inProgressBadge) {
       parts.push(opts.inProgressBadge);
     }
@@ -151,7 +152,8 @@
     {@const sleeveKicker = row.entry.release_year
       ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
       : entryKindLabel(row.entry.kind)}
-    {@const detailsActionHref = meta.opensExternally || meta.isPodcastFeed ? meta.detailsHref : null}
+    {@const detailsActionHref =
+      meta.opensExternally || meta.canCastTv || meta.isPodcastFeed ? meta.detailsHref : null}
 
     {#if showLabels}
       <li
@@ -223,7 +225,7 @@
             </span>
             {#if finishedTarget}
               <span class="badge badge-finished">
-                {meta.opensExternally ? '✓ Watched' : '✓ Finished'}
+                {meta.isVideo ? '✓ Watched' : '✓ Finished'}
               </span>
             {:else if inProgressBadge}
               <span class="badge badge-started">{inProgressBadge}</span>
@@ -240,7 +242,7 @@
               {isReader}
               ytVideoId={meta.ytVideoId}
               canCastTv={meta.canCastTv}
-              finishAsWatched={meta.opensExternally}
+              finishAsWatched={meta.isVideo}
               detailsHref={detailsActionHref}
               {finishedTarget}
               {busy}
@@ -308,6 +310,7 @@
               videoDuration: meta.videoDuration,
               inProgressBadge,
               finishedTarget,
+              isVideo: meta.isVideo,
               opensExternally: meta.opensExternally,
               canCastTv: meta.canCastTv,
             })}
@@ -326,7 +329,7 @@
               {isReader}
               ytVideoId={meta.ytVideoId}
               canCastTv={meta.canCastTv}
-              finishAsWatched={meta.opensExternally}
+              finishAsWatched={meta.isVideo}
               detailsHref={detailsActionHref}
               {finishedTarget}
               {busy}
@@ -345,7 +348,7 @@
               {/if}
               {#if finishedTarget}
                 <span class="badge on-dark-status-finished">
-                  {meta.opensExternally ? '✓ Watched' : '✓ Finished'}
+                  {meta.isVideo ? '✓ Watched' : '✓ Finished'}
                 </span>
               {:else if inProgressBadge}
                 <span class="badge on-dark-status-started">{inProgressBadge}</span>

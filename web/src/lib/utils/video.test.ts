@@ -7,9 +7,11 @@ import {
 } from '../api/types';
 import {
   addItemToQueue,
+  attachProseVideoEmbedHandlers,
   backfillYouTubeFeed,
   computeVideoResumeSeconds,
   defaultQueueCollectionIdForItem,
+  externalOnlyVideoHref,
   extractYouTubeVideoId,
   formatBackfillToast,
   isUnmodifiedPrimaryClick,
@@ -25,6 +27,7 @@ import {
 
 describe('video and YouTube utilities', () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -142,13 +145,36 @@ describe('video and YouTube utilities', () => {
   });
 
   it('computes safe external video hrefs and default queue collection IDs', () => {
-    const ytItem = { content_type: 'video' as const, url: 'https://www.youtube.com/watch?v=abc' };
+    const ytItem = {
+      content_type: 'video' as const,
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    };
+    const malformedYtItem = {
+      content_type: 'video' as const,
+      url: 'https://www.youtube.com/watch?v=abc',
+    };
+    const vimeoItem = { content_type: 'video' as const, url: 'https://vimeo.com/123456' };
     const articleItem = { content_type: 'article' as const, url: 'https://example.com/post' };
     const unsafeVideo = { content_type: 'video' as const, url: 'javascript:alert(1)' };
 
-    expect(videoExternalHref(ytItem)).toBe('https://www.youtube.com/watch?v=abc');
+    expect(videoExternalHref(ytItem)).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(videoExternalHref(vimeoItem)).toBe('https://vimeo.com/123456');
     expect(videoExternalHref(articleItem)).toBeNull();
     expect(videoExternalHref(unsafeVideo)).toBeNull();
+
+    // Embeddable YouTube videos route in-app; non-YouTube / unembeddable / videoseries stay external.
+    const seriesItem = {
+      content_type: 'video' as const,
+      url: 'https://www.youtube.com/embed/videoseries?list=PL12345',
+    };
+    expect(externalOnlyVideoHref(ytItem)).toBeNull();
+    expect(externalOnlyVideoHref(malformedYtItem)).toBe('https://www.youtube.com/watch?v=abc');
+    expect(externalOnlyVideoHref(seriesItem)).toBe(
+      'https://www.youtube.com/embed/videoseries?list=PL12345',
+    );
+    expect(externalOnlyVideoHref(vimeoItem)).toBe('https://vimeo.com/123456');
+    expect(externalOnlyVideoHref(articleItem)).toBeNull();
+    expect(externalOnlyVideoHref(unsafeVideo)).toBeNull();
 
     expect(defaultQueueCollectionIdForItem(ytItem)).toBe(WANT_TO_WATCH_VIDEOS_SLUG);
     expect(defaultQueueCollectionIdForItem({ kind: 'video', url: null })).toBe(
@@ -473,6 +499,9 @@ describe('video and YouTube utilities', () => {
     expect(extractYouTubeVideoId('https://www.youtube.com/shorts//aircAruvnKk')).toBeNull();
     expect(extractYouTubeVideoId('https://www.youtube.com/shorts/abc123')).toBeNull();
     expect(extractYouTubeVideoId('https://www.youtube.com/embed/abc$1234567')).toBeNull();
+    expect(
+      extractYouTubeVideoId('https://www.youtube.com/embed/videoseries?list=PL12345'),
+    ).toBeNull();
 
     // Non-video YouTube URLs and non-YouTube URLs
     expect(extractYouTubeVideoId('https://www.youtube.com/@3Blue1Brown')).toBeNull();
@@ -502,6 +531,9 @@ describe('video and YouTube utilities', () => {
     expect(computeVideoResumeSeconds(0.5, 0)).toBeUndefined();
     expect(computeVideoResumeSeconds(null, 600)).toBeUndefined();
     expect(computeVideoResumeSeconds(0.5, null)).toBeUndefined();
+    expect(computeVideoResumeSeconds(Number.NaN, 600)).toBeUndefined();
+    expect(computeVideoResumeSeconds(0.5, Number.POSITIVE_INFINITY)).toBeUndefined();
+    expect(computeVideoResumeSeconds(0.05, 10)).toBeUndefined();
 
     expect(
       isUnmodifiedPrimaryClick({
@@ -570,5 +602,302 @@ describe('video and YouTube utilities', () => {
     expect(resolveDirectVideoUrl({ video_url: 'https://roche.local/video.mp4' })).toBeNull();
     expect(resolveDirectVideoUrl({ video_url: 'https://user:pass@cdn.example.com/ep.mp4' })).toBeNull();
     expect(resolveDirectVideoUrl(null)).toBeNull();
+  });
+
+  it('upgrades prose YouTube poster figures to click-to-play sandboxed iframes, manages focus/close/pause, and keeps captions external', () => {
+    class FakeElement {
+      tag: string;
+      attrs: Record<string, string> = {};
+      parentElement: FakeElement | null = null;
+      children: FakeElement[] = [];
+      className = '';
+      textContent = '';
+      replacedWith: FakeElement | null = null;
+      focused = false;
+      listeners = new Map<string, Array<() => void>>();
+      constructor(tag: string) {
+        this.tag = tag;
+      }
+      setAttribute(name: string, value: string): void {
+        this.attrs[name] = value;
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs[name] ?? null;
+      }
+      removeAttribute(name: string): void {
+        delete this.attrs[name];
+      }
+      focus(): void {
+        this.focused = true;
+      }
+      addEventListener(type: string, cb: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, cb: () => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        this.listeners.set(
+          type,
+          list.filter((fn) => fn !== cb),
+        );
+      }
+      appendChild(child: FakeElement): FakeElement {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      replaceWith(next: FakeElement): void {
+        this.replacedWith = next;
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) {
+            next.parentElement = this.parentElement;
+            this.parentElement.children[idx] = next;
+          }
+        }
+      }
+      closest(selector: string): FakeElement | null {
+        let cur: FakeElement | null = this;
+        if (selector === 'figure.video-embed a[href]') {
+          while (cur) {
+            if (cur instanceof FakeAnchor && cur.closest('figure.video-embed')) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        }
+        if (selector === 'figure.video-embed') {
+          while (cur) {
+            if (cur.tag === 'figure' && cur.className === 'video-embed') return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        }
+        return null;
+      }
+      querySelector(selector: string): FakeElement | null {
+        if (selector === 'img') {
+          return this.children.flatMap((c) => [c, ...c.children]).find((c) => c.tag === 'img') ?? null;
+        }
+        if (selector === 'figcaption') {
+          return this.children.find((c) => c.tag === 'figcaption') ?? null;
+        }
+        return null;
+      }
+    }
+
+    class FakeAnchor extends FakeElement {
+      href: string;
+      constructor(href: string) {
+        super('a');
+        this.href = href;
+      }
+    }
+
+    class FakeButton extends FakeElement {
+      type = '';
+      constructor() {
+        super('button');
+      }
+    }
+
+    const iframePosted: Array<Record<string, unknown>> = [];
+    class FakeIframe extends FakeElement {
+      src = '';
+      title = '';
+      allow = '';
+      allowFullscreen = false;
+      referrerPolicy = '';
+      loading = '';
+      contentWindow = {
+        postMessage: vi.fn((raw: string) => {
+          iframePosted.push(JSON.parse(raw) as Record<string, unknown>);
+        }),
+      } as unknown as Window;
+      constructor() {
+        super('iframe');
+      }
+    }
+
+    const windowMessageListeners = new Set<(ev: MessageEvent) => void>();
+    vi.stubGlobal('Element', FakeElement);
+    vi.stubGlobal('HTMLAnchorElement', FakeAnchor);
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      addEventListener: (type: string, cb: (ev: MessageEvent) => void) => {
+        if (type === 'message') windowMessageListeners.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: MessageEvent) => void) => {
+        if (type === 'message') windowMessageListeners.delete(cb);
+      },
+    });
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        if (tag === 'iframe') return new FakeIframe();
+        if (tag === 'button') return new FakeButton();
+        return new FakeElement(tag);
+      },
+    });
+
+    const ytFigure = new FakeElement('figure');
+    ytFigure.className = 'video-embed';
+    const posterLink = new FakeAnchor('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    posterLink.setAttribute('target', '_blank');
+    const posterImg = new FakeElement('img');
+    posterImg.setAttribute('alt', 'Watch on YouTube');
+    posterLink.appendChild(posterImg);
+    const caption = new FakeElement('figcaption');
+    const captionLink = new FakeAnchor('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    captionLink.textContent = 'Lecture Demo · Watch on YouTube';
+    caption.appendChild(captionLink);
+    caption.textContent = captionLink.textContent;
+    ytFigure.appendChild(posterLink);
+    ytFigure.appendChild(caption);
+
+    const vimeoFigure = new FakeElement('figure');
+    vimeoFigure.className = 'video-embed';
+    const vimeoLink = new FakeAnchor('https://vimeo.com/123456');
+    vimeoFigure.appendChild(vimeoLink);
+
+    let clickHandler: ((e: MouseEvent) => void) | null = null;
+    const container = {
+      querySelectorAll: (selector: string) => {
+        expect(selector).toBe('figure.video-embed a[href]');
+        return [posterLink, captionLink, vimeoLink];
+      },
+      addEventListener: (type: string, cb: (e: MouseEvent) => void) => {
+        if (type === 'click') clickHandler = cb;
+      },
+      removeEventListener: (type: string, cb: (e: MouseEvent) => void) => {
+        if (type === 'click' && clickHandler === cb) clickHandler = null;
+      },
+    } as unknown as HTMLElement;
+
+    const makeClickEvent = (target: FakeElement, overrides: Partial<MouseEvent> = {}) => {
+      let defaultPrevented = false;
+      return {
+        target,
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        ...overrides,
+      } as unknown as MouseEvent;
+    };
+
+    const onEmbedPlay = vi.fn();
+    const handle = attachProseVideoEmbedHandlers(
+      container,
+      () => 'Fallback Article',
+      undefined,
+      onEmbedPlay,
+    );
+
+    // YouTube poster omits target="_blank" and gets a clear Play aria-label from figcaption fallback;
+    // figcaption and Vimeo links stay external.
+    expect(posterLink.getAttribute('target')).toBeNull();
+    expect(posterLink.getAttribute('aria-label')).toBe('Play video: Lecture Demo');
+    expect(captionLink.getAttribute('target')).toBe('_blank');
+    expect(captionLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(vimeoLink.getAttribute('target')).toBe('_blank');
+
+    // Captions and modified clicks stay external
+    const captionEvt = makeClickEvent(captionLink);
+    clickHandler!(captionEvt);
+    expect(captionEvt.defaultPrevented).toBe(false);
+    expect(posterLink.replacedWith).toBeNull();
+
+    const modEvt = makeClickEvent(posterImg, { metaKey: true });
+    clickHandler!(modEvt);
+    expect(modEvt.defaultPrevented).toBe(false);
+    expect(posterLink.replacedWith).toBeNull();
+
+    // Unmodified click on the <img> inside the YouTube poster swaps in-place for a sandboxed iframe
+    const playEvt = makeClickEvent(posterImg);
+    clickHandler!(playEvt);
+    expect(playEvt.defaultPrevented).toBe(true);
+    const playerWrap = posterLink.replacedWith;
+    expect(playerWrap).not.toBeNull();
+    expect(playerWrap!.className).toBe('video-embed-player');
+    const frameWrap = playerWrap!.children[0]!;
+    expect(frameWrap.className).toBe('video-embed-frame-wrap');
+    const iframe = frameWrap.children[0] as FakeIframe;
+    expect(iframe).toBeInstanceOf(FakeIframe);
+    expect(iframe.src).toContain('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
+    expect(iframe.src).toContain('autoplay=1');
+    expect(iframe.src).toContain('enablejsapi=1');
+    expect(iframe.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
+    expect(iframe.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(iframe.title).toBe('Lecture Demo');
+    expect(iframe.focused).toBe(true);
+    expect(ytFigure.children).toContain(caption);
+    expect(onEmbedPlay).toHaveBeenCalledWith(iframe);
+
+    // pauseAll() queues pauseVideo and flushes on ready
+    handle.pauseAll();
+    for (const cb of windowMessageListeners) {
+      cb({
+        origin: 'https://www.youtube-nocookie.com',
+        source: iframe.contentWindow,
+        data: JSON.stringify({ event: 'onReady' }),
+      } as MessageEvent);
+    }
+    expect(iframePosted.some((m) => m.func === 'pauseVideo')).toBe(true);
+
+    // Clicking "Close player" destroys bridge, restores posterLink, and returns focus
+    const controlsWrap = playerWrap!.children[1]!;
+    const closeBtn = controlsWrap.children[0] as FakeButton;
+    expect(closeBtn.textContent).toBe('Close player');
+    expect(closeBtn.getAttribute('aria-label')).toBe('Close player: Lecture Demo');
+    for (const cb of closeBtn.listeners.get('click') ?? []) cb();
+    expect(ytFigure.children[0]).toBe(posterLink);
+    expect(posterLink.focused).toBe(true);
+    expect(windowMessageListeners.size).toBe(0);
+
+    // Non-YouTube figure stays external
+    const vimeoEvt = makeClickEvent(vimeoLink);
+    clickHandler!(vimeoEvt);
+    expect(vimeoEvt.defaultPrevented).toBe(false);
+    expect(vimeoLink.replacedWith).toBeNull();
+
+    // SmartTube taking over prevents iframe mount
+    const castFigure = new FakeElement('figure');
+    castFigure.className = 'video-embed';
+    const castLink = new FakeAnchor('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    castFigure.appendChild(castLink);
+    const onEmbedPlay2 = vi.fn();
+    let castClickHandler: ((e: MouseEvent) => void) | null = null;
+    const castContainer = {
+      querySelectorAll: () => [castLink],
+      addEventListener: (_t: string, cb: (e: MouseEvent) => void) => {
+        castClickHandler = cb;
+      },
+      removeEventListener: () => {
+        castClickHandler = null;
+      },
+    } as unknown as HTMLElement;
+    const handle2 = attachProseVideoEmbedHandlers(
+      castContainer,
+      () => 'Fallback',
+      (e) => e.preventDefault(),
+      onEmbedPlay2,
+    );
+    const castEvt = makeClickEvent(castLink);
+    castClickHandler!(castEvt);
+    expect(castEvt.defaultPrevented).toBe(true);
+    expect(castLink.replacedWith).toBeNull();
+    expect(onEmbedPlay2).not.toHaveBeenCalled();
+
+    handle.cleanup();
+    handle2.cleanup();
+    expect(clickHandler).toBeNull();
   });
 });

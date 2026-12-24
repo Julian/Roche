@@ -4513,6 +4513,46 @@ async fn test_api_reader_populates_show_notes_chapters_for_audio_and_skips_plain
 }
 
 #[tokio::test]
+async fn test_api_reader_populates_description_chapters_for_youtube_videos() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-yt-chapters", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+
+    let yt_feed_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCCHAPTERTEST0000000001")
+            .unwrap();
+    let yt_feed = db
+        .feeds()
+        .create(crate::domain::FeedType::Youtube, &yt_feed_url, Some("Chapter Channel"), None)
+        .await
+        .unwrap();
+    let yt_video_url = Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
+    let yt_item = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Embedded YouTube Talk",
+            url: &yt_video_url,
+            author: Some("Chapter Channel"),
+            published_at: None,
+            summary: Some("00:00 Intro\n04:15 Architecture\n12:30 Wrap-up"),
+            content_type: crate::domain::ContentType::Video,
+        })
+        .await
+        .unwrap();
+    let yt_json = fetch_reader_json(&app, &auth, &yt_item.id).await;
+    let yt_chapters = yt_json["chapters"].as_array().unwrap();
+    assert_eq!(yt_chapters.len(), 3);
+    assert_eq!(yt_chapters[0]["title"], "Intro");
+    assert_eq!(yt_chapters[0]["start_ms"], 0);
+    assert_eq!(yt_chapters[1]["title"], "Architecture");
+    assert_eq!(yt_chapters[1]["start_ms"], 255_000);
+    assert_eq!(yt_chapters[2]["title"], "Wrap-up");
+    assert_eq!(yt_chapters[2]["start_ms"], 750_000);
+}
+
+#[tokio::test]
 async fn test_generator_finish_and_abandon_accept_empty_post_bodies() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-gen-empty-body", 32).await.unwrap();

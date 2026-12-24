@@ -40,6 +40,8 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
+  let videoHeroRef = $state<ReturnType<typeof ReaderVideoHero> | null>(null);
+  let videoEmbedActive = $state(false);
   let failedHeroThumbSrc = $state<string | null>(null);
   let linkModalOpen = $state(false);
   let linkModalTriggerEl = $state<HTMLElement | null>(null);
@@ -78,7 +80,8 @@
   let dearrowToggle = $derived(
     deriveDeArrowToggleState(dearrowState, {
       showTitle: meta.isPrimaryTitleYouTube,
-      showThumbnail: !meta.isStaticVideo && Boolean(meta.videoSrc || meta.hasVideoHero),
+      showThumbnail:
+        !meta.isStaticVideo && Boolean(meta.videoSrc || (meta.hasVideoHero && !videoEmbedActive)),
       failedThumbnailSrc: failedHeroThumbSrc,
       ignoreThumbnailFailure: Boolean(meta.videoSrc),
     }),
@@ -127,12 +130,16 @@
       hasData: Boolean(data),
       chapters: meta.chapters,
       isAudioLoaded,
+      isAudioPlaying: isPlayingAudio,
       audioCurrentTime: player.track?.currentTime ?? null,
-      hasVideoSrc: Boolean(meta.videoSrc),
+      hasVideoSrc: Boolean(meta.videoSrc || meta.youtubeVideoId),
+      isVideoPlaying: ctrl.videoPlaying,
       videoCurrentTime: ctrl.videoCurrentTime,
     }),
   );
-  let isChapterMediaPlaying = $derived(isAudioLoaded ? isPlayingAudio : ctrl.videoPlaying);
+  let isChapterMediaPlaying = $derived(
+    ctrl.videoPlaying ? true : isAudioLoaded ? isPlayingAudio : false,
+  );
   let showProseTools = $derived(Boolean(data?.content_html) && ctrl.pdfMode !== 'pdf');
 
   const reader = createReaderDwell({
@@ -147,6 +154,10 @@
     onDismiss: ctrl.toggleDismiss,
     getDiscussionHref: () => data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null,
     onBack: () => router.navigate(ctrl.returnTo),
+    onProseVideoPlay: () => {
+      videoPlayerRef?.pause();
+      videoHeroRef?.pause();
+    },
   });
 
   let contentHtml = $derived(data?.content_html ?? null);
@@ -187,6 +198,8 @@
   function playCurrentAudio(triggerEl: HTMLElement, startTimeSeconds?: number): void {
     if (!data) return;
     videoPlayerRef?.pause();
+    videoHeroRef?.pause();
+    reader.pauseProseVideos();
     player.playOrToggle(
       buildAudioPlayPayload({
         data,
@@ -199,6 +212,22 @@
     );
   }
 
+  function handleVideoLinkClick(e: MouseEvent): void {
+    ctrl.handleVideoLinkClick(e);
+    if (e.defaultPrevented) {
+      videoPlayerRef?.pause();
+      videoHeroRef?.pause();
+      reader.pauseProseVideos();
+    }
+  }
+
+  function handleCastCurrentVideo(): void {
+    videoPlayerRef?.pause();
+    videoHeroRef?.pause();
+    reader.pauseProseVideos();
+    ctrl.castCurrentVideo();
+  }
+
   function handleSelectChapter(
     chapter: PodcastChapter,
     _index: number,
@@ -206,15 +235,16 @@
   ): void {
     if (!data) return;
     const startSec = chapter.start_ms / 1000;
-    if (videoPlayerRef && (!meta.hasAudio || ctrl.videoPlaying)) {
-      videoPlayerRef.seekAndPlay(startSec);
+    const activeVideoPlayer = videoPlayerRef ?? (meta.youtubeVideoId ? videoHeroRef : null);
+    if (activeVideoPlayer && (!meta.hasAudio || ctrl.videoPlaying)) {
+      activeVideoPlayer.seekAndPlay(startSec);
       return;
     }
     if (meta.hasAudio) {
       playCurrentAudio(triggerEl, startSec);
       return;
     }
-    videoPlayerRef?.seekAndPlay(startSec);
+    activeVideoPlayer?.seekAndPlay(startSec);
   }
 </script>
 
@@ -287,7 +317,7 @@
       onToggleStar={ctrl.toggleStar}
       onToggleQueue={ctrl.toggleQueue}
       onResumeScroll={ctrl.resumeScroll}
-      onVideoLinkClick={ctrl.handleVideoLinkClick}
+      onVideoLinkClick={handleVideoLinkClick}
       onPlayAudio={playCurrentAudio}
       onPlayNextInQueue={ctrl.handlePlayNextInQueue}
       onToggleAudioQueue={ctrl.handleToggleAudioQueue}
@@ -326,12 +356,22 @@
       />
     {:else if meta.hasVideoHero}
       <ReaderVideoHero
+        bind:this={videoHeroRef}
+        bind:currentTime={ctrl.videoCurrentTime}
+        bind:playing={ctrl.videoPlaying}
+        bind:embedActive={videoEmbedActive}
         thumbnailUrl={dearrowState?.thumbnailUrl ?? meta.videoThumbnailUrl}
         fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? meta.videoThumbnailFallbackUrl}
         itemHref={meta.videoHref}
         channelName={meta.videoHeroChannelName}
         durationDisplay={meta.videoDurationDisplay}
         isYouTubeVideo={meta.isYouTubeVideo}
+        youtubeVideoId={meta.youtubeVideoId}
+        titlePlain={displayTitlePlain || data.title_plain}
+        itemId={meta.videoEntryId ?? data.detail.id}
+        readProgress={meta.effectiveProgress}
+        durationSeconds={data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null)}
+        resetKey={ctrl.videoResetKey}
         isStaticVideo={meta.isStaticVideo}
         {canCastYouTube}
         {activeTvDeviceName}
@@ -347,9 +387,10 @@
             dearrow.toggleShowOriginal(dearrowState.videoId);
           }
         }}
-        onVideoLinkClick={ctrl.handleVideoLinkClick}
-        onCastVideo={ctrl.castCurrentVideo}
+        onVideoLinkClick={handleVideoLinkClick}
+        onCastVideo={handleCastCurrentVideo}
         onQueueVideoOnTv={ctrl.queueCurrentVideoOnTv}
+        onPlayStart={() => reader.pauseProseVideos()}
       />
     {:else if showAudioCoverHero && audioCoverImg.hasImage && audioCoverImg.activeSrc}
       <div class="reader-media-box audio-hero-card" role="region" aria-label="Audio episode artwork and playback">

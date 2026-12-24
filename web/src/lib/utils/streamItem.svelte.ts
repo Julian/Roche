@@ -27,7 +27,7 @@ import {
 } from './itemActions';
 import type { FinishedRowTarget } from './queueState';
 import { linkedFormatBadgeLabel } from './simulcast';
-import { extractYouTubeVideoId, isVideoItem, videoExternalHref } from './video';
+import { externalOnlyVideoHref, extractYouTubeVideoId, isVideoItem } from './video';
 
 export interface StreamItemControllerProps {
   item: Item;
@@ -63,7 +63,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     });
 
     isVideo = $derived(isVideoItem(props.item));
-    externalVideoHref = $derived(videoExternalHref(props.item));
+    externalVideoHref = $derived(externalOnlyVideoHref(props.item));
     youtubeVideoId = $derived(extractYouTubeVideoId(props.item.url));
     canCastYouTube = $derived(Boolean(smartTube.activeDevice && this.youtubeVideoId));
     opensExternally = $derived(Boolean(this.externalVideoHref));

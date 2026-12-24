@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 import { seedFixtures } from './seed';
 import {
   installOfflineBrowserGuard,
@@ -6,9 +6,26 @@ import {
   type RunningRocheServer,
 } from './serverHarness';
 
+export interface OfflineMockRoute {
+  readonly request: () => Request;
+  readonly fulfill: Route['fulfill'];
+  readonly abort: Route['abort'];
+}
+
 interface RocheSuiteHandle {
   readonly server: RunningRocheServer;
   authenticatePage: (page: Page) => Promise<void>;
+  /**
+   * Atomically registers an offline `page.route` stub and exempts the exact same predicate from
+   * the per-test unexpected-outbound list. `route.continue()` is intentionally omitted so stubs
+   * can never reach the live network. Returns an async cleanup that unroutes before dropping the
+   * exemption (and is also auto-cleaned in `afterEach`).
+   */
+  mockExternalRoute: (
+    page: Page,
+    predicate: (req: Request) => boolean,
+    handler: (route: OfflineMockRoute) => Promise<void> | void
+  ) => Promise<() => Promise<void>>;
 }
 
 /**
@@ -24,6 +41,8 @@ export function describeRocheA11y(
     let running: RunningRocheServer | undefined;
     let pageErrors: string[] = [];
     let unexpectedExternalRequests: string[] = [];
+    let allowedMockedPredicates: Array<(req: Request) => boolean> = [];
+    let mockedCleanups: Array<() => Promise<void>> = [];
 
     test.beforeAll(async ({ browser }) => {
       running = await startSeededRocheServer(browser, seedFixtures);
@@ -32,7 +51,14 @@ export function describeRocheA11y(
     test.beforeEach(async ({ context, page }) => {
       pageErrors = [];
       unexpectedExternalRequests = [];
-      await installOfflineBrowserGuard(context, running!.baseUrl, unexpectedExternalRequests);
+      allowedMockedPredicates = [];
+      mockedCleanups = [];
+      await installOfflineBrowserGuard(
+        context,
+        running!.baseUrl,
+        unexpectedExternalRequests,
+        (req) => allowedMockedPredicates.some((pred) => pred(req))
+      );
       page.on('pageerror', (err) => {
         pageErrors.push(`pageerror: ${err.message}`);
       });
@@ -65,6 +91,9 @@ export function describeRocheA11y(
         }
       }
 
+      for (const cleanup of mockedCleanups.splice(0)) {
+        await cleanup().catch(() => {});
+      }
       await context.unrouteAll({ behavior: 'ignoreErrors' });
       const serverOutboundViolations = running ? running.logTracker.drainNewOutboundViolations() : [];
       expect.soft(pageErrors, `Uncaught JS runtime errors in ${testInfo.title}`).toEqual([]);
@@ -97,6 +126,30 @@ export function describeRocheA11y(
       },
       authenticatePage: async (page: Page) => {
         await page.context().addCookies(handle.server.sessionCookies);
+      },
+      mockExternalRoute: async (page, predicate, handler) => {
+        allowedMockedPredicates.push(predicate);
+        const routeHandler = async (route: Route) => {
+          if (!predicate(route.request())) {
+            await route.fallback();
+            return;
+          }
+          await handler({
+            request: () => route.request(),
+            fulfill: route.fulfill.bind(route),
+            abort: route.abort.bind(route),
+          });
+        };
+        await page.route('**/*', routeHandler);
+        let cleaned = false;
+        const cleanup = async () => {
+          if (cleaned) return;
+          cleaned = true;
+          await page.unroute('**/*', routeHandler).catch(() => {});
+          allowedMockedPredicates = allowedMockedPredicates.filter((p) => p !== predicate);
+        };
+        mockedCleanups.push(cleanup);
+        return cleanup;
       },
     };
 
