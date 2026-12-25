@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1006,20 +1007,31 @@ private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.heightIn(min = 38.dp)
+            Modifier.minimumInteractiveComponentSize()
                 .clip(shape)
-                .background(bg)
-                .border(1.dp, border, shape)
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics {
+                    selected = active
+                    stateDescription = if (active) "Active" else "Off"
+                }
                 .testTag("rank_tie_all_btn"),
     ) {
-        Text(
-            text = "= Tie",
-            color = if (active) colors.accentEcru else colors.textSecondary,
-            fontSize = 12.sp,
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.heightIn(min = 36.dp)
+                    .clip(shape)
+                    .background(bg)
+                    .border(1.dp, border, shape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "= Tie",
+                color = if (active) colors.accentEcru else colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 

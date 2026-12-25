@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -46,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.media.openSessionCancellably
-import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.player.RocheInteractiveSlider
 import com.grayvines.roche.ui.theme.LightRocheColors
@@ -369,9 +370,21 @@ internal fun PdfTruncationNoticeCard(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val safeUrl = externalUrl?.takeIf { it.isNotBlank() }
+    val clickMod =
+        if (safeUrl != null) {
+            Modifier.heightIn(min = 56.dp).clickable(
+                role = Role.Button,
+                onClickLabel = "Open original PDF",
+            ) {
+                onOpenExternalUrl(safeUrl)
+            }
+        } else {
+            Modifier
+        }
     RocheSurfaceCard {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier.fillMaxWidth().then(clickMod).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -379,11 +392,8 @@ internal fun PdfTruncationNoticeCard(
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
-            if (!externalUrl.isNullOrBlank()) {
-                HeaderActionButton(
-                    label = "Open Original PDF ↗",
-                    onClick = { onOpenExternalUrl(externalUrl) },
-                )
+            if (safeUrl != null) {
+                RocheInlineActionCue(label = "Open Original PDF ↗", clearSemantics = true)
             }
         }
     }

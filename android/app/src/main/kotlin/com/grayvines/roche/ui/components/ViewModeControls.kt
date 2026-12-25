@@ -9,7 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -25,7 +24,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -199,72 +197,46 @@ private fun Modifier.drawDropdownChipSurface(
 }
 
 /**
- * Compact single-line dropdown trigger (`10.dp` corners, `48.dp` minimum touch target) used inside
- * forms and toolbars.
+ * Compact single-line dropdown value pill (`10.dp` corners) for use inside full-row clickable
+ * dropdown selectors. Semantics are cleared because the enclosing row owns the dropdown label.
  */
 @Composable
-internal fun RocheFilterDropdownChip(
+internal fun RocheDropdownValuePill(
     label: String,
     active: Boolean,
-    contentDescription: String,
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
     val palette = rememberFilterDropdownChipPalette(active)
     val shape = RocheShapes.Small
-    Box(
-        contentAlignment = Alignment.Center,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier =
             modifier
-                .minimumInteractiveComponentSize()
+                .heightIn(min = 32.dp)
                 .clip(shape)
-                .clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                    onExpandedChange(!expanded)
-                }
-                .semantics {
-                    role = Role.DropdownList
-                    this.contentDescription = contentDescription
-                    stateDescription = if (expanded) "Expanded" else "Collapsed"
-                },
+                .drawDropdownChipSurface(
+                    bgProvider = { palette.background.value },
+                    borderProvider = { palette.border.value },
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .clearAndSetSemantics {},
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier =
-                Modifier.heightIn(min = 32.dp)
-                    .clip(shape)
-                    .drawDropdownChipSurface(
-                        bgProvider = { palette.background.value },
-                        borderProvider = { palette.border.value },
-                    )
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .clearAndSetSemantics {},
-        ) {
-            Text(
-                text = label,
-                color = palette.foreground,
-                fontSize = 12.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(
-                text = "▾",
-                color = palette.foreground,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
-        RocheDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { onExpandedChange(false) },
-            content = content,
+        Text(
+            text = label,
+            color = palette.foreground,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            text = "▾",
+            color = palette.foreground,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
         )
     }
 }

@@ -16,11 +16,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -57,7 +61,10 @@ import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheHairlineDivider
+import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
@@ -365,7 +372,6 @@ private fun VideoHeroStatusButtons(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderUncachedPdfCard(
     externalUrl: String?,
@@ -376,60 +382,102 @@ internal fun ReaderUncachedPdfCard(
 ) {
     val colors = LocalRocheColors.current
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_uncached_pdf_card")) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Download the PDF to read and zoom pages in-app.",
-                color = colors.textSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ReaderUncachedPdfDownloadArea(
+                isDownloading = isDownloading,
+                onDownloadPdf = onDownloadPdf,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (isDownloading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier =
-                            Modifier.clip(RocheShapes.Control)
-                                .background(colors.accentBlueFilled.copy(alpha = 0.22f))
-                                .border(1.dp, colors.accentBlue, RocheShapes.Control)
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("reader_downloading_pdf_indicator"),
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.accentBlue,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Downloading PDF…",
-                            color = colors.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                } else {
-                    HeaderActionButton(
-                        label = "Download PDF to read in-app",
-                        style = RocheButtonStyle.PRIMARY,
-                        onClick = onDownloadPdf,
-                        modifier = Modifier.testTag("reader_download_pdf_btn"),
+            if (!externalUrl.isNullOrBlank()) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                Row(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "Open original PDF") {
+                                onOpenExternalUrl(externalUrl)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Open in browser instead",
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                if (!externalUrl.isNullOrBlank()) {
-                    HeaderActionButton(
-                        label = "Original ↗",
-                        style = RocheButtonStyle.SECONDARY,
-                        onClick = { onOpenExternalUrl(externalUrl) },
-                    )
+                    RocheInlineActionCue(label = "Original ↗", clearSemantics = true)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderUncachedPdfDownloadArea(
+    isDownloading: Boolean,
+    onDownloadPdf: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val clickMod =
+        if (isDownloading) {
+            Modifier
+        } else {
+            Modifier.clickable(
+                    role = Role.Button,
+                    onClickLabel = "Download PDF to read in-app",
+                    onClick = onDownloadPdf,
+                )
+                .testTag("reader_download_pdf_btn")
+        }
+    Column(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).then(clickMod).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Download the PDF to read and zoom pages in-app.",
+            color = colors.textSecondary,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
+        )
+        ReaderUncachedPdfActionPill(isDownloading = isDownloading)
+    }
+}
+
+@Composable
+private fun ReaderUncachedPdfActionPill(isDownloading: Boolean) {
+    val colors = LocalRocheColors.current
+    if (isDownloading) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier =
+                Modifier.clip(RocheShapes.Control)
+                    .background(colors.accentBlueFilled.copy(alpha = 0.22f))
+                    .border(1.dp, colors.accentBlue, RocheShapes.Control)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("reader_downloading_pdf_indicator"),
+        ) {
+            CircularProgressIndicator(
+                color = colors.accentBlue,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "Downloading PDF…",
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    } else {
+        RocheActionPillVisual(
+            label = "Download PDF to read in-app",
+            style = RocheButtonStyle.PRIMARY,
+            clearSemantics = true,
+        )
     }
 }
 
@@ -457,19 +505,21 @@ internal fun ReaderAudioPlayerCard(
                 heading = heading,
                 subtitle = subtitle,
                 isPlaying = isPlaying,
-                isDownloadingOffline = isDownloadingOffline,
-                isCachedOffline = entry.isCachedOffline,
                 onTogglePlay = onTogglePlay,
-                onToggleOffline = onToggleOffline,
                 onOpenPlayer = onOpenPlayer,
             )
             val canQueueAudio = !entry.isArchived && !entry.isFinished
-            if (canQueueAudio || isInAudioUpNext) {
+            val showOfflineAction = isDownloadingOffline || !entry.isCachedOffline
+            if (canQueueAudio || isInAudioUpNext || showOfflineAction) {
+                RocheHairlineDivider()
                 ReaderAudioQueueActionStrip(
                     canQueueAudio = canQueueAudio,
                     isInAudioUpNext = isInAudioUpNext,
+                    isDownloadingOffline = isDownloadingOffline,
+                    isCachedOffline = entry.isCachedOffline,
                     onPlayNext = onPlayNext,
                     onToggleAudioUpNext = onToggleAudioUpNext,
+                    onToggleOffline = onToggleOffline,
                 )
             }
         }
@@ -482,25 +532,54 @@ private fun ReaderAudioPrimaryRow(
     heading: String,
     subtitle: String,
     isPlaying: Boolean,
-    isDownloadingOffline: Boolean,
-    isCachedOffline: Boolean,
     onTogglePlay: () -> Unit,
-    onToggleOffline: () -> Unit,
     onOpenPlayer: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ReaderAudioOpenPlayerTarget(
+            entry = entry,
+            heading = heading,
+            subtitle = subtitle,
+            onOpenPlayer = onOpenPlayer,
+            modifier = Modifier.weight(1f),
+        )
+        ReaderAudioPlayButton(isPlaying = isPlaying, onClick = onTogglePlay)
+    }
+}
+
+@Composable
+private fun ReaderAudioOpenPlayerTarget(
+    entry: InboxEntry,
+    heading: String,
+    subtitle: String,
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier =
+            modifier
+                .heightIn(min = 56.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open player",
+                    onClick = onOpenPlayer,
+                )
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp)
+                .testTag("reader_open_player_btn"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PodcastArtworkBox(
             entry = entry,
-            size = 56.dp,
+            size = 52.dp,
             cornerRadius = RocheCornerRadius.Small,
             modifier = Modifier.testTag("reader_audio_artwork"),
         )
-        ReaderAudioPlayButton(isPlaying = isPlaying, onClick = onTogglePlay)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = heading,
@@ -519,41 +598,31 @@ private fun ReaderAudioPrimaryRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (isDownloadingOffline) {
-            Text(
-                text = "Saving…",
-                color = colors.textMuted,
-                fontSize = 11.5.sp,
-                modifier = Modifier.testTag("reader_audio_saving_indicator"),
-            )
-        } else if (!isCachedOffline) {
-            HeaderActionButton(
-                label = "Save",
-                style = RocheButtonStyle.SECONDARY,
-                onClick = onToggleOffline,
-                modifier = Modifier.testTag("reader_audio_offline_btn"),
-            )
-        }
-        HeaderActionButton(
-            label = "Player",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onOpenPlayer,
-            modifier = Modifier.testTag("reader_open_player_btn"),
+        Text(
+            text = "›",
+            color = colors.textMuted,
+            fontSize = 18.sp,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderAudioQueueActionStrip(
     canQueueAudio: Boolean,
     isInAudioUpNext: Boolean,
+    isDownloadingOffline: Boolean,
+    isCachedOffline: Boolean,
     onPlayNext: () -> Unit,
     onToggleAudioUpNext: () -> Unit,
+    onToggleOffline: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         if (canQueueAudio) {
             HeaderActionButton(
@@ -564,14 +633,58 @@ private fun ReaderAudioQueueActionStrip(
                 modifier = Modifier.testTag("reader_audio_play_next_btn"),
             )
         }
+        if (canQueueAudio || isInAudioUpNext) {
+            ReaderAudioUpNextChip(
+                isInAudioUpNext = isInAudioUpNext,
+                onToggleAudioUpNext = onToggleAudioUpNext,
+            )
+        }
+        ReaderAudioOfflineActionChip(
+            isDownloadingOffline = isDownloadingOffline,
+            isCachedOffline = isCachedOffline,
+            onToggleOffline = onToggleOffline,
+        )
+    }
+}
+
+@Composable
+private fun ReaderAudioUpNextChip(
+    isInAudioUpNext: Boolean,
+    onToggleAudioUpNext: () -> Unit,
+) {
+    HeaderActionButton(
+        label = if (isInAudioUpNext) "In Up Next ✓" else "+ Up Next",
+        contentDescription =
+            if (isInAudioUpNext) "Remove from Audio Up Next" else "Add to Audio Up Next",
+        style = if (isInAudioUpNext) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
+        horizontalPadding = 12.dp,
+        onClick = onToggleAudioUpNext,
+        modifier = Modifier.testTag("reader_audio_up_next_btn"),
+    )
+}
+
+@Composable
+private fun ReaderAudioOfflineActionChip(
+    isDownloadingOffline: Boolean,
+    isCachedOffline: Boolean,
+    onToggleOffline: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    if (isDownloadingOffline) {
+        Text(
+            text = "Saving…",
+            color = colors.textMuted,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 4.dp).testTag("reader_audio_saving_indicator"),
+        )
+    } else if (!isCachedOffline) {
         HeaderActionButton(
-            label = if (isInAudioUpNext) "In Up Next ✓" else "+ Up Next",
-            contentDescription =
-                if (isInAudioUpNext) "Remove from Audio Up Next" else "Add to Audio Up Next",
-            style = if (isInAudioUpNext) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
+            label = "Save",
+            style = RocheButtonStyle.SECONDARY,
             horizontalPadding = 12.dp,
-            onClick = onToggleAudioUpNext,
-            modifier = Modifier.testTag("reader_audio_up_next_btn"),
+            onClick = onToggleOffline,
+            modifier = Modifier.testTag("reader_audio_offline_btn"),
         )
     }
 }
@@ -594,9 +707,8 @@ private fun ReaderAudioPlayButton(isPlaying: Boolean, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.size(40.dp)
+            Modifier.minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .background(colors.accentBlueFilled)
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
@@ -604,7 +716,12 @@ private fun ReaderAudioPlayButton(isPlaying: Boolean, onClick: () -> Unit) {
                 }
                 .testTag("reader_audio_play_btn"),
     ) {
-        PlayPauseIcon(isPlaying = isPlaying, tint = VIDEO_LIGHT_INK, size = 18.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.accentBlueFilled),
+        ) {
+            PlayPauseIcon(isPlaying = isPlaying, tint = VIDEO_LIGHT_INK, size = 18.dp)
+        }
     }
 }
 

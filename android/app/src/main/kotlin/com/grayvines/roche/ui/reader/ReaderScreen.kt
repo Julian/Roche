@@ -959,12 +959,14 @@ private fun LazyListScope.readerEmptyBodyItem(
             } else {
                 "Full article text is not cached locally for this item."
             }
+        val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
         item(key = "reader_empty") {
             Column(modifier = proseModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!entry.isVideo) {
                     ReaderFallbackPreviewImage(
                         entry = entry,
                         testTag = "reader_empty_preview_img",
+                        onClick = externalUrl?.let { url -> { callbacks.onOpenExternalUrl(url) } },
                     )
                 }
                 Text(text = emptyMsg, color = mutedColor, fontSize = 14.sp)

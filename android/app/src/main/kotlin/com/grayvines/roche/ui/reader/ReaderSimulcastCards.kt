@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -31,12 +32,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractCleanDomain
@@ -50,7 +53,9 @@ import com.grayvines.roche.model.ReaderLinkedSource
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -165,26 +170,101 @@ internal fun ReaderStaticVideoStrip(
         isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
     val subtitle = rememberStaticVideoSubtitle(videoEntry)
     val deArrow = rememberDeArrowUi(videoEntry.url, videoEntry.title, null)
+    val cleanTitle =
+        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val showQueueBtn = canCastYoutube && onQueueOnSmartTube != null
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_static_video_strip")) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ReaderStaticVideoLabelColumn(subtitle = subtitle, modifier = Modifier.weight(1f))
-            if (externalUrl != null) {
-                val cleanTitle =
-                    remember(deArrow.displayTitle) {
-                        stripInlineMathDelimiters(deArrow.displayTitle)
-                    }
-                ReaderStaticVideoActionButtons(
-                    title = cleanTitle,
-                    externalUrl = externalUrl,
-                    canCastYoutube = canCastYoutube,
-                    onWatchExternal = onWatchExternal,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ReaderStaticVideoOpenRow(
+                cleanTitle = cleanTitle,
+                subtitle = subtitle,
+                externalUrl = externalUrl,
+                canCastYoutube = canCastYoutube,
+                onWatchExternal = onWatchExternal,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (showQueueBtn) {
+                RocheHairlineDivider()
+                ReaderStaticVideoQueueRow(
+                    cleanTitle = cleanTitle,
                     onQueueOnSmartTube = onQueueOnSmartTube,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ReaderStaticVideoQueueRow(
+    cleanTitle: String,
+    onQueueOnSmartTube: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Queue $cleanTitle on TV",
+                    onClick = onQueueOnSmartTube,
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("reader_static_video_queue_btn"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Play next on TV",
+            color = colors.textSecondary,
+            fontSize = 12.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        RocheActionPillVisual(
+            label = "Queue on TV",
+            style = RocheButtonStyle.SECONDARY,
+            horizontalPadding = 10.dp,
+            clearSemantics = true,
+        )
+    }
+}
+
+@Composable
+private fun ReaderStaticVideoOpenRow(
+    cleanTitle: String,
+    subtitle: String,
+    externalUrl: String?,
+    canCastYoutube: Boolean,
+    onWatchExternal: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val actionDesc = if (canCastYoutube) "Cast $cleanTitle to TV" else "Watch $cleanTitle"
+    val clickMod =
+        if (externalUrl != null) {
+            Modifier.heightIn(min = 52.dp)
+                .clickable(role = Role.Button, onClickLabel = actionDesc) {
+                    onWatchExternal(externalUrl)
+                }
+                .testTag("reader_static_video_watch_btn")
+        } else {
+            Modifier
+        }
+    Row(
+        modifier = modifier.then(clickMod).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ReaderStaticVideoLabelColumn(subtitle = subtitle, modifier = Modifier.weight(1f))
+        if (externalUrl != null) {
+            RocheActionPillVisual(
+                label = if (canCastYoutube) "Cast to TV" else "Watch ↗",
+                style =
+                    if (canCastYoutube) RocheButtonStyle.PRIMARY else RocheButtonStyle.SECONDARY,
+                horizontalPadding = 10.dp,
+                clearSemantics = true,
+            )
         }
     }
 }
@@ -224,32 +304,6 @@ private fun ReaderStaticVideoLabelColumn(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-@Composable
-private fun ReaderStaticVideoActionButtons(
-    title: String,
-    externalUrl: String,
-    canCastYoutube: Boolean,
-    onWatchExternal: (String) -> Unit,
-    onQueueOnSmartTube: (() -> Unit)?,
-) {
-    HeaderActionButton(
-        label = if (canCastYoutube) "Cast to TV" else "Watch ↗",
-        contentDescription = if (canCastYoutube) "Cast $title to TV" else "Watch $title",
-        style = RocheButtonStyle.SECONDARY,
-        onClick = { onWatchExternal(externalUrl) },
-        modifier = Modifier.testTag("reader_static_video_watch_btn"),
-    )
-    if (canCastYoutube && onQueueOnSmartTube != null) {
-        HeaderActionButton(
-            label = "Queue on TV",
-            contentDescription = "Queue $title on TV",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onQueueOnSmartTube,
-            modifier = Modifier.testTag("reader_static_video_queue_btn"),
-        )
     }
 }
 
@@ -333,37 +387,95 @@ private fun LinkedSourceSheetRow(
         remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
     val meta =
-        listOfNotNull(
-                cleanFeed.takeIf { it.isNotBlank() },
-                linkedSourceKindLabel(source),
-                source.duration?.takeIf { it.isNotBlank() },
-            )
-            .joinToString(" · ")
+        remember(source, cleanFeed) {
+            listOfNotNull(
+                    cleanFeed.takeIf { it.isNotBlank() },
+                    linkedSourceKindLabel(source),
+                    source.duration?.takeIf { it.isNotBlank() },
+                )
+                .joinToString(" · ")
+        }
     RocheSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SimulcastRowLeadingThumbnail(
+            LinkedSourceOpenRow(
+                source = source,
                 deArrow = deArrow,
-                entryKind = source.entryKind,
-                feedType = source.feedType,
-                faviconCandidates = source.faviconCandidates,
-                url = source.url,
-                feedTitle = cleanFeed.ifBlank { cleanTitle },
-                offlineItemId = source.entryId,
-            )
-            SimulcastRowTextColumn(
                 cleanTitle = cleanTitle,
+                cleanFeed = cleanFeed,
                 meta = meta,
+                endPadding = if (onUnlink != null) 10.dp else 12.dp,
+                onOpenExternalUrl = onOpenExternalUrl,
                 modifier = Modifier.weight(1f),
             )
-            LinkedSourceRowActions(
-                source = source,
-                cleanTitle = cleanTitle,
-                onOpenExternalUrl = onOpenExternalUrl,
-                onUnlink = onUnlink,
+            if (onUnlink != null) {
+                HeaderActionButton(
+                    label = "Unlink",
+                    contentDescription = "Unlink $cleanTitle",
+                    style = RocheButtonStyle.SECONDARY,
+                    onClick = onUnlink,
+                    modifier =
+                        Modifier.padding(end = 8.dp).testTag("unlink_source_btn_${source.entryId}"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkedSourceOpenRow(
+    source: ReaderLinkedSource,
+    deArrow: DeArrowUiResult,
+    cleanTitle: String,
+    cleanFeed: String,
+    meta: String,
+    endPadding: Dp,
+    onOpenExternalUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val canOpen = source.url.isNotBlank()
+    val clickMod =
+        if (canOpen) {
+            Modifier.heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClickLabel = "Open $cleanTitle") {
+                    onOpenExternalUrl(source.url)
+                }
+                .testTag("linked_source_row_${source.entryId}")
+        } else {
+            Modifier
+        }
+    Row(
+        modifier =
+            modifier
+                .then(clickMod)
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = endPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SimulcastRowLeadingThumbnail(
+            deArrow = deArrow,
+            entryKind = source.entryKind,
+            feedType = source.feedType,
+            faviconCandidates = source.faviconCandidates,
+            url = source.url,
+            feedTitle = cleanFeed.ifBlank { cleanTitle },
+            offlineItemId = source.entryId,
+        )
+        SimulcastRowTextColumn(
+            cleanTitle = cleanTitle,
+            meta = meta,
+            modifier = Modifier.weight(1f),
+        )
+        if (canOpen) {
+            Text(
+                text = "↗",
+                color = colors.accentBlue,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }
@@ -410,32 +522,6 @@ internal fun SimulcastRowTextColumn(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-@Composable
-private fun LinkedSourceRowActions(
-    source: ReaderLinkedSource,
-    cleanTitle: String,
-    onOpenExternalUrl: (String) -> Unit,
-    onUnlink: (() -> Unit)?,
-) {
-    if (source.url.isNotBlank()) {
-        HeaderActionButton(
-            label = "Open ↗",
-            contentDescription = "Open $cleanTitle",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = { onOpenExternalUrl(source.url) },
-        )
-    }
-    if (onUnlink != null) {
-        HeaderActionButton(
-            label = "Unlink",
-            contentDescription = "Unlink $cleanTitle",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onUnlink,
-            modifier = Modifier.testTag("unlink_source_btn_${source.entryId}"),
-        )
     }
 }
 

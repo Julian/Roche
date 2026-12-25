@@ -4,6 +4,7 @@ package com.grayvines.roche.ui.feeds
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +48,7 @@ import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.simulcastTypeLabel
 import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -191,23 +195,32 @@ private fun FeedLinksErrorState(
     onRetryLoad: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = errorMessage,
-            color = colors.accentIndianRed,
-            fontSize = 13.sp,
-            modifier = Modifier.testTag("feed_links_error"),
-        )
-        HeaderActionButton(
-            label = "Retry",
-            contentDescription = "Retry loading linked feeds",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onRetryLoad,
-            modifier = Modifier.testTag("feed_links_retry_btn"),
-        )
+    RocheSurfaceCard {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Retry loading linked feeds",
+                        onClick = onRetryLoad,
+                    )
+                    .padding(14.dp)
+                    .testTag("feed_links_retry_btn"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = errorMessage,
+                color = colors.accentIndianRed,
+                fontSize = 13.sp,
+                modifier = Modifier.testTag("feed_links_error"),
+            )
+            RocheActionPillVisual(
+                label = "↻ Retry",
+                style = RocheButtonStyle.SECONDARY,
+                clearSemantics = true,
+            )
+        }
     }
 }
 

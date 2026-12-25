@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -131,50 +132,65 @@ private fun AlbumDetailHero(
     val colors = LocalRocheColors.current
     val entry = model.entry
     val genresLine = remember(model.genres) { model.genres.take(3).joinToString(" · ") }
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AlbumHeroCoverButton(entry = entry, onClick = onPlayAlbum)
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            HeroTitleWithYear(
-                title = entry.title,
-                releaseYear = entry.releaseYear,
-                onClick = onPlayAlbum,
-                testTag = "catalog_detail_play_title",
-            )
-            if (entry.primaryCreator.isNotBlank()) {
-                val cleanCreators =
-                    remember(entry.creators) {
-                        entry.creators
-                            .map(::stripInlineMathDelimiters)
-                            .filter { it.isNotEmpty() }
-                            .joinToString(", ")
-                    }
-                if (cleanCreators.isNotBlank()) {
-                    AlbumHeroArtistLine(
-                        artistName = cleanCreators,
-                        onOpenArtist = onOpenArtist,
-                    )
-                }
-            }
-            if (genresLine.isNotBlank()) {
-                Text(
-                    text = genresLine,
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            AlbumHeroCoverButton(entry = entry, onClick = onPlayAlbum)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                HeroTitleWithYear(
+                    title = entry.title,
+                    releaseYear = entry.releaseYear,
+                    onClick = onPlayAlbum,
+                    onClickLabel = "Play in music app",
+                    contentAlignment =
+                        if (onOpenArtist != null) Alignment.BottomStart else Alignment.CenterStart,
+                    testTag = "catalog_detail_play_title",
                 )
+                AlbumHeroCreatorsBlock(entry = entry, onOpenArtist = onOpenArtist)
             }
+            HeroCompactRankBadge(
+                appearance = model.primaryAppearance,
+                onClick = onRank,
+            )
         }
-        HeroCompactRankBadge(
-            appearance = model.primaryAppearance,
-            onClick = onRank,
+        if (genresLine.isNotBlank()) {
+            Text(
+                text = genresLine,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumHeroCreatorsBlock(
+    entry: CatalogEntryItem,
+    onOpenArtist: (() -> Unit)?,
+) {
+    if (entry.primaryCreator.isBlank()) return
+    val cleanCreators =
+        remember(entry.creators) {
+            entry.creators
+                .map(::stripInlineMathDelimiters)
+                .filter { it.isNotEmpty() }
+                .joinToString(", ")
+        }
+    if (cleanCreators.isNotBlank()) {
+        AlbumHeroArtistLine(
+            artistName = cleanCreators,
+            onOpenArtist = onOpenArtist,
         )
     }
 }
@@ -251,20 +267,37 @@ private fun AlbumHeroArtistLine(
 ) {
     val colors = LocalRocheColors.current
     if (onOpenArtist != null) {
-        Text(
-            text = "$artistName →",
-            color = colors.accentBlue,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier =
-                Modifier.clip(RocheShapes.Small)
-                    .clickable(onClick = onOpenArtist)
-                    .semantics { role = Role.Button }
-                    .padding(vertical = 1.dp)
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RocheShapes.Small)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Open artist",
+                        onClick = onOpenArtist,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
                     .testTag("catalog_detail_artist_link"),
-        )
+        ) {
+            Text(
+                text = artistName,
+                color = colors.accentBlue,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = "→",
+                color = colors.accentBlue,
+                fontSize = 13.5.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
     } else {
         Text(
             text = artistName,
@@ -272,6 +305,7 @@ private fun AlbumHeroArtistLine(
             fontSize = 13.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
 }

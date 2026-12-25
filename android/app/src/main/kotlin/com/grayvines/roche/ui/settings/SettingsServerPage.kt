@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -38,9 +39,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -446,11 +449,12 @@ private fun SetupDisclosureRow(expanded: Boolean, onToggle: () -> Unit) {
         Row(
             modifier =
                 Modifier.fillMaxWidth()
-                    .clickable(onClick = onToggle)
-                    .semantics { role = Role.Button }
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .testTag("server_advanced_disclosure"),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -458,12 +462,25 @@ private fun SetupDisclosureRow(expanded: Boolean, onToggle: () -> Unit) {
                 color = colors.textPrimary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
             )
-            Text(
-                text = if (expanded) "Hide ▴" else "Show ▾",
-                color = colors.accentBlue,
-                fontSize = 12.sp,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (expanded) "Hide" else "Show",
+                    color = colors.accentBlue,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    color = colors.accentBlue,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
         }
     }
 }

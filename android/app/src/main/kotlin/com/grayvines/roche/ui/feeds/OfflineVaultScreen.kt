@@ -176,7 +176,7 @@ private fun OfflineVaultListBody(
 ) {
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = STACKED_FAB_LIST_BOTTOM_PADDING),
     ) {
         if (downloadingOnly.isNotEmpty()) {
@@ -190,7 +190,7 @@ private fun OfflineVaultListBody(
                         onOpen = { onAction(MainAction.OpenReader(entry.id)) },
                         onRemove = {},
                     )
-                    RocheHairlineDivider()
+                    RocheHairlineDivider(inset = 16.dp)
                 }
             }
         }
@@ -204,7 +204,7 @@ private fun OfflineVaultListBody(
                     onOpen = { onAction(MainAction.OpenReader(entry.id)) },
                     onRemove = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
                 )
-                RocheHairlineDivider()
+                RocheHairlineDivider(inset = 16.dp)
             }
         }
     }
@@ -352,7 +352,7 @@ private fun OfflineVaultEntryRow(
             Modifier.fillMaxWidth()
                 .clickable(onClick = onOpen)
                 .semantics { role = Role.Button }
-                .padding(vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("offline_row_${entry.id}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,

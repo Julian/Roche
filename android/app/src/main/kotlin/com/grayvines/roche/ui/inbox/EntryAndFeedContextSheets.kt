@@ -1,12 +1,14 @@
 package com.grayvines.roche.ui.inbox
 
 import android.content.ClipData
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -48,6 +51,8 @@ import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
+import com.grayvines.roche.core.resolveFeedExternalLabel
+import com.grayvines.roche.core.resolveFeedExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
@@ -71,6 +76,7 @@ import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PodcastArtworkBox
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -1382,10 +1388,11 @@ private fun MutableList<RocheSheetActionSpec>.addFeedUtilityActions(
             )
         )
     }
+    val externalUrl = resolveFeedExternalUrl(feedUrl = feed.url, siteUrl = feed.siteUrl)
     add(
         RocheSheetActionSpec(
-            label = "Open Feed / Site URL ↗",
-            onClick = { onOpenExternalUrl(feed.siteUrl ?: feed.url) },
+            label = resolveFeedExternalLabel(externalUrl),
+            onClick = { onOpenExternalUrl(externalUrl) },
         )
     )
     add(
@@ -1460,13 +1467,26 @@ private fun FeedHealthDetailsCard(
     val lastPolledLabel = remember(feed.lastPolled) { formatFeedPolledLabel(feed.lastPolled) }
     val errorText = feed.lastError?.trim()?.takeIf { it.isNotEmpty() }
     if (errorText == null && feed.lastPolled.isNullOrBlank()) return
+    val canRetry = errorText != null && !feed.isArchived
+    val clickMod =
+        if (canRetry) {
+            Modifier.heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Retry refresh",
+                    onClick = onRetryRefresh,
+                )
+                .testTag("feed_retry_now_btn")
+        } else {
+            Modifier
+        }
 
-    RocheSurfaceCard {
+    RocheSurfaceCard(modifier = Modifier.testTag("feed_health_card_${feed.id}")) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 11.dp)
-                    .testTag("feed_health_card_${feed.id}"),
+                    .then(clickMod)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             FeedHealthHeaderRow(
@@ -1474,11 +1494,7 @@ private fun FeedHealthDetailsCard(
                 consecutiveFailures = feed.consecutiveFailures,
             )
             if (errorText != null) {
-                FeedHealthErrorBlock(
-                    feed = feed,
-                    errorText = errorText,
-                    onRetryRefresh = onRetryRefresh,
-                )
+                FeedHealthErrorBlock(feed = feed, errorText = errorText)
             }
         }
     }
@@ -1517,7 +1533,6 @@ private fun FeedHealthHeaderRow(
 private fun FeedHealthErrorBlock(
     feed: FeedItem,
     errorText: String,
-    onRetryRefresh: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Text(
@@ -1528,11 +1543,10 @@ private fun FeedHealthErrorBlock(
         modifier = Modifier.testTag("feed_full_error_text"),
     )
     if (!feed.isArchived) {
-        HeaderActionButton(
-            label = "Retry Now",
+        RocheActionPillVisual(
+            label = "↻ Retry Now",
             style = RocheButtonStyle.PRIMARY,
-            onClick = onRetryRefresh,
-            modifier = Modifier.testTag("feed_retry_now_btn"),
+            clearSemantics = true,
         )
     }
 }

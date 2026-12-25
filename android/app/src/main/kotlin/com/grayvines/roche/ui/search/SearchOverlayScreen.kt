@@ -5,6 +5,7 @@ package com.grayvines.roche.ui.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -203,7 +205,6 @@ private fun SearchIntegratedTopBar(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val pillShape = RocheShapes.Control
     Row(
         modifier =
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
@@ -218,40 +219,70 @@ private fun SearchIntegratedTopBar(
         ) {
             Text(text = "←", color = colors.textSecondary, fontSize = 18.sp)
         }
-        Row(
-            modifier =
-                Modifier.weight(1f)
-                    .heightIn(min = 42.dp)
-                    .clip(pillShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.border, pillShape)
-                    .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SearchIcon(tint = colors.textMuted, size = 16.dp)
-            SearchPillTextField(
-                query = query,
-                placeholder = "Search $totalEntryCount entries, albums, #tags…",
-                canEditQuery = canEditQuery,
-                focusRequester = focusRequester,
-                onQueryChange = { onAction(MainAction.UpdateSearchQuery(it)) },
-                modifier = Modifier.weight(1f),
-            )
-            if (query.isNotEmpty()) {
-                RocheIconActionButton(
-                    contentDescription = "Clear search",
-                    outlined = false,
-                    onClick = { onAction(MainAction.UpdateSearchQuery("")) },
-                    modifier = Modifier.testTag("clear_search_input_btn"),
-                ) {
-                    Text(
-                        text = "✕",
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                    )
+        SearchInputPillRow(
+            query = query,
+            totalEntryCount = totalEntryCount,
+            canEditQuery = canEditQuery,
+            focusRequester = focusRequester,
+            onQueryChange = { onAction(MainAction.UpdateSearchQuery(it)) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SearchInputPillRow(
+    query: String,
+    totalEntryCount: Int,
+    canEditQuery: Boolean,
+    focusRequester: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val pillShape = RocheShapes.Control
+    Row(
+        modifier =
+            modifier
+                .heightIn(min = 48.dp)
+                .clip(pillShape)
+                .background(colors.surface)
+                .border(1.dp, colors.border, pillShape)
+                .pointerInput(canEditQuery, focusRequester, keyboardController) {
+                    if (canEditQuery) {
+                        detectTapGestures {
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    }
                 }
+                .padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SearchIcon(tint = colors.textMuted, size = 16.dp)
+        SearchPillTextField(
+            query = query,
+            placeholder = "Search $totalEntryCount entries, albums, #tags…",
+            canEditQuery = canEditQuery,
+            focusRequester = focusRequester,
+            onQueryChange = onQueryChange,
+            modifier = Modifier.weight(1f),
+        )
+        if (query.isNotEmpty()) {
+            RocheIconActionButton(
+                contentDescription = "Clear search",
+                outlined = false,
+                onClick = { onQueryChange("") },
+                modifier = Modifier.testTag("clear_search_input_btn"),
+            ) {
+                Text(
+                    text = "✕",
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                )
             }
         }
     }
@@ -288,7 +319,10 @@ private fun SearchPillTextField(
         modifier = modifier.focusRequester(focusRequester).testTag("search_input"),
         decorator =
             TextFieldDecorator { innerTextField ->
-                Box(contentAlignment = Alignment.CenterStart) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
                     if (textFieldState.text.isEmpty()) {
                         Text(
                             text = placeholder,

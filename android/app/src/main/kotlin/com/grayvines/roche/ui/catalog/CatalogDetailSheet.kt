@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -547,11 +548,38 @@ internal fun HeroTitleWithYear(
     title: String,
     releaseYear: Int?,
     onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
+    contentAlignment: Alignment = Alignment.CenterStart,
     testTag: String? = null,
 ) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    val annotated =
+    val annotated = rememberHeroTitleWithYear(title, releaseYear)
+    val titleContent: @Composable (Modifier) -> Unit = { mod ->
+        Text(
+            text = annotated,
+            lineHeight = 25.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = mod,
+        )
+    }
+    if (onClick != null) {
+        val boxMod =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .let { base -> if (testTag != null) base.testTag(testTag) else base }
+        Box(contentAlignment = contentAlignment, modifier = boxMod) { titleContent(Modifier) }
+    } else {
+        titleContent(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    }
+}
+
+@Composable
+private fun rememberHeroTitleWithYear(title: String, releaseYear: Int?) =
+    LocalRocheColors.current.let { colors ->
+        val headlineFamily = currentHeadlineFontFamily()
         remember(title, releaseYear, colors, headlineFamily) {
             buildAnnotatedString {
                 withStyle(
@@ -579,21 +607,7 @@ internal fun HeroTitleWithYear(
                 }
             }
         }
-    var mod: Modifier = Modifier
-    if (onClick != null) {
-        mod = mod.clickable(onClick = onClick).semantics { role = Role.Button }
     }
-    if (testTag != null) {
-        mod = mod.testTag(testTag)
-    }
-    Text(
-        text = annotated,
-        lineHeight = 25.sp,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = mod,
-    )
-}
 
 @Composable
 internal fun HeroCompactRankBadge(
@@ -664,14 +678,25 @@ internal fun CatalogListsSection(
             if (wikiUrl != null) {
                 QuietWikiButton(onClick = { onOpenExternalUrl(wikiUrl) })
             } else if (externalUrl != null) {
-                Text(
-                    text = "Open ↗",
-                    color = colors.accentBlue,
-                    fontSize = 12.sp,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier =
-                        Modifier.clickable { onOpenExternalUrl(externalUrl) }
-                            .semantics { role = Role.Button },
-                )
+                        Modifier.minimumInteractiveComponentSize()
+                            .clip(RocheShapes.Small)
+                            .clickable(role = Role.Button, onClickLabel = "Open external link") {
+                                onOpenExternalUrl(externalUrl)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(text = "Open", color = colors.accentBlue, fontSize = 12.sp)
+                    Text(
+                        text = "↗",
+                        color = colors.accentBlue,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

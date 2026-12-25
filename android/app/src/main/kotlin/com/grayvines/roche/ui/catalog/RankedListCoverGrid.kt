@@ -181,6 +181,7 @@ internal fun RankedDetailCoverGrid(
     readableIds: Set<String>,
     entryById: Map<String, InboxEntry> = emptyMap(),
     subscribedFeedIds: Set<String>,
+    isResolvingActiveDraw: Boolean = false,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
@@ -224,7 +225,15 @@ internal fun RankedDetailCoverGrid(
         bottomPadding = STACKED_FAB_LIST_BOTTOM_PADDING,
         testTag = if (isCoverWall) "ranked_gallery_grid" else "ranked_cover_grid",
     ) {
-        rankedGridDrawHeader(activeDraw, isCoverWall, onAction, onOpenCollectionDraw)
+        rankedGridDrawHeader(
+            activeDraw = activeDraw,
+            isGallery = isCoverWall,
+            isResolvingActiveDraw = isResolvingActiveDraw,
+            readableIds = readableIds,
+            subscribedFeedIds = subscribedFeedIds,
+            onAction = onAction,
+            onOpenCollectionDraw = onOpenCollectionDraw,
+        )
         rankedGridEntriesBlock(env = itemEnv, tierSections = tierSections)
         if (collectionState.isLoadingMore) {
             item(key = "lists_grid_loading_more", span = { GridItemSpan(maxLineSpan) }) {
@@ -237,6 +246,9 @@ internal fun RankedDetailCoverGrid(
 private fun LazyGridScope.rankedGridDrawHeader(
     activeDraw: CollectionDrawSnapshot?,
     isGallery: Boolean,
+    isResolvingActiveDraw: Boolean,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
     onAction: (MainAction) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
 ) {
@@ -257,6 +269,9 @@ private fun LazyGridScope.rankedGridDrawHeader(
                 draw = activeDraw,
                 onAction = onAction,
                 onOpen = { onOpenCollectionDraw(activeDraw) },
+                isResolvingMusic = isResolvingActiveDraw,
+                readableIds = readableIds,
+                subscribedFeedIds = subscribedFeedIds,
             )
         }
     }

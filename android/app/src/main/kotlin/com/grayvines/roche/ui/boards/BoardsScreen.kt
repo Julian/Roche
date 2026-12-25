@@ -62,7 +62,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
@@ -88,6 +90,7 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LoadedImageState
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheEmptyStateCard
@@ -97,6 +100,7 @@ import com.grayvines.roche.ui.components.RocheFilterSection
 import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheHeaderTitleSwitcher
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheMetaPillLabel
@@ -349,7 +353,7 @@ private fun formatBoardSwitcherLabel(board: BoardSummary): String {
     return "$prefix${stripInlineMathDelimiters(board.title)}"
 }
 
-private fun formatBoardSwitcherAccessibilityLabel(board: BoardSummary): String {
+private fun formatBoardSwitcherAccessibilityLabel(board: BoardSummary, storyCount: Int): String {
     val cleanTitle = stripInlineMathDelimiters(board.title).ifBlank { "Board" }
     val statusSuffix =
         when {
@@ -357,13 +361,15 @@ private fun formatBoardSwitcherAccessibilityLabel(board: BoardSummary): String {
             board.hasPollError -> ", sync error"
             else -> ""
         }
-    return "Switch board: $cleanTitle$statusSuffix"
+    val itemWord = if (storyCount == 1) "item" else "items"
+    return "Switch board: $cleanTitle$statusSuffix, $storyCount $itemWord"
 }
 
 @Composable
 private fun rememberBoardTitleSwitcher(
     boards: List<BoardSummary>,
     activeBoard: BoardSummary?,
+    activeStoryCount: Int,
     onSelectBoard: (String) -> Unit,
     onAddBoard: () -> Unit,
 ): RocheHeaderTitleSwitcher? {
@@ -375,8 +381,13 @@ private fun rememberBoardTitleSwitcher(
     }
     if (activeBoard == null) return null
     val accessibilityDesc =
-        remember(activeBoard.title, activeBoard.isPaused, activeBoard.hasPollError) {
-            formatBoardSwitcherAccessibilityLabel(activeBoard)
+        remember(
+            activeBoard.title,
+            activeBoard.isPaused,
+            activeBoard.hasPollError,
+            activeStoryCount,
+        ) {
+            formatBoardSwitcherAccessibilityLabel(activeBoard, activeStoryCount)
         }
     return RocheHeaderTitleSwitcher(
         contentDescription = accessibilityDesc,
@@ -441,6 +452,7 @@ private fun BoardsTopHeaderBar(
         rememberBoardTitleSwitcher(
             boards = state.boards,
             activeBoard = activeBoard,
+            activeStoryCount = activeStoryCount,
             onSelectBoard = { onAction(MainAction.SelectBoard(it)) },
             onAddBoard = { onAction(MainAction.OpenAddBoardSheet) },
         )
@@ -833,35 +845,18 @@ internal fun BoardPausedBanner(
     onResume: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-        RocheSurfaceCard {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text =
-                            "${remember(board.title) { stripInlineMathDelimiters(board.title) }} is paused",
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = "Automatic polling is turned off.",
-                        color = colors.textMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-                HeaderActionButton(
-                    label = "Resume",
-                    onClick = onResume,
-                    modifier = Modifier.testTag("board_paused_resume_btn"),
-                )
-            }
-        }
-    }
+    val cleanTitle = remember(board.title) { stripInlineMathDelimiters(board.title) }
+    BoardActionBanner(
+        title = "$cleanTitle is paused",
+        titleColor = colors.textPrimary,
+        subtitle = "Automatic polling is turned off.",
+        subtitleColor = colors.textMuted,
+        actionLabel = "Resume",
+        actionClickLabel = "Resume $cleanTitle",
+        testTag = "board_paused_resume_btn",
+        verticalPadding = 10.dp,
+        onClick = onResume,
+    )
 }
 
 @Composable
@@ -870,10 +865,48 @@ internal fun BoardErrorBanner(
     onRetry: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+    BoardActionBanner(
+        title = "Last refresh had an error",
+        titleColor = colors.accentIndianRed,
+        subtitle = errorMessage,
+        subtitleColor = colors.textSecondary,
+        actionLabel = "↻ Retry",
+        actionClickLabel = "Retry board refresh",
+        testTag = "board_error_retry_btn",
+        verticalPadding = 8.dp,
+        subtitleMaxLines = 2,
+        onClick = onRetry,
+    )
+}
+
+@Composable
+private fun BoardActionBanner(
+    title: String,
+    titleColor: Color,
+    subtitle: String,
+    subtitleColor: Color,
+    actionLabel: String,
+    actionClickLabel: String,
+    testTag: String,
+    verticalPadding: Dp,
+    onClick: () -> Unit,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
+) {
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = verticalPadding)
+    ) {
         RocheSurfaceCard {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = actionClickLabel,
+                            onClick = onClick,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag(testTag),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -882,23 +915,24 @@ internal fun BoardErrorBanner(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "Last refresh had an error",
-                        color = colors.accentIndianRed,
-                        fontSize = 13.sp,
+                        text = title,
+                        color = titleColor,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = errorMessage,
-                        color = colors.textSecondary,
+                        text = subtitle,
+                        color = subtitleColor,
                         fontSize = 12.sp,
-                        maxLines = 2,
+                        maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                HeaderActionButton(
-                    label = "Retry",
-                    onClick = onRetry,
-                    modifier = Modifier.testTag("board_error_retry_btn"),
+                RocheActionPillVisual(
+                    label = actionLabel,
+                    style = RocheButtonStyle.SECONDARY,
+                    horizontalPadding = 12.dp,
+                    clearSemantics = true,
                 )
             }
         }
@@ -1755,20 +1789,29 @@ internal fun BoardLoadMoreErrorFooter(
     onRetry: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp)
-                .testTag(BOARD_LOAD_MORE_FOOTER_TAG),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = errorMessage, color = colors.accentIndianRed, fontSize = 12.sp)
-        HeaderActionButton(
-            label = "Retry",
-            onClick = onRetry,
-            modifier = Modifier.testTag("board_load_more_btn"),
-        )
+    Box(modifier = Modifier.fillMaxWidth().testTag(BOARD_LOAD_MORE_FOOTER_TAG)) {
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Retry loading more",
+                        onClick = onRetry,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .testTag("board_load_more_btn"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = errorMessage,
+                color = colors.accentIndianRed,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+            RocheInlineActionCue(label = "↻ Tap to retry", clearSemantics = true)
+        }
     }
 }
 
