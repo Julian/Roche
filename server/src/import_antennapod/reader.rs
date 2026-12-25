@@ -92,7 +92,6 @@ fn get_opt_f64(row: &sqlx::sqlite::SqliteRow, col: &str) -> Option<f64> {
     row.try_get::<Option<f64>, _>(col).ok().flatten()
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn read_antennapod_backup(
     path: &Path,
     import_now_ms: i64,

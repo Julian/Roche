@@ -1,8 +1,11 @@
+pub mod cache_guard;
 pub mod clock;
 pub mod fs_perms;
 pub mod hash;
 pub mod keyed_locks;
 pub mod patch;
+pub use cache_guard::{CooldownPolicy, HardTtlExpiry, HostCooldownCircuit};
+pub use clock::MonotonicTestClock;
 pub use patch::Patch;
 pub use roche_core::{
     identity_norm::{

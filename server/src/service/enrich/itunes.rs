@@ -4,8 +4,7 @@ use roche_core::{
     discography::{
         canonical_release_type,
         classify_and_clean_release_title as core_classify_and_clean_release_title,
-        fold_clean_release_title_key, normalize_album_match_key as core_normalize_album_match_key,
-        release_type_sort_rank,
+        fold_clean_release_title_key, normalize_album_match_key, release_type_sort_rank,
     },
     identity_norm::fold_latin_diacritics_lowercase,
 };
@@ -319,11 +318,6 @@ pub fn infer_album_release_type(entry: &CatalogEntry) -> String {
 }
 
 #[must_use]
-pub fn normalize_album_match_key(title: &str) -> String {
-    core_normalize_album_match_key(title)
-}
-
-#[must_use]
 pub fn extract_artist_discography(entry: &CatalogEntry) -> Vec<DiscographyAlbum> {
     let Some(arr) = entry.metadata.get("discography").and_then(Value::as_array) else {
         return Vec::new();
@@ -588,10 +582,6 @@ fn fold_artist_match_key(raw: &str) -> String {
     strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
 }
 
-fn fold_album_match_key(raw: &str) -> String {
-    normalize_album_match_key(raw)
-}
-
 pub(super) async fn resolve_itunes_album_match<M: TextFetcher>(
     album_title: &str,
     creators: &[String],
@@ -622,7 +612,7 @@ pub fn parse_itunes_album_search_match(
     let val = serde_json::from_str::<Value>(json_str).ok()?;
     let results = val.get("results").and_then(Value::as_array)?;
 
-    let target_album_key = fold_album_match_key(album_title);
+    let target_album_key = normalize_album_match_key(album_title);
     if target_album_key.is_empty() {
         return None;
     }
@@ -664,7 +654,7 @@ pub fn parse_itunes_album_search_match(
         if raw_title.is_empty() || raw_title.to_ascii_lowercase().contains("karaoke") {
             continue;
         }
-        if fold_album_match_key(raw_title) != target_album_key {
+        if normalize_album_match_key(raw_title) != target_album_key {
             continue;
         }
         let found_year = item

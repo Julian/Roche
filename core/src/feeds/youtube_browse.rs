@@ -179,16 +179,11 @@ pub struct YouTubeBrowsePage {
     pub channel_title: Option<String>,
 }
 
-/// Parses an initial `YouTube` channel `/videos` or `/playlist?list=...` HTML page.
+/// Parses an initial `YouTube` channel `/videos` or `/playlist?list=...` HTML page with explicit
+/// playlist mode and optional default author fallback (applied only when `!is_playlist`).
 ///
 /// Extracts `ytInitialData`, `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, video items, and
 /// the continuation token (if more pages exist).
-pub fn parse_youtube_browse_html(html: &str, now: crate::UtcDateTime) -> Result<YouTubeBrowsePage> {
-    parse_youtube_browse_html_with_options(html, now, false, None)
-}
-
-/// Parses an initial `YouTube` channel `/videos` or `/playlist?list=...` HTML page with explicit
-/// playlist mode and optional default author fallback (applied only when `!is_playlist`).
 pub fn parse_youtube_browse_html_with_options(
     html: &str,
     now: crate::UtcDateTime,
@@ -215,17 +210,10 @@ pub fn parse_youtube_browse_html_with_options(
     })
 }
 
-/// Parses a `POST /youtubei/v1/browse` continuation JSON response, extracting appended video items
-/// and the next continuation token (if more pages exist).
-pub fn parse_youtube_browse_continuation(
-    json_body: &str,
-    now: crate::UtcDateTime,
-) -> Result<YouTubeBrowsePage> {
-    parse_youtube_browse_continuation_with_options(json_body, now, false, None)
-}
-
-/// Like [`parse_youtube_browse_continuation`], accepting explicit playlist mode and optional
-/// default author fallback (applied only when `!is_playlist`).
+/// Parses a `POST /youtubei/v1/browse` continuation JSON response with explicit playlist mode
+/// and optional default author fallback (applied only when `!is_playlist`).
+///
+/// Extracts appended video items and the next continuation token (if more pages exist).
 pub fn parse_youtube_browse_continuation_with_options(
     json_body: &str,
     now: crate::UtcDateTime,
@@ -1293,6 +1281,17 @@ mod tests {
 
     fn fixed_now() -> crate::UtcDateTime {
         crate::UtcDateTime::from_ymd_hms(2026, 4, 15, 12, 0, 0).unwrap()
+    }
+
+    fn parse_youtube_browse_html(html: &str, now: crate::UtcDateTime) -> Result<YouTubeBrowsePage> {
+        parse_youtube_browse_html_with_options(html, now, false, None)
+    }
+
+    fn parse_youtube_browse_continuation(
+        json_body: &str,
+        now: crate::UtcDateTime,
+    ) -> Result<YouTubeBrowsePage> {
+        parse_youtube_browse_continuation_with_options(json_body, now, false, None)
     }
 
     #[test]

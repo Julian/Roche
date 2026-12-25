@@ -4,7 +4,10 @@ use std::{
 };
 
 use axum::{Json, extract::State};
-use roche_core::math::{render_inline_math_html, strip_inline_math_delimiters};
+use roche_core::{
+    discography::normalize_album_match_key,
+    math::{render_inline_math_html, strip_inline_math_delimiters},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -27,7 +30,7 @@ use crate::{
         AppError, EntryListAppearance, EntryQueueToggleOutcome, RocheService,
         enrich::{
             AlbumTrack, DiscographyAlbum, EnrichService, extract_album_tracks,
-            extract_artist_discography, infer_album_release_type, normalize_album_match_key,
+            extract_artist_discography, infer_album_release_type,
         },
     },
 };

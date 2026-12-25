@@ -9,8 +9,8 @@ use super::{
     non_empty_opt,
     podcast::{PodcastChapter, normalize_podcast_chapters},
     xml_feed::{
-        RawXmlEntry, RawXmlTranscript, RawXmlUrl, parse_xml_feed, resolve_public_url,
-        select_feed_base_link, select_preferred_link,
+        RawXmlEntry, RawXmlTranscript, RawXmlUrl, parse_xml_feed, select_feed_base_link,
+        select_preferred_link,
     },
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
         is_direct_audio_url, is_direct_video_url, is_youtube_host,
         resolve_and_validate_thumbnail_url,
     },
-    url_guard::parse_public_url,
+    url_guard::{parse_public_url, resolve_public_url},
 };
 
 #[derive(Debug, Clone)]

@@ -15,6 +15,7 @@ use moka::{
     ops::compute::{CompResult, Op},
     sync::Cache,
 };
+use roche_core::discography::normalize_album_match_key;
 use serde_json::Value;
 use url::Url;
 
@@ -25,7 +26,7 @@ pub use self::document::{
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,
-    infer_album_release_type, normalize_album_match_key,
+    infer_album_release_type,
 };
 #[cfg(test)]
 pub use self::{
