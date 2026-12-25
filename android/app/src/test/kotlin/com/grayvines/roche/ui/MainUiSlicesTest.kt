@@ -43,9 +43,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestDispatcher
@@ -124,11 +126,11 @@ class MainUiSlicesTest {
             val diary = countEmissions(vm.diaryState)
             val settings = countEmissions(vm.settingsState)
 
-            vm.shellState.first { !it.isInitialLoading && it.inboxUnreadCount == 1 }
-            vm.boardsState.first { !it.isInitialLoading }
-            vm.searchState.first { it.allEntries.size == 1 }
-            vm.diaryState.first { it.diary.isLoaded }
-            vm.settingsState.first { it.feeds.size == 1 }
+            shell.await { !it.isInitialLoading && it.inboxUnreadCount == 1 }
+            boards.await { !it.isInitialLoading }
+            search.await { it.allEntries.size == 1 && it.catalog.lists.isNotEmpty() }
+            diary.await { it.diary.isLoaded }
+            settings.await { it.feeds.size == 1 }
             advanceUntilIdle()
 
             val shellBefore = shell.count.get()
@@ -138,7 +140,7 @@ class MainUiSlicesTest {
 
             vm.dispatch(MainAction.OpenSearch)
             vm.dispatch(MainAction.UpdateSearchQuery("distributed"))
-            vm.searchState.first { it.isSearchOpen && it.searchQuery == "distributed" }
+            search.await { it.isSearchOpen && it.searchQuery == "distributed" }
             vm.awaitBackgroundUiWorkForTest()
 
             assertEquals(shellBefore, shell.count.get())
@@ -149,7 +151,7 @@ class MainUiSlicesTest {
             val searchBefore = search.count.get()
             vm.dispatch(MainAction.UpdateBoardFilterQuery("rust"))
             vm.dispatch(MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
-            vm.boardsState.first {
+            boards.await {
                 it.filterQuery == "rust" && it.streamFilter == BoardStreamFilter.DISMISSED
             }
 
@@ -171,10 +173,11 @@ class MainUiSlicesTest {
         val diary = countEmissions(vm.diaryState)
         val modal = countEmissions(vm.modalState)
 
-        vm.shellState.first { !it.isInitialLoading }
-        vm.boardsState.first { !it.isInitialLoading }
-        vm.searchState.first { it.allEntries.size == 1 }
-        vm.diaryState.first { it.diary.isLoaded }
+        shell.await { !it.isInitialLoading && it.inboxUnreadCount == 1 }
+        boards.await { !it.isInitialLoading }
+        search.await { it.allEntries.size == 1 && it.catalog.lists.isNotEmpty() }
+        diary.await { it.diary.isLoaded }
+        modal.await { it.activeModal == null }
         advanceUntilIdle()
 
         val shellBefore = shell.count.get()
@@ -183,7 +186,7 @@ class MainUiSlicesTest {
         val modalBefore = modal.count.get()
 
         vm.dispatch(MainAction.SetDiaryKindFilter(DiaryKindFilter.Only(EntryKind.BOOK)))
-        vm.diaryState.first { it.diary.kindFilter == DiaryKindFilter.Only(EntryKind.BOOK) }
+        diary.await { it.diary.kindFilter == DiaryKindFilter.Only(EntryKind.BOOK) }
         advanceUntilIdle()
 
         assertEquals(shellBefore, shell.count.get())
@@ -193,17 +196,17 @@ class MainUiSlicesTest {
 
         val diaryBeforeModal = diary.count.get()
         vm.dispatch(MainAction.OpenAddSheet(prefilledUrl = "https://example.com/post"))
-        val modalOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.AddUrlOrFeed }
+        val modalOpen = modal.await { it.activeModal is ActiveModalSheet.AddUrlOrFeed }
         assertTrue(modalOpen.activeModal is ActiveModalSheet.AddUrlOrFeed)
-        assertTrue(vm.shellState.first { it.hasOpenModalSheet }.hasOpenModalSheet)
+        assertTrue(shell.await { it.hasOpenModalSheet }.hasOpenModalSheet)
 
         assertEquals(boardsBefore, boards.count.get())
         assertEquals(searchBefore, search.count.get())
         assertEquals(diaryBeforeModal, diary.count.get())
 
         vm.dispatch(MainAction.CloseAddSheet)
-        vm.modalState.first { it.activeModal == null }
-        assertFalse(vm.shellState.first { !it.hasOpenModalSheet }.hasOpenModalSheet)
+        modal.await { it.activeModal == null }
+        assertFalse(shell.await { !it.hasOpenModalSheet }.hasOpenModalSheet)
 
         listOf(shell, boards, search, diary, modal).forEach { it.job.cancel() }
     }
@@ -439,6 +442,7 @@ class MainUiSlicesTest {
             val vm = createViewModel()
             val modal = countEmissions(vm.modalState)
             vm.listsState.first { it.catalog.lists.any { list -> list.entryCount >= 2 } }
+            modal.await { it.activeModal == null }
             advanceUntilIdle()
 
             val modalBefore = modal.count.get()
@@ -586,17 +590,35 @@ class MainUiSlicesTest {
                 )
             )
         }
+        env.repository.catalog.ensureSystemSeeded()
     }
 
-    private data class EmissionCounter(val count: AtomicInteger, val job: Job)
+    private sealed interface ObservedEmission<out T> {
+        data object Unset : ObservedEmission<Nothing>
 
-    private fun <T> TestScope.countEmissions(flow: StateFlow<T>): EmissionCounter {
+        data class Seen<T>(val value: T) : ObservedEmission<T>
+    }
+
+    private class EmissionCounter<T>(
+        val count: AtomicInteger,
+        private val latest: MutableStateFlow<ObservedEmission<T>>,
+        val job: Job,
+    ) {
+        suspend fun await(predicate: (T) -> Boolean): T =
+            latest.mapNotNull { (it as? ObservedEmission.Seen)?.value }.first(predicate)
+    }
+
+    private fun <T> TestScope.countEmissions(flow: StateFlow<T>): EmissionCounter<T> {
         val counter = AtomicInteger(0)
+        val latest = MutableStateFlow<ObservedEmission<T>>(ObservedEmission.Unset)
         val job =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                flow.collect { counter.incrementAndGet() }
+                flow.collect { value ->
+                    counter.incrementAndGet()
+                    latest.value = ObservedEmission.Seen(value)
+                }
             }
-        return EmissionCounter(counter, job)
+        return EmissionCounter(counter, latest, job)
     }
 }
 
