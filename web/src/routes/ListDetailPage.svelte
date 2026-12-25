@@ -15,6 +15,7 @@
     parseCsvList,
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import { matchesSearchTokens, tokenizeSearchQuery } from '../lib/utils/textSearch';
   import {
     aspectForEntryKind,
     computeArtworkCoverage,
@@ -155,14 +156,26 @@
   });
   let displayedRows = $derived.by(() => {
     if (!data) return [];
-    const q = localFilter.trim().toLowerCase();
-    if (!q || q === qParam.trim().toLowerCase()) return data.view.rows;
+    const trimmedLocal = localFilter.trim();
+    if (!trimmedLocal || trimmedLocal.toLowerCase() === qParam.trim().toLowerCase()) {
+      return data.view.rows;
+    }
+    const tokens = tokenizeSearchQuery(trimmedLocal);
+    if (tokens.length === 0) return [];
     return data.view.rows.filter((r) => {
       const basePlain = data?.title_plain[r.entry.id] ?? r.entry.title;
       const dearrowTitle = dearrow.peekTitle(r.entry.url, basePlain);
-      return `${r.entry.title} ${basePlain} ${dearrowTitle} ${r.entry.creators.join(' ')} ${r.entry.release_year ?? ''}`
-        .toLowerCase()
-        .includes(q);
+      return matchesSearchTokens(
+        [
+          r.entry.title,
+          basePlain,
+          dearrowTitle,
+          data?.entry_feed_titles?.[r.entry.id],
+          r.entry.creators.join(' '),
+          r.entry.release_year !== null ? String(r.entry.release_year) : null,
+        ],
+        tokens,
+      );
     });
   });
 
@@ -275,6 +288,11 @@
 
   $effect(() => {
     localFilter = qParam;
+  });
+
+  $effect(() => {
+    if (!dearrow.enabled || (!localFilter.trim() && !qParam.trim()) || !data) return;
+    dearrow.prefetchUrls(data.view.rows.map((r) => r.entry.url));
   });
 
   $effect(() => {
@@ -423,7 +441,7 @@
       {/if}
 
       {#if col.role !== 'want'}
-        <div class="pill-bar" role="group" aria-label="Filter by status">
+        <nav class="pill-bar" aria-label="Filter by status">
           {#each STATUS_OPTIONS as opt (opt.value)}
             {@const clearsTier = opt.value === 'all' && data.default_status_filter === 'engaged'}
             <a
@@ -445,14 +463,14 @@
               {/if}
             </a>
           {/each}
-        </div>
+        </nav>
       {/if}
 
       <div class="list-toolbar">
         {#if rankedMode}
           {@const snapStatusForTier =
             data.default_status_filter === 'engaged' && activeStatus === 'all' ? null : undefined}
-          <div class="pill-bar mt-0 mb-0" role="group" aria-label="Filter by tier">
+          <nav class="pill-bar mt-0 mb-0" aria-label="Filter by tier">
             <a
               class="pill"
               class:is-active={!tierParam}
@@ -477,7 +495,7 @@
                 </a>
               {/if}
             {/each}
-          </div>
+          </nav>
         {/if}
 
         <form class="list-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
@@ -496,7 +514,7 @@
       </div>
 
       {#if data.kind_counts.length > 1 || Boolean(kindParam)}
-        <div class="pill-bar" role="group" aria-label="Filter by media type">
+        <nav class="pill-bar" aria-label="Filter by media type">
           <a
             class="pill"
             class:is-active={!kindParam}
@@ -515,7 +533,7 @@
               {entryKindLabel(kind)} ({count})
             </a>
           {/each}
-        </div>
+        </nav>
       {/if}
 
       <div class:is-reloading={loading} aria-busy={loading}>
@@ -571,6 +589,7 @@
           {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
+          entryFeedTitles={data.entry_feed_titles}
           showRemove={isEditableManual}
           onRemove={handleRemoveEntry}
         />

@@ -87,10 +87,10 @@ use crate::{
     config::Config,
     content::HttpFetchError,
     db::{
-        ActiveStartedEntry, CatalogEntry, CollectionSummary, ConsumptionLogView, Db, Item,
-        ItemFilter, ItemStatusFilter, WantSearchMatch,
+        ActiveStartedEntry, CatalogEntry, CatalogSearchOptions, CollectionSummary,
+        ConsumptionLogView, Db, Feed, Item, ItemFilter, ItemStatusFilter, MAX_SEARCH_QUERY_CHARS,
+        SearchTerm, WantSearchMatch,
     },
-    domain::EntryKind,
     ingest::{
         DynFeedFetcher, FaviconDiscoveryCooldown, FeedFetcher as _, FeedPollLocks,
         MAX_CONCURRENT_POLLS, MediaIngestContext,
@@ -163,16 +163,30 @@ impl InProgressRow {
     }
 }
 
-/// Grouped workspace-wide search results across Catalog, Lists, Want Queues, Inbox, and Diary.
+/// Grouped workspace-wide search results across Feeds, Catalog, Lists, Want Queues, Inbox, and Diary.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[allow(clippy::struct_excessive_bools)]
 pub struct WorkspaceSearchResults {
     pub query: String,
+    pub feeds: Vec<Feed>,
     pub catalog_entries: Vec<CatalogEntry>,
     pub collections: Vec<CollectionSummary>,
     pub want_entries: Vec<WantSearchMatch>,
     pub inbox_items: Vec<Item>,
     pub diary_logs: Vec<ConsumptionLogView>,
+    #[serde(default)]
+    pub feeds_has_more: bool,
+    #[serde(default)]
+    pub catalog_entries_has_more: bool,
+    #[serde(default)]
+    pub collections_has_more: bool,
+    #[serde(default)]
+    pub want_entries_has_more: bool,
+    #[serde(default)]
+    pub inbox_items_has_more: bool,
+    #[serde(default)]
+    pub diary_logs_has_more: bool,
 }
 
 struct ActiveRefreshGuard {
@@ -564,8 +578,8 @@ impl RocheService {
         Ok(rows)
     }
 
-    /// Unified workspace-wide search across Catalog entries (`entries_fts`), Lists, Want queues,
-    /// Inbox/Reader items (`entries_fts`), and Diary logs (`entries_fts` + notes).
+    /// Unified workspace-wide search across subscribed Feeds, Catalog entries (`entries_fts`),
+    /// Lists, Want queues, Inbox/Reader items (`entries_fts`), and Diary logs (`entries_fts` + notes).
     pub async fn search_workspace(
         &self,
         raw_query: &str,
@@ -576,12 +590,19 @@ impl RocheService {
         if trimmed_raw.is_empty() {
             return Ok(WorkspaceSearchResults::default());
         }
-        let trimmed: String = trimmed_raw.chars().take(256).collect();
+        let trimmed: String = trimmed_raw.chars().take(MAX_SEARCH_QUERY_CHARS).collect();
         let trimmed = trimmed.trim();
         if trimmed.is_empty() {
             return Ok(WorkspaceSearchResults::default());
         }
-        let lower_q = trimmed.to_lowercase();
+        let search_terms = ItemFilter::tokenize_search_terms(trimmed);
+        if search_terms.is_empty() {
+            return Ok(WorkspaceSearchResults {
+                query: trimmed.to_owned(),
+                ..WorkspaceSearchResults::default()
+            });
+        }
+        let fetch_cap = cap.saturating_add(1);
         let item_filter = ItemFilter {
             status: Some(ItemStatusFilter::All),
             search: Some(trimmed.to_owned()),
@@ -589,40 +610,68 @@ impl RocheService {
             per_page: Some(cap),
             ..ItemFilter::default()
         };
+        let feed_repo = self.db.feeds();
         let catalog_repo = self.db.catalog();
         let items_svc = self.items();
-        let (raw_entries, all_collections, want_entries, item_page, diary_logs) = tokio::try_join!(
+        let (
+            mut feeds,
+            mut catalog_entries,
+            all_collections,
+            mut want_entries,
+            item_page,
+            mut diary_logs,
+        ) = tokio::try_join!(
+            async { feed_repo.search(trimmed, fetch_cap).await.map_err(AppError::from) },
             async {
                 catalog_repo
-                    .search_entries(Some(trimmed), None, cap.saturating_mul(2).min(200))
+                    .search_entries_with_options(
+                        Some(trimmed),
+                        None,
+                        fetch_cap,
+                        CatalogSearchOptions {
+                            exclude_collections: true,
+                            exclude_subscribed_feeds: true,
+                        },
+                    )
                     .await
                     .map_err(AppError::from)
             },
             async { catalog_repo.list_collections(false, false).await.map_err(AppError::from) },
-            async { catalog_repo.search_want_entries(trimmed, cap).await.map_err(AppError::from) },
+            async {
+                catalog_repo.search_want_entries(trimmed, fetch_cap).await.map_err(AppError::from)
+            },
             items_svc.list_page(&item_filter),
-            async { catalog_repo.search_diary_logs(trimmed, cap).await.map_err(AppError::from) },
+            async {
+                catalog_repo.search_diary_logs(trimmed, fetch_cap).await.map_err(AppError::from)
+            },
         )?;
 
-        let catalog_entries: Vec<CatalogEntry> =
-            raw_entries.into_iter().filter(|e| e.kind != EntryKind::Collection).take(cap).collect();
-        let collections: Vec<CollectionSummary> = all_collections
+        let feeds_has_more = truncate_with_has_more(&mut feeds, cap);
+        let catalog_entries_has_more = truncate_with_has_more(&mut catalog_entries, cap);
+        let mut collections: Vec<CollectionSummary> = all_collections
             .into_iter()
-            .filter(|c| {
-                c.title.to_lowercase().contains(&lower_q)
-                    || c.slug.as_deref().is_some_and(|s| s.to_lowercase().contains(&lower_q))
-                    || c.summary.as_deref().is_some_and(|s| s.to_lowercase().contains(&lower_q))
-            })
-            .take(cap)
+            .filter(|c| collection_matches_search_terms(c, &search_terms))
+            .take(fetch_cap)
             .collect();
+        let collections_has_more = truncate_with_has_more(&mut collections, cap);
+        let want_entries_has_more = truncate_with_has_more(&mut want_entries, cap);
+        let inbox_items_has_more = item_page.has_more;
+        let diary_logs_has_more = truncate_with_has_more(&mut diary_logs, cap);
 
         Ok(WorkspaceSearchResults {
             query: trimmed.to_owned(),
+            feeds,
             catalog_entries,
             collections,
             want_entries,
             inbox_items: item_page.items,
             diary_logs,
+            feeds_has_more,
+            catalog_entries_has_more,
+            collections_has_more,
+            want_entries_has_more,
+            inbox_items_has_more,
+            diary_logs_has_more,
         })
     }
 
@@ -738,6 +787,27 @@ impl RocheService {
             auto_download_videos: self.config.media.auto_download_videos,
         }
     }
+}
+
+fn truncate_with_has_more<T>(items: &mut Vec<T>, cap: usize) -> bool {
+    let has_more = items.len() > cap;
+    items.truncate(cap);
+    has_more
+}
+
+fn collection_matches_search_terms(col: &CollectionSummary, terms: &[SearchTerm]) -> bool {
+    let mut haystacks = Vec::with_capacity(5);
+    crate::db::search_sql::push_plain_and_raw_variants(&mut haystacks, &col.title, true);
+    if let Some(slug) = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::db::search_sql::push_unique_non_empty(
+            &mut haystacks,
+            roche_core::identity_norm::fold_latin_diacritics_lowercase(slug),
+        );
+    }
+    if let Some(summary) = col.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::db::search_sql::push_plain_and_raw_variants(&mut haystacks, summary, true);
+    }
+    terms.iter().all(|term| haystacks.iter().any(|h| h.contains(term.folded_token.as_str())))
 }
 
 #[cfg(test)]

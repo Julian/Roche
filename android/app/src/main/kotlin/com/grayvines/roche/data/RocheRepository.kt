@@ -21,6 +21,7 @@ import com.grayvines.roche.data.sync.ServerConnectivityState
 import com.grayvines.roche.media.DEFAULT_MAX_OFFLINE_CACHE_BYTES
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import java.io.File
@@ -65,6 +66,7 @@ data class SyncStatusState(
 data class WorkspaceSearchResult(
     val entries: List<InboxEntry> = emptyList(),
     val snippetsByEntryId: Map<String, String> = emptyMap(),
+    val matchedFeeds: List<FeedItem> = emptyList(),
     val matchedCollectionIds: List<String> = emptyList(),
     val matchedDiaryLogs: List<DiaryEntryItem> = emptyList(),
     val matchedCatalogEntries: List<CatalogSearchEntryMatch> = emptyList(),

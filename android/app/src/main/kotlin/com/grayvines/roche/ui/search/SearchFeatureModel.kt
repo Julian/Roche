@@ -10,8 +10,15 @@ import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
+import com.grayvines.roche.data.cleanSearchQuery
 import com.grayvines.roche.data.matchesSearchQuery
 import com.grayvines.roche.data.matchesSearchScopeFilter
+import com.grayvines.roche.data.normalizeForSearchFolded
+import com.grayvines.roche.data.resolveSearchableFeedTitle
+import com.grayvines.roche.data.searchAndRankFeeds
+import com.grayvines.roche.data.sortFeedsForSearchBrowse
+import com.grayvines.roche.data.tokenizeSearchQuery
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -36,6 +43,8 @@ internal data class SearchProjection(
 
 internal data class SearchOverlayComputed(
     val visibleResults: List<InboxEntry>,
+    val shownFeedMatches: List<FeedItem>,
+    val feedTotalCount: Int,
     val shownCatalogMatches: List<CatalogSearchEntryMatch>,
     val catalogTotalCount: Int,
     val shownListMatches: List<CatalogListSummary>,
@@ -49,6 +58,7 @@ internal class SearchFeatureModel(
     private val scope: CoroutineScope,
     private val inbox: InboxRepository,
     private val catalog: CatalogStore,
+    private val isFeedsLoaded: () -> Boolean = { false },
     initialState: SearchFeatureState = SearchFeatureState(),
 ) {
     private val _state = MutableStateFlow(initialState)
@@ -131,7 +141,12 @@ internal class SearchFeatureModel(
     }
 
     private suspend fun executeSearch(rawQuery: String, normalized: String, catalogLimit: Int) {
-        val workspace = inbox.searchWorkspace(rawQuery, catalogLimit = catalogLimit)
+        val workspace =
+            inbox.searchWorkspace(
+                rawQuery,
+                catalogLimit = catalogLimit,
+                includeFeeds = !isFeedsLoaded(),
+            )
         _state.update { current ->
             if (current.searchQuery.trim().lowercase() == normalized) {
                 current.copy(
@@ -182,6 +197,11 @@ internal fun buildSearchProjection(
     return SearchProjection(results = merged, workspaceResult = activeWorkspace)
 }
 
+internal const val MAX_ALL_SCOPE_FEED_RESULTS = 5
+private const val ENTRY_MATCH_TIER_TITLE_OR_FEED = 0
+private const val ENTRY_MATCH_TIER_PARTIAL_TITLE_OR_FEED = 1
+private const val ENTRY_MATCH_TIER_BODY_OR_OTHER = 2
+
 internal fun resolveMergedSearchResults(
     entries: List<InboxEntry>,
     normalizedQuery: String,
@@ -189,29 +209,80 @@ internal fun resolveMergedSearchResults(
     deepSearchResults: List<InboxEntry>,
 ): List<InboxEntry> {
     if (normalizedQuery.isBlank()) return entries
-    val deepById =
-        if (deepSearchQuery == normalizedQuery && deepSearchResults.isNotEmpty()) {
-            deepSearchResults.associateBy { it.id }
-        } else {
-            emptyMap()
+    val activeDeepResults =
+        if (deepSearchQuery == normalizedQuery) deepSearchResults else emptyList()
+    val deepById = activeDeepResults.associateBy { it.id }
+    val merged = LinkedHashMap<String, InboxEntry>(entries.size + activeDeepResults.size)
+    for (entry in entries) {
+        mergeEntryWithDeepMatch(entry, deepById[entry.id], normalizedQuery)?.let {
+            merged.putIfAbsent(it.id, it)
         }
-    if (deepById.isEmpty()) {
-        return entries.filter { entry -> matchesSearchQuery(entry, normalizedQuery) }
     }
-    return entries.mapNotNull { entry ->
-        val deepMatch = deepById[entry.id]
-        when {
-            deepMatch != null ->
-                entry.copy(
-                    summary = deepMatch.summary ?: entry.summary,
-                    contentText = deepMatch.contentText ?: entry.contentText,
-                    contentHtml = deepMatch.contentHtml ?: entry.contentHtml,
-                )
-            matchesSearchQuery(entry, normalizedQuery) -> entry
-            else -> null
+    for (deepMatch in activeDeepResults) {
+        merged.putIfAbsent(deepMatch.id, deepMatch)
+    }
+    return prioritizeSearchResults(merged.values.toList(), normalizedQuery)
+}
+
+private fun mergeEntryWithDeepMatch(
+    entry: InboxEntry,
+    deepMatch: InboxEntry?,
+    normalizedQuery: String,
+): InboxEntry? =
+    when {
+        deepMatch != null ->
+            entry.copy(
+                summary = deepMatch.summary ?: entry.summary,
+                contentText = deepMatch.contentText ?: entry.contentText,
+                contentHtml = deepMatch.contentHtml ?: entry.contentHtml,
+            )
+        matchesSearchQuery(entry, normalizedQuery) -> entry
+        else -> null
+    }
+
+private fun prioritizeSearchResults(
+    results: List<InboxEntry>,
+    normalizedQuery: String,
+): List<InboxEntry> {
+    if (results.size <= 1) return results
+    val foldedTokens =
+        tokenizeSearchQuery(normalizedQuery).map(::normalizeForSearchFolded).filter {
+            it.isNotEmpty()
         }
+    if (foldedTokens.isEmpty()) return results
+    return results.sortedBy { entry -> entryMatchPriorityTier(entry, foldedTokens) }
+}
+
+private fun entryMatchPriorityTier(entry: InboxEntry, foldedTokens: List<String>): Int {
+    val foldedTitle = normalizeForSearchFolded(stripInlineMathDelimiters(entry.title))
+    val foldedRawTitle = normalizeForSearchFolded(entry.title)
+    val searchableFeedTitle = resolveSearchableFeedTitle(entry.feedId, entry.feedTitle)
+    val foldedFeed = searchableFeedTitle?.let {
+        normalizeForSearchFolded(stripInlineMathDelimiters(it))
+    }
+    val foldedRawFeed = searchableFeedTitle?.let(::normalizeForSearchFolded)
+    var matchedCount = 0
+    for (token in foldedTokens) {
+        val inTitleOrFeed =
+            foldedTitle.contains(token) ||
+                foldedRawTitle.contains(token) ||
+                foldedFeed?.contains(token) == true ||
+                foldedRawFeed?.contains(token) == true
+        if (inTitleOrFeed) matchedCount++
+    }
+    return when {
+        matchedCount == foldedTokens.size -> ENTRY_MATCH_TIER_TITLE_OR_FEED
+        matchedCount > 0 -> ENTRY_MATCH_TIER_PARTIAL_TITLE_OR_FEED
+        else -> ENTRY_MATCH_TIER_BODY_OR_OTHER
     }
 }
+
+private data class SearchScopeTotals(
+    val feeds: Int,
+    val catalog: Int,
+    val lists: Int,
+    val diary: Int,
+)
 
 internal fun buildSearchOverlayComputed(
     searchQuery: String,
@@ -220,49 +291,75 @@ internal fun buildSearchOverlayComputed(
     catalogBrowseSearch: CatalogSearchPageResult,
     catalog: CatalogSnapshot,
     scopeFilter: SearchScopeFilter,
+    feeds: List<FeedItem> = emptyList(),
+    feedsLoaded: Boolean = feeds.isNotEmpty(),
 ): SearchOverlayComputed {
+    val cleanQuery = cleanSearchQuery(searchQuery).trimStart('#').trim()
+    val hasQuery = cleanQuery.isNotEmpty()
     val visibleResults = searchResults.filter { matchesSearchScopeFilter(it, scopeFilter) }
+    val allFeedMatches =
+        resolveSearchFeedMatches(
+            searchQuery,
+            cleanQuery,
+            feeds,
+            feedsLoaded,
+            workspaceSearch,
+            scopeFilter == SearchScopeFilter.FEEDS,
+        )
     val catalogResult =
-        resolveSearchCatalogResult(searchQuery, workspaceSearch, catalogBrowseSearch, scopeFilter)
+        resolveSearchCatalogResult(cleanQuery, workspaceSearch, catalogBrowseSearch, scopeFilter)
     val allListMatches =
         resolveSearchListMatches(
-            searchQuery = searchQuery,
-            workspaceSearch = workspaceSearch,
-            catalog = catalog,
-            includeWhenBlank = scopeFilter == SearchScopeFilter.LISTS,
+            searchQuery,
+            cleanQuery,
+            workspaceSearch,
+            catalog,
+            scopeFilter == SearchScopeFilter.LISTS,
         )
     val allDiaryMatches =
         resolveSearchDiaryMatches(
-            searchQuery = searchQuery,
-            workspaceSearch = workspaceSearch,
-            catalog = catalog,
-            includeWhenBlank = scopeFilter == SearchScopeFilter.DIARY,
+            cleanQuery,
+            workspaceSearch,
+            catalog,
+            scopeFilter == SearchScopeFilter.DIARY,
         )
-    val effectiveDiaryTotalCount =
-        if (searchQuery.isBlank() && scopeFilter == SearchScopeFilter.DIARY) {
+    val diaryCount =
+        if (!hasQuery && scopeFilter == SearchScopeFilter.DIARY) {
             maxOf(catalog.totalDiaryCount, allDiaryMatches.size)
         } else {
             allDiaryMatches.size
         }
+    val totals =
+        SearchScopeTotals(
+            allFeedMatches.size,
+            catalogResult.totalCount,
+            allListMatches.size,
+            diaryCount,
+        )
     return SearchOverlayComputed(
         visibleResults = visibleResults,
+        shownFeedMatches = shownFeedsForScope(allFeedMatches, scopeFilter),
+        feedTotalCount = totals.feeds,
         shownCatalogMatches =
             shownForScope(catalogResult.matches, scopeFilter, SearchScopeFilter.CATALOG),
-        catalogTotalCount = catalogResult.totalCount,
+        catalogTotalCount = totals.catalog,
         shownListMatches = shownForScope(allListMatches, scopeFilter, SearchScopeFilter.LISTS),
-        listTotalCount = allListMatches.size,
+        listTotalCount = totals.lists,
         shownDiaryMatches = shownForScope(allDiaryMatches, scopeFilter, SearchScopeFilter.DIARY),
-        diaryTotalCount = effectiveDiaryTotalCount,
-        scopeCounts =
-            computeSearchScopeCounts(
-                searchResults = searchResults,
-                catalogTotalCount = catalogResult.totalCount,
-                listTotalCount = allListMatches.size,
-                diaryTotalCount = effectiveDiaryTotalCount,
-                hasQuery = searchQuery.isNotBlank(),
-            ),
+        diaryTotalCount = totals.diary,
+        scopeCounts = computeSearchScopeCounts(searchResults, totals, hasQuery),
     )
 }
+
+private fun shownFeedsForScope(
+    allFeedMatches: List<FeedItem>,
+    scopeFilter: SearchScopeFilter,
+): List<FeedItem> =
+    when (scopeFilter) {
+        SearchScopeFilter.ALL -> allFeedMatches.take(MAX_ALL_SCOPE_FEED_RESULTS)
+        SearchScopeFilter.FEEDS -> allFeedMatches
+        else -> emptyList()
+    }
 
 private fun <T> shownForScope(
     items: List<T>,
@@ -271,13 +368,27 @@ private fun <T> shownForScope(
 ): List<T> =
     if (activeScope == SearchScopeFilter.ALL || activeScope == sectionScope) items else emptyList()
 
-private fun resolveSearchCatalogResult(
+private fun resolveSearchFeedMatches(
     searchQuery: String,
+    cleanQuery: String,
+    feeds: List<FeedItem>,
+    feedsLoaded: Boolean,
+    workspaceSearch: WorkspaceSearchResult,
+    includeWhenBlank: Boolean,
+): List<FeedItem> {
+    if (cleanQuery.isEmpty()) {
+        return if (includeWhenBlank) sortFeedsForSearchBrowse(feeds) else emptyList()
+    }
+    val sourceFeeds = if (feedsLoaded) feeds else workspaceSearch.matchedFeeds
+    return searchAndRankFeeds(sourceFeeds, searchQuery)
+}
+
+private fun resolveSearchCatalogResult(
+    cleanQuery: String,
     workspaceSearch: WorkspaceSearchResult,
     catalogBrowseSearch: CatalogSearchPageResult,
     scopeFilter: SearchScopeFilter,
 ): CatalogSearchPageResult {
-    val cleanQuery = searchQuery.trim().trimStart('#').trim()
     if (cleanQuery.isEmpty()) {
         return if (scopeFilter == SearchScopeFilter.CATALOG) {
             catalogBrowseSearch
@@ -294,32 +405,44 @@ private fun resolveSearchCatalogResult(
 
 private fun resolveSearchListMatches(
     searchQuery: String,
+    cleanQuery: String,
     workspaceSearch: WorkspaceSearchResult,
     catalog: CatalogSnapshot,
     includeWhenBlank: Boolean,
 ): List<CatalogListSummary> {
-    val cleanQuery = searchQuery.trim().trimStart('#').trim()
     val allCollections = catalog.lists + catalog.wantQueues
     val seen = HashSet<String>()
     val deduped = allCollections.filter { seen.add(it.collectionId) }
     if (cleanQuery.isEmpty()) {
         return if (includeWhenBlank) deduped else emptyList()
     }
+    val foldedTokens =
+        tokenizeSearchQuery(searchQuery).map(::normalizeForSearchFolded).filter { it.isNotEmpty() }
+    if (foldedTokens.isEmpty()) return emptyList()
     val ftsIds = workspaceSearch.matchedCollectionIds.toHashSet()
     return deduped.filter { col ->
-        col.collectionId in ftsIds ||
-            stripInlineMathDelimiters(col.title).contains(cleanQuery, ignoreCase = true) ||
-            col.slug.contains(cleanQuery, ignoreCase = true)
+        col.collectionId in ftsIds || matchesCollectionTokens(col, foldedTokens)
+    }
+}
+
+private fun matchesCollectionTokens(
+    col: CatalogListSummary,
+    foldedTokens: List<String>,
+): Boolean {
+    val foldedTitle = normalizeForSearchFolded(stripInlineMathDelimiters(col.title))
+    val foldedRawTitle = normalizeForSearchFolded(col.title)
+    val foldedSlug = normalizeForSearchFolded(col.slug)
+    return foldedTokens.all { tok ->
+        foldedTitle.contains(tok) || foldedRawTitle.contains(tok) || foldedSlug.contains(tok)
     }
 }
 
 private fun resolveSearchDiaryMatches(
-    searchQuery: String,
+    cleanQuery: String,
     workspaceSearch: WorkspaceSearchResult,
     catalog: CatalogSnapshot,
     includeWhenBlank: Boolean,
 ): List<DiaryEntryItem> {
-    val cleanQuery = searchQuery.trim().trimStart('#').trim()
     if (cleanQuery.isEmpty()) {
         return if (includeWhenBlank) catalog.recentDiaryEntries else emptyList()
     }
@@ -328,43 +451,33 @@ private fun resolveSearchDiaryMatches(
 
 private fun computeSearchScopeCounts(
     searchResults: List<InboxEntry>,
-    catalogTotalCount: Int,
-    listTotalCount: Int,
-    diaryTotalCount: Int,
+    totals: SearchScopeTotals,
     hasQuery: Boolean,
 ): Map<SearchScopeFilter, Int> {
     if (!hasQuery) {
         return buildMap {
-            if (catalogTotalCount > 0) put(SearchScopeFilter.CATALOG, catalogTotalCount)
-            if (listTotalCount > 0) put(SearchScopeFilter.LISTS, listTotalCount)
-            if (diaryTotalCount > 0) put(SearchScopeFilter.DIARY, diaryTotalCount)
+            if (totals.feeds > 0) put(SearchScopeFilter.FEEDS, totals.feeds)
+            if (totals.catalog > 0) put(SearchScopeFilter.CATALOG, totals.catalog)
+            if (totals.lists > 0) put(SearchScopeFilter.LISTS, totals.lists)
+            if (totals.diary > 0) put(SearchScopeFilter.DIARY, totals.diary)
         }
     }
     return SearchScopeFilter.entries
-        .associateWith { scope ->
-            countForSearchScope(
-                scope = scope,
-                searchResults = searchResults,
-                catalogTotalCount = catalogTotalCount,
-                listTotalCount = listTotalCount,
-                diaryTotalCount = diaryTotalCount,
-            )
-        }
+        .associateWith { scope -> countForSearchScope(scope, searchResults, totals) }
         .filterValues { it > 0 }
 }
 
 private fun countForSearchScope(
     scope: SearchScopeFilter,
     searchResults: List<InboxEntry>,
-    catalogTotalCount: Int,
-    listTotalCount: Int,
-    diaryTotalCount: Int,
+    totals: SearchScopeTotals,
 ): Int =
     when (scope) {
-        SearchScopeFilter.CATALOG -> catalogTotalCount
-        SearchScopeFilter.LISTS -> listTotalCount
-        SearchScopeFilter.DIARY -> diaryTotalCount
+        SearchScopeFilter.FEEDS -> totals.feeds
+        SearchScopeFilter.CATALOG -> totals.catalog
+        SearchScopeFilter.LISTS -> totals.lists
+        SearchScopeFilter.DIARY -> totals.diary
         SearchScopeFilter.ALL ->
-            searchResults.size + catalogTotalCount + listTotalCount + diaryTotalCount
+            searchResults.size + totals.feeds + totals.catalog + totals.lists + totals.diary
         else -> searchResults.count { matchesSearchScopeFilter(it, scope) }
     }

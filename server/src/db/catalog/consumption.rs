@@ -917,8 +917,10 @@ impl CatalogRepo<'_> {
         Ok(rows.into_iter().collect())
     }
 
-    /// Searches diary logs matching `query` via `entries_fts` (`title`/`creators`/`summary`)
-    /// or `consumption_log.notes`, returning newest entries first up to `limit`.
+    /// Searches diary logs matching `query` via `entries_fts` (`title`/`creators`/`summary`),
+    /// `consumption_log.notes`, or subscribed feed titles (including multi-term cross-field
+    /// queries combining feed title with entry metadata/notes), returning newest entries first up
+    /// to `limit`.
     pub async fn search_diary_logs(
         &self,
         query: &str,
@@ -926,48 +928,63 @@ impl CatalogRepo<'_> {
     ) -> DbResult<Vec<ConsumptionLogView>> {
         let trimmed = query.trim();
         let terms = crate::db::ItemFilter::tokenize_search_terms(trimmed);
-        if terms.is_empty() {
+        let Some(fts_query) =
+            crate::db::search_sql::build_scoped_fts_query(&terms, "title creators summary")
+        else {
             return Ok(Vec::new());
-        }
+        };
         let cap = i64::try_from(limit.clamp(1, 200)).unwrap_or(20);
-        let fts_query = terms
-            .iter()
-            .map(|t| format!("{{title creators summary}}: {}", t.fts_clause))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let bounded_q: String = trimmed.chars().take(256).collect();
-        let notes_pattern = format!("%{}%", crate::db::escape_like_literal(&bounded_q));
+        let notes_filter = crate::db::search_sql::clean_notes_search_pattern(trimmed);
 
         let mut tx = crate::db::begin_read(self.pool).await?;
-        // Split FTS and notes branches with UNION so FTS drives its branch and the partial index
-        // `idx_consumption_log_notes_id` drives the notes branch without scanning 200k NULL notes.
-        let log_rows: Vec<ConsumptionLogRow> = sqlx::query_as(
+        let matched_feeds =
+            crate::db::FeedRepo::find_matching_feed_ids_in_conn(tx.conn(), &terms).await?;
+
+        // Split FTS, notes, and precomputed matched-feed branches with UNION so FTS drives its
+        // branch, partial index `idx_consumption_log_notes_id` drives notes, and precomputed feed
+        // IDs drive feed-title / cross-field matches without ever scanning 200k NULL-note songs.
+        let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT id, entry_id, ts, status, notes, created_at
              FROM (
                  SELECT cl.id, cl.entry_id, cl.ts, cl.status, cl.notes, cl.created_at
                  FROM entries_fts f
                  JOIN entries e ON e.rowid = f.rowid
                  CROSS JOIN consumption_log cl ON cl.entry_id = e.id
-                 WHERE entries_fts MATCH ?
-                   AND e.merged_into_id IS NULL
-                   AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')
-                 UNION
-                 SELECT cl.id, cl.entry_id, cl.ts, cl.status, cl.notes, cl.created_at
-                 FROM consumption_log cl
-                 JOIN entries e ON e.id = cl.entry_id
-                 WHERE cl.notes IS NOT NULL
-                   AND cl.notes LIKE ? ESCAPE '\\'
-                   AND e.merged_into_id IS NULL
-                   AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')
-             )
+                 WHERE entries_fts MATCH ",
+        );
+        qb.push_bind(fts_query).push(
+            " AND e.merged_into_id IS NULL
+                   AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')",
+        );
+        if let Some((ref clean_notes, ref notes_pattern)) = notes_filter {
+            qb.push(
+                " UNION
+                  SELECT cl.id, cl.entry_id, cl.ts, cl.status, cl.notes, cl.created_at
+                  FROM consumption_log cl
+                  JOIN entries e ON e.id = cl.entry_id
+                  WHERE cl.notes IS NOT NULL
+                    AND ",
+            );
+            crate::db::search_sql::append_text_matches_substring(
+                &mut qb,
+                "cl.notes",
+                clean_notes,
+                notes_pattern,
+            );
+            qb.push(
+                " AND e.merged_into_id IS NULL
+                  AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')",
+            );
+        }
+        append_diary_search_feed_branches(&mut qb, &terms, &matched_feeds);
+        qb.push(
+            " )
              ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ts) DESC, id DESC
-             LIMIT ?",
+             LIMIT ",
         )
-        .bind(&fts_query)
-        .bind(&notes_pattern)
-        .bind(cap)
-        .fetch_all(tx.conn())
-        .await?;
+        .push_bind(cap);
+
+        let log_rows: Vec<ConsumptionLogRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
 
         let unique_entry_ids: Vec<String> = log_rows
             .iter()
@@ -1285,6 +1302,67 @@ impl CatalogRepo<'_> {
                 (1..=12).contains(&m).then(|| (m, usize::try_from(cnt).unwrap_or(0)))
             })
             .collect())
+    }
+}
+
+fn append_diary_search_feed_branches(
+    qb: &mut QueryBuilder<Sqlite>,
+    terms: &[crate::db::SearchTerm],
+    matched_feeds: &crate::db::search_sql::MatchedCollectionIds,
+) {
+    if let Some(all_json) = matched_feeds.all_terms_json() {
+        qb.push(
+            " UNION
+              SELECT cl.id, cl.entry_id, cl.ts, cl.status, cl.notes, cl.created_at
+              FROM (SELECT DISTINCT ce_mf.entry_id
+                    FROM collection_entries ce_mf
+                    WHERE ce_mf.collection_id IN (SELECT value FROM json_each(",
+        )
+        .push_bind(all_json)
+        .push(
+            "))) mf_e
+              JOIN entries e ON e.id = mf_e.entry_id
+              CROSS JOIN consumption_log cl ON cl.entry_id = e.id
+              WHERE e.merged_into_id IS NULL
+                AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')",
+        );
+    }
+    if terms.len() > 1
+        && let Some(any_json) = matched_feeds.any_term_json()
+    {
+        qb.push(
+            " UNION
+              SELECT cl.id, cl.entry_id, cl.ts, cl.status, cl.notes, cl.created_at
+              FROM (SELECT DISTINCT ce_af.entry_id
+                    FROM collection_entries ce_af
+                    WHERE ce_af.collection_id IN (SELECT value FROM json_each(",
+        )
+        .push_bind(any_json)
+        .push(
+            "))) af_e
+              JOIN entries e ON e.id = af_e.entry_id
+              CROSS JOIN consumption_log cl ON cl.entry_id = e.id
+              WHERE e.merged_into_id IS NULL
+                AND e.kind NOT IN ('artist', 'podcast', 'publication', 'channel')",
+        );
+        for (idx, term) in terms.iter().enumerate() {
+            let term_fts = format!("{{title creators summary}}: {}", term.fts_clause);
+            qb.push(" AND (e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ")
+                .push_bind(term_fts)
+                .push(") OR (cl.notes IS NOT NULL AND ");
+            crate::db::search_sql::append_text_matches_substring(
+                qb,
+                "cl.notes",
+                &term.raw_token,
+                &term.like_pattern,
+            );
+            qb.push(")");
+            if let Some(pt_json) = matched_feeds.per_term_json(idx) {
+                qb.push(" OR ");
+                crate::db::search_sql::append_entry_in_json_collection_ids(qb, "e.id", &pt_json);
+            }
+            qb.push(")");
+        }
     }
 }
 

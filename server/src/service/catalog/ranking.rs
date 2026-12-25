@@ -351,7 +351,7 @@ impl CatalogService<'_> {
                     compared_ids_in_col.iter().cloned().collect();
                 let uncompared_matching = self
                     .repo
-                    .count_collection_zero_band_filtered(
+                    .count_collection_zero_band_with_search(
                         &meta.collection.id,
                         false,
                         effective_status,
@@ -385,14 +385,32 @@ impl CatalogService<'_> {
             .tier
             .map(|t| t.to_ascii_uppercase())
             .filter(|t| matches!(t, 'S' | 'A' | 'B' | 'C' | 'D'));
-        let needle = filter
-            .query
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-            .map(|q| q.chars().take(256).collect::<String>().to_lowercase());
+        let raw_query = filter.query.map(str::trim).filter(|q| !q.is_empty());
+        let search_terms = raw_query.map(crate::db::ItemFilter::tokenize_search_terms);
+        let matched_feeds = match search_terms.as_deref() {
+            Some(terms) if !terms.is_empty() => self.repo.find_matching_feed_ids(terms).await?,
+            _ => crate::db::search_sql::MatchedCollectionIds::default(),
+        };
+        let compared_feed_memberships: HashMap<String, HashSet<String>> =
+            if !matched_feeds.any_term.is_empty() && !compared_ids_in_col.is_empty() {
+                self.repo
+                    .entry_collection_memberships_in(&compared_ids_in_col, &matched_feeds.any_term)
+                    .await?
+            } else {
+                HashMap::new()
+            };
+        let per_term_feed_sets: Vec<HashSet<&str>> = matched_feeds
+            .per_term
+            .iter()
+            .map(|ids| ids.iter().map(String::as_str).collect())
+            .collect();
+        let sql_search = search_terms.as_deref().map(|terms| crate::db::CollectionSearchFilter {
+            terms,
+            matched_feeds: &matched_feeds,
+        });
         let is_unfiltered = target_tier.is_none()
             && filter.kind.is_none()
-            && needle.is_none()
+            && raw_query.is_none()
             && !status_narrows_pool;
 
         let make_row =
@@ -406,7 +424,13 @@ impl CatalogService<'_> {
         let mut above_filtered: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.above.iter().enumerate() {
             if stub_matches_status(&stub.id)
-                && stub_matches_kind_and_query(stub, filter.kind, needle.as_deref())
+                && stub_matches_kind_and_query(
+                    stub,
+                    filter.kind,
+                    search_terms.as_deref(),
+                    compared_feed_memberships.get(&stub.id),
+                    &per_term_feed_sets,
+                )
             {
                 let row_tier = compared_tiers.get(&stub.id).copied();
                 if target_tier.is_none() || target_tier == row_tier {
@@ -418,7 +442,13 @@ impl CatalogService<'_> {
         let mut below_candidates: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.below.iter().enumerate() {
             if stub_matches_status(&stub.id)
-                && stub_matches_kind_and_query(stub, filter.kind, needle.as_deref())
+                && stub_matches_kind_and_query(
+                    stub,
+                    filter.kind,
+                    search_terms.as_deref(),
+                    compared_feed_memberships.get(&stub.id),
+                    &per_term_feed_sets,
+                )
             {
                 let row_tier = compared_tiers.get(&stub.id).copied();
                 if target_tier.is_none() || target_tier == row_tier {
@@ -451,17 +481,17 @@ impl CatalogService<'_> {
                     }
                 }
             }
-            let z_total = if filter.kind.is_none() && needle.is_none() && !status_narrows_pool {
+            let z_total = if filter.kind.is_none() && raw_query.is_none() && !status_narrows_pool {
                 full_total.saturating_sub(exclude_ids.len())
             } else {
                 self.repo
-                    .count_collection_zero_band_filtered(
+                    .count_collection_zero_band_with_search(
                         &meta.collection.id,
                         false,
                         pool_status_for_zero,
                         engaged_ids,
                         filter.kind,
-                        filter.query,
+                        sql_search,
                         &exclude_ids,
                     )
                     .await?
@@ -477,7 +507,13 @@ impl CatalogService<'_> {
                     let row_tier = compared_tiers.get(&e.id).copied().or(uncompared_tier);
                     row_tier == target_tier
                         && stub_matches_status(&e.id)
-                        && stub_matches_kind_and_query(e, filter.kind, needle.as_deref())
+                        && stub_matches_kind_and_query(
+                            e,
+                            filter.kind,
+                            search_terms.as_deref(),
+                            compared_feed_memberships.get(&e.id),
+                            &per_term_feed_sets,
+                        )
                 })
                 .collect();
             matched_stubs.sort_by(cmp_stub_title_id_ascii);
@@ -493,16 +529,16 @@ impl CatalogService<'_> {
 
         // 4th band: unengaged & uncompared entries when viewing `status=all` on an engaged-default list.
         let unengaged_total_matching = if is_expanding_to_all && target_tier.is_none() {
-            if filter.kind.is_none() && needle.is_none() {
+            if filter.kind.is_none() && raw_query.is_none() {
                 meta.all_total_count.saturating_sub(full_total)
             } else {
                 self.repo
-                    .count_collection_unengaged_filtered(
+                    .count_collection_unengaged_with_search(
                         &meta.collection.id,
                         false,
                         engaged_ids,
                         filter.kind,
-                        filter.query,
+                        sql_search,
                     )
                     .await?
             }
@@ -547,13 +583,13 @@ impl CatalogService<'_> {
                 } else if z_limit > 0 {
                     let zero_entries = self
                         .repo
-                        .load_collection_zero_band_slice_with_added_at(
+                        .load_collection_zero_band_slice_with_search(
                             &meta.collection.id,
                             false,
                             pool_status_for_zero,
                             engaged_ids,
                             filter.kind,
-                            filter.query,
+                            sql_search,
                             &exclude_ids,
                             z_limit,
                             z_offset,
@@ -599,12 +635,12 @@ impl CatalogService<'_> {
                 if u_limit > 0 {
                     let unengaged_entries = self
                         .repo
-                        .load_collection_unengaged_slice_with_added_at(
+                        .load_collection_unengaged_slice_with_search(
                             &meta.collection.id,
                             false,
                             engaged_ids,
                             filter.kind,
-                            filter.query,
+                            sql_search,
                             u_limit,
                             u_offset,
                         )
@@ -1202,20 +1238,45 @@ fn cmp_stub_title_id_ascii(a: &ComparedMemberStub, b: &ComparedMemberStub) -> st
 fn stub_matches_kind_and_query(
     entry: &ComparedMemberStub,
     kind: Option<EntryKind>,
-    lower_needle: Option<&str>,
+    search_terms: Option<&[crate::db::SearchTerm]>,
+    entry_feed_ids: Option<&HashSet<String>>,
+    per_term_feed_sets: &[HashSet<&str>],
 ) -> bool {
     if let Some(k) = kind
         && entry.kind != k
     {
         return false;
     }
-    if let Some(q) = lower_needle {
-        let title_hit = entry.title.to_lowercase().contains(q);
-        let creator_hit = entry.creators.iter().any(|c| c.to_lowercase().contains(q));
-        let year_hit = entry.release_year.is_some_and(|y| y.to_string().contains(q));
-        if !title_hit && !creator_hit && !year_hit {
-            return false;
-        }
+    let Some(terms) = search_terms else {
+        return true;
+    };
+    if terms.is_empty() {
+        return false;
     }
-    true
+    let mut title_haystacks = Vec::with_capacity(2);
+    crate::db::search_sql::push_plain_and_raw_variants(&mut title_haystacks, &entry.title, true);
+    let folded_creators: Vec<String> = entry
+        .creators
+        .iter()
+        .map(|c| {
+            crate::db::search_sql::normalize_folded_whitespace(
+                &roche_core::math::strip_inline_math_delimiters(c),
+            )
+        })
+        .collect();
+    let year_str = entry.release_year.map(|y| y.to_string());
+    terms.iter().enumerate().all(|(idx, term)| {
+        let feed_hit = entry_feed_ids.is_some_and(|fids| {
+            per_term_feed_sets
+                .get(idx)
+                .is_some_and(|pt| fids.iter().any(|fid| pt.contains(fid.as_str())))
+        });
+        if feed_hit {
+            return true;
+        }
+        let needle = term.folded_token.as_str();
+        title_haystacks.iter().any(|h| h.contains(needle))
+            || folded_creators.iter().any(|c| c.contains(needle))
+            || year_str.as_deref().is_some_and(|y| y.contains(needle))
+    })
 }

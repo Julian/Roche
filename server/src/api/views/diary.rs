@@ -65,6 +65,7 @@ pub(in crate::api) struct DiaryPagePayload {
     diary_tiers: HashMap<String, char>,
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
+    entry_feed_titles: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn diary_page_get(
@@ -128,12 +129,18 @@ pub(in crate::api) async fn diary_page_get(
     let year_counts: Vec<(i32, usize)> = year_counts_map.into_iter().rev().collect();
 
     let mut hydration = ViewHydrationInput::default();
+    let mut entry_ids = Vec::with_capacity(entries.len());
     for e in &entries {
         hydration.push_entry(&e.entry, false);
+        entry_ids.push(e.entry.id.clone());
     }
     let catalog_entries: Vec<CatalogEntry> = entries.iter().map(|e| e.entry.clone()).collect();
-    let (meta, diary_tiers) =
-        tokio::join!(hydration.hydrate(&service), catalog.load_tiers_for_entries(&catalog_entries));
+    let (meta, diary_tiers, entry_feed_titles_res) = tokio::join!(
+        hydration.hydrate(&service),
+        catalog.load_tiers_for_entries(&catalog_entries),
+        catalog_repo.load_primary_feed_titles_for_entries(&entry_ids),
+    );
+    let entry_feed_titles = entry_feed_titles_res?;
     for entry in &mut entries {
         sanitize_catalog_creators(&mut entry.entry);
     }
@@ -154,6 +161,7 @@ pub(in crate::api) async fn diary_page_get(
         diary_tiers,
         title_html: meta.title_html,
         title_plain: meta.title_plain,
+        entry_feed_titles,
     }))
 }
 
@@ -176,6 +184,7 @@ pub(in crate::api) struct QueuesPayload {
     title_plain: HashMap<String, String>,
     favicon_candidates: HashMap<String, Vec<String>>,
     entry_durations: HashMap<String, i64>,
+    entry_feed_titles: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn queues_get(
@@ -213,22 +222,24 @@ pub(in crate::api) async fn queues_get(
     total_items = total_items.saturating_add(in_progress_only_count);
 
     let mut hydration = ViewHydrationInput::default();
-    let mut duration_entry_ids = Vec::new();
+    let mut entry_ids = Vec::new();
     for q in &queues {
         for r in &q.rows {
             hydration.push_entry(&r.entry, true);
-            duration_entry_ids.push(r.entry.id.clone());
+            entry_ids.push(r.entry.id.clone());
         }
     }
     for row in &in_progress {
         hydration.push_in_progress(row);
-        duration_entry_ids.push(row.entry_id().to_owned());
+        entry_ids.push(row.entry_id().to_owned());
     }
-    let (meta, entry_durations_res) = tokio::join!(
+    let (meta, entry_durations_res, entry_feed_titles_res) = tokio::join!(
         hydration.hydrate(&service),
-        service.load_entry_durations(&duration_entry_ids),
+        service.load_entry_durations(&entry_ids),
+        catalog_repo.load_primary_feed_titles_for_entries(&entry_ids),
     );
     let entry_durations = entry_durations_res?;
+    let entry_feed_titles = entry_feed_titles_res?;
 
     let mut favicon_candidates = HashMap::new();
     for row in &mut in_progress {
@@ -268,6 +279,7 @@ pub(in crate::api) async fn queues_get(
         title_plain: meta.title_plain,
         favicon_candidates,
         entry_durations,
+        entry_feed_titles,
     }))
 }
 

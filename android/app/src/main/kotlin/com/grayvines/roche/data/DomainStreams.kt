@@ -64,6 +64,8 @@ internal data class ReaderDomainData(
 internal data class SearchDomainData(
     val recentEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
+    val feeds: List<FeedItem> = emptyList(),
+    val feedsLoaded: Boolean = false,
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),

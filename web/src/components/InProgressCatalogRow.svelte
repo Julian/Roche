@@ -7,6 +7,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
@@ -20,6 +21,7 @@
     notes?: string | null;
     titleHtml?: string;
     titlePlain?: string;
+    feedTitle?: string;
     artistLinks?: Record<string, string>;
     isReader?: boolean;
     isSubscribedFeed?: boolean;
@@ -37,6 +39,7 @@
     notes = null,
     titleHtml,
     titlePlain,
+    feedTitle,
     artistLinks = {},
     isReader = false,
     isSubscribedFeed = false,
@@ -71,6 +74,8 @@
       hasActiveTvDevice: Boolean(smartTube.activeDevice),
     }),
   );
+
+  let displayFeedTitle = $derived(distinctFeedTitle(feedTitle, entry.creators));
 
   function handleVideoPrimaryClick(e: MouseEvent): void {
     smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget);
@@ -166,6 +171,9 @@
           <span class="byline-item">
             <CreatorLinks creators={entry.creators} {artistLinks} />
           </span>
+        {/if}
+        {#if displayFeedTitle}
+          <span class="byline-item">{displayFeedTitle}</span>
         {/if}
         {#if entry.release_year}
           <span class="byline-item">{entry.release_year}</span>

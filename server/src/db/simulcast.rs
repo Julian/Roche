@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use super::{
-    CatalogRepo, ContentType, DbError, DbResult, EntryKind, FeedType, Item, ItemFilter, WriteLock,
-    WriteTx,
+    CatalogRepo, ContentType, DbError, DbResult, EntryKind, FeedRepo, FeedType, Item, ItemFilter,
+    WriteLock, WriteTx,
     content_codec::{CONTENT_HTML_VALUE_SQL, DecodedContentHtml},
     entries_core::{
         ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DEFAULT_CONTENT_TYPE_SQL,
@@ -26,6 +26,7 @@ use super::{
     escape_like_literal,
     items::MAX_SEARCH_QUERY_CHARS,
     query_util::{SQLITE_BIND_CHUNK, push_bound_id_list},
+    search_sql,
 };
 use crate::util::clock::now_utc;
 
@@ -1007,11 +1008,21 @@ impl<'a> SimulcastRepo<'a> {
         .await?;
         let excluded_ids: Vec<String> = excluded_set.into_iter().collect();
 
-        let bounded_q: Option<String> = query
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(MAX_SEARCH_QUERY_CHARS).collect());
-        let fts_query = bounded_q.as_deref().and_then(ItemFilter::build_fts_query);
+        let bounded_q: Option<String> = query.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+            let pre_bounded: String = s.chars().take(MAX_SEARCH_QUERY_CHARS * 2).collect();
+            let nfc = roche_core::identity_norm::normalize_nfc(&pre_bounded);
+            nfc.chars().take(MAX_SEARCH_QUERY_CHARS).collect()
+        });
+        let search_terms = bounded_q.as_deref().map_or_default(ItemFilter::tokenize_search_terms);
+        let fts_query = ItemFilter::join_fts_terms(&search_terms);
+        let matched_feeds = if search_terms.is_empty() {
+            search_sql::MatchedCollectionIds::default()
+        } else {
+            FeedRepo::find_matching_feed_ids_in_conn(&mut conn, &search_terms).await?
+        };
+        let all_feeds_json = matched_feeds.all_terms_json();
+        let any_feeds_json =
+            (search_terms.len() > 1).then(|| matched_feeds.any_term_json()).flatten();
 
         // Two-phase CTE: filter/sort/LIMIT IDs first using `entries_fts` and indexed membership
         // checks, then hydrate `fs_primary` / `entry_media` only for the `<= 50` returned rows.
@@ -1036,19 +1047,35 @@ impl<'a> SimulcastRepo<'a> {
             if let Some(ref fq) = fts_query {
                 qb.push(" AND (i.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ")
                     .push_bind(fq.clone())
-                    .push(
-                        ") OR EXISTS (
-                          SELECT 1
-                          FROM collection_entries ce_fs
-                          JOIN feed_sources fs_s ON fs_s.collection_id = ce_fs.collection_id
-                          LEFT JOIN entries fe_s ON fe_s.id = fs_s.collection_id
-                          WHERE ce_fs.entry_id = i.id
-                            AND COALESCE(NULLIF(TRIM(fs_s.feed_title), ''), fe_s.title, '') LIKE ",
-                    )
-                    .push_bind(pattern.clone())
-                    .push(r" ESCAPE '\') OR COALESCE(i.url, '') LIKE ")
+                    .push(") OR COALESCE(i.url, '') LIKE ")
                     .push_bind(pattern)
-                    .push(r" ESCAPE '\')");
+                    .push(r" ESCAPE '\'");
+                if let Some(ref all_json) = all_feeds_json {
+                    qb.push(" OR ");
+                    search_sql::append_entry_in_json_collection_ids(&mut qb, "i.id", all_json);
+                }
+                if let Some(ref any_json) = any_feeds_json {
+                    qb.push(" OR (");
+                    search_sql::append_entry_in_json_collection_ids(&mut qb, "i.id", any_json);
+                    for (idx, term) in search_terms.iter().enumerate() {
+                        qb.push(
+                            " AND (i.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ",
+                        )
+                        .push_bind(term.fts_clause.clone())
+                        .push(") OR COALESCE(i.url, '') LIKE ")
+                        .push_bind(term.like_pattern.clone())
+                        .push(r" ESCAPE '\'");
+                        if let Some(pt_json) = matched_feeds.per_term_json(idx) {
+                            qb.push(" OR ");
+                            search_sql::append_entry_in_json_collection_ids(
+                                &mut qb, "i.id", &pt_json,
+                            );
+                        }
+                        qb.push(")");
+                    }
+                    qb.push(")");
+                }
+                qb.push(")");
             } else {
                 qb.push(" AND 1 = 0");
             }

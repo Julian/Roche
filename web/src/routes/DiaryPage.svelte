@@ -13,7 +13,9 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { filterDiaryLogs } from '../lib/utils/diaryFilter';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     consumptionStatusLabel,
     entryKindLabel,
@@ -90,20 +92,22 @@
     }
   }
 
-  let monthGroups = $derived.by(() => {
+  let visibleEntries = $derived.by(() => {
     if (!data) return [];
-    const q = localFilter.trim().toLowerCase();
-    const visible = q
-      ? data.entries.filter((e) => {
-          const basePlain = data?.title_plain[e.entry.id] ?? e.entry.title;
-          const dearrowTitle = dearrow.peekTitle(e.entry.url, basePlain);
-          return `${e.entry.title} ${basePlain} ${dearrowTitle} ${e.entry.creators.join(' ')} ${e.notes ?? ''}`
-            .toLowerCase()
-            .includes(q);
-        })
-      : data.entries;
+    return filterDiaryLogs(
+      data.entries,
+      localFilter,
+      data.title_plain,
+      (url, originalTitle) => dearrow.peekTitle(url, originalTitle),
+      data.entry_feed_titles,
+    );
+  });
+
+  let filteredEntryCount = $derived(visibleEntries.length);
+
+  let monthGroups = $derived.by(() => {
     const groups: Array<{ label: string; entries: ConsumptionLogView[] }> = [];
-    for (const log of visible) {
+    for (const log of visibleEntries) {
       const label = formatMonthYear(log.ts);
       const last = groups[groups.length - 1];
       if (last && last.label === label) {
@@ -223,7 +227,13 @@
       <div class="list-detail-title-group">
         <h2>Diary</h2>
         {#if data}
-          <span class="list-count-badge">{data.total_for_filter}</span>
+          <span class="list-count-badge">
+            {#if localFilter.trim()}
+              {filteredEntryCount} of {data.total_for_filter}
+            {:else}
+              {data.total_for_filter}
+            {/if}
+          </span>
         {/if}
       </div>
 
@@ -240,7 +250,7 @@
     </div>
 
     <div class="diary-toolbar">
-      <div class="pill-bar diary-toolbar-pills mt-0 mb-0" role="group" aria-label="Filter by status">
+      <nav class="pill-bar diary-toolbar-pills mt-0 mb-0" aria-label="Filter by status">
         {#each [
           { key: 'consumed', label: 'Finished' },
           { key: 'started', label: 'Started' },
@@ -255,14 +265,14 @@
             {st.label}
           </a>
         {/each}
-      </div>
+      </nav>
 
       <div class="diary-search-wrap search-kbd-wrap">
         <label for="roche-diary-search" class="sr-only">Filter diary entries</label>
         <input
           id="roche-diary-search"
           type="search"
-          placeholder="Filter page…"
+          placeholder="Filter page by title, author, feed, or notes…"
           bind:value={localFilter}
           use:registerPageSearch
         />
@@ -273,7 +283,7 @@
     </div>
 
     {#if data && (data.non_song_kind_counts.length > 0 || data.has_songs)}
-      <div class="pill-bar" aria-label="Filter by media type">
+      <nav class="pill-bar" aria-label="Filter by media type">
         <a
           class="pill"
           class:is-active={!normalizedKindParam}
@@ -306,7 +316,7 @@
             All (incl. songs)
           </a>
         {/if}
-      </div>
+      </nav>
     {/if}
 
     {#if errorMsg}
@@ -328,12 +338,28 @@
         </p>
       {:else if monthGroups.length === 0}
         <div class="diary-empty-filter">
-          <p class="empty mt-0 mb-sm">No diary logs match the current filters.</p>
-          {#if hasActiveFilters}
-            <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
-              Clear filters
-            </button>
+          {#if localFilter.trim() && data.total_pages > 1}
+            <p class="empty mt-0 mb-sm">
+              No diary logs on page {data.page_num} of {data.total_pages} match “{localFilter.trim()}”.
+            </p>
+          {:else}
+            <p class="empty mt-0 mb-sm">No diary logs match the current filters.</p>
           {/if}
+          <div class="flex-row flex-center">
+            {#if localFilter.trim() && data.total_pages > 1}
+              <a
+                class="btn btn-small btn-primary"
+                href={`/search?q=${encodeURIComponent(localFilter.trim())}`}
+              >
+                Search all diary logs
+              </a>
+            {/if}
+            {#if hasActiveFilters}
+              <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
+                Clear filters
+              </button>
+            {/if}
+          </div>
         </div>
       {:else if viewMode.mode === 'list'}
         {#each monthGroups as group, idx (`${idx}-${group.label}`)}
@@ -348,6 +374,10 @@
                 titleHtml: data.title_html[log.entry.id],
               })}
               {@const plainTitle = dearrowState.title}
+              {@const feedTitle = distinctFeedTitle(
+                data.entry_feed_titles?.[log.entry.id],
+                log.entry.creators,
+              )}
               {@const entryHref = resolveCatalogEntryHref(log.entry, {
                 subscribedFeedIds,
                 returnTo: router.fullPath,
@@ -380,6 +410,10 @@
                   <div class="diary-meta">
                     {#if log.entry.creators.length > 0}
                       <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                      ·
+                    {/if}
+                    {#if feedTitle}
+                      <span>{feedTitle}</span>
                       ·
                     {/if}
                     <span>{entryKindLabel(log.entry.kind)}</span>
@@ -427,6 +461,7 @@
           {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
+          entryFeedTitles={data.entry_feed_titles}
           returnTo={router.fullPath}
         />
       {/if}
@@ -506,8 +541,14 @@
     margin-bottom: 0.85rem;
   }
 
+  .diary-search-wrap {
+    flex: 0 1 21rem;
+    min-width: min(12rem, 100%);
+  }
+
   .diary-search-wrap input {
-    width: 12rem;
+    width: 100%;
+    min-width: 0;
     padding-block: 0.28rem;
     padding-left: 0.55rem;
     font-size: 0.84rem;

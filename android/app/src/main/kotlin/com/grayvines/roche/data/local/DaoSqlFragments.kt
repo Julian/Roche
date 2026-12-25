@@ -94,6 +94,9 @@ internal const val LIST_STATUS_FILTER_PREDICATE =
 internal const val CATALOG_SEARCH_KINDS_IN =
     "('album', 'artist', 'movie', 'tv', 'book', 'game', 'song')"
 
+internal const val NOT_SUBSCRIBED_FEED_WHERE =
+    "NOT EXISTS (SELECT 1 FROM feed_sources fs_ex WHERE fs_ex.collectionId = e.id)"
+
 internal const val ENTRY_SORT_TITLE_EXPR =
     "CASE " +
         "WHEN SUBSTR(LOWER(TRIM(e.title)), 1, 4) = 'the ' " +
@@ -915,7 +918,7 @@ internal const val STARRED_LIVE_ENTRY_IDS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         INBOX_ORDER_BY_DESC
 
-internal const val FEED_STATS_SQL =
+private const val FEED_STATS_SELECT_FROM =
     "SELECT ce.collectionId AS id, " +
         "COALESCE(SUM(CASE WHEN NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
         "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
@@ -930,10 +933,17 @@ internal const val FEED_STATS_SQL =
         "INNER JOIN entries e ON e.id = ce.entryId " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-        "WHERE fe.mergedIntoId IS NULL " +
-        "AND $IS_LIVE_ITEM_WHERE " +
+        "WHERE fe.mergedIntoId IS NULL "
+
+private const val FEED_STATS_TAIL_WHERE_GROUP =
+    "AND $IS_LIVE_ITEM_WHERE " +
         "AND ce.collectionId = $FEED_ID_SUBQUERY " +
         "GROUP BY ce.collectionId"
+
+internal const val FEED_STATS_SQL = "$FEED_STATS_SELECT_FROM$FEED_STATS_TAIL_WHERE_GROUP"
+
+internal const val FEED_STATS_BY_IDS_SQL =
+    "${FEED_STATS_SELECT_FROM}AND fs.collectionId IN (:feedIds) $FEED_STATS_TAIL_WHERE_GROUP"
 
 internal const val TAG_UNREAD_COUNTS_SQL =
     "SELECT ce.collectionId AS id, COUNT(DISTINCT ce.entryId) AS unreadCount " +

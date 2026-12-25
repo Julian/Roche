@@ -10,25 +10,37 @@ import com.grayvines.roche.core.deterministicTagId
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncableTombstone
+import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.catalog.CatalogStore
+import com.grayvines.roche.data.catalog.DiaryEntryItem
+import com.grayvines.roche.data.catalog.GlobalTierIndex
 import com.grayvines.roche.data.catalog.deleteRecentAutoLogInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
+import com.grayvines.roche.data.local.EntryFallbackFeedTitleRow
 import com.grayvines.roche.data.local.EntryStateEntity
+import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.ItemStateRow
 import com.grayvines.roche.data.local.ItemTagRow
+import com.grayvines.roche.data.local.MAX_FTS_QUERY_TOKENS
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.SearchSnippetRow
 import com.grayvines.roche.data.local.TagRow
 import com.grayvines.roche.data.local.TombstoneEntity
+import com.grayvines.roche.data.local.WorkspaceTermMatchSpec
+import com.grayvines.roche.data.local.buildDiaryWorkspaceSearchRawQuery
+import com.grayvines.roche.data.local.buildFtsClauseForRawToken
+import com.grayvines.roche.data.local.buildInboxWorkspaceSearchRawQuery
+import com.grayvines.roche.data.local.buildScopedDiaryFtsClauseForRawToken
 import com.grayvines.roche.data.local.buildSqlContainsPattern
 import com.grayvines.roche.data.local.deleteItemPreservingHistory
 import com.grayvines.roche.data.local.extractFtsTokenQueries
@@ -44,6 +56,7 @@ import com.grayvines.roche.data.local.upsertTag
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.resolveCachedAudioFile
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.isPlayablePodcastMedia
@@ -108,6 +121,10 @@ internal constructor(
         }
     }
 
+    internal suspend fun loadFeedTitlesByEntryIds(
+        entryIds: Collection<String>
+    ): Map<String, String> = loadFeedTitlesByEntryIdsInDao(dao, entryIds)
+
     internal suspend fun loadLiveEntryIdsForFeed(feedId: String): List<String> =
         dao.getLiveEntryIdsForFeed(feedId)
 
@@ -139,60 +156,10 @@ internal constructor(
     internal suspend fun searchWorkspace(
         rawQuery: String,
         catalogLimit: Int = DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT,
+        includeFeeds: Boolean = true,
     ): WorkspaceSearchResult =
         withContext(dispatchers.default) {
-            val cleanQuery = rawQuery.replace("\u0000", "").trim().trimStart('#').trim()
-            if (cleanQuery.isBlank()) {
-                WorkspaceSearchResult()
-            } else {
-                val likePattern = buildSqlContainsPattern(cleanQuery)
-                val tokenQueries = extractFtsTokenQueries(cleanQuery)
-                val matchedItems =
-                    dao.searchFullItemsByTokens(
-                        tokenQueries = tokenQueries,
-                        likePattern = likePattern,
-                    )
-                val entries =
-                    if (matchedItems.isEmpty()) {
-                        emptyList()
-                    } else {
-                        val tagNamesByItemId =
-                            groupSortedTagNamesByItemId(dao.getAllTags(), dao.getAllItemTags())
-                        matchedItems.map { entity ->
-                            toInboxEntry(entity, tagNamesByItemId[entity.id].orEmpty())
-                        }
-                    }
-                val snippetsById = buildFtsSnippetsMap(dao, tokenQueries)
-                val matchedCollectionIds = dao.searchCollectionIdsByTitle(likePattern)
-                val globalTiers = catalog.loadGlobalTiersFast()
-                val matchedDiaryRows =
-                    if (tokenQueries.isNotEmpty()) {
-                        val combinedMatch = tokenQueries.joinToString(" ")
-                        val diaryFtsQuery = "{title creatorsJson} : ($combinedMatch)"
-                        runSuspendCatching {
-                            dao.searchDiaryLogsWithFts(diaryFtsQuery, likePattern)
-                        }
-                            .getOrElse { dao.searchDiaryLogsByLike(likePattern) }
-                    } else {
-                        dao.searchDiaryLogsByLike(likePattern)
-                    }
-                val matchedDiaryLogs = matchedDiaryRows.map { toDiaryEntryItem(it, globalTiers) }
-                val catalogSearch =
-                    catalog.searchCatalogEntries(
-                        rawQuery = cleanQuery,
-                        includeWhenBlank = false,
-                        limit = catalogLimit,
-                        globalTiers = globalTiers,
-                    )
-                WorkspaceSearchResult(
-                    entries = entries,
-                    snippetsByEntryId = snippetsById,
-                    matchedCollectionIds = matchedCollectionIds,
-                    matchedDiaryLogs = matchedDiaryLogs,
-                    matchedCatalogEntries = catalogSearch.matches,
-                    catalogTotalCount = catalogSearch.totalCount,
-                )
-            }
+            executeWorkspaceSearchInDao(dao, catalog, rawQuery, catalogLimit, includeFeeds)
         }
 
     internal suspend fun setArchiveStateWithSnapshot(
@@ -1008,6 +975,182 @@ internal fun shouldAutoFinishState(
         fromAudioPlayback == false -> !isPodcastOrAudioOnly
         else -> true
     }
+}
+
+internal suspend fun loadFeedTitlesByEntryIdsInDao(
+    dao: RocheDao,
+    entryIds: Collection<String>,
+): Map<String, String> {
+    val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (uniqueIds.isEmpty()) return emptyMap()
+    val seen = HashSet<String>(uniqueIds.size)
+    val result = HashMap<String, String>(uniqueIds.size)
+    for (chunk in uniqueIds.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)) {
+        for (row in dao.getPrimaryFeedTitlesForEntries(chunk)) {
+            if (!seen.add(row.entryId)) continue
+            val cleanTitle = row.feedTitle?.trim().orEmpty()
+            if (cleanTitle.isNotEmpty() && !isUrlPlaceholderFeedTitle(cleanTitle, row.feedUrl)) {
+                result[row.entryId] = cleanTitle
+            }
+        }
+    }
+    return result
+}
+
+internal suspend fun executeWorkspaceSearchInDao(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    rawQuery: String,
+    catalogLimit: Int,
+    includeFeeds: Boolean,
+): WorkspaceSearchResult {
+    val rawTokens = tokenizeSearchQuery(rawQuery)
+    if (rawTokens.isEmpty()) return WorkspaceSearchResult()
+    val cleanQuery = cleanSearchQuery(rawQuery).trimStart('#').trim()
+    val allFeeds = dao.getAllFeeds()
+    val terms = buildWorkspaceTermMatchSpecs(dao, allFeeds, rawTokens)
+    val entries = searchWorkspaceInboxEntries(dao, terms)
+    val ftsTokens = rawTokens.flatMap(::extractFtsTokenQueries).take(MAX_FTS_QUERY_TOKENS)
+    val snippetsById = buildFtsSnippetsMap(dao, ftsTokens)
+    val matchedFeeds =
+        if (includeFeeds) searchFeedsFromRows(dao, allFeeds, rawQuery) else emptyList()
+    val likePattern = buildSqlContainsPattern(cleanQuery)
+    val matchedCollectionIds = dao.searchCollectionIdsByTitle(likePattern)
+    val globalTiers = catalog.loadGlobalTiersFast()
+    val matchedDiaryLogs = searchDiaryLogsInDao(dao, terms, likePattern, globalTiers)
+    val catalogSearch =
+        catalog.searchCatalogEntries(
+            rawQuery = cleanQuery,
+            includeWhenBlank = false,
+            limit = catalogLimit,
+            globalTiers = globalTiers,
+        )
+    return WorkspaceSearchResult(
+        entries = entries,
+        snippetsByEntryId = snippetsById,
+        matchedFeeds = matchedFeeds,
+        matchedCollectionIds = matchedCollectionIds,
+        matchedDiaryLogs = matchedDiaryLogs,
+        matchedCatalogEntries = catalogSearch.matches,
+        catalogTotalCount = catalogSearch.totalCount,
+    )
+}
+
+internal suspend fun buildWorkspaceTermMatchSpecs(
+    dao: RocheDao,
+    allFeeds: List<FeedRow>,
+    rawTokens: List<String>,
+): List<WorkspaceTermMatchSpec> {
+    val matchedFeeds = findMatchingFeedIdsByTitle(allFeeds, rawTokens)
+    val perTermTagIds = findMatchingTagIdsPerToken(dao.getAllTags(), rawTokens)
+    val perTermFallbackIds =
+        findMatchingFallbackEntryIdsPerToken(dao.getFallbackFeedTitleRows(), rawTokens)
+    return rawTokens.indices.map { index ->
+        val rawToken = rawTokens[index]
+        val feedIds = matchedFeeds.perTermFeedIds[index]
+        WorkspaceTermMatchSpec(
+            ftsClause = buildFtsClauseForRawToken(rawToken),
+            diaryFtsClause = buildScopedDiaryFtsClauseForRawToken(rawToken),
+            likePattern = buildSqlContainsPattern(rawToken),
+            collectionIds = feedIds + perTermTagIds[index],
+            feedIds = feedIds,
+            fallbackEntryIds = perTermFallbackIds[index],
+        )
+    }
+}
+
+internal fun findMatchingFallbackEntryIdsPerToken(
+    rows: List<EntryFallbackFeedTitleRow>,
+    rawTokens: List<String>,
+): List<Set<String>> {
+    val foldedTokens = rawTokens.map(::normalizeForSearchFolded)
+    if (foldedTokens.isEmpty() || rows.isEmpty()) {
+        return List(foldedTokens.size) { emptySet() }
+    }
+    val perTerm = List(foldedTokens.size) { HashSet<String>() }
+    for (row in rows) {
+        val searchable = resolveSearchableFeedTitle(null, row.fallbackFeedTitle) ?: continue
+        val plain = normalizeForSearchFolded(stripInlineMathDelimiters(searchable))
+        val raw = normalizeForSearchFolded(searchable)
+        for (index in foldedTokens.indices) {
+            val tok = foldedTokens[index]
+            val matched =
+                tok.isNotEmpty() &&
+                    (containsCollectionSearchToken(plain, tok) ||
+                        containsCollectionSearchToken(raw, tok))
+            if (matched) {
+                perTerm[index].add(row.entryId)
+            }
+        }
+    }
+    return perTerm
+}
+
+internal suspend fun searchWorkspaceInboxEntries(
+    dao: RocheDao,
+    terms: List<WorkspaceTermMatchSpec>,
+): List<InboxEntry> {
+    val matchedItems = runSuspendCatching {
+        dao.searchItemsRaw(buildInboxWorkspaceSearchRawQuery(terms))
+    }
+        .getOrDefault(emptyList())
+    if (matchedItems.isEmpty()) return emptyList()
+    val tagNamesByItemId =
+        matchedItems
+            .map { it.id }
+            .distinct()
+            .chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getTagNamesForItems(it) }
+            .groupBy({ it.itemId }, { it.name })
+    return matchedItems.map { entity ->
+        toInboxEntry(entity, tagNamesByItemId[entity.id].orEmpty())
+    }
+}
+
+internal suspend fun searchFeedsFromRows(
+    dao: RocheDao,
+    rawFeeds: List<FeedRow>,
+    rawQuery: String,
+): List<FeedItem> {
+    if (rawFeeds.isEmpty()) return emptyList()
+    val matched =
+        searchAndRankFeeds(
+            feeds = rawFeeds.map { it.toDomainFeedItem(unreadCount = 0) },
+            rawQuery = rawQuery,
+        )
+    if (matched.isEmpty()) return emptyList()
+    val statsById =
+        matched
+            .map { it.id }
+            .chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+            .flatMap { dao.getFeedStatsByIds(it) }
+            .associateBy { it.id }
+    return matched.map { feed ->
+        val stats = statsById[feed.id]
+        if (stats == null) {
+            feed
+        } else {
+            feed.copy(
+                unreadCount = stats.unreadCount,
+                consumedCount = stats.consumedCount,
+                entryCount = stats.entryCount,
+                latestEntryAt = stats.latestEntryAt,
+            )
+        }
+    }
+}
+
+internal suspend fun searchDiaryLogsInDao(
+    dao: RocheDao,
+    terms: List<WorkspaceTermMatchSpec>,
+    likePattern: String,
+    globalTiers: GlobalTierIndex,
+): List<DiaryEntryItem> {
+    val matchedRows = runSuspendCatching {
+        dao.searchDiaryLogsRaw(buildDiaryWorkspaceSearchRawQuery(terms))
+    }
+        .getOrElse { dao.searchDiaryLogsByLike(likePattern) }
+    return matchedRows.map { toDiaryEntryItem(it, globalTiers) }
 }
 
 internal suspend fun buildFtsSnippetsMap(

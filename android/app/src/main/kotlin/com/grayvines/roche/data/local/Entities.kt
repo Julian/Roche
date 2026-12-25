@@ -741,6 +741,17 @@ data class EntryTitleRow(
     val title: String,
 )
 
+data class EntryFeedTitleRow(
+    val entryId: String,
+    val feedTitle: String?,
+    val feedUrl: String,
+)
+
+data class EntryFallbackFeedTitleRow(
+    val entryId: String,
+    val fallbackFeedTitle: String,
+)
+
 data class DiaryLogRow(
     val id: String,
     val entryId: String,

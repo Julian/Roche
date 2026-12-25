@@ -139,6 +139,7 @@ function makePayload(
     title_plain: {},
     favicon_candidates: {},
     entry_durations: {},
+    entry_feed_titles: {},
   };
 }
 

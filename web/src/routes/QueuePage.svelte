@@ -299,6 +299,7 @@
       selectedKind,
       data.title_plain,
       (url, originalTitle) => dearrow.peekTitle(url, originalTitle),
+      data.entry_feed_titles,
     );
   });
 
@@ -312,6 +313,7 @@
           selectedKind,
           data?.title_plain,
           (url, originalTitle) => dearrow.peekTitle(url, originalTitle),
+          data?.entry_feed_titles,
         ),
         totalCount: qview.rows.length,
       }))
@@ -374,6 +376,20 @@
     Boolean(data && (data.in_progress.length > 0 || data.queues.length > 0)),
   );
   let hasAnyContent = $derived(audioQueue.count > 0 || hasWantContent);
+
+  $effect(() => {
+    if (!dearrow.enabled || !filterQuery.trim() || !data) return;
+    const urls: Array<string | null | undefined> = [];
+    for (const row of data.in_progress) {
+      urls.push(row.source === 'item' ? row.item.url : row.entry.url);
+    }
+    for (const qview of data.queues) {
+      for (const row of qview.rows) {
+        urls.push(row.entry.url);
+      }
+    }
+    dearrow.prefetchUrls(urls);
+  });
 
   $effect(() => {
     const q = router.route.query;
@@ -670,7 +686,7 @@
               <input
                 id="queue-filter-input"
                 type="search"
-                placeholder="Filter queue by title, author, or site…"
+                placeholder="Filter queue by title, author, feed, or site…"
                 bind:value={filterQuery}
                 oninput={() => syncUrl()}
                 use:registerPageSearch
@@ -848,6 +864,7 @@
                     notes={row.notes}
                     titleHtml={data.title_html[row.entry.id]}
                     titlePlain={data.title_plain[row.entry.id]}
+                    feedTitle={data.entry_feed_titles?.[row.entry.id]}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
                     isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
@@ -941,6 +958,7 @@
                     showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
                     titleHtml={data.title_html[row.entry.id]}
                     titlePlain={data.title_plain[row.entry.id]}
+                    feedTitle={data.entry_feed_titles?.[row.entry.id]}
                     faviconCandidates={data.favicon_candidates[row.entry.id] ?? []}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}

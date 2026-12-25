@@ -28,6 +28,14 @@ use crate::{
     domain::{CollectionRole, ContentType, EntryKind},
 };
 
+/// Optional SQL-level exclusions for [`CatalogRepo::search_entries_with_options`] applied before
+/// `LIMIT` so workspace search never starves catalog results behind collections or subscribed feeds.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CatalogSearchOptions {
+    pub exclude_collections: bool,
+    pub exclude_subscribed_feeds: bool,
+}
+
 /// Controls how [`CatalogRepo::apply_media_art_enrichment_with_policy`] interacts with user-edited
 /// entries (`metadata_json.edited_hlc`) and existing usable artwork URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,11 +230,22 @@ impl CatalogRepo<'_> {
         }
     }
 
+    #[cfg(test)]
     pub async fn search_entries(
         &self,
         query: Option<&str>,
         kind: Option<EntryKind>,
         limit: usize,
+    ) -> DbResult<Vec<CatalogEntry>> {
+        self.search_entries_with_options(query, kind, limit, CatalogSearchOptions::default()).await
+    }
+
+    pub async fn search_entries_with_options(
+        &self,
+        query: Option<&str>,
+        kind: Option<EntryKind>,
+        limit: usize,
+        options: CatalogSearchOptions,
     ) -> DbResult<Vec<CatalogEntry>> {
         let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(100);
         let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
@@ -238,20 +257,28 @@ impl CatalogRepo<'_> {
              WHERE e.merged_into_id IS NULL
                AND (cs.collection_role IS NULL OR cs.collection_role NOT IN ('system', 'want', 'tag'))"
         ));
+        if options.exclude_collections {
+            qb.push(" AND e.kind != 'collection'");
+        }
+        if options.exclude_subscribed_feeds {
+            qb.push(
+                " AND NOT EXISTS (SELECT 1 FROM feed_sources fs WHERE fs.collection_id = e.id)",
+            );
+        }
         if let Some(k) = kind {
             qb.push(" AND e.kind = ").push_bind(k);
         }
         if let Some(q) = trimmed {
             let terms = crate::db::ItemFilter::tokenize_search_terms(q);
-            if terms.is_empty() {
+            let Some(fts_query) =
+                crate::db::search_sql::build_scoped_fts_query(&terms, "title creators summary")
+            else {
                 return Ok(Vec::new());
-            }
-            let fts_query = terms
-                .iter()
-                .map(|t| format!("{{title creators summary}}: {}", t.fts_clause))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let bounded_q: String = q.chars().take(256).collect();
+            };
+            let pre_bounded: String =
+                q.chars().take(crate::db::MAX_SEARCH_QUERY_CHARS * 2).collect();
+            let nfc_q = roche_core::identity_norm::normalize_nfc(&pre_bounded);
+            let bounded_q: String = nfc_q.chars().take(crate::db::MAX_SEARCH_QUERY_CHARS).collect();
             let escaped = crate::db::escape_like_literal(&bounded_q);
             let ident_pattern = format!("%{escaped}%");
             qb.push(" AND (e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ")
@@ -368,6 +395,103 @@ impl CatalogRepo<'_> {
                     out.entry(lower_title).or_insert(id);
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// Batch-loads the primary subscribed feed's human title (stripped of inline math delimiters)
+    /// for each entry in `entry_ids` belonging to at least one live titled feed, choosing the
+    /// earliest `(added_at ASC, collection_id ASC)` titled feed and never falling back to raw URLs.
+    pub async fn load_primary_feed_titles_for_entries(
+        &self,
+        entry_ids: &[String],
+    ) -> DbResult<HashMap<String, String>> {
+        if entry_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(entry_ids.len());
+        let unique_ids: Vec<&str> = entry_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && seen.insert(*id))
+            .collect();
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.pool.acquire().await?;
+        let rows: Vec<(String, Option<String>, String, String)> =
+            crate::db::query_util::fetch_chunked_by_ids(
+                &mut conn,
+                &unique_ids,
+                "SELECT ce_f.entry_id, fs_s.feed_title, fe_s.title, fs_s.feed_url \
+                 FROM collection_entries ce_f \
+                 JOIN feed_sources fs_s ON fs_s.collection_id = ce_f.collection_id \
+                 JOIN entries fe_s ON fe_s.id = fs_s.collection_id \
+                 WHERE fe_s.merged_into_id IS NULL AND ce_f.entry_id IN (",
+                ") ORDER BY ce_f.entry_id ASC, ce_f.added_at ASC, ce_f.collection_id ASC",
+            )
+            .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for (entry_id, feed_title, entry_title, feed_url) in rows {
+            if out.contains_key(&entry_id) {
+                continue;
+            }
+            let Some(real_title) = crate::db::FeedRepo::resolve_real_feed_title(
+                feed_title.as_deref(),
+                &entry_title,
+                &feed_url,
+            ) else {
+                continue;
+            };
+            let plain = roche_core::math::strip_inline_math_delimiters(real_title);
+            let clean = plain.trim();
+            if !clean.is_empty() {
+                out.insert(entry_id, clean.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Evaluates `terms` once in Rust against all live subscribed feed titles, returning matching
+    /// feed ID sets for list-detail search filtering.
+    pub(crate) async fn find_matching_feed_ids(
+        &self,
+        terms: &[crate::db::items::SearchTerm],
+    ) -> DbResult<crate::db::search_sql::MatchedCollectionIds> {
+        crate::db::FeedRepo::new(self.pool, self.write_lock).find_matching_feed_ids(terms).await
+    }
+
+    /// Batch-loads `(entry_id -> matching collection_ids)` for entries in `entry_ids` belonging to
+    /// any collection in `collection_ids`.
+    pub(crate) async fn entry_collection_memberships_in(
+        &self,
+        entry_ids: &[String],
+        collection_ids: &[String],
+    ) -> DbResult<HashMap<String, HashSet<String>>> {
+        if entry_ids.is_empty() || collection_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let Some(cols_json) = crate::db::search_sql::serialize_ids_json(collection_ids) else {
+            return Ok(HashMap::new());
+        };
+        let mut conn = self.pool.acquire().await?;
+        let rows: Vec<(String, String)> =
+            crate::db::query_util::fetch_chunked_with_builder(&mut conn, entry_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT ce.entry_id, ce.collection_id \
+                     FROM collection_entries ce \
+                     WHERE ce.collection_id IN (SELECT value FROM json_each(",
+                );
+                qb.push_bind(cols_json.clone()).push(")) AND ce.entry_id IN (");
+                crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+        for (entry_id, collection_id) in rows {
+            out.entry(entry_id).or_default().insert(collection_id);
         }
         Ok(out)
     }

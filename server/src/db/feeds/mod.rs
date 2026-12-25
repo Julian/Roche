@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod poll;
+mod search;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
@@ -123,7 +124,7 @@ const FEED_SELECT_STATS_PREFIX: &str = feed_select_sql!(
     ""
 );
 
-fn build_feed_select_with_stats_sql(
+pub(super) fn build_feed_select_with_stats_sql(
     stats_from: &str,
     stats_extra_where: &str,
     outer_tail: &str,
@@ -197,7 +198,7 @@ pub(super) const FEED_SELECT_ACTIVE_POLL_SQL: &str = feed_select_sql!(
 
 #[derive(sqlx::FromRow)]
 #[allow(clippy::struct_excessive_bools)]
-struct RawFeedRow {
+pub(super) struct RawFeedRow {
     id: String,
     feed_type: FeedType,
     url: String,

@@ -1504,50 +1504,11 @@ pub(super) fn append_dynamic_rule_sql_filters_opts(
             );
             qb.push("LOWER(jc.value) LIKE ").push_bind(lower_pat).push(" ESCAPE '\\')");
         } else {
-            let glob_pat = build_unicode_case_insensitive_glob_pattern(creator_needle);
+            let glob_pat =
+                crate::db::search_sql::build_unicode_case_insensitive_glob_pattern(creator_needle);
             qb.push("jc.value GLOB ").push_bind(glob_pat).push(")");
         }
     }
-}
-
-/// Builds a SQLite `GLOB` substring pattern (`*...*`) that matches `needle` case-insensitively
-/// across Unicode code points (SQLite's built-in `LOWER()` / `LIKE` only folds ASCII `A-Z`).
-///
-/// Escapes `GLOB` metacharacters (`*`, `?`, `[`) as `[*]`, `[?]`, `[[]` and emits `[<upper><lower>]`
-/// character classes for cased code points so SQLite's UTF-8-aware `GLOB` matches mixed-case
-/// Cyrillic, Greek, and multi-diacritic Latin names with the same semantics as
-/// [`roche_core::domain::matches_dynamic_collection_rule`].
-fn build_unicode_case_insensitive_glob_pattern(needle: &str) -> String {
-    let lower = needle.to_lowercase();
-    let mut pat = String::with_capacity(lower.len().saturating_mul(4).saturating_add(2));
-    pat.push('*');
-    for ch in lower.chars() {
-        match ch {
-            '*' => pat.push_str("[*]"),
-            '?' => pat.push_str("[?]"),
-            '[' => pat.push_str("[[]"),
-            'σ' | 'ς' => pat.push_str("[Σσς]"),
-            'ß' => pat.push_str("[ẞß]"),
-            _ => {
-                let mut upper_iter = ch.to_uppercase();
-                let first_upper = upper_iter.next();
-                let is_single_distinct_upper =
-                    first_upper.is_some_and(|u| u != ch) && upper_iter.next().is_none();
-                if let Some(u) = first_upper
-                    && is_single_distinct_upper
-                {
-                    pat.push('[');
-                    pat.push(u);
-                    pat.push(ch);
-                    pat.push(']');
-                } else {
-                    pat.push(ch);
-                }
-            }
-        }
-    }
-    pat.push('*');
-    pat
 }
 
 pub fn derive_manual_collection_slug_and_id(
@@ -1560,8 +1521,10 @@ pub fn derive_manual_collection_slug_and_id(
 }
 
 impl CatalogRepo<'_> {
-    /// Searches entries across all Want queues using `entries_fts` (`title`/`creators`/`summary`)
-    /// or `want_notes` in `metadata_json`, returning queue metadata alongside each matched entry.
+    /// Searches entries across all Want queues using `entries_fts` (`title`/`creators`/`summary`),
+    /// `want_notes` in `metadata_json`, or subscribed feed titles (including multi-term cross-field
+    /// queries combining feed title with entry metadata/notes), returning queue metadata alongside
+    /// each matched entry.
     pub async fn search_want_entries(
         &self,
         query: &str,
@@ -1569,20 +1532,21 @@ impl CatalogRepo<'_> {
     ) -> DbResult<Vec<WantSearchMatch>> {
         let trimmed = query.trim();
         let terms = crate::db::ItemFilter::tokenize_search_terms(trimmed);
-        if terms.is_empty() {
+        let Some(fts_query) =
+            crate::db::search_sql::build_scoped_fts_query(&terms, "title creators summary")
+        else {
             return Ok(Vec::new());
-        }
+        };
         let cap = i64::try_from(limit.clamp(1, 200)).unwrap_or(20);
-        let fts_query = terms
-            .iter()
-            .map(|t| format!("{{title creators summary}}: {}", t.fts_clause))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let bounded_q: String = trimmed.chars().take(256).collect();
-        let notes_pattern = format!("%{}%", crate::db::escape_like_literal(&bounded_q));
+        let notes_filter = crate::db::search_sql::clean_notes_search_pattern(trimmed);
 
         let mut tx = crate::db::begin_read(self.pool).await?;
-        let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+        let matched_feeds =
+            crate::db::FeedRepo::find_matching_feed_ids_in_conn(tx.conn(), &terms).await?;
+        let all_feeds_json = matched_feeds.all_terms_json();
+        let any_feeds_json = (terms.len() > 1).then(|| matched_feeds.any_term_json()).flatten();
+
+        let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT qc.id, qc.title, e.id
              FROM collection_specs cs
              JOIN entries qc ON qc.id = cs.collection_id
@@ -1592,19 +1556,54 @@ impl CatalogRepo<'_> {
                AND qc.merged_into_id IS NULL
                AND e.merged_into_id IS NULL
                AND (
-                   e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?)
-                   OR COALESCE(json_extract(e.metadata_json, '$.want_notes'), '') LIKE ? ESCAPE '\\'
-               )
-             ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, ",
+                   e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ",
+        );
+        qb.push_bind(fts_query).push(")");
+        if let Some((ref clean_notes, ref notes_pattern)) = notes_filter {
+            qb.push(" OR ");
+            crate::db::search_sql::append_text_matches_substring(
+                &mut qb,
+                "COALESCE(json_extract(e.metadata_json, '$.want_notes'), '')",
+                clean_notes,
+                notes_pattern,
+            );
+        }
+        if let Some(ref all_json) = all_feeds_json {
+            qb.push(" OR ");
+            crate::db::search_sql::append_entry_in_json_collection_ids(&mut qb, "e.id", all_json);
+        }
+        if let Some(ref any_json) = any_feeds_json {
+            qb.push(" OR (");
+            crate::db::search_sql::append_entry_in_json_collection_ids(&mut qb, "e.id", any_json);
+            for (idx, term) in terms.iter().enumerate() {
+                let term_fts = format!("{{title creators summary}}: {}", term.fts_clause);
+                qb.push(" AND (e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ")
+                    .push_bind(term_fts)
+                    .push(") OR ");
+                crate::db::search_sql::append_text_matches_substring(
+                    &mut qb,
+                    "COALESCE(json_extract(e.metadata_json, '$.want_notes'), '')",
+                    &term.raw_token,
+                    &term.like_pattern,
+                );
+                if let Some(pt_json) = matched_feeds.per_term_json(idx) {
+                    qb.push(" OR ");
+                    crate::db::search_sql::append_entry_in_json_collection_ids(
+                        &mut qb, "e.id", &pt_json,
+                    );
+                }
+                qb.push(")");
+            }
+            qb.push(")");
+        }
+        qb.push(concat!(
+            ") ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC, ",
             crate::db::sql_order_by_title!("e.title", "ASC"),
-            ", e.id ASC
-             LIMIT ?"
+            ", e.id ASC LIMIT "
         ))
-        .bind(&fts_query)
-        .bind(&notes_pattern)
-        .bind(cap)
-        .fetch_all(tx.conn())
-        .await?;
+        .push_bind(cap);
+
+        let rows: Vec<(String, String, String)> = qb.build_query_as().fetch_all(tx.conn()).await?;
 
         let entry_ids: Vec<String> = rows.iter().map(|(_, _, eid)| eid.clone()).collect();
         let entry_map = Self::load_entries_by_ids_in_tx(tx.conn(), &entry_ids).await?;

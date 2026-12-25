@@ -85,6 +85,7 @@ interface CatalogEntryDao {
             "INNER JOIN entries e ON e.rowid = entries_fts.rowid " +
             "WHERE entries_fts MATCH :tokenMatchQuery " +
             "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "ORDER BY CASE WHEN LOWER(e.title) LIKE :prefixPattern ESCAPE '\\' THEN 0 ELSE 1 END, " +
             "$ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
@@ -100,6 +101,7 @@ interface CatalogEntryDao {
             "INNER JOIN entries e ON e.rowid = entries_fts.rowid " +
             "WHERE entries_fts MATCH :tokenMatchQuery " +
             "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN"
     )
     suspend fun countCatalogEntriesByFts(tokenMatchQuery: String): Int
@@ -108,6 +110,7 @@ interface CatalogEntryDao {
         """
         SELECT e.* FROM entries e
         WHERE $ACTIVE_ENTRY_WHERE
+          AND $NOT_SUBSCRIBED_FEED_WHERE
           AND e.kind IN $CATALOG_SEARCH_KINDS_IN
           AND (
               e.title LIKE :likePattern ESCAPE '\'
@@ -130,6 +133,7 @@ interface CatalogEntryDao {
         """
         SELECT COUNT(*) FROM entries e
         WHERE $ACTIVE_ENTRY_WHERE
+          AND $NOT_SUBSCRIBED_FEED_WHERE
           AND e.kind IN $CATALOG_SEARCH_KINDS_IN
           AND (
               e.title LIKE :likePattern ESCAPE '\'
@@ -144,6 +148,7 @@ interface CatalogEntryDao {
     @Query(
         "SELECT e.* FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "AND e.releaseYear = :year " +
             "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
@@ -153,6 +158,7 @@ interface CatalogEntryDao {
     @Query(
         "SELECT COUNT(*) FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "AND e.releaseYear = :year"
     )
@@ -161,17 +167,24 @@ interface CatalogEntryDao {
     @Query(
         "SELECT e.* FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN (:kinds) " +
             "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit"
     )
     suspend fun searchCatalogEntriesByKinds(kinds: List<String>, limit: Int): List<EntryEntity>
 
-    @Query("SELECT COUNT(*) FROM entries e WHERE $ACTIVE_ENTRY_WHERE AND e.kind IN (:kinds)")
+    @Query(
+        "SELECT COUNT(*) FROM entries e " +
+            "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
+            "AND e.kind IN (:kinds)"
+    )
     suspend fun countCatalogEntriesByKinds(kinds: List<String>): Int
 
     @Query(
         "SELECT e.* FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN " +
             "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC LIMIT :limit OFFSET :offset"
     )
@@ -180,6 +193,7 @@ interface CatalogEntryDao {
     @Query(
         "SELECT COUNT(*) FROM entries e " +
             "WHERE $ACTIVE_ENTRY_WHERE " +
+            "AND $NOT_SUBSCRIBED_FEED_WHERE " +
             "AND e.kind IN $CATALOG_SEARCH_KINDS_IN"
     )
     suspend fun countBrowseCatalogEntries(): Int

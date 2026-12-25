@@ -3,6 +3,7 @@
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -16,6 +17,7 @@
     subscribedFeedIds?: ReadonlySet<string>;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
+    entryFeedTitles?: Record<string, string>;
     showRemove?: boolean;
     onRemove?: (entryId: string, title: string) => void;
   }
@@ -28,6 +30,7 @@
     subscribedFeedIds = new Set(),
     titleHtml = {},
     titlePlain = {},
+    entryFeedTitles = {},
     showRemove = false,
     onRemove,
   }: Props = $props();
@@ -64,6 +67,10 @@
         titleHtml: titleHtml[row.entry.id],
       })}
       {@const plainTitle = dearrowState.title}
+      {@const feedTitle = distinctFeedTitle(
+        entryFeedTitles[row.entry.id],
+        row.entry.creators,
+      )}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
           {#if row.is_unranked}
@@ -115,11 +122,15 @@
                 {#if row.entry.creators.length > 0}
                   <CreatorLinks creators={row.entry.creators} {artistLinks} />
                 {/if}
-                {#if row.entry.release_year}
+                {#if feedTitle}
                   {#if row.entry.creators.length > 0} · {/if}
+                  <span>{feedTitle}</span>
+                {/if}
+                {#if row.entry.release_year}
+                  {#if row.entry.creators.length > 0 || feedTitle} · {/if}
                   {row.entry.release_year}
                 {/if}
-                {#if row.entry.creators.length > 0 || row.entry.release_year} · {/if}
+                {#if row.entry.creators.length > 0 || feedTitle || row.entry.release_year} · {/if}
                 <span>{entryKindLabel(row.entry.kind)}</span>
               </div>
             </div>

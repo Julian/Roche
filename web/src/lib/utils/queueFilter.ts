@@ -1,5 +1,6 @@
 import type { InProgressRow, RankedEntryRow } from '../api/types';
 import { entryKindLabel, extractDisplayHost, formatRelativeAge } from './format';
+import { matchesSearchTokens, stripUrlScheme, tokenizeSearchQuery } from './textSearch';
 
 export type QueueSortOption = 'added_desc' | 'priority' | 'published_desc' | 'title_asc';
 
@@ -10,31 +11,22 @@ export const QUEUE_SORT_OPTIONS: ReadonlyArray<{ value: QueueSortOption; label: 
   { value: 'title_asc', label: 'Title (A–Z)' },
 ];
 
-function tokenizeQuery(query: string): string[] {
-  return query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-}
-
-function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, tokens: string[]): boolean {
-  if (tokens.length === 0) return true;
-  const haystack = haystackParts.filter(Boolean).join(' ').toLowerCase();
-  return tokens.every((token) => haystack.includes(token));
-}
-
 export function filterQueueRows(
   rows: readonly RankedEntryRow[],
   query: string,
   kindFilter: string,
   titlePlain?: Readonly<Record<string, string>>,
   resolveDisplayTitle?: (url: string | null | undefined, originalTitle: string) => string,
+  entryFeedTitles?: Readonly<Record<string, string>>,
 ): RankedEntryRow[] {
   const normalizedKind = kindFilter.trim();
   const hasKindFilter = normalizedKind !== '' && normalizedKind !== 'all';
-  const tokens = tokenizeQuery(query);
+  const trimmedQuery = query.trim();
+  const tokens = trimmedQuery ? tokenizeSearchQuery(trimmedQuery) : [];
 
+  if (trimmedQuery && tokens.length === 0) {
+    return [];
+  }
   if (!hasKindFilter && tokens.length === 0) {
     return rows.slice();
   }
@@ -49,14 +41,15 @@ export function filterQueueRows(
     const basePlain = titlePlain?.[row.entry.id] ?? row.entry.title;
     const displayTitle = resolveDisplayTitle?.(row.entry.url, basePlain);
     const host = extractDisplayHost(row.entry.url);
-    return matchesTokens(
+    return matchesSearchTokens(
       [
         row.entry.title,
         titlePlain?.[row.entry.id],
         displayTitle,
+        entryFeedTitles?.[row.entry.id],
         row.entry.creators.join(' '),
         host,
-        row.entry.url,
+        stripUrlScheme(row.entry.url),
         entryKindLabel(row.entry.kind),
       ],
       tokens,
@@ -70,11 +63,16 @@ export function filterInProgressRows(
   kindFilter: string,
   titlePlain?: Readonly<Record<string, string>>,
   resolveDisplayTitle?: (url: string | null | undefined, originalTitle: string) => string,
+  entryFeedTitles?: Readonly<Record<string, string>>,
 ): InProgressRow[] {
   const normalizedKind = kindFilter.trim();
   const hasKindFilter = normalizedKind !== '' && normalizedKind !== 'all';
-  const tokens = tokenizeQuery(query);
+  const trimmedQuery = query.trim();
+  const tokens = trimmedQuery ? tokenizeSearchQuery(trimmedQuery) : [];
 
+  if (trimmedQuery && tokens.length === 0) {
+    return [];
+  }
   if (!hasKindFilter && tokens.length === 0) {
     return rows.slice();
   }
@@ -88,15 +86,16 @@ export function filterInProgressRows(
       if (tokens.length === 0) return true;
       const basePlain = titlePlain?.[row.item.id] ?? row.item.title;
       const displayTitle = resolveDisplayTitle?.(row.item.url, basePlain);
-      return matchesTokens(
+      return matchesSearchTokens(
         [
           row.item.title,
           titlePlain?.[row.item.id],
           displayTitle,
           row.item.author,
           row.item.feed_title,
+          entryFeedTitles?.[row.item.id],
           extractDisplayHost(row.item.url),
-          row.item.url,
+          stripUrlScheme(row.item.url),
           entryKindLabel(kind),
         ],
         tokens,
@@ -108,14 +107,16 @@ export function filterInProgressRows(
     if (tokens.length === 0) return true;
     const basePlain = titlePlain?.[row.entry.id] ?? row.entry.title;
     const displayTitle = resolveDisplayTitle?.(row.entry.url, basePlain);
-    return matchesTokens(
+    return matchesSearchTokens(
       [
         row.entry.title,
         titlePlain?.[row.entry.id],
         displayTitle,
+        entryFeedTitles?.[row.entry.id],
         row.entry.creators.join(' '),
+        row.notes,
         extractDisplayHost(row.entry.url),
-        row.entry.url,
+        stripUrlScheme(row.entry.url),
         entryKindLabel(row.entry.kind),
       ],
       tokens,

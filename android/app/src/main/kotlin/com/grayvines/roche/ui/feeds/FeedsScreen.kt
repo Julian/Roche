@@ -68,6 +68,7 @@ import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.PausedFeedBadge
 import com.grayvines.roche.ui.components.RefreshIcon
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheDropdownMenu
@@ -1160,7 +1161,7 @@ private fun FeedRowIdentityBlock(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isArchived) {
-                    ArchivedFeedBadge()
+                    PausedFeedBadge()
                 } else {
                     FeedKindBadge(feedType = feed.feedType)
                 }
@@ -1210,30 +1211,6 @@ private fun FeedKindBadge(feedType: FeedType) {
         Text(
             text = label,
             color = tint,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.5.sp,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun ArchivedFeedBadge() {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Pill
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-                .padding(horizontal = 5.dp, vertical = 1.dp),
-    ) {
-        Text(
-            text = "Paused",
-            color = colors.textMuted,
             fontFamily = FontFamily.Monospace,
             fontSize = 9.5.sp,
             lineHeight = 13.sp,

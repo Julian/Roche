@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     ViewHydrationInput, collect_item_favicons_and_sanitize,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
-    load_sanitized_collection_previews, render_title_maps, resolve_item_favicon_candidates,
-    sanitize_catalog_creators, sanitize_collection_plain_fields, sanitize_generator_plain_fields,
-    sanitize_in_progress_plain_fields,
+    load_sanitized_collection_previews, render_title_maps, resolve_feed_favicon_candidates,
+    resolve_item_favicon_candidates, sanitize_catalog_creators, sanitize_collection_plain_fields,
+    sanitize_generator_plain_fields, sanitize_in_progress_plain_fields, sanitize_opt_plain,
+    sanitize_web_favicon_url,
 };
 use crate::{
     api::{
@@ -237,6 +238,7 @@ pub(in crate::api) struct RichSearchPayload {
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
     favicon_candidates: HashMap<String, Vec<String>>,
+    entry_feed_titles: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn search_rich_get(
@@ -247,14 +249,7 @@ pub(in crate::api) async fn search_rich_get(
     let trimmed = q.q.trim();
     if trimmed.is_empty() {
         return Ok(Json(RichSearchPayload {
-            results: WorkspaceSearchResults {
-                query: String::new(),
-                catalog_entries: Vec::new(),
-                collections: Vec::new(),
-                want_entries: Vec::new(),
-                inbox_items: Vec::new(),
-                diary_logs: Vec::new(),
-            },
+            results: WorkspaceSearchResults::default(),
             collection_previews: HashMap::new(),
             artist_links: HashMap::new(),
             reader_item_ids: HashSet::new(),
@@ -262,33 +257,91 @@ pub(in crate::api) async fn search_rich_get(
             title_html: HashMap::new(),
             title_plain: HashMap::new(),
             favicon_candidates: HashMap::new(),
+            entry_feed_titles: HashMap::new(),
         }));
     }
     let mut results = service.search_workspace(trimmed, q.limit.unwrap_or(24)).await?;
     let mut hydration = ViewHydrationInput::default();
+    let mut feed_title_entry_ids = Vec::with_capacity(
+        results.catalog_entries.len() + results.want_entries.len() + results.diary_logs.len(),
+    );
+    for f in &results.feeds {
+        if let Some(title) = f.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            hydration.push_title(&f.id, title);
+        }
+    }
     for e in &results.catalog_entries {
-        hydration.push_entry(e, false);
+        hydration.push_entry(e, true);
+        feed_title_entry_ids.push(e.id.clone());
     }
     for w in &results.want_entries {
         hydration.push_entry(&w.entry, true);
+        feed_title_entry_ids.push(w.entry.id.clone());
     }
     for i in &results.inbox_items {
         hydration.push_title(&i.id, &i.title);
     }
     for d in &results.diary_logs {
-        hydration.push_entry(&d.entry, false);
+        hydration.push_entry(&d.entry, true);
+        feed_title_entry_ids.push(d.entry.id.clone());
     }
-    let (meta, collection_previews) = tokio::join!(
+    let catalog_repo = service.db().catalog();
+    let (meta, collection_previews, entry_feed_titles_res) = tokio::join!(
         hydration.hydrate(&service),
         load_sanitized_collection_previews(&service, &results.collections),
+        catalog_repo.load_primary_feed_titles_for_entries(&feed_title_entry_ids),
+    );
+    let entry_feed_titles = entry_feed_titles_res?;
+
+    let mut subscribed_feed_ids = meta.subscribed_feed_ids;
+    let mut favicon_candidates =
+        HashMap::with_capacity(results.feeds.len() + results.inbox_items.len());
+    sanitize_search_results_for_web(
+        &mut results,
+        sec.forwarded_https,
+        &mut subscribed_feed_ids,
+        &mut favicon_candidates,
     );
 
-    let mut favicon_candidates = HashMap::with_capacity(results.inbox_items.len());
+    Ok(Json(RichSearchPayload {
+        results,
+        collection_previews,
+        artist_links: meta.artist_links,
+        reader_item_ids: meta.reader_item_ids,
+        subscribed_feed_ids,
+        title_html: meta.title_html,
+        title_plain: meta.title_plain,
+        favicon_candidates,
+        entry_feed_titles,
+    }))
+}
+
+fn sanitize_search_results_for_web(
+    results: &mut WorkspaceSearchResults,
+    forwarded_https: bool,
+    subscribed_feed_ids: &mut HashSet<String>,
+    favicon_candidates: &mut HashMap<String, Vec<String>>,
+) {
+    for feed in &mut results.feeds {
+        subscribed_feed_ids.insert(feed.id.clone());
+        favicon_candidates
+            .entry(feed.id.clone())
+            .or_insert_with(|| resolve_feed_favicon_candidates(feed, forwarded_https));
+        let base_hint = feed
+            .site_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(Some(feed.url.as_str()));
+        feed.thumbnail_url =
+            sanitize_web_favicon_url(feed.thumbnail_url.as_deref(), base_hint, forwarded_https);
+        sanitize_opt_plain(&mut feed.description);
+    }
     collect_item_favicons_and_sanitize(
         &mut results.inbox_items,
-        sec.forwarded_https,
+        forwarded_https,
         true,
-        &mut favicon_candidates,
+        favicon_candidates,
     );
     for col in &mut results.collections {
         sanitize_collection_plain_fields(col);
@@ -303,15 +356,4 @@ pub(in crate::api) async fn search_rich_get(
     for d in &mut results.diary_logs {
         sanitize_catalog_creators(&mut d.entry);
     }
-
-    Ok(Json(RichSearchPayload {
-        results,
-        collection_previews,
-        artist_links: meta.artist_links,
-        reader_item_ids: meta.reader_item_ids,
-        subscribed_feed_ids: meta.subscribed_feed_ids,
-        title_html: meta.title_html,
-        title_plain: meta.title_plain,
-        favicon_candidates,
-    }))
 }

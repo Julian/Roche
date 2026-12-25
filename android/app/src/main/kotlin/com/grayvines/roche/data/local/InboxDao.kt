@@ -4,6 +4,8 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import androidx.room3.RawQuery
+import androidx.room3.RoomRawQuery
 import androidx.room3.Transaction
 import androidx.room3.Update
 
@@ -442,29 +444,13 @@ interface InboxDao {
     )
     suspend fun getUncachedAudioIdsForFeed(feedId: String, limit: Int): List<String>
 
+    @RawQuery suspend fun searchItemsRaw(query: RoomRawQuery): List<InboxItemRow>
+
     @Query(
-        "$INBOX_SELECT_SEARCH_PREFIX AND (" +
-            "e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH :tokenMatchQuery) " +
-            "OR e.id IN (SELECT ec2.entryId FROM entry_content ec2 " +
-            "INNER JOIN entry_content_fts ON ec2.rowid = entry_content_fts.rowid " +
-            "WHERE entry_content_fts MATCH :tokenMatchQuery) " +
-            "OR EXISTS (SELECT 1 FROM collection_entries ce_ft " +
-            "INNER JOIN feed_sources fs_ft ON fs_ft.collectionId = ce_ft.collectionId " +
-            "INNER JOIN entries fe_ft ON fe_ft.id = fs_ft.collectionId " +
-            "INNER JOIN entries_fts ON fe_ft.rowid = entries_fts.rowid " +
-            "WHERE ce_ft.entryId = e.id AND entries_fts MATCH :tokenMatchQuery) " +
-            "OR EXISTS (SELECT 1 FROM collection_entries ce_tg " +
-            "INNER JOIN collection_specs cs_tg ON cs_tg.collectionId = ce_tg.collectionId " +
-            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
-            "WHERE ce_tg.entryId = e.id AND cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
-            "AND te_tg.title LIKE :likePattern ESCAPE '\\')" +
-            ") ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
+        "SELECT entryId, fallbackFeedTitle FROM entry_content " +
+            "WHERE fallbackFeedTitle IS NOT NULL AND TRIM(fallbackFeedTitle) != ''"
     )
-    suspend fun searchSingleTokenFullItems(
-        tokenMatchQuery: String,
-        likePattern: String,
-        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
-    ): List<InboxItemRow>
+    suspend fun getFallbackFeedTitleRows(): List<EntryFallbackFeedTitleRow>
 
     @Query(
         "SELECT e.id FROM entries e " +
@@ -473,69 +459,40 @@ interface InboxDao {
             "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
             "WHERE $IS_LIVE_ITEM_WHERE " +
             "AND entries_fts MATCH :tokenMatchQuery " +
-            "UNION " +
-            "SELECT ec.entryId FROM entry_content ec " +
-            "LEFT JOIN entry_state es2 ON es2.entryId = ec.entryId " +
-            "INNER JOIN entries e2 ON e2.id = ec.entryId " +
-            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
-            "WHERE e2.mergedIntoId IS NULL " +
-            "AND COALESCE(es2.inboxState, 'none') != 'deleted' " +
-            "AND entry_content_fts MATCH :tokenMatchQuery " +
-            "UNION " +
-            "SELECT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN entry_state es3 ON es3.entryId = ce.entryId " +
-            "INNER JOIN entries e3 ON e3.id = ce.entryId " +
-            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
-            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
-            "INNER JOIN entries_fts ON fe.rowid = entries_fts.rowid " +
-            "WHERE e3.mergedIntoId IS NULL AND es3.inboxState IN ('unread', 'dismissed') " +
-            "AND entries_fts MATCH :tokenMatchQuery " +
+            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC " +
             "LIMIT :limit"
     )
-    suspend fun matchItemIdsForFtsToken(
+    suspend fun matchItemIdsByEntryFts(
         tokenMatchQuery: String,
         limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
     ): List<String>
 
     @Query(
-        "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
-            "INNER JOIN entries te ON te.id = cs.collectionId " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
-            "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "WHERE cs.role = 'tag' AND te.mergedIntoId IS NULL " +
-            "AND $IS_LIVE_ITEM_WHERE " +
-            "AND te.title LIKE :likePattern ESCAPE '\\' " +
+        "SELECT ec.entryId FROM entry_content ec " +
+            "LEFT JOIN entry_state es ON es.entryId = ec.entryId " +
+            "INNER JOIN entries e ON e.id = ec.entryId " +
+            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
+            "WHERE e.mergedIntoId IS NULL " +
+            "AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+            "AND entry_content_fts MATCH :tokenMatchQuery " +
+            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC " +
             "LIMIT :limit"
     )
-    suspend fun matchItemIdsByTagLike(
-        likePattern: String,
+    suspend fun matchItemIdsByContentFts(
+        tokenMatchQuery: String,
         limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
     ): List<String>
 
-    @Query(
-        "$INBOX_SELECT_SEARCH_PREFIX AND e.id IN (:ids) " +
-            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
-    )
-    suspend fun getSearchItemsByIdsChunk(
-        ids: List<String>,
-        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
-    ): List<InboxItemRow>
-
-    @Query(
-        "$INBOX_SELECT_SEARCH_PREFIX AND EXISTS (" +
-            "SELECT 1 FROM collection_entries ce_tg " +
-            "INNER JOIN collection_specs cs_tg ON cs_tg.collectionId = ce_tg.collectionId " +
-            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
-            "WHERE ce_tg.entryId = e.id AND cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
-            "AND te_tg.title LIKE :likePattern ESCAPE '\\'" +
-            ") ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC LIMIT :limit"
-    )
-    suspend fun searchItemsByTagOnly(
-        likePattern: String,
-        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
-    ): List<InboxItemRow>
+    @Transaction
+    suspend fun matchItemIdsForFtsToken(
+        tokenMatchQuery: String,
+        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
+    ): List<String> {
+        val merged = LinkedHashSet<String>()
+        merged.addAll(matchItemIdsByEntryFts(tokenMatchQuery, limit))
+        merged.addAll(matchItemIdsByContentFts(tokenMatchQuery, limit))
+        return merged.toList()
+    }
 
     @Query(
         "SELECT e.id AS entryId, " +
@@ -563,18 +520,6 @@ interface InboxDao {
         tokenMatchQuery: String,
         limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
     ): List<SearchSnippetRow>
-
-    @Transaction
-    suspend fun searchFullItemsByTokens(
-        tokenQueries: List<String>,
-        likePattern: String,
-        limit: Int = DEFAULT_FTS_SEARCH_LIMIT,
-    ): List<InboxItemRow> =
-        when (tokenQueries.size) {
-            0 -> searchItemsByTagOnly(likePattern, limit)
-            1 -> searchSingleTokenFullItems(tokenQueries.single(), likePattern, limit)
-            else -> executeMultiTokenSearch(tokenQueries, likePattern, limit)
-        }
 }
 
 data class EntryContentSyncMetaRow(

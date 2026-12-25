@@ -378,6 +378,17 @@ fn push_folded_char(out: &mut String, ch: char) {
     }
 }
 
+/// Canonically composes `raw` to Unicode Normalization Form C (NFC).
+///
+/// Keeps decomposed diacritics (e.g. macOS/iOS NFD `"Re\u{0301}sume\u{0301}"`) composed as
+/// alphanumeric code points during search tokenization and SQL `GLOB`/`LIKE` matching.
+#[must_use]
+pub fn normalize_nfc(raw: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+
+    if raw.is_ascii() { raw.to_owned() } else { raw.nfc().collect() }
+}
+
 /// Lowercases `raw` and folds Latin, Greek, and Cyrillic diacritics plus common Latin ligatures
 /// (`ß` -> `"ss"`, `æ` -> `"ae"`, `œ` -> `"oe"`, `þ` -> `"th"`, `ø` -> `"o"`, `ł` -> `"l"`,
 /// `đ`/`ð` -> `"d"`).

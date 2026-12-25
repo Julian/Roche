@@ -677,6 +677,7 @@ impl CatalogRepo<'_> {
 
     /// Counts zero-band entries in `slug_or_id` matching `(status, kind_filter, query)` while
     /// directly excluding `exclude_ids` in SQL (no Rust subtraction drift and no redundant `COUNT(*)`).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn count_collection_zero_band_filtered(
         &self,
@@ -688,6 +689,36 @@ impl CatalogRepo<'_> {
         query: Option<&str>,
         exclude_ids: &HashSet<String>,
     ) -> DbResult<usize> {
+        let empty_feeds = crate::db::search_sql::MatchedCollectionIds::default();
+        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+        let terms = trimmed.map_or_default(crate::db::ItemFilter::tokenize_search_terms);
+        let search =
+            trimmed.map(|_| CollectionSearchFilter { terms: &terms, matched_feeds: &empty_feeds });
+        self.count_collection_zero_band_with_search(
+            slug_or_id,
+            want,
+            status,
+            engaged_compared_ids,
+            kind_filter,
+            search,
+            exclude_ids,
+        )
+        .await
+    }
+
+    /// Counts zero-band entries in `slug_or_id` matching `(status, kind_filter, search)` while
+    /// directly excluding `exclude_ids` in SQL, using precomputed `search.matched_feeds`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn count_collection_zero_band_with_search(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        status: ListStatusFilter,
+        engaged_compared_ids: &[String],
+        kind_filter: Option<EntryKind>,
+        search: Option<CollectionSearchFilter<'_>>,
+        exclude_ids: &HashSet<String>,
+    ) -> DbResult<usize> {
         self.count_collection_band_filtered(
             slug_or_id,
             want,
@@ -695,27 +726,27 @@ impl CatalogRepo<'_> {
                 status,
                 engaged_compared_ids,
                 kind_filter,
-                query,
+                search,
                 exclude_ids,
             },
         )
         .await
     }
 
-    /// Counts unengaged & uncompared entries in `slug_or_id` matching `(kind_filter, query)` for
+    /// Counts unengaged & uncompared entries in `slug_or_id` matching `(kind_filter, search)` for
     /// the 4th (unranked) band when viewing `status=all` on an engaged-default list.
-    pub async fn count_collection_unengaged_filtered(
+    pub(crate) async fn count_collection_unengaged_with_search(
         &self,
         slug_or_id: &str,
         want: bool,
         engaged_compared_ids: &[String],
         kind_filter: Option<EntryKind>,
-        query: Option<&str>,
+        search: Option<CollectionSearchFilter<'_>>,
     ) -> DbResult<usize> {
         self.count_collection_band_filtered(
             slug_or_id,
             want,
-            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query },
+            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, search },
         )
         .await
     }
@@ -737,14 +768,19 @@ impl CatalogRepo<'_> {
         limit: usize,
         offset: usize,
     ) -> DbResult<Vec<CatalogEntry>> {
+        let empty_feeds = crate::db::search_sql::MatchedCollectionIds::default();
+        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+        let terms = trimmed.map_or_default(crate::db::ItemFilter::tokenize_search_terms);
+        let search =
+            trimmed.map(|_| CollectionSearchFilter { terms: &terms, matched_feeds: &empty_feeds });
         Ok(self
-            .load_collection_zero_band_slice_with_added_at(
+            .load_collection_zero_band_slice_with_search(
                 slug_or_id,
                 want,
                 status,
                 engaged_compared_ids,
                 kind_filter,
-                query,
+                search,
                 exclude_ids,
                 limit,
                 offset,
@@ -758,14 +794,14 @@ impl CatalogRepo<'_> {
     /// Loads a paginated SQL slice of zero-band entries together with each entry's
     /// `collection_entries.added_at` timestamp (for manual collections; `None` for dynamic ones).
     #[allow(clippy::too_many_arguments)]
-    pub async fn load_collection_zero_band_slice_with_added_at(
+    pub(crate) async fn load_collection_zero_band_slice_with_search(
         &self,
         slug_or_id: &str,
         want: bool,
         status: ListStatusFilter,
         engaged_compared_ids: &[String],
         kind_filter: Option<EntryKind>,
-        query: Option<&str>,
+        search: Option<CollectionSearchFilter<'_>>,
         exclude_ids: &HashSet<String>,
         limit: usize,
         offset: usize,
@@ -777,7 +813,7 @@ impl CatalogRepo<'_> {
                 status,
                 engaged_compared_ids,
                 kind_filter,
-                query,
+                search,
                 exclude_ids,
             },
             limit,
@@ -789,20 +825,20 @@ impl CatalogRepo<'_> {
     /// Loads a paginated SQL slice of unengaged & uncompared entries (4th band in `status=all`
     /// view on engaged-default lists), ordered alphabetically by `(LOWER(title), id)`.
     #[allow(clippy::too_many_arguments)]
-    pub async fn load_collection_unengaged_slice_with_added_at(
+    pub(crate) async fn load_collection_unengaged_slice_with_search(
         &self,
         slug_or_id: &str,
         want: bool,
         engaged_compared_ids: &[String],
         kind_filter: Option<EntryKind>,
-        query: Option<&str>,
+        search: Option<CollectionSearchFilter<'_>>,
         limit: usize,
         offset: usize,
     ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
         self.load_collection_band_slice_with_added_at(
             slug_or_id,
             want,
-            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query },
+            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, search },
             limit,
             offset,
         )
@@ -1422,18 +1458,26 @@ fn resolve_collection_rule_target(raw_col: &RawCollectionRow) -> Option<Collecti
     }
 }
 
+/// Pre-tokenized search filter plus precomputed matching feed IDs shared between compared stubs
+/// and SQL zero/unengaged bands in list-detail pagination.
+#[derive(Debug, Clone, Copy)]
+pub struct CollectionSearchFilter<'a> {
+    pub terms: &'a [crate::db::items::SearchTerm],
+    pub matched_feeds: &'a crate::db::search_sql::MatchedCollectionIds,
+}
+
 enum CollectionBandQuery<'a> {
     ZeroBand {
         status: ListStatusFilter,
         engaged_compared_ids: &'a [String],
         kind_filter: Option<EntryKind>,
-        query: Option<&'a str>,
+        search: Option<CollectionSearchFilter<'a>>,
         exclude_ids: &'a HashSet<String>,
     },
     Unengaged {
         engaged_compared_ids: &'a [String],
         kind_filter: Option<EntryKind>,
-        query: Option<&'a str>,
+        search: Option<CollectionSearchFilter<'a>>,
     },
     AlphaBefore {
         status: ListStatusFilter,
@@ -1494,7 +1538,7 @@ fn build_filtered_collection_qb(
             status,
             engaged_compared_ids,
             kind_filter,
-            query,
+            search,
             exclude_ids,
         } => {
             let mut qb = build_collection_select_qb(
@@ -1505,11 +1549,11 @@ fn build_filtered_collection_qb(
                 *status,
                 engaged_compared_ids,
             );
-            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *query);
+            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *search);
             append_exclude_ids_filter(&mut qb, exclude_ids);
             qb
         }
-        CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, query } => {
+        CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, search } => {
             let mut qb = build_collection_select_qb(
                 raw_col,
                 target,
@@ -1519,7 +1563,7 @@ fn build_filtered_collection_qb(
                 &[],
             );
             append_unengaged_filter_sql(&mut qb, engaged_compared_ids);
-            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *query);
+            append_optional_kind_and_query_filters(&mut qb, *kind_filter, *search);
             qb
         }
         CollectionBandQuery::AlphaBefore {
@@ -1579,35 +1623,50 @@ fn append_exclude_ids_filter(qb: &mut QueryBuilder<Sqlite>, exclude_ids: &HashSe
 fn append_optional_kind_and_query_filters(
     qb: &mut QueryBuilder<Sqlite>,
     kind_filter: Option<EntryKind>,
-    query: Option<&str>,
+    search: Option<CollectionSearchFilter<'_>>,
 ) {
     if let Some(k) = kind_filter {
         qb.push(" AND e.kind = ").push_bind(k);
     }
-    if let Some(raw_q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-        let bounded: String = raw_q.chars().take(256).collect();
-        let lower_pat = format!("%{}%", crate::db::escape_like_literal(&bounded.to_lowercase()));
-        let orig_pat = format!("%{}%", crate::db::escape_like_literal(&bounded));
-        if lower_pat == orig_pat {
-            qb.push(" AND (LOWER(e.title) LIKE ")
-                .push_bind(lower_pat.clone())
-                .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(e.creators_json) jc WHERE LOWER(jc.value) LIKE ")
-                .push_bind(lower_pat.clone())
-                .push(" ESCAPE '\\') OR CAST(COALESCE(e.release_year, '') AS TEXT) LIKE ")
-                .push_bind(lower_pat)
-                .push(" ESCAPE '\\')");
-        } else {
-            qb.push(" AND (LOWER(e.title) LIKE ")
-                .push_bind(lower_pat.clone())
-                .push(" ESCAPE '\\' OR e.title LIKE ")
-                .push_bind(orig_pat.clone())
-                .push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(e.creators_json) jc WHERE LOWER(jc.value) LIKE ")
-                .push_bind(lower_pat.clone())
-                .push(" ESCAPE '\\' OR jc.value LIKE ")
-                .push_bind(orig_pat)
-                .push(" ESCAPE '\\') OR CAST(COALESCE(e.release_year, '') AS TEXT) LIKE ")
-                .push_bind(lower_pat)
-                .push(" ESCAPE '\\')");
-        }
+    let Some(s) = search else {
+        return;
+    };
+    if s.terms.is_empty() {
+        qb.push(" AND 1 = 0");
+        return;
     }
+
+    qb.push(" AND (");
+    for (idx, term) in s.terms.iter().enumerate() {
+        if idx > 0 {
+            qb.push(" AND ");
+        }
+        qb.push("(");
+        crate::db::search_sql::append_text_matches_substring(
+            qb,
+            "e.title",
+            &term.raw_token,
+            &term.like_pattern,
+        );
+        qb.push(" OR EXISTS (SELECT 1 FROM json_each(e.creators_json) jc WHERE ");
+        crate::db::search_sql::append_text_matches_substring(
+            qb,
+            "jc.value",
+            &term.raw_token,
+            &term.like_pattern,
+        );
+        qb.push(") OR CAST(COALESCE(e.release_year, '') AS TEXT) LIKE ")
+            .push_bind(term.like_pattern.clone())
+            .push(" ESCAPE '\\'");
+        let term_fts = format!("{{title creators}}: {}", term.fts_clause);
+        qb.push(" OR e.rowid IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ")
+            .push_bind(term_fts)
+            .push(")");
+        if let Some(per_term_json) = s.matched_feeds.per_term_json(idx) {
+            qb.push(" OR ");
+            crate::db::search_sql::append_entry_in_json_collection_ids(qb, "e.id", &per_term_json);
+        }
+        qb.push(")");
+    }
+    qb.push(")");
 }

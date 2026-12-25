@@ -4,6 +4,8 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import androidx.room3.RawQuery
+import androidx.room3.RoomRawQuery
 
 @Dao
 interface DiaryDao {
@@ -408,35 +410,7 @@ interface DiaryDao {
         offset: Int,
     ): List<DiaryLogRow>
 
-    @Query(
-        """
-        SELECT $DIARY_LOG_ROW_COLUMNS
-        FROM (
-            SELECT cl.rowid AS logRowId
-            FROM entries_fts
-            INNER JOIN entries e ON e.rowid = entries_fts.rowid
-            INNER JOIN consumption_log cl ON cl.entryId = e.id
-            WHERE entries_fts MATCH :tokenMatchQuery
-              AND $DIARY_VISIBLE_ENTRY_WHERE
-            UNION
-            SELECT cl.rowid AS logRowId
-            FROM consumption_log cl
-            INNER JOIN entries e ON e.id = cl.entryId
-            WHERE cl.notes IS NOT NULL
-              AND cl.notes LIKE :likePattern ESCAPE '\'
-              AND $DIARY_VISIBLE_ENTRY_WHERE
-        ) matched
-        INNER JOIN consumption_log cl ON cl.rowid = matched.logRowId
-        INNER JOIN entries e ON e.id = cl.entryId
-        ORDER BY cl.ts DESC, cl.id DESC
-        LIMIT :limit
-        """
-    )
-    suspend fun searchDiaryLogsWithFts(
-        tokenMatchQuery: String,
-        likePattern: String,
-        limit: Int = DEFAULT_EXTRA_SEARCH_LIMIT,
-    ): List<DiaryLogRow>
+    @RawQuery suspend fun searchDiaryLogsRaw(query: RoomRawQuery): List<DiaryLogRow>
 
     @Query(
         """
@@ -444,6 +418,15 @@ interface DiaryDao {
             e.title LIKE :likePattern ESCAPE '\'
             OR e.creatorsJson LIKE :likePattern ESCAPE '\'
             OR (cl.notes IS NOT NULL AND cl.notes LIKE :likePattern ESCAPE '\')
+            OR e.id IN (
+                SELECT ce_ft.entryId
+                FROM feed_sources fs_ft
+                INNER JOIN entries fe_ft ON fe_ft.id = fs_ft.collectionId
+                INNER JOIN collection_entries ce_ft ON ce_ft.collectionId = fs_ft.collectionId
+                WHERE fe_ft.mergedIntoId IS NULL
+                  AND COALESCE(NULLIF(TRIM(fs_ft.feedTitle), ''), NULLIF(TRIM(fe_ft.title), ''))
+                      LIKE :likePattern ESCAPE '\'
+            )
         ) ORDER BY cl.ts DESC, cl.id DESC LIMIT :limit
         """
     )
