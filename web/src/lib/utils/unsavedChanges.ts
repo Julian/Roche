@@ -10,10 +10,10 @@ import {
 } from './podcastSettings';
 import { normalizeUrlInput } from './urlSecurity';
 
-export const DISCARD_CHANGES_TITLE = 'Discard unsaved changes?';
-export const DISCARD_CHANGES_MESSAGE = 'You have unsaved changes that will be lost.';
-export const DISCARD_CONFIRM_LABEL = 'Discard';
-export const DISCARD_CANCEL_LABEL = 'Keep Editing';
+const DISCARD_CHANGES_TITLE = 'Discard unsaved changes?';
+const DISCARD_CHANGES_MESSAGE = 'You have unsaved changes that will be lost.';
+const DISCARD_CONFIRM_LABEL = 'Discard';
+const DISCARD_CANCEL_LABEL = 'Keep Editing';
 
 export interface FeedEditDraft {
   url: string;
@@ -265,8 +265,6 @@ export interface DiscardGuardOptions {
   isOpen: () => boolean;
   isDirty: () => boolean;
   isBusy?: () => boolean;
-  getTitle?: () => string;
-  getMessage?: () => string;
   getRestoreFocusEl?: () => HTMLElement | null;
   getFallbackFocusEl?: () => HTMLElement | null;
   onConfirmDiscard: () => void;
@@ -297,8 +295,8 @@ export function createDiscardGuard(opts: DiscardGuardOptions): DiscardGuardContr
       confirming = true;
       try {
         const confirmed = await confirmDialog.ask({
-          title: opts.getTitle?.() ?? DISCARD_CHANGES_TITLE,
-          message: opts.getMessage?.() ?? DISCARD_CHANGES_MESSAGE,
+          title: DISCARD_CHANGES_TITLE,
+          message: DISCARD_CHANGES_MESSAGE,
           confirmLabel: DISCARD_CONFIRM_LABEL,
           cancelLabel: DISCARD_CANCEL_LABEL,
           destructive: true,

@@ -7,9 +7,7 @@ import {
   aspectForEntryKind,
   aspectForInboxStream,
   boardsViewScopeKey,
-  canSwitchInboxView,
   clampGridColumns,
-  clearSavedViewOverride,
   computeArtworkCoverage,
   computeAutoWebColumns,
   countRowKinds,
@@ -182,14 +180,11 @@ describe('viewMode URL parsing, structured codec & localStorage persistence', ()
     storage.setItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`, 'bogus');
     expect(readSavedViewOverride(key, storage)).toBeNull();
 
-    writeSavedViewOverride(key, { mode: 'list' }, storage);
-    clearSavedViewOverride(key, storage);
-    expect(readSavedViewOverride(key, storage)).toBeNull();
-
     // Writing null/empty removes the key
     writeSavedViewOverride(key, { columns: 4 }, storage);
     writeSavedViewOverride(key, null, storage);
     expect(storage.getItem(`${VIEW_MODE_STORAGE_PREFIX}${key}`)).toBeNull();
+    expect(readSavedViewOverride(key, storage)).toBeNull();
   });
 
   it('handles throwing storage gracefully', () => {
@@ -213,7 +208,7 @@ describe('viewMode URL parsing, structured codec & localStorage persistence', ()
     };
     expect(readSavedViewOverride('list:1', broken)).toBeNull();
     expect(() => writeSavedViewOverride('list:1', { mode: 'grid' }, broken)).not.toThrow();
-    expect(() => clearSavedViewOverride('list:1', broken)).not.toThrow();
+    expect(() => writeSavedViewOverride('list:1', null, broken)).not.toThrow();
   });
 
   it('resolves priority per field: URL override > localStorage override > computed default', () => {
@@ -563,14 +558,7 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
     expect(hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/icon.svg' })).toBe(false);
   });
 
-  it('enables Inbox switcher across all stream views and sets exact defaults for Inbox, Boards, and Diary', () => {
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: '' })).toBe(true);
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'article' })).toBe(true);
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'podcast' })).toBe(true);
-    expect(canSwitchInboxView({ activeFeed: null, kindParam: 'video' })).toBe(true);
-    expect(canSwitchInboxView({ activeFeed: null, tagId: 'tag-1' })).toBe(true);
-    expect(canSwitchInboxView({ activeFeed: { id: 'f1', feed_type: 'rss' }, kindParam: '' })).toBe(true);
-
+  it('sets exact defaults for Inbox, Boards, and Diary', () => {
     expect(defaultInboxViewConfig({ activeFeed: null, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: null, kindParam: 'video' })).toEqual({
       mode: 'grid',

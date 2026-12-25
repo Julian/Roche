@@ -260,23 +260,24 @@ describe('YouTubeEmbedBridge', () => {
     } as unknown as Window;
     const iframe = createFakeIframe(fakeContentWindow);
 
-    const onReady = vi.fn();
     const onStateChange = vi.fn();
     const onTimeUpdate = vi.fn();
     const onError = vi.fn();
 
     const bridge = new YouTubeEmbedBridge(
       iframe as unknown as HTMLIFrameElement,
-      { onReady, onStateChange, onTimeUpdate, onError },
+      { onStateChange, onTimeUpdate, onError },
       { handshakeIntervalMs: 100, maxHandshakeAttempts: 5 },
     );
 
     bridge.start();
     expect(posted).toHaveLength(1);
     expect(posted[0]?.targetOrigin).toBe(YOUTUBE_EMBED_ORIGIN);
+    const widgetId = posted[0]?.message.id as number;
+    expect(typeof widgetId).toBe('number');
     expect(posted[0]?.message).toMatchObject({
       event: 'listening',
-      id: bridge.widgetId,
+      id: widgetId,
       channel: 'widget',
     });
 
@@ -305,9 +306,9 @@ describe('YouTubeEmbedBridge', () => {
     fakeWindow.dispatchMessage({
       origin: YOUTUBE_EMBED_ORIGIN,
       source: fakeContentWindow,
-      data: JSON.stringify({ event: 'onReady', id: bridge.widgetId + 999 }),
+      data: JSON.stringify({ event: 'onReady', id: widgetId + 999 }),
     });
-    expect(onReady).not.toHaveBeenCalled();
+    expect(bridge.ready).toBe(false);
 
     // Non-initial infoDelivery still marks ready so the bridge can never wedge
     fakeWindow.dispatchMessage({
@@ -315,12 +316,11 @@ describe('YouTubeEmbedBridge', () => {
       source: fakeContentWindow,
       data: JSON.stringify({
         event: 'infoDelivery',
-        id: bridge.widgetId,
+        id: widgetId,
         info: { currentTime: 0, duration: 600, playerState: YOUTUBE_PLAYER_STATE.CUED },
       }),
     });
     expect(bridge.ready).toBe(true);
-    expect(onReady).toHaveBeenCalledTimes(1);
     expect(onTimeUpdate).toHaveBeenCalledWith(0, 600);
     expect(onStateChange).toHaveBeenCalledWith(YOUTUBE_PLAYER_STATE.CUED);
 
@@ -368,12 +368,11 @@ describe('YouTubeEmbedBridge', () => {
     );
 
     // Direct commands work once ready
-    bridge.play();
-    expect(posted.at(-1)?.message).toMatchObject({
-      event: 'command',
-      func: 'playVideo',
-      args: [],
-    });
+    bridge.seekTo(150, true);
+    expect(posted.slice(-2).map((p) => p.message)).toEqual([
+      expect.objectContaining({ event: 'command', func: 'seekTo', args: [150, true] }),
+      expect.objectContaining({ event: 'command', func: 'playVideo', args: [] }),
+    ]);
 
     bridge.destroy();
     expect(messageListeners.size).toBe(0);
@@ -385,7 +384,7 @@ describe('YouTubeEmbedBridge', () => {
     expect(onStateChange).toHaveBeenCalledTimes(2);
   });
 
-  it('caps handshake attempts and honors pre-ready seekTo + play() ordering on onReady', () => {
+  it('caps handshake attempts and honors pre-ready pause superseded by seekTo(..., true) on onReady', () => {
     vi.useFakeTimers();
 
     const messageListeners = new Set<(event: MessageEvent) => void>();
@@ -420,8 +419,8 @@ describe('YouTubeEmbedBridge', () => {
     // Initial send + 2 interval sends = capped at maxHandshakeAttempts (3)
     expect(posted).toHaveLength(3);
 
-    bridge.seekTo(45, false);
-    bridge.play();
+    bridge.pause();
+    bridge.seekTo(45, true);
     fakeWindow.dispatchMessage({
       origin: YOUTUBE_EMBED_ORIGIN,
       source: fakeContentWindow,

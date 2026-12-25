@@ -3,8 +3,6 @@
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import {
     createDiscardGuard,
-    DISCARD_CHANGES_MESSAGE,
-    DISCARD_CHANGES_TITLE,
     isBackdropPointerHit,
     registerUnsavedSurface,
     shouldIgnoreEscapeKey,
@@ -21,8 +19,6 @@
     dialogClass?: string;
     dirty?: boolean;
     busy?: boolean;
-    discardTitle?: string;
-    discardMessage?: string;
     returnFocusEl?: HTMLElement | null;
     fallbackFocusEl?: HTMLElement | null;
     onOpen?: () => void;
@@ -42,8 +38,6 @@
     dialogClass = '',
     dirty = false,
     busy = false,
-    discardTitle = DISCARD_CHANGES_TITLE,
-    discardMessage = DISCARD_CHANGES_MESSAGE,
     returnFocusEl = null,
     fallbackFocusEl = null,
     onOpen,
@@ -63,8 +57,6 @@
     isOpen: () => open,
     isDirty: () => dirty,
     isBusy: () => busy,
-    getTitle: () => discardTitle,
-    getMessage: () => discardMessage,
     getRestoreFocusEl: () => {
       const activeEl =
         typeof document !== 'undefined' && document.activeElement instanceof HTMLElement

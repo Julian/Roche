@@ -25,7 +25,6 @@ import {
   releaseTypePluralLabel,
   releaseTypeSortRank,
   resolveFeedMediaArtworkUrl,
-  resolveItemAudioArtworkUrl,
   safeHttpHref,
   statusBadgeClass,
 } from './format';
@@ -97,7 +96,7 @@ describe('format utilities', () => {
     expect(isDynamicCollection({ id: 'c1', rule_json: null }, ['c1'])).toBe(true);
   });
 
-  it('guards feed media artwork and item audio/video poster fallbacks against favicons', () => {
+  it('guards feed media artwork against favicons', () => {
     // Podcast & YouTube feeds allow non-icon raster artwork
     expect(
       resolveFeedMediaArtworkUrl('https://cdn.example.com/podcast-cover.jpg', 'podcast'),
@@ -115,56 +114,6 @@ describe('format utilities', () => {
     expect(resolveFeedMediaArtworkUrl('https://blog.example.com/favicon-32x32.png', 'rss')).toBeNull();
     expect(resolveFeedMediaArtworkUrl('https://arxiv.org/apple-touch-icon.png', 'arxiv')).toBeNull();
     expect(resolveFeedMediaArtworkUrl('javascript:alert(1)', 'podcast')).toBeNull();
-
-    // Item-level helper prefers non-icon item thumbnail
-    expect(
-      resolveItemAudioArtworkUrl(
-        'https://cdn.example.com/ep-art.png',
-        'https://cdn.example.com/show.jpg',
-        'podcast_episode',
-        'podcast',
-      ),
-    ).toBe('https://cdn.example.com/ep-art.png');
-
-    // Falls back to podcast/YouTube feed artwork when item thumbnail is missing or icon-only
-    expect(
-      resolveItemAudioArtworkUrl(
-        null,
-        'https://cdn.example.com/show.jpg',
-        'podcast_episode',
-        'podcast',
-      ),
-    ).toBe('https://cdn.example.com/show.jpg');
-    expect(
-      resolveItemAudioArtworkUrl(
-        'https://show.fm/favicon.ico',
-        'https://cdn.example.com/show.jpg',
-        'podcast_episode',
-        'podcast',
-      ),
-    ).toBe('https://cdn.example.com/show.jpg');
-
-    // Rejects podcast .ico/.svg and RSS PNG favicons both with and without feedType
-    expect(
-      resolveItemAudioArtworkUrl(null, 'https://show.fm/favicon.ico', 'podcast_episode', 'podcast'),
-    ).toBeNull();
-    expect(
-      resolveItemAudioArtworkUrl(null, 'https://show.fm/logo.svg', 'podcast_episode'),
-    ).toBeNull();
-    expect(
-      resolveItemAudioArtworkUrl(null, 'https://cdn.example.com/show.jpg', 'podcast_episode'),
-    ).toBe('https://cdn.example.com/show.jpg');
-    expect(
-      resolveItemAudioArtworkUrl(null, 'https://blog.example.com/favicon-32x32.png', 'article'),
-    ).toBeNull();
-    expect(
-      resolveItemAudioArtworkUrl(
-        null,
-        'https://blog.example.com/favicon-32x32.png',
-        'podcast_episode',
-        'rss',
-      ),
-    ).toBeNull();
   });
 
   it('parses date-only strings at local midnight without UTC off-by-one shift', () => {

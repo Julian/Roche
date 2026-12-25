@@ -12,7 +12,6 @@ export interface FeedPlaybackPref {
   custom_playback_speed: number | null;
   skip_intro_secs: number;
   skip_ending_secs: number;
-  skip_silence: boolean | null;
   volume_boost: VolumeBoost | null;
 }
 
@@ -35,7 +34,6 @@ function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
     custom_playback_speed: speed,
     skip_intro_secs: clampTrimSeconds(feed.skip_intro_secs ?? 0),
     skip_ending_secs: clampTrimSeconds(feed.skip_ending_secs ?? 0),
-    skip_silence: typeof feed.skip_silence === 'boolean' ? feed.skip_silence : null,
     volume_boost: normalizeVolumeBoost(feed.volume_boost),
   };
 }

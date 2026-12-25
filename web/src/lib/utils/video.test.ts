@@ -25,7 +25,6 @@ import {
   removeItemFromQueue,
   resolveDirectVideoUrl,
   resolveFeedExternalHref,
-  resolveFeedExternalLabel,
   shouldAutoBackfillYouTube,
   videoExternalHref,
 } from './video';
@@ -547,12 +546,6 @@ describe('video and YouTube utilities', () => {
       shortLabel: '3blue1brown.com',
       srAction: 'open site',
     });
-    expect(
-      resolveFeedExternalLabel({ feed_type: 'youtube', url: '', site_url: null }),
-    ).toBe('Open on YouTube');
-    expect(
-      resolveFeedExternalLabel({ feed_type: 'rss', url: '', site_url: 'https://example.com' }),
-    ).toBe('Open Site');
   });
 
   it('guards auto-scroll YouTube backfill against DB pagination, errors, and zero-insert spin', () => {

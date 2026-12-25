@@ -63,6 +63,10 @@ class AudioQueueStore {
   pruneLocal(entryId: string): void {
     if (!entryId || !this.has(entryId)) return;
     this.#mutationGen += 1;
+    this.#removeLocalEntry(entryId);
+  }
+
+  #removeLocalEntry(entryId: string): void {
     const nextItems = this.items.filter((item) => item.id !== entryId);
     this.items = nextItems;
     if (entryId in this.titleHtml) {
@@ -182,24 +186,7 @@ class AudioQueueStore {
     const prevIdx = prevItems.findIndex((item) => item.id === entryId);
 
     const myGen = ++this.#mutationGen;
-    const nextItems = prevItems.filter((item) => item.id !== entryId);
-    this.items = nextItems;
-    if (entryId in this.titleHtml) {
-      const nextHtml = { ...this.titleHtml };
-      delete nextHtml[entryId];
-      this.titleHtml = nextHtml;
-    }
-    if (entryId in this.titlePlain) {
-      const nextPlain = { ...this.titlePlain };
-      delete nextPlain[entryId];
-      this.titlePlain = nextPlain;
-    }
-    if (entryId in this.faviconCandidates) {
-      const nextFav = { ...this.faviconCandidates };
-      delete nextFav[entryId];
-      this.faviconCandidates = nextFav;
-    }
-    this.remainingDurationSecs = computeRemainingDuration(nextItems);
+    this.#removeLocalEntry(entryId);
 
     try {
       const res = await endpoints.audioQueue.removeItem(entryId);

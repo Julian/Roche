@@ -62,7 +62,6 @@
   import { sharedYouTubeBackfill } from '../lib/utils/youtubeBackfill.svelte';
   import {
     aspectForInboxStream,
-    canSwitchInboxView,
     defaultInboxViewConfig,
     inboxViewScopeKey,
   } from '../lib/utils/viewMode';
@@ -157,7 +156,6 @@
   let activeBackfillBusy = $derived(activeFeed ? ytBackfill.isBusy(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
-  let canSwitchView = $derived(canSwitchInboxView({ activeFeed, kindParam, tagId: tagParam || null }));
   let streamAspect = $derived(aspectForInboxStream({ activeFeed, kindParam }));
   const viewMode = createScopedViewMode({
     getScopeKey: () =>
@@ -169,7 +167,6 @@
     getDefaultConfig: () => defaultInboxViewConfig({ activeFeed, kindParam }),
     getAspect: () => streamAspect,
     variant: 'stream',
-    isEnabled: () => canSwitchView,
   });
 
   let feedThumbnailById = $derived.by(() => {
@@ -333,11 +330,11 @@
     const nextView =
       overrides.view !== undefined
         ? overrides.view
-        : !scopeChanged && canSwitchView
+        : !scopeChanged
           ? viewMode.emittedViewParam
           : undefined;
     const preserveGridParams =
-      !scopeChanged && canSwitchView && (overrides.view === undefined || overrides.view === 'grid');
+      !scopeChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
       kind: nextKind || undefined,
@@ -1269,18 +1266,16 @@
       </div>
 
       <div class="inbox-toolbar-actions">
-        {#if canSwitchView}
-          <ViewModeControls
-            mode={viewMode.mode}
-            showLabels={viewMode.showLabels}
-            columns={viewMode.effectiveColumns}
-            maxColumns={viewMode.maxColumns}
-            onModeChange={viewMode.setMode}
-            onShowLabelsChange={viewMode.setShowLabels}
-            onColumnsChange={viewMode.setColumns}
-            ariaLabel="Stream view mode"
-          />
-        {/if}
+        <ViewModeControls
+          mode={viewMode.mode}
+          showLabels={viewMode.showLabels}
+          columns={viewMode.effectiveColumns}
+          maxColumns={viewMode.maxColumns}
+          onModeChange={viewMode.setMode}
+          onShowLabelsChange={viewMode.setShowLabels}
+          onColumnsChange={viewMode.setColumns}
+          ariaLabel="Stream view mode"
+        />
 
         <form class="inbox-search-form search-kbd-wrap" onsubmit={handleSearchSubmit}>
           <label for="roche-inbox-search" class="sr-only">Search stream</label>

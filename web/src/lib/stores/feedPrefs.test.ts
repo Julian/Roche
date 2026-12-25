@@ -89,7 +89,6 @@ describe('FeedPrefsStore', () => {
       custom_playback_speed: 1.5,
       skip_intro_secs: 30,
       skip_ending_secs: 15,
-      skip_silence: true,
       volume_boost: 'medium_boost',
     });
     expect(feedPrefs.get('missing')).toBeNull();
