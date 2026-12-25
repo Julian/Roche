@@ -1,5 +1,10 @@
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
+use jiff::SignedDuration;
+use roche_core::UtcDateTime;
 use url::Url;
 
 use super::{FeedBackfillOptions, FeedBackfillResult, FeedService, MAX_BACKFILL_PAGES_PER_CALL};
@@ -8,8 +13,11 @@ use crate::{
     db::{BackfillVideoCandidate, Feed},
     domain::FeedType,
     feeds::{
-        discover_feed_metadata, is_placeholder_feed_title, parse_youtube_browse_continuation,
-        parse_youtube_browse_html,
+        DEFAULT_YOUTUBE_CLIENT_VERSION, build_youtube_browse_continuation_url,
+        build_youtube_browse_post_body, discover_feed_metadata, is_placeholder_feed_title,
+        is_valid_youtube_api_key, is_valid_youtube_client_version,
+        is_valid_youtube_continuation_token, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options,
     },
     ingest::{FeedFetcher, YoutubeHtmlFetchError, fetch_youtube_html},
     service::AppError,
@@ -20,9 +28,11 @@ use crate::{
     },
 };
 
-pub(super) const MAX_YOUTUBE_CONTINUATION_BYTES: usize = 4096;
-const DEFAULT_INNERTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
+#[cfg(test)]
+pub(super) const MAX_YOUTUBE_CONTINUATION_BYTES: usize = crate::feeds::MAX_YOUTUBE_CONTINUATION_LEN;
 const YOUTUBE_BACKFILL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const YOUTUBE_BACKFILL_CALL_DEADLINE: Duration = Duration::from_secs(120);
+const YOUTUBE_FUTURE_CLOCK_SKEW: SignedDuration = SignedDuration::from_mins(5);
 #[cfg(not(test))]
 const YOUTUBE_BACKFILL_PAGE_DELAY: Duration = Duration::from_millis(200);
 #[cfg(test)]
@@ -33,18 +43,56 @@ const YOUTUBE_HTML_RETRY_DELAYS: [Duration; 2] =
 #[cfg(test)]
 const YOUTUBE_HTML_RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::ZERO];
 
-fn is_valid_innertube_api_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 256
-        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+fn min_valid_youtube_timestamp() -> Option<UtcDateTime> {
+    UtcDateTime::from_ymd_hms(2005, 1, 1, 0, 0, 0)
+}
+
+fn sanitize_emitted_oldest_published_at(
+    raw: Option<UtcDateTime>,
+    batch_now: UtcDateTime,
+) -> Option<UtcDateTime> {
+    let truncated = raw?.trunc_secs();
+    if let Some(min_ts) = min_valid_youtube_timestamp()
+        && truncated < min_ts
+    {
+        return None;
+    }
+    if truncated > batch_now {
+        return None;
+    }
+    Some(truncated)
 }
 
 fn clean_optional_client_version(raw: Option<String>) -> Option<String> {
-    raw.map(|s| s.trim().to_owned()).filter(|s| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    })
+    raw.map(|s| s.trim().to_owned()).filter(|s| is_valid_youtube_client_version(s))
+}
+
+fn validate_oldest_published_at(
+    raw: Option<UtcDateTime>,
+    has_continuation: bool,
+    is_channel: bool,
+    batch_now: UtcDateTime,
+) -> Result<Option<UtcDateTime>, AppError> {
+    let Some(ts) = raw else {
+        return Ok(None);
+    };
+    if !has_continuation {
+        return Err(AppError::bad_request(
+            "oldest_published_at is only valid when providing a continuation token",
+        ));
+    }
+    let truncated = ts.trunc_secs();
+    if let Some(min_ts) = min_valid_youtube_timestamp()
+        && truncated < min_ts
+    {
+        return Err(AppError::bad_request("oldest_published_at precedes YouTube launch (2005)"));
+    }
+    if let Some(max_ts) = batch_now.checked_add(YOUTUBE_FUTURE_CLOCK_SKEW)
+        && truncated > max_ts
+    {
+        return Err(AppError::bad_request("oldest_published_at cannot be in the future"));
+    }
+    Ok(is_channel.then_some(truncated))
 }
 
 impl FeedService<'_> {
@@ -68,15 +116,15 @@ impl FeedService<'_> {
         let mut current_continuation =
             opts.continuation.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         if let Some(ref token) = current_continuation
-            && token.len() > MAX_YOUTUBE_CONTINUATION_BYTES
+            && !is_valid_youtube_continuation_token(token)
         {
             return Err(AppError::bad_request(
-                "YouTube continuation token exceeds maximum allowed length",
+                "YouTube continuation token is invalid or exceeds maximum allowed length",
             ));
         }
         let mut api_key = opts.api_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         if let Some(ref key) = api_key
-            && !is_valid_innertube_api_key(key)
+            && !is_valid_youtube_api_key(key)
         {
             return Err(AppError::bad_request("Invalid YouTube InnerTube api_key"));
         }
@@ -85,11 +133,21 @@ impl FeedService<'_> {
                 "A valid YouTube InnerTube api_key is required when providing a continuation token",
             ));
         }
+        let batch_now = now_utc();
         let mut client_version = clean_optional_client_version(opts.client_version);
+        let mut oldest_published_at = validate_oldest_published_at(
+            opts.oldest_published_at,
+            current_continuation.is_some(),
+            is_channel,
+            batch_now,
+        )?;
         let max_pages = opts.max_pages.clamp(1, MAX_BACKFILL_PAGES_PER_CALL);
 
         let _poll_guard = self.service.feed_poll_locks.acquire(&feed.id).await;
 
+        let call_started = Instant::now();
+        let is_playlist = !is_channel;
+        let mut seen_tokens: HashSet<String> = HashSet::new();
         let mut pages_fetched = 0usize;
         let mut videos_seen = 0usize;
         let mut inserted = 0usize;
@@ -99,23 +157,34 @@ impl FeedService<'_> {
         let mut resolved_channel_title: Option<String> = None;
 
         while pages_fetched < max_pages {
+            if pages_fetched > 0 && call_started.elapsed() >= YOUTUBE_BACKFILL_CALL_DEADLINE {
+                break;
+            }
             if pages_fetched > 0 && !YOUTUBE_BACKFILL_PAGE_DELAY.is_zero() {
                 tokio::time::sleep(YOUTUBE_BACKFILL_PAGE_DELAY).await;
             }
 
-            let now = now_utc();
             let page = if let Some(ref token) = current_continuation {
+                if !seen_tokens.insert(token.clone()) {
+                    current_continuation = None;
+                    break;
+                }
                 let key = api_key.as_deref().ok_or_else(|| {
                     AppError::bad_request(
                         "A valid YouTube InnerTube api_key is required for continuation requests",
                     )
                 })?;
                 let effective_ver =
-                    client_version.as_deref().unwrap_or(DEFAULT_INNERTUBE_CLIENT_VERSION);
+                    client_version.as_deref().unwrap_or(DEFAULT_YOUTUBE_CLIENT_VERSION);
                 let json_body =
                     self.post_youtube_browse_continuation(key, effective_ver, token).await?;
                 tokio::task::spawn_blocking(move || {
-                    parse_youtube_browse_continuation(&json_body, now)
+                    parse_youtube_browse_continuation_with_options(
+                        &json_body,
+                        batch_now,
+                        is_playlist,
+                        None,
+                    )
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("YouTube continuation parse task failed: {e}"))?
@@ -136,7 +205,10 @@ impl FeedService<'_> {
                                 .youtube_channel_avatar_url
                         })
                         .flatten();
-                    (parse_youtube_browse_html(&html, now), avatar)
+                    (
+                        parse_youtube_browse_html_with_options(&html, batch_now, is_playlist, None),
+                        avatar,
+                    )
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("YouTube HTML parse task failed: {e}"))?;
@@ -160,16 +232,17 @@ impl FeedService<'_> {
                 parsed
             };
 
-            if let Some(parsed_key) = page.api_key.filter(|k| is_valid_innertube_api_key(k)) {
+            if let Some(parsed_key) = page.api_key.filter(|k| is_valid_youtube_api_key(k)) {
                 api_key = Some(parsed_key);
             }
             if let Some(parsed_ver) = clean_optional_client_version(page.client_version) {
                 client_version = Some(parsed_ver);
             }
 
-            let next_continuation = page
-                .continuation
-                .filter(|next| Some(next.as_str()) != current_continuation.as_deref());
+            let next_continuation = page.continuation.filter(|next| {
+                Some(next.as_str()) != current_continuation.as_deref()
+                    && !seen_tokens.contains(next)
+            });
 
             videos_seen = videos_seen.saturating_add(page.items.len());
 
@@ -221,8 +294,19 @@ impl FeedService<'_> {
                 .service
                 .db
                 .feeds()
-                .record_youtube_backfill_batch(&feed.id, &candidates, opts.archive_only)
+                .record_youtube_backfill_batch(
+                    &feed.id,
+                    &candidates,
+                    opts.archive_only,
+                    is_channel,
+                    oldest_published_at,
+                )
                 .await?;
+            oldest_published_at = if is_channel {
+                sanitize_emitted_oldest_published_at(counts.oldest_published_at, batch_now)
+            } else {
+                None
+            };
             let page_added = counts.inserted.saturating_add(counts.linked);
             inserted = inserted.saturating_add(counts.inserted);
             linked = linked.saturating_add(counts.linked);
@@ -247,9 +331,14 @@ impl FeedService<'_> {
             linked,
             existing,
             skipped_shorts,
-            continuation: current_continuation,
+            continuation: if has_more { current_continuation } else { None },
             api_key,
             client_version,
+            oldest_published_at: if has_more && is_channel {
+                sanitize_emitted_oldest_published_at(oldest_published_at, batch_now)
+            } else {
+                None
+            },
             has_more,
         })
     }
@@ -307,24 +396,12 @@ impl FeedService<'_> {
         client_version: &str,
         token: &str,
     ) -> Result<String, AppError> {
-        if !is_valid_innertube_api_key(api_key) {
-            return Err(AppError::bad_request("Invalid YouTube InnerTube api_key"));
-        }
-        let browse_url =
-            Url::parse(&format!("https://www.youtube.com/youtubei/v1/browse?key={api_key}"))
-                .map_err(|e| AppError::bad_request(format!("Invalid YouTube browse URL: {e}")))?;
-        let payload = serde_json::json!({
-            "context": {
-                "client": {
-                    "clientName": "WEB",
-                    "clientVersion": client_version,
-                    "hl": "en",
-                    "gl": "US"
-                }
-            },
-            "continuation": token,
-        });
-        let body_str = payload.to_string();
+        let browse_url_str = build_youtube_browse_continuation_url(api_key)
+            .ok_or_else(|| AppError::bad_request("Invalid YouTube InnerTube api_key"))?;
+        let browse_url = Url::parse(&browse_url_str)
+            .map_err(|e| AppError::bad_request(format!("Invalid YouTube browse URL: {e}")))?;
+        let body_str = build_youtube_browse_post_body(token, Some(client_version))
+            .ok_or_else(|| AppError::bad_request("Invalid YouTube continuation token"))?;
 
         match tokio::time::timeout(
             YOUTUBE_BACKFILL_REQUEST_TIMEOUT,

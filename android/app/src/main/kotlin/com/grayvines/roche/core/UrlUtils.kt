@@ -20,6 +20,7 @@ internal const val ROCHE_USER_AGENT = "Roche/1.0 (+https://github.com/Julian/Roc
 internal const val EXTERNAL_BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
         "Chrome/124.0.0.0 Mobile Safari/537.36 Roche/1.0"
+internal const val YOUTUBE_DESKTOP_USER_AGENT = "Mozilla/5.0 (compatible; Roche/1.0)"
 
 internal val PDF_MAGIC_BYTES: ByteArray = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D)
 

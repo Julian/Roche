@@ -79,7 +79,13 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           await page
             .locator('aside.inbox-sidebar a', { hasText: 'Editorial Essays' })
             .click();
-          await expect(page.locator('.home-stream-title-group h2')).toHaveText('Editorial Essays');
+          await expect(page.locator('.home-stream-title-group h2')).toContainText('Editorial Essays');
+          const feedHeaderLink = page.locator('.home-stream-title-group h2 a.stream-heading-link');
+          await expect(feedHeaderLink).toHaveAttribute('href', 'https://editorial.example/');
+          await expect(feedHeaderLink).toHaveAttribute('target', '_blank');
+          await expect(feedHeaderLink).toHaveAttribute('rel', 'noopener noreferrer');
+          await assertNoHorizontalOverflow(page, '/ (active feed heading link)');
+          await assertAccessible(page, '/ (active feed heading link)');
           await expect(page.locator('button', { hasText: /Dismiss Feed New/ })).toHaveCount(0);
           await expect(page.locator('button[aria-label="More inbox actions"]')).toHaveCount(0);
           await expect(page.locator('a', { hasText: 'Show all items in Editorial Essays' })).toBeVisible();
@@ -87,9 +93,64 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');
         } else {
           await expect(page.locator('.inbox-mobile-filters')).toBeVisible();
+          // Also verify active feed heading link on mobile / 320px reflow viewports
+          const filterDisclosure = page.locator('.mobile-filter-disclosure');
+          await filterDisclosure.locator('summary').click();
+          const mobileFeedSelect = page.locator('#mobile-feed-select');
+          await expect(mobileFeedSelect).toBeVisible();
+          await mobileFeedSelect.selectOption({ label: 'Editorial Essays' });
+          const feedHeaderLink = page.locator('.home-stream-title-group h2 a.stream-heading-link');
+          await expect(feedHeaderLink).toBeVisible();
+          await expect(feedHeaderLink).toHaveAttribute('href', 'https://editorial.example/');
+          await assertNoHorizontalOverflow(page, '/ (active feed heading link mobile/reflow)');
+          await assertAccessible(page, '/ (active feed heading link mobile/reflow)');
+          await page.locator('.active-filters a', { hasText: 'Clear filters' }).click();
+          await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');
         }
       }
       if (route === '/feeds') {
+        const editorialCard = page.locator('.feed-card', { hasText: 'Editorial Essays' });
+        const metaExtLink = editorialCard.locator('.feed-meta-external-link');
+        await expect(metaExtLink).toBeVisible();
+        await expect(metaExtLink).toHaveAttribute('href', 'https://editorial.example/');
+        await expect(metaExtLink).toHaveAttribute('target', '_blank');
+        await expect(metaExtLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+        const youtubeCard = page.locator('.feed-card', { hasText: 'Design Talks' });
+        const ytExtLink = youtubeCard.locator('.feed-meta-external-link');
+        await expect(ytExtLink).toBeVisible();
+        await expect(ytExtLink).toContainText('YouTube');
+        await expect(ytExtLink).toHaveAttribute(
+          'href',
+          'https://www.youtube.com/channel/UC1234567890',
+        );
+
+        // Expand Details & Edit to verify FeedEditForm external link across desktop/mobile/reflow
+        const editSummary = editorialCard.locator('.feed-edit-details summary');
+        await editSummary.click();
+        const formExtLink = editorialCard.locator('.feed-edit-details a', {
+          hasText: 'Open Site',
+        });
+        await expect(formExtLink).toBeVisible();
+        await expect(formExtLink).toHaveAttribute('href', 'https://editorial.example/');
+        await assertNoHorizontalOverflow(page, '/feeds (edit form expanded)');
+        await assertAccessible(page, '/feeds (edit form expanded)');
+        await editSummary.click();
+
+        // Pause and verify paused feed card contrast in light & dark mode, then resume
+        await editorialCard.locator('button', { hasText: 'Pause' }).click();
+        await expect(editorialCard).toHaveClass(/is-paused/);
+        await assertAccessible(page, '/feeds (paused feed card light)');
+        await page.locator('#roche-theme-toggle').click();
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+        await flushCssTransitions(page);
+        await assertAccessible(page, '/feeds (paused feed card dark)');
+        await page.locator('#roche-theme-toggle').click();
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+        await flushCssTransitions(page);
+        await editorialCard.locator('button', { hasText: 'Resume' }).click();
+        await expect(editorialCard).not.toHaveClass(/is-paused/);
+
         await expect(page.locator('#sub-url-hint')).toBeVisible();
         await page.locator('#sub-url').fill('@3Blue1Brown');
         await expect(page.locator('#sub-type')).toHaveValue('youtube');

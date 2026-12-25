@@ -55,6 +55,7 @@
   let boards = $state<Board[]>([]);
   let boardTitlePlain = $state<Record<string, string>>({});
   let selectedBoard = $state<Board | null>(null);
+  let boardExternalHref = $derived(safeHttpHref(selectedBoard?.source_url));
   let items = $state<BoardItemView[]>([]);
   let storyTitlePlain = $state<Record<string, string>>({});
   let storyFavicons = $state<Record<string, string[]>>({});
@@ -859,7 +860,20 @@
 
       <div class="board-toolbar">
         <div class="board-toolbar-title">
-          <h2>{displayBoardTitle(selectedBoard)}</h2>
+          <h2>
+            {#if boardExternalHref}
+              <a
+                class="stream-heading-link"
+                href={boardExternalHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {displayBoardTitle(selectedBoard)}<span class="stream-heading-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (open original board in new tab)</span>
+              </a>
+            {:else}
+              {displayBoardTitle(selectedBoard)}
+            {/if}
+          </h2>
           <span class="badge">{sourceBadgeLabel(selectedBoard)}</span>
           {#if selectedBoard.snapshot_fetched_at}
             <time class="text-faint board-freshness" datetime={selectedBoard.snapshot_fetched_at}>
@@ -1036,10 +1050,15 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .board-toolbar-title h2 {
     margin: 0;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .board-freshness {

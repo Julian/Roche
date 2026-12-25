@@ -51,6 +51,7 @@ private data class PolledFeedExtraLink(
     val entryId: String,
     val canonicalUrlKey: String,
     val arxivId: String?,
+    val countsAsLinked: Boolean = false,
 )
 
 private class PolledFeedLookupIndex(existingItems: List<InboxItemRow>) {
@@ -122,7 +123,10 @@ internal data class PolledUpsertResult(
     val fetchFullContent: Boolean = false,
     val effectiveFeed: FeedRow? = null,
     val canAutoDiscoverFavicon: Boolean = false,
+    val linkedCount: Int = 0,
 )
+
+private data class PolledBatchSideEffects(val autoQueued: Boolean, val linkedCount: Int)
 
 internal fun shouldSkipShortCandidate(
     feed: FeedRow,
@@ -190,13 +194,13 @@ internal suspend fun upsertPolledFeedBatch(
             if (countedNew) newCount++
         }
     }
-    val autoQueued =
+    val sideEffects =
         persistPolledBatchSideEffects(dao, feed, batch, nowIso, markDirty, nodeId, isFirstPoll)
     val mutated =
         batch.toUpsert.isNotEmpty() ||
             batch.extraLinks.isNotEmpty() ||
             batch.guidIdentifiers.isNotEmpty() ||
-            autoQueued
+            sideEffects.autoQueued
     return PolledUpsertResult(
         newCount = newCount,
         insertedVideoItems = batch.insertedVideoItems,
@@ -204,6 +208,7 @@ internal suspend fun upsertPolledFeedBatch(
         mutated = mutated,
         fetchFullContent = feed.fetchFullContent && feed.feedType.equals("rss", ignoreCase = true),
         effectiveFeed = feed,
+        linkedCount = sideEffects.linkedCount,
     )
 }
 
@@ -239,7 +244,8 @@ private suspend fun persistPolledBatchSideEffects(
     markDirty: Boolean,
     nodeId: String,
     isFirstPoll: Boolean,
-): Boolean {
+): PolledBatchSideEffects {
+    val linkedCount = countUnlinkedExtraFeedCandidates(dao, feed.id, batch.extraLinks)
     if (batch.toUpsert.isNotEmpty()) {
         dao.upsertItems(
             batch.toUpsert,
@@ -261,13 +267,26 @@ private suspend fun persistPolledBatchSideEffects(
     if (batch.extraLinks.isNotEmpty()) {
         persistExtraFeedLinks(dao, feed.id, batch.extraLinks, nowIso, markDirty, nodeId)
     }
-    return applyNewPodcastActionInTx(
-        dao = dao,
-        feed = feed,
-        newlyInsertedPodcastItems = batch.insertedPodcastItems,
-        isFirstPoll = isFirstPoll,
-        nodeId = nodeId,
-    )
+    val autoQueued =
+        applyNewPodcastActionInTx(
+            dao = dao,
+            feed = feed,
+            newlyInsertedPodcastItems = batch.insertedPodcastItems,
+            isFirstPoll = isFirstPoll,
+            nodeId = nodeId,
+        )
+    return PolledBatchSideEffects(autoQueued = autoQueued, linkedCount = linkedCount)
+}
+
+private suspend fun countUnlinkedExtraFeedCandidates(
+    dao: RocheDao,
+    feedId: String,
+    extraLinks: List<PolledFeedExtraLink>,
+): Int {
+    val candidateIds =
+        extraLinks.asSequence().filter { it.countsAsLinked }.map { it.entryId }.distinct().toList()
+    if (candidateIds.isEmpty() || dao.getEntryById(feedId) == null) return 0
+    return candidateIds.count { entryId -> dao.hasCollectionMembership(feedId, entryId) == 0 }
 }
 
 private data class PolledCandidateKeys(
@@ -616,9 +635,10 @@ private suspend fun updateExistingPolledItem(
             EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, existingItem.id)
         )
     }
-    recordExistingPolledExtraLink(existingItem, feed, keys, batch)
+    val countedNew = hadNoEntryState && merged.inboxState == INBOX_STATE_UNREAD
+    recordExistingPolledExtraLink(existingItem, feed, keys, batch, alreadyCountedNew = countedNew)
     recordBatchLookupEntry(batch, keys, merged, keys.hasSharedUrl)
-    return hadNoEntryState && merged.inboxState == INBOX_STATE_UNREAD
+    return countedNew
 }
 
 private fun recordExistingPolledExtraLink(
@@ -626,6 +646,7 @@ private fun recordExistingPolledExtraLink(
     feed: FeedRow,
     keys: PolledCandidateKeys,
     batch: PolledUpsertBatch,
+    alreadyCountedNew: Boolean,
 ) {
     val isGuidIdentifiedPodcast =
         feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) && keys.guidValue != null
@@ -640,6 +661,7 @@ private fun recordExistingPolledExtraLink(
                 entryId = existingItem.id,
                 canonicalUrlKey = if (needsExtraUrlIdent) keys.canonicalUrlKey else "",
                 arxivId = if (needsExtraUrlIdent) keys.arxivId else null,
+                countsAsLinked = needsFeedMembership && !alreadyCountedNew,
             )
         )
     }

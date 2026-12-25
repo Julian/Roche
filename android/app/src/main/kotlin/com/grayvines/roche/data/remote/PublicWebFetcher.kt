@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.YOUTUBE_DESKTOP_USER_AGENT
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isValidRasterFaviconResponse
@@ -25,14 +26,15 @@ import kotlinx.coroutines.withContext
  */
 class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpTransport()) {
     internal suspend fun fetchFeedXml(feedUrl: String): Result<String> = runSuspendCatching {
-        val rawTrimmed = feedUrl.trim()
-        val trimmed =
-            if (isYoutubeUrl(rawTrimmed)) canonicalizeYoutubeWebUrl(rawTrimmed) else rawTrimmed
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(feedUrl)
         val headers = buildMap {
-            put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
+            put(
+                HEADER_USER_AGENT,
+                if (isYoutubeWeb) YOUTUBE_DESKTOP_USER_AGENT else EXTERNAL_BROWSER_USER_AGENT,
+            )
             put(HEADER_ACCEPT, PUBLIC_FEED_ACCEPT)
-            if (isYoutubeUrl(trimmed) && !isYoutubeFeedUrl(trimmed)) {
+            if (isYoutubeWeb) {
+                put(HEADER_ACCEPT_LANGUAGE, YOUTUBE_ACCEPT_LANGUAGE)
                 put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
             }
         }
@@ -51,12 +53,15 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
     }
 
     internal suspend fun fetchHtml(pageUrl: String): Result<String> = runSuspendCatching {
-        val trimmed = canonicalizeYoutubeWebUrl(pageUrl.trim())
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(pageUrl)
         val headers = buildMap {
-            put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
+            put(
+                HEADER_USER_AGENT,
+                if (isYoutubeWeb) YOUTUBE_DESKTOP_USER_AGENT else EXTERNAL_BROWSER_USER_AGENT,
+            )
             put(HEADER_ACCEPT, PUBLIC_HTML_ACCEPT)
-            if (isYoutubeUrl(trimmed)) {
+            if (isYoutubeWeb) {
+                put(HEADER_ACCEPT_LANGUAGE, YOUTUBE_ACCEPT_LANGUAGE)
                 put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
             }
         }
@@ -78,23 +83,33 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         url: String,
         maxBytes: Int = DEFAULT_HTML_HEAD_PREFIX_BYTES,
     ): Result<HtmlHeadPrefix?> = runSuspendCatching {
-        val trimmed = url.trim()
+        val rawTrimmed = url.trim()
+        require(rawTrimmed.length <= MAX_PUBLIC_PREVIEW_URL_LEN) {
+            "Preview URL exceeds maximum length ($MAX_PUBLIC_PREVIEW_URL_LEN)"
+        }
+        val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(rawTrimmed)
         require(trimmed.length <= MAX_PUBLIC_PREVIEW_URL_LEN) {
             "Preview URL exceeds maximum length ($MAX_PUBLIC_PREVIEW_URL_LEN)"
         }
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
         val boundedMax = maxBytes.coerceIn(1, MAX_PUBLIC_HTML_BYTES)
+        val headers = buildMap {
+            put(
+                HEADER_USER_AGENT,
+                if (isYoutubeWeb) YOUTUBE_DESKTOP_USER_AGENT else EXTERNAL_BROWSER_USER_AGENT,
+            )
+            put(HEADER_ACCEPT, PUBLIC_HTML_HEAD_PREFIX_ACCEPT)
+            put(HEADER_ACCEPT_ENCODING, ENCODING_IDENTITY)
+            if (isYoutubeWeb) {
+                put(HEADER_ACCEPT_LANGUAGE, YOUTUBE_ACCEPT_LANGUAGE)
+                put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
+            }
+        }
         val response =
             transport.execute(
                 HttpRequest(
                     method = METHOD_GET_PUBLIC,
                     url = trimmed,
-                    headers =
-                        mapOf(
-                            HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
-                            HEADER_ACCEPT to PUBLIC_HTML_HEAD_PREFIX_ACCEPT,
-                            HEADER_ACCEPT_ENCODING to ENCODING_IDENTITY,
-                        ),
+                    headers = headers,
                     requirePublicIp = true,
                     maxResponseBytes = boundedMax,
                     truncateToMaxResponseBytes = true,
@@ -117,6 +132,17 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
                 finalUrl = response.finalUrl?.takeIf { it.isNotBlank() } ?: trimmed,
             )
         }
+    }
+
+    private fun resolvePublicFetchTarget(rawUrl: String): Pair<String, Boolean> {
+        val rawTrimmed = rawUrl.trim()
+        PublicUrlValidator.ensurePublicUrlSyntax(rawTrimmed)
+        val isYoutubeWeb = isYoutubeUrl(rawTrimmed) && !isYoutubeFeedUrl(rawTrimmed)
+        val effectiveUrl = if (isYoutubeWeb) canonicalizeYoutubeWebUrl(rawTrimmed) else rawTrimmed
+        if (effectiveUrl != rawTrimmed) {
+            PublicUrlValidator.ensurePublicUrlSyntax(effectiveUrl)
+        }
+        return effectiveUrl to isYoutubeWeb
     }
 
     internal suspend fun fetchJson(
@@ -161,8 +187,9 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         }
         val headers =
             mapOf(
-                HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT,
+                HEADER_USER_AGENT to YOUTUBE_DESKTOP_USER_AGENT,
                 HEADER_ACCEPT to PUBLIC_JSON_ACCEPT,
+                HEADER_ACCEPT_LANGUAGE to YOUTUBE_ACCEPT_LANGUAGE,
                 HEADER_CONTENT_TYPE_PUBLIC to CONTENT_TYPE_JSON_PUBLIC,
                 HEADER_COOKIE to YOUTUBE_CONSENT_COOKIE,
             )
@@ -358,7 +385,9 @@ private const val CONTENT_TYPE_JSON_PUBLIC = "application/json"
 private const val YOUTUBE_PRIMARY_HOST = "www.youtube.com"
 private const val YOUTUBE_HTTPS_PORT = 443
 private const val YOUTUBE_BROWSE_PATH = "/youtubei/v1/browse"
+private const val HEADER_ACCEPT_LANGUAGE = "Accept-Language"
 private const val HEADER_COOKIE = "Cookie"
+internal const val YOUTUBE_ACCEPT_LANGUAGE = "en-US,en;q=0.9"
 internal const val YOUTUBE_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
 internal const val FAVICON_SNIFF_BYTES = 4_096
 private const val MARKUP_PREFIX_SCAN_BYTES = 64

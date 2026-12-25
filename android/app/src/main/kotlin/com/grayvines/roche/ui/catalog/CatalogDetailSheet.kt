@@ -51,7 +51,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -660,7 +662,14 @@ internal fun CatalogListsSection(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    if (appearances.isEmpty() && wikiUrl == null && externalUrl == null) return
+    val resolvedExternalUrl =
+        externalUrl
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { raw ->
+                if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
+            }
+    if (appearances.isEmpty() && wikiUrl == null && resolvedExternalUrl == null) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -677,7 +686,7 @@ internal fun CatalogListsSection(
             )
             if (wikiUrl != null) {
                 QuietWikiButton(onClick = { onOpenExternalUrl(wikiUrl) })
-            } else if (externalUrl != null) {
+            } else if (resolvedExternalUrl != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -685,7 +694,7 @@ internal fun CatalogListsSection(
                         Modifier.minimumInteractiveComponentSize()
                             .clip(RocheShapes.Small)
                             .clickable(role = Role.Button, onClickLabel = "Open external link") {
-                                onOpenExternalUrl(externalUrl)
+                                onOpenExternalUrl(resolvedExternalUrl)
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {

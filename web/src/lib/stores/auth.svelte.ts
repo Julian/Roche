@@ -11,6 +11,7 @@ import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
 import { refresh } from './refresh.svelte';
 import { smartTube } from '../cast/smarttube.svelte';
+import { sharedYouTubeBackfill } from '../utils/youtubeBackfill.svelte';
 
 class AuthStore {
   initialized = $state(false);
@@ -84,6 +85,7 @@ class AuthStore {
     smartTube.reset();
     audioQueue.reset();
     feedPrefs.reset();
+    sharedYouTubeBackfill.reset();
     if (player.hasActiveTrack) {
       // Keep persistent audio playback uninterrupted; surface inline sign-in banner.
       this.sessionExpiredBanner = true;
@@ -145,6 +147,7 @@ class AuthStore {
       player.close();
       audioQueue.reset();
       feedPrefs.reset();
+      sharedYouTubeBackfill.reset();
       smartTube.reset();
       if (chromecast.isConnected) {
         chromecast.disconnect(true);

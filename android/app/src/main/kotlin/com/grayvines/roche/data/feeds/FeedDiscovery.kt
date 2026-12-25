@@ -12,6 +12,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.classifyArticleFetchError
 import com.grayvines.roche.core.createUnextractableFetchError
+import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -179,19 +180,7 @@ private suspend fun probeSiteForRssFeed(
     val directFeed =
         parseDirectFeedCandidate(pageBody, effectiveSiteUrl, isYoutubeHtmlPage, requestedFeedType)
     if (directFeed != null) {
-        val directSiteUrl = directFeed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
-        val directThumb =
-            selectRasterHttpsFaviconUrl(
-                directFeed.feedThumbnailUrl,
-                directSiteUrl ?: effectiveSiteUrl,
-            )
-        return DiscoveredFeedResult(
-            feedUrl = effectiveSiteUrl,
-            siteTitle = directFeed.title,
-            siteUrl = directSiteUrl,
-            prefetchedBatch = directFeed,
-            thumbnailUrl = directThumb,
-        )
+        return buildDirectFeedDiscoveryResult(directFeed, effectiveSiteUrl)
     }
 
     val meta = feedDiscoverMetadata(rawHtml = pageBody, baseUrl = effectiveSiteUrl)
@@ -226,6 +215,27 @@ private suspend fun probeSiteForRssFeed(
         }
     }
     error("No RSS or Atom feed found at ${extractHostTitle(effectiveSiteUrl)}")
+}
+
+private fun buildDirectFeedDiscoveryResult(
+    directFeed: ParsedFeedBatch,
+    effectiveSiteUrl: String,
+): DiscoveredFeedResult {
+    val directSiteUrl =
+        directFeed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+            ?: deriveYoutubeFeedExternalUrl(effectiveSiteUrl)
+    val directThumb =
+        selectRasterHttpsFaviconUrl(
+            directFeed.feedThumbnailUrl,
+            directSiteUrl ?: effectiveSiteUrl,
+        )
+    return DiscoveredFeedResult(
+        feedUrl = effectiveSiteUrl,
+        siteTitle = directFeed.title,
+        siteUrl = directSiteUrl,
+        prefetchedBatch = directFeed,
+        thumbnailUrl = directThumb,
+    )
 }
 
 private suspend fun resolveDiscoveredHtmlFeedThumbnail(

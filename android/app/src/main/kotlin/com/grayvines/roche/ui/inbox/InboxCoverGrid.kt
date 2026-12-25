@@ -35,6 +35,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.feeds.cursorForFeed
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
@@ -144,7 +145,10 @@ private fun InboxCoverGridScrollEffects(
         isInitialLoading = state.isInitialLoading,
         loadedCount = loadedCount,
         backfillingFeedId = state.backfillingFeedId,
-        cursor = selectedFeed?.id?.let { state.feedBackfillCursors[it] },
+        cursor =
+            selectedFeed?.let {
+                state.feedBackfillCursors.cursorForFeed(it.id, it.url, it.includeShorts)
+            },
         onAutoBackfill = { feedId ->
             onAction(MainAction.BackfillYoutubeFeed(feedId = feedId, silent = true))
         },
@@ -615,7 +619,7 @@ private fun LazyGridScope.youtubeBackfillFooterGridItem(
         return
     }
     val feed = selectedFeed ?: return
-    val cursor = state.feedBackfillCursors[feed.id]
+    val cursor = state.feedBackfillCursors.cursorForFeed(feed.id, feed.url, feed.includeShorts)
     val isBackfilling = state.backfillingFeedId == feed.id
     item(
         key = "yt_backfill_footer_${feed.id}",

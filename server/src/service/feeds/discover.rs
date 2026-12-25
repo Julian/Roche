@@ -204,7 +204,11 @@ impl FeedService<'_> {
     ) -> Result<DiscoveredFeedTarget, AppError> {
         if is_youtube_feed_url(&validated_url) {
             let site_url = extract_youtube_channel_id(validated_url.as_str())
-                .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+                .map(|cid| format!("https://www.youtube.com/channel/{cid}"))
+                .or_else(|| {
+                    crate::util::media_urls::extract_youtube_playlist_id(validated_url.as_str())
+                        .map(|pid| format!("https://www.youtube.com/playlist?list={pid}"))
+                });
             let icon_outcome = discover_feed_icon_with_timeout(
                 &self.service.fetcher,
                 FeedType::Youtube,

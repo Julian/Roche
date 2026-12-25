@@ -70,6 +70,7 @@ import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.feeds.cursorForFeed
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.CoverAspectBucket
@@ -335,7 +336,10 @@ private fun InboxEntryListModeBody(
         isInitialLoading = state.isInitialLoading,
         loadedCount = entries.size,
         backfillingFeedId = state.backfillingFeedId,
-        cursor = selectedFeed?.id?.let { state.feedBackfillCursors[it] },
+        cursor =
+            selectedFeed?.let {
+                state.feedBackfillCursors.cursorForFeed(it.id, it.url, it.includeShorts)
+            },
         onAutoBackfill = { feedId ->
             onAction(MainAction.BackfillYoutubeFeed(feedId = feedId, silent = true))
         },
@@ -636,7 +640,7 @@ private fun LazyListScope.youtubeBackfillFooterItem(
         return
     }
     val feed = selectedFeed ?: return
-    val cursor = state.feedBackfillCursors[feed.id]
+    val cursor = state.feedBackfillCursors.cursorForFeed(feed.id, feed.url, feed.includeShorts)
     val isBackfilling = state.backfillingFeedId == feed.id
     item(key = "yt_backfill_footer_${feed.id}") {
         YoutubeBackfillFooter(
@@ -669,7 +673,9 @@ private fun InboxEmptyOrLoadingPane(
             )
         }
         val isBackfilling = youtubeFeed != null && state.backfillingFeedId == youtubeFeed.id
-        val cursor = youtubeFeed?.id?.let { state.feedBackfillCursors[it] }
+        val cursor = youtubeFeed?.let {
+            state.feedBackfillCursors.cursorForFeed(it.id, it.url, it.includeShorts)
+        }
         val hasMoreBackfill = cursor?.hasMore != false
         val lastFailed = cursor?.lastFailed == true
         InboxEmptyState(

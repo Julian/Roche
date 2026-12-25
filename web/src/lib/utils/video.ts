@@ -8,9 +8,11 @@ import {
   WANT_TO_WATCH_VIDEOS_SLUG,
   type ContentType,
   type EntryKind,
+  type Feed,
   type FeedBackfillRequest,
   type FeedBackfillResponse,
 } from '../api/types';
+import { extractDisplayHost } from './format';
 import { isYouTubeChannelId, isYouTubeHandle, safeHttpHref } from './urlSecurity';
 import {
   createYouTubeEmbedIframe,
@@ -32,6 +34,8 @@ const YOUTUBE_HOSTS = new Set([
 
 const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
 const YOUTUBE_VIDEO_PATH_PREFIXES = new Set(['shorts', 'embed', 'v', 'live']);
+const YOUTUBE_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{2,128}$/;
+const YOUTUBE_LEGACY_USER_RE = /^[A-Za-z0-9._-]{1,100}$/;
 
 export interface VideoLikeItem {
   content_type?: ContentType | null;
@@ -149,6 +153,134 @@ export function isYouTubeChannelInput(raw: string | null | undefined): boolean {
   return isYouTubeHandle(trimmed) || isYouTubeChannelId(trimmed) || isYouTubeUrl(trimmed);
 }
 
+function isYouTubeFeedXmlUrl(parsed: URL): boolean {
+  return parsed.pathname.replace(/\/+$/, '').toLowerCase() === '/feeds/videos.xml';
+}
+
+function resolveYouTubeExternalUrl(rawUrl: string | null | undefined): string | null {
+  const parsed = parseYouTubeUrl(rawUrl);
+  if (!parsed) return null;
+
+  const channelParam = parsed.searchParams.get('channel_id')?.trim();
+  if (channelParam && isYouTubeChannelId(channelParam)) {
+    return `https://www.youtube.com/channel/${channelParam}`;
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+  const playlistParam =
+    parsed.searchParams.get('playlist_id')?.trim() ||
+    (normalizedPath === '/playlist' ? parsed.searchParams.get('list')?.trim() : undefined);
+  if (playlistParam && YOUTUBE_PLAYLIST_ID_RE.test(playlistParam)) {
+    return `https://www.youtube.com/playlist?list=${playlistParam}`;
+  }
+
+  const userParam = parsed.searchParams.get('user')?.trim();
+  if (isYouTubeFeedXmlUrl(parsed) && userParam && YOUTUBE_LEGACY_USER_RE.test(userParam)) {
+    return `https://www.youtube.com/user/${encodeURIComponent(userParam)}`;
+  }
+
+  const segments = parsed.pathname.slice(1).split('/').filter(Boolean);
+  const firstLower = segments[0]?.toLowerCase() ?? '';
+  if (firstLower === 'channel' && segments[1] && isYouTubeChannelId(segments[1])) {
+    return `https://www.youtube.com/channel/${segments[1]}`;
+  }
+  if ((firstLower === 'c' || firstLower === 'user') && segments[1]) {
+    return `https://www.youtube.com/${firstLower}/${segments[1]}`;
+  }
+  if (segments[0]) {
+    let decoded = segments[0];
+    try {
+      decoded = decodeURIComponent(segments[0]);
+    } catch {
+      // Keep raw segment if percent-encoding is malformed.
+    }
+    if (isYouTubeHandle(decoded)) {
+      return `https://www.youtube.com/${segments[0]}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a validated external web URL for a subscribed feed (YouTube channel/playlist page,
+ * or the feed's website `site_url`), returning `null` when only a raw RSS/Atom URL is known.
+ */
+export function resolveFeedExternalHref(
+  feed: Pick<Feed, 'feed_type' | 'url' | 'site_url'> | null | undefined,
+): string | null {
+  if (!feed) return null;
+  const explicitSite = safeHttpHref(feed.site_url);
+  if (explicitSite) {
+    const parsedSite = parseYouTubeUrl(explicitSite);
+    if (parsedSite && isYouTubeFeedXmlUrl(parsedSite)) {
+      return resolveYouTubeExternalUrl(explicitSite) ?? resolveYouTubeExternalUrl(feed.url);
+    }
+    if (parsedSite && parsedSite.hostname.toLowerCase().replace(/\.$/, '') === 'm.youtube.com') {
+      parsedSite.hostname = 'www.youtube.com';
+      return parsedSite.toString();
+    }
+    return explicitSite;
+  }
+
+  if (feed.feed_type === 'youtube' || isYouTubeUrl(feed.url)) {
+    return resolveYouTubeExternalUrl(feed.url);
+  }
+  return null;
+}
+
+export interface FeedExternalLinkInfo {
+  href: string;
+  buttonLabel: string;
+  shortLabel: string;
+  srAction: string;
+}
+
+/**
+ * Resolves a feed's external URL together with accurate button, compact metadata, and
+ * screen-reader action labels derived from the resolved destination URL.
+ */
+export function describeFeedExternalLink(
+  feed: Pick<Feed, 'feed_type' | 'url' | 'site_url'> | null | undefined,
+): FeedExternalLinkInfo | null {
+  const href = resolveFeedExternalHref(feed);
+  if (!href) return null;
+  const parsedYouTube = parseYouTubeUrl(href);
+  if (parsedYouTube) {
+    const isPlaylist =
+      parsedYouTube.pathname.replace(/\/+$/, '').toLowerCase() === '/playlist' &&
+      Boolean(parsedYouTube.searchParams.get('list')?.trim());
+    if (isPlaylist) {
+      return {
+        href,
+        buttonLabel: 'Open Playlist on YouTube',
+        shortLabel: 'YouTube',
+        srAction: 'open playlist on YouTube',
+      };
+    }
+    return {
+      href,
+      buttonLabel: 'Open on YouTube',
+      shortLabel: 'YouTube',
+      srAction: 'open channel on YouTube',
+    };
+  }
+  return {
+    href,
+    buttonLabel: 'Open Site',
+    shortLabel: extractDisplayHost(href) ?? 'Site',
+    srAction: 'open site',
+  };
+}
+
+export function resolveFeedExternalLabel(
+  feed: Pick<Feed, 'feed_type' | 'url' | 'site_url'> | null | undefined,
+): string {
+  return (
+    describeFeedExternalLink(feed)?.buttonLabel ??
+    (feed?.feed_type === 'youtube' ? 'Open on YouTube' : 'Open Site')
+  );
+}
+
 export function isVideoItem(item: VideoLikeItem | null | undefined): boolean {
   if (!item) return false;
   if (item.kind === 'channel' || item.entry_kind === 'channel') return false;
@@ -215,10 +347,13 @@ export interface FeedBackfillCursor {
   continuation: string | null;
   apiKey: string | null;
   clientVersion: string | null;
+  oldestPublishedAt?: string | null;
   hasMore: boolean;
   loadedOnce: boolean;
   failed?: boolean;
   consecutiveZeroInserts?: number;
+  feedUrl?: string | null;
+  includeShorts?: boolean | null;
 }
 
 export interface AutoBackfillGuardInput {
@@ -226,6 +361,7 @@ export interface AutoBackfillGuardInput {
   hasMoreDbPages: boolean;
   loading: boolean;
   isBackfilling: boolean;
+  hasError?: boolean;
   itemCount: number;
   hasNarrowingFilters: boolean;
   status: string;
@@ -234,7 +370,7 @@ export interface AutoBackfillGuardInput {
 
 export function shouldAutoBackfillYouTube(input: AutoBackfillGuardInput): boolean {
   if (!input.isYouTubeFeed) return false;
-  if (input.hasMoreDbPages || input.loading || input.isBackfilling) return false;
+  if (input.hasMoreDbPages || input.loading || input.isBackfilling || input.hasError) return false;
   if (input.itemCount === 0 || input.hasNarrowingFilters) return false;
   if (input.status !== 'new' && input.status !== 'all') return false;
   if (input.cursor?.hasMore === false) return false;
@@ -243,8 +379,15 @@ export function shouldAutoBackfillYouTube(input: AutoBackfillGuardInput): boolea
   return true;
 }
 
-export function formatBackfillToast(res: FeedBackfillResponse): string {
-  const addedToFeed = res.inserted + (res.linked ?? 0);
+export function formatBackfillToast(
+  res: FeedBackfillResponse,
+  opts?: { visibleAdded?: number; status?: string },
+): string {
+  const linked = res.linked ?? 0;
+  const addedToFeed = res.inserted + linked;
+  if (res.inserted === 0 && linked > 0 && opts?.visibleAdded === 0 && opts?.status === 'new') {
+    return `Linked ${linked} already-seen video${linked === 1 ? '' : 's'} — switch to All to view`;
+  }
   if (addedToFeed > 0) {
     const base = `Loaded ${addedToFeed} older video${addedToFeed === 1 ? '' : 's'}`;
     return res.has_more ? base : `${base} · reached end of history`;
@@ -252,33 +395,61 @@ export function formatBackfillToast(res: FeedBackfillResponse): string {
   if (!res.has_more) {
     return 'All available videos loaded';
   }
+  if (res.pages_fetched > 1) {
+    return `Checked ${res.pages_fetched} pages with no new older videos — click again to keep loading`;
+  }
   return 'No new older videos on that page — click again to keep loading';
+}
+
+export const DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES = 10;
+
+export function computeInitialBackfillMaxPages(knownCount: number): number {
+  const safeCount = Number.isFinite(knownCount) && knownCount > 0 ? knownCount : 0;
+  return Math.min(50, Math.max(DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES, Math.ceil(safeCount / 25) + 2));
 }
 
 export async function backfillYouTubeFeed(
   feedId: string,
   cursor?: FeedBackfillCursor | null,
+  opts?: {
+    maxPages?: number;
+    feedUrl?: string | null;
+    includeShorts?: boolean | null;
+  },
 ): Promise<{ response: FeedBackfillResponse; nextCursor: FeedBackfillCursor }> {
+  const maxPages = Math.max(
+    1,
+    Math.min(50, Math.floor(opts?.maxPages ?? DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES)),
+  );
   const payload: FeedBackfillRequest = {
     continuation: cursor?.continuation ?? null,
     api_key: cursor?.apiKey ?? null,
     client_version: cursor?.clientVersion ?? null,
-    max_pages: 3,
+    oldest_published_at: cursor?.continuation ? (cursor.oldestPublishedAt ?? null) : null,
+    max_pages: maxPages,
     skip_known_pages: true,
   };
   const response = await endpoints.feeds.backfill(feedId, payload);
   const addedToFeed = response.inserted + (response.linked ?? 0);
+  const nextContinuation = response.has_more ? (response.continuation ?? null) : null;
+  const nextOldest =
+    response.has_more && nextContinuation
+      ? (response.oldest_published_at ?? cursor?.oldestPublishedAt ?? null)
+      : null;
   return {
     response,
     nextCursor: {
-      continuation: response.continuation ?? null,
+      continuation: nextContinuation,
       apiKey: response.api_key ?? null,
       clientVersion: response.client_version ?? null,
+      oldestPublishedAt: nextOldest,
       hasMore: response.has_more,
       loadedOnce: true,
       failed: false,
       consecutiveZeroInserts:
         addedToFeed > 0 ? 0 : (cursor?.consecutiveZeroInserts ?? 0) + 1,
+      feedUrl: opts?.feedUrl ?? cursor?.feedUrl ?? null,
+      includeShorts: opts?.includeShorts ?? cursor?.includeShorts ?? null,
     },
   };
 }

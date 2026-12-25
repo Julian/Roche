@@ -28,6 +28,11 @@ use crate::{
     util::{clock::now_utc, media_urls::extract_arxiv_id},
 };
 
+fn is_valid_channel_anchor_ts(ts: UtcDateTime, now: UtcDateTime) -> bool {
+    let min_ts = UtcDateTime::from_ymd_hms(2005, 1, 1, 0, 0, 0);
+    ts <= now && min_ts.is_none_or(|min| ts >= min)
+}
+
 #[derive(sqlx::FromRow)]
 struct ExistingFeedPollMeta {
     feed_url: String,
@@ -1051,9 +1056,12 @@ impl FeedRepo<'_> {
         feed_id: &str,
         items: &[BackfillVideoCandidate],
         archive_only: bool,
+        is_channel: bool,
+        initial_oldest_published_at: Option<UtcDateTime>,
     ) -> Result<BackfillBatchCounts> {
+        let mut oldest_published_at = if is_channel { initial_oldest_published_at } else { None };
         if items.is_empty() {
-            return Ok(BackfillBatchCounts::default());
+            return Ok(BackfillBatchCounts { oldest_published_at, ..Default::default() });
         }
 
         let now = now_utc();
@@ -1083,6 +1091,13 @@ impl FeedRepo<'_> {
                 .fetch_optional(tx.conn())
                 .await?;
                 if tombstoned.is_some() {
+                    if is_channel
+                        && let Some(ts) = item.published_at
+                        && is_valid_channel_anchor_ts(ts, now)
+                    {
+                        oldest_published_at =
+                            Some(oldest_published_at.map_or(ts, |prev| prev.min(ts)));
+                    }
                     counts.existing += 1;
                     continue;
                 }
@@ -1096,6 +1111,23 @@ impl FeedRepo<'_> {
             if let Some(existing_id) =
                 resolve_dedup_entry_id(tx.conn(), &det_id, &canon_url, None).await?
             {
+                if is_channel {
+                    let stored_published_at: Option<UtcDateTime> =
+                        sqlx::query_scalar("SELECT published_at FROM entries WHERE id = ?")
+                            .bind(&existing_id)
+                            .fetch_optional(tx.conn())
+                            .await?
+                            .flatten();
+                    if let Some(anchor_ts) = stored_published_at
+                        .filter(|&ts| is_valid_channel_anchor_ts(ts, now))
+                        .or_else(|| {
+                            item.published_at.filter(|&ts| is_valid_channel_anchor_ts(ts, now))
+                        })
+                    {
+                        oldest_published_at =
+                            Some(oldest_published_at.map_or(anchor_ts, |prev| prev.min(anchor_ts)));
+                    }
+                }
                 let already_linked: Option<i64> = sqlx::query_scalar(
                     "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ? LIMIT 1",
                 )
@@ -1133,6 +1165,18 @@ impl FeedRepo<'_> {
                     counts.existing += 1;
                 }
             } else {
+                let effective_published_at = if is_channel {
+                    item.published_at.map(|ts| {
+                        let adjusted =
+                            crate::feeds::clamp_channel_backfill_timestamp(ts, oldest_published_at);
+                        if is_valid_channel_anchor_ts(adjusted, now) {
+                            oldest_published_at = Some(adjusted);
+                        }
+                        adjusted
+                    })
+                } else {
+                    item.published_at
+                };
                 let creators: Vec<String> = item
                     .author
                     .iter()
@@ -1149,8 +1193,8 @@ impl FeedRepo<'_> {
                     &EntryInsertParams {
                         creators_json: &creators_json,
                         url: Some(item_url_str),
-                        published_at: item.published_at,
-                        release_year: item.published_at.map(UtcDateTime::year),
+                        published_at: effective_published_at,
+                        release_year: effective_published_at.map(UtcDateTime::year),
                         summary: Some(""),
                         thumbnail_url: item.thumbnail_url.as_deref(),
                         ..EntryInsertParams::minimal(&det_id, EntryKind::Video, title, now, now)
@@ -1204,6 +1248,7 @@ impl FeedRepo<'_> {
         }
 
         tx.commit().await?;
+        counts.oldest_published_at = oldest_published_at;
         Ok(counts)
     }
 

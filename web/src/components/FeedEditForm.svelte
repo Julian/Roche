@@ -9,7 +9,10 @@
   import type { Feed } from '../lib/api/types';
   import type { FeedEditDraft } from '../lib/utils/unsavedChanges';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
-  import type { FeedBackfillCursor } from '../lib/utils/video';
+  import {
+    describeFeedExternalLink,
+    type FeedBackfillCursor,
+  } from '../lib/utils/video';
   import FeedTypeSettingsFields from './FeedTypeSettingsFields.svelte';
 
   interface Props {
@@ -51,6 +54,7 @@
   let streamHref = $derived(
     `/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`,
   );
+  let externalLink = $derived(describeFeedExternalLink(feed));
   let latestAge = $derived(feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : '');
 </script>
 
@@ -81,6 +85,16 @@
 
     <div class="feed-modal-actions">
       <a class="btn btn-small btn-ghost" href={streamHref}>Open Stream →</a>
+      {#if externalLink}
+        <a
+          class="btn btn-small btn-ghost"
+          href={externalLink.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+        </a>
+      {/if}
       <button
         type="button"
         class="btn btn-small btn-ghost"
@@ -116,7 +130,7 @@
     <div class="flex-row">
       <input
         id={`${idPrefix}-url`}
-        class="flex-1"
+        class="flex-1 feed-url-input"
         type="text"
         inputmode="url"
         required
@@ -129,6 +143,16 @@
       >
         Copy URL
       </button>
+      {#if !showQuickActions && externalLink}
+        <a
+          class="btn btn-small btn-ghost"
+          href={externalLink.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+        </a>
+      {/if}
     </div>
   </div>
 
@@ -246,6 +270,10 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 0.35rem;
+  }
+
+  .feed-url-input {
+    min-width: min(14rem, 100%);
   }
 
   .feed-backfill-note {

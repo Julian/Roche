@@ -1,13 +1,17 @@
 package com.grayvines.roche.data
 
 import androidx.lifecycle.viewModelScope
+import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.YOUTUBE_DESKTOP_USER_AGENT
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
 import com.grayvines.roche.data.feeds.buildYoutubeBrowseContUrl
 import com.grayvines.roche.data.feeds.buildYoutubeBrowsePostBody
 import com.grayvines.roche.data.feeds.isValidYoutubeApiKey
 import com.grayvines.roche.data.feeds.isValidYoutubeClientVersion
 import com.grayvines.roche.data.feeds.isValidYoutubeContToken
+import com.grayvines.roche.data.feeds.normalizeChannelBackfillTimestamps
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.feeds.parseYoutubeContinuationJson
 import com.grayvines.roche.data.local.FeedRow
@@ -17,6 +21,8 @@ import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.remote.YOUTUBE_ACCEPT_LANGUAGE
+import com.grayvines.roche.data.remote.YOUTUBE_CONSENT_COOKIE
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
@@ -121,14 +127,15 @@ class YoutubeBackfillReviewFixesTest {
             assertFalse(isValidYoutubeClientVersion("2.0/bad"))
             assertFalse(isValidYoutubeClientVersion("1".repeat(65)))
 
-            assertTrue(isValidYoutubeContToken("a".repeat(4096)))
-            assertFalse(isValidYoutubeContToken("a".repeat(4097)))
+            assertTrue(isValidYoutubeContToken("a".repeat(5_000)))
+            assertTrue(isValidYoutubeContToken("a".repeat(MAX_CONT_TOKEN_LEN)))
+            assertFalse(isValidYoutubeContToken("a".repeat(MAX_CONT_TOKEN_LEN + 1)))
 
             assertThrows(IllegalArgumentException::class.java) {
                 buildYoutubeBrowseContUrl("bad&key=1")
             }
             assertThrows(IllegalArgumentException::class.java) {
-                buildYoutubeBrowsePostBody("a".repeat(4097))
+                buildYoutubeBrowsePostBody("a".repeat(MAX_CONT_TOKEN_LEN + 1))
             }
 
             val fetcher = PublicWebFetcher { HttpResponse(200, """{"ok":true}""") }
@@ -261,10 +268,103 @@ class YoutubeBackfillReviewFixesTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @Test
+    fun `PublicWebFetcher sends desktop User-Agent and Accept-Language for YouTube HTML and browse POST`() =
+        runTest {
+            val captured = mutableMapOf<String, Map<String, String>>()
+            val fetcher = PublicWebFetcher { req ->
+                captured[req.url] = req.headers
+                HttpResponse(200, "<html></html>")
+            }
+
+            val channelUrl = "https://www.youtube.com/channel/$REVIEW_CHAN_ID/videos"
+            val browseUrl = "https://www.youtube.com/youtubei/v1/browse?key=AIzaKey"
+            val blogUrl = "https://example.com/post"
+            assertEquals("<html></html>", fetcher.fetchHtml(channelUrl).getOrThrow())
+            assertEquals("<html></html>", fetcher.postYoutubeJson(browseUrl, "{}"))
+            assertEquals("<html></html>", fetcher.fetchHtml(blogUrl).getOrThrow())
+
+            val ytHeaders = captured.getValue(channelUrl)
+            assertEquals(YOUTUBE_DESKTOP_USER_AGENT, ytHeaders["User-Agent"])
+            assertFalse(ytHeaders["User-Agent"].orEmpty().contains("Mobile", ignoreCase = true))
+            assertFalse(ytHeaders["User-Agent"].orEmpty().contains("Android", ignoreCase = true))
+            assertEquals(YOUTUBE_ACCEPT_LANGUAGE, ytHeaders["Accept-Language"])
+            assertEquals(YOUTUBE_CONSENT_COOKIE, ytHeaders["Cookie"])
+
+            val postHeaders = captured.getValue(browseUrl)
+            assertEquals(YOUTUBE_DESKTOP_USER_AGENT, postHeaders["User-Agent"])
+            assertEquals(YOUTUBE_ACCEPT_LANGUAGE, postHeaders["Accept-Language"])
+            assertEquals(YOUTUBE_CONSENT_COOKIE, postHeaders["Cookie"])
+
+            val blogHeaders = captured.getValue(blogUrl)
+            assertEquals(EXTERNAL_BROWSER_USER_AGENT, blogHeaders["User-Agent"])
+            assertNull(blogHeaders["Cookie"])
+        }
+
+    @Test
+    fun `hex-escaped mobile ytInitialData parses and channel timestamps stay strictly decreasing`() {
+        val now = Instant.parse("2026-06-01T12:00:00Z")
+        val mobilePage = parseYoutubeBrowseHtml(MOBILE_HEX_ESCAPED_HTML, now = now)
+        assertEquals("3Blue1Brown", mobilePage.channelTitle)
+        assertEquals(
+            listOf("https://www.youtube.com/watch?v=aircAruvnKk"),
+            mobilePage.videos.map { it.url },
+        )
+
+        val mkItem = { id: String, iso: String? ->
+            ParsedFeedCandidateItem(
+                title = id,
+                url = "https://www.youtube.com/watch?v=$id",
+                author = "Chan",
+                publishedAt = iso,
+                summary = "",
+                contentHtml = null,
+                thumbnailUrl = null,
+                contentType = "video",
+            )
+        }
+        val (page1, oldest1) =
+            normalizeChannelBackfillTimestamps(
+                listOf(
+                    mkItem("vid00000001", "2025-06-01T12:00:00.000Z"),
+                    mkItem("vid00000002", "2025-06-01T12:00:00.000Z"),
+                ),
+                initialOldest = null,
+            )
+        val (page2, oldest2) =
+            normalizeChannelBackfillTimestamps(
+                listOf(
+                    mkItem("vid00000003", "2025-06-01T12:00:15.000Z"),
+                    mkItem("vid00000004", "2024-06-01T12:00:15.000Z"),
+                ),
+                initialOldest = oldest1,
+            )
+        assertEquals("2025-06-01T12:00:00.000Z", page1[0].publishedAt)
+        assertEquals("2025-06-01T11:59:59.000Z", page1[1].publishedAt)
+        assertEquals("2025-06-01T11:59:58.000Z", page2[0].publishedAt)
+        assertEquals("2024-06-01T12:00:15.000Z", page2[1].publishedAt)
+        assertEquals(Instant.parse("2024-06-01T12:00:15Z"), oldest2)
+    }
 }
 
+private const val MAX_CONT_TOKEN_LEN = 32_768
 private const val REVIEW_CHAN_ID = "UC_x5XG1OV2P6uZZ5FSM9Ttw"
 private const val REVIEW_PLAYLIST_ID = "PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab"
+private val MOBILE_HEX_ESCAPED_HTML =
+    listOf(
+            """<html><body><script>""",
+            """var ytInitialData = '\x7b\x22metadata\x22:\x7b\x22channelMetadataRenderer\x22:""",
+            """\x7b\x22title\x22:\x223Blue1Brown\x22\x7d\x7d,\x22contents\x22:\x7b""",
+            """\x22singleColumnBrowseResultsRenderer\x22:\x7b\x22tabs\x22:[\x7b\x22tabRenderer\x22:""",
+            """\x7b\x22selected\x22:true,\x22content\x22:\x7b\x22richGridRenderer\x22:""",
+            """\x7b\x22contents\x22:[\x7b\x22richItemRenderer\x22:\x7b\x22content\x22:""",
+            """\x7b\x22videoRenderer\x22:\x7b\x22videoId\x22:\x22aircAruvnKk\x22,""",
+            """\x22title\x22:\x7b\x22simpleText\x22:\x22Essence\x22\x7d\x7d\x7d\x7d\x7d]""",
+            """\x7d\x7d\x7d\x7d]\x7d\x7d\x7d';""",
+            """</script></body></html>""",
+        )
+        .joinToString("")
 
 private fun buildKnownVideoRow(feedId: String, feedUrl: String): InboxItemRow =
     InboxItemRow(

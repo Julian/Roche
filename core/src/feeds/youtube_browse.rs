@@ -18,10 +18,16 @@ use crate::{
 };
 
 const MAX_RELATIVE_TIME_UNITS: i64 = 100_000;
+const MAX_RELATIVE_YEAR_UNITS: i64 = 200;
+const MAX_RELATIVE_DELTA_SECS: i64 = MAX_RELATIVE_YEAR_UNITS * 365 * 86_400;
 const MAX_YT_API_KEY_LEN: usize = 256;
 const MAX_YT_CLIENT_VERSION_LEN: usize = 64;
-const MAX_YT_CONTINUATION_LEN: usize = 4_096;
-const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260101.00.00";
+/// Maximum accepted byte length for a `YouTube` `InnerTube` browse continuation token.
+///
+/// Modern `YouTube` `/youtubei/v1/browse` responses routinely emit 4.4–5.0 KB continuation tokens
+/// from page 2 onward, so the cap must stay well above 4 KB while still bounding untrusted input.
+pub const MAX_YOUTUBE_CONTINUATION_LEN: usize = 32_768;
+pub const DEFAULT_YOUTUBE_CLIENT_VERSION: &str = "2.20260401.00.00";
 
 /// Validates a `YouTube` `InnerTube` API key (`^[A-Za-z0-9_-]{1,256}$`).
 #[must_use]
@@ -41,11 +47,14 @@ pub fn is_valid_youtube_client_version(value: &str) -> bool {
         && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Validates a `YouTube` browse continuation token (non-empty, `<= 4096` chars after trimming).
+/// Validates a `YouTube` browse continuation token (non-empty, `<= 32768` bytes, no control chars
+/// or internal whitespace after trimming).
 #[must_use]
 pub fn is_valid_youtube_continuation_token(value: &str) -> bool {
     let trimmed = value.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= MAX_YT_CONTINUATION_LEN
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_YOUTUBE_CONTINUATION_LEN
+        && !trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
 }
 
 /// Builds the `POST /youtubei/v1/browse?key=...` endpoint URL for a validated `InnerTube` API key.
@@ -109,13 +118,40 @@ fn extract_yt_initial_data_json(html: &str) -> Option<String> {
         if budget == 0 {
             break;
         }
-        let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
-        budget = budget.saturating_sub(consumed);
-        if let Some(obj) = maybe_obj {
-            return Some(obj.to_owned());
+        if value_start.starts_with('{') {
+            let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
+            budget = budget.saturating_sub(consumed);
+            if let Some(obj) = maybe_obj {
+                return Some(obj.to_owned());
+            }
+        } else {
+            let (maybe_decoded, consumed) = decode_bounded_js_string_literal(value_start, budget);
+            budget = budget.saturating_sub(consumed);
+            if let Some(decoded) = maybe_decoded
+                && decoded.trim_start().starts_with('{')
+            {
+                return Some(decoded);
+            }
         }
     }
     None
+}
+
+/// Clamps a `YouTube` channel backfill timestamp to remain strictly older than `oldest_published_at`.
+///
+/// Coarse relative-time buckets (`"1 year ago"`, `"2 years ago"`, etc.) otherwise assign equal or
+/// wall-clock-drifting timestamps, scrambling upload order within a page and across pagination.
+#[must_use]
+pub fn clamp_channel_backfill_timestamp(
+    candidate: crate::UtcDateTime,
+    oldest_published_at: Option<crate::UtcDateTime>,
+) -> crate::UtcDateTime {
+    match oldest_published_at {
+        Some(prev) if candidate >= prev => {
+            prev.checked_sub(SignedDuration::from_secs(1)).unwrap_or(prev)
+        }
+        _ => candidate,
+    }
 }
 
 /// Single video entry extracted from a `YouTube` channel `/videos` or `/playlist` browse payload.
@@ -281,7 +317,7 @@ fn relative_unit_seconds(count: i64, unit: &str) -> Option<i64> {
         "y" | "yr" | "yrs" | "year" | "years" => 365 * 86_400,
         _ => return None,
     };
-    count.checked_mul(multiplier)
+    count.checked_mul(multiplier).filter(|&secs| secs <= MAX_RELATIVE_DELTA_SECS)
 }
 
 fn find_yt_initial_data_slices(html: &str) -> Vec<&str> {
@@ -297,34 +333,219 @@ fn find_yt_initial_data_slices(html: &str) -> Vec<&str> {
 
         let prefix = html[..name_start].trim_end();
         let after_name = &html[name_end..];
-        let rest_after_target = if let Some(before_var) = prefix.strip_suffix("var")
-            && before_var
+        let rest_after_target = match_yt_initial_data_target(html, prefix, name_start, after_name);
+
+        if let Some(after_target) = rest_after_target
+            && let Some(after_eq) = after_target.trim_start().strip_prefix('=')
+            && let Some(candidate) = extract_yt_initial_data_rhs(after_eq.trim_start())
+        {
+            slices.push(candidate);
+        }
+    }
+    slices
+}
+
+fn match_yt_initial_data_target<'a>(
+    html: &str,
+    prefix: &str,
+    name_start: usize,
+    after_name: &'a str,
+) -> Option<&'a str> {
+    for kw in ["var", "let", "const"] {
+        if let Some(before_kw) = prefix.strip_suffix(kw)
+            && before_kw
                 .chars()
                 .next_back()
                 .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
             && html[prefix.len()..name_start].chars().any(char::is_whitespace)
         {
-            Some(after_name)
-        } else if let Some(quote) = prefix.chars().next_back().filter(|&c| c == '"' || c == '\'')
-            && prefix[..prefix.len() - 1].trim_end().ends_with("window[")
-            && let Some(after_q) = after_name.strip_prefix(quote)
-            && let Some(after_bracket) = after_q.trim_start().strip_prefix(']')
-        {
-            Some(after_bracket)
-        } else {
-            None
-        };
-
-        if let Some(after_target) = rest_after_target
-            && let Some(after_eq) = after_target.trim_start().strip_prefix('=')
-        {
-            let value_start = after_eq.trim_start();
-            if value_start.starts_with('{') {
-                slices.push(value_start);
-            }
+            return Some(after_name);
         }
     }
-    slices
+    if let Some(before_dot) = prefix.strip_suffix('.')
+        && let Some(before_win) = before_dot.trim_end().strip_suffix("window")
+        && before_win
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+    {
+        return Some(after_name);
+    }
+    if let Some(quote) = prefix.chars().next_back().filter(|&c| c == '"' || c == '\'')
+        && prefix[..prefix.len() - 1].trim_end().ends_with("window[")
+        && let Some(after_q) = after_name.strip_prefix(quote)
+        && let Some(after_bracket) = after_q.trim_start().strip_prefix(']')
+    {
+        return Some(after_bracket);
+    }
+    None
+}
+
+fn extract_yt_initial_data_rhs(value_start: &str) -> Option<&str> {
+    if value_start.starts_with('{') || value_start.starts_with('\'') || value_start.starts_with('"')
+    {
+        return Some(value_start);
+    }
+    let after_parse = value_start.strip_prefix("JSON.parse")?.trim_start();
+    let arg_start = after_parse.strip_prefix('(')?.trim_start();
+    (arg_start.starts_with('\'') || arg_start.starts_with('"')).then_some(arg_start)
+}
+
+fn parse_hex_u32(slice: &str) -> Option<u32> {
+    if slice.is_empty() || !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(slice, 16).ok()
+}
+
+fn decode_js_unicode_escape(source: &str, pos: usize, limit: usize) -> Option<(char, usize)> {
+    let hex_end = pos.checked_add(4)?;
+    if hex_end > limit || !source.is_char_boundary(hex_end) {
+        return None;
+    }
+    let unit = u16::try_from(parse_hex_u32(&source[pos..hex_end])?).ok()?;
+    if (0xD800..=0xDBFF).contains(&unit)
+        && let Some(pair_end) = hex_end.checked_add(6)
+        && pair_end <= limit
+        && source.is_char_boundary(pair_end)
+        && source.as_bytes().get(hex_end..hex_end + 2) == Some(b"\\u")
+        && let Some(low) =
+            parse_hex_u32(&source[hex_end + 2..pair_end]).and_then(|v| u16::try_from(v).ok())
+        && (0xDC00..=0xDFFF).contains(&low)
+    {
+        let high_ten = u32::from(unit - 0xD800) << 10;
+        let low_ten = u32::from(low - 0xDC00);
+        return char::from_u32(0x10000 + high_ten + low_ten).map(|c| (c, pair_end));
+    }
+    if (0xD800..=0xDFFF).contains(&unit) {
+        return Some((char::REPLACEMENT_CHARACTER, hex_end));
+    }
+    char::from_u32(u32::from(unit)).map(|c| (c, hex_end))
+}
+
+fn decode_js_escape(source: &str, pos: usize, limit: usize, out: &mut String) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if pos >= limit {
+        return None;
+    }
+    match bytes[pos] {
+        // JS line continuations omit the backslash and line terminator completely.
+        b'\n' => return Some(pos + 1),
+        b'\r' => {
+            let next = if bytes.get(pos + 1) == Some(&b'\n') { pos + 2 } else { pos + 1 };
+            return Some(next.min(limit));
+        }
+        b'\\' => {
+            out.push('\\');
+            return Some(pos + 1);
+        }
+        b'\'' => {
+            out.push('\'');
+            return Some(pos + 1);
+        }
+        b'"' => {
+            out.push('"');
+            return Some(pos + 1);
+        }
+        b'/' => {
+            out.push('/');
+            return Some(pos + 1);
+        }
+        b'n' => {
+            out.push('\n');
+            return Some(pos + 1);
+        }
+        b'r' => {
+            out.push('\r');
+            return Some(pos + 1);
+        }
+        b't' => {
+            out.push('\t');
+            return Some(pos + 1);
+        }
+        b'b' => {
+            out.push('\u{0008}');
+            return Some(pos + 1);
+        }
+        b'f' => {
+            out.push('\u{000C}');
+            return Some(pos + 1);
+        }
+        b'v' => {
+            out.push('\u{000B}');
+            return Some(pos + 1);
+        }
+        b'0' => {
+            out.push('\0');
+            return Some(pos + 1);
+        }
+        b'x' => {
+            let hex_end = pos + 3;
+            if hex_end <= limit
+                && source.is_char_boundary(hex_end)
+                && let Some(val) =
+                    parse_hex_u32(&source[pos + 1..hex_end]).and_then(|v| u8::try_from(v).ok())
+            {
+                out.push(char::from(val));
+                return Some(hex_end);
+            }
+            out.push('x');
+            return Some(pos + 1);
+        }
+        b'u' => {
+            if let Some((ch, next_pos)) = decode_js_unicode_escape(source, pos + 1, limit) {
+                out.push(ch);
+                return Some(next_pos);
+            }
+            out.push('u');
+            return Some(pos + 1);
+        }
+        _ => {}
+    }
+    let ch = source[pos..limit].chars().next()?;
+    if matches!(ch, '\u{2028}' | '\u{2029}') {
+        return Some(pos + ch.len_utf8());
+    }
+    out.push(ch);
+    Some(pos + ch.len_utf8())
+}
+
+fn decode_bounded_js_string_literal(source: &str, max_bytes: usize) -> (Option<String>, usize) {
+    let bytes = source.as_bytes();
+    let Some(&quote) = bytes.first().filter(|&&b| b == b'\'' || b == b'"') else {
+        return (None, 0);
+    };
+    if max_bytes <= 1 {
+        return (None, max_bytes.min(bytes.len()));
+    }
+    let limit = source.floor_char_boundary(bytes.len().min(max_bytes));
+    let mut out = String::new();
+    let mut pos = 1usize;
+    while pos < limit {
+        let b = bytes[pos];
+        if b == quote {
+            return (Some(out), pos + 1);
+        }
+        if b == b'\n' || b == b'\r' {
+            return (None, pos + 1);
+        }
+        if b == b'\\' {
+            let Some(next_pos) = decode_js_escape(source, pos + 1, limit, &mut out) else {
+                return (None, limit);
+            };
+            pos = next_pos;
+        } else {
+            let Some(ch) = source[pos..limit].chars().next() else {
+                return (None, limit);
+            };
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
+        if out.len() > max_bytes {
+            return (None, pos);
+        }
+    }
+    (None, limit)
 }
 
 fn extract_yt_initial_data(html: &str) -> Option<Value> {
@@ -333,13 +554,25 @@ fn extract_yt_initial_data(html: &str) -> Option<Value> {
         if budget == 0 {
             break;
         }
-        let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
-        budget = budget.saturating_sub(consumed);
-        if let Some(obj_slice) = maybe_obj
-            && let Ok(parsed) = serde_json::from_str::<Value>(obj_slice)
-            && parsed.is_object()
-        {
-            return Some(parsed);
+        if value_start.starts_with('{') {
+            let (maybe_obj, consumed) = scan_bounded_json_object(value_start, budget);
+            budget = budget.saturating_sub(consumed);
+            if let Some(obj_slice) = maybe_obj
+                && let Ok(parsed) = serde_json::from_str::<Value>(obj_slice)
+                && parsed.is_object()
+            {
+                return Some(parsed);
+            }
+        } else {
+            let (maybe_decoded, consumed) = decode_bounded_js_string_literal(value_start, budget);
+            budget = budget.saturating_sub(consumed);
+            if let Some(decoded) = maybe_decoded
+                && decoded.trim_start().starts_with('{')
+                && let Ok(parsed) = serde_json::from_str::<Value>(&decoded)
+                && parsed.is_object()
+            {
+                return Some(parsed);
+            }
         }
     }
     None
@@ -358,22 +591,42 @@ fn extract_validated_json_string_for_key(
 
 fn extract_browse_page_title(root: &Value, is_playlist: bool) -> Option<String> {
     let channel_meta =
-        root.pointer("/metadata/channelMetadataRenderer/title").and_then(Value::as_str);
+        root.pointer("/metadata/channelMetadataRenderer/title").and_then(extract_yt_text);
     let playlist_meta =
-        root.pointer("/metadata/playlistMetadataRenderer/title").and_then(Value::as_str);
-    let page_header = root.pointer("/header/pageHeaderRenderer/pageTitle").and_then(Value::as_str);
-    let c4_header = root.pointer("/header/c4TabbedHeaderRenderer/title").and_then(Value::as_str);
+        root.pointer("/metadata/playlistMetadataRenderer/title").and_then(extract_yt_text);
+    let page_header =
+        root.pointer("/header/pageHeaderRenderer/pageTitle").and_then(extract_yt_text);
+    let page_header_vm = root
+        .pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel/title/dynamicTextViewModel/text")
+        .and_then(extract_yt_text);
+    let c4_header = root.pointer("/header/c4TabbedHeaderRenderer/title").and_then(extract_yt_text);
     let playlist_header =
-        root.pointer("/header/playlistHeaderRenderer/title/simpleText").and_then(Value::as_str);
+        root.pointer("/header/playlistHeaderRenderer/title").and_then(extract_yt_text);
     let microformat =
-        root.pointer("/microformat/microformatDataRenderer/title").and_then(Value::as_str);
+        root.pointer("/microformat/microformatDataRenderer/title").and_then(extract_yt_text);
 
     let candidates = if is_playlist {
-        [playlist_meta, playlist_header, page_header, channel_meta, c4_header, microformat]
+        [
+            playlist_meta,
+            playlist_header,
+            page_header,
+            page_header_vm,
+            channel_meta,
+            c4_header,
+            microformat,
+        ]
     } else {
-        [channel_meta, playlist_meta, page_header, c4_header, playlist_header, microformat]
+        [
+            channel_meta,
+            playlist_meta,
+            page_header,
+            page_header_vm,
+            c4_header,
+            playlist_header,
+            microformat,
+        ]
     };
-    candidates.into_iter().flatten().find_map(clean_youtube_channel_title)
+    candidates.into_iter().flatten().find_map(|raw| clean_youtube_channel_title(&raw))
 }
 
 struct BrowseCollector<'a> {
@@ -512,7 +765,13 @@ fn collect_content_node(node: &Value, collector: &mut BrowseCollector<'_>) {
         return;
     }
 
-    for key in ["videoRenderer", "playlistVideoRenderer", "gridVideoRenderer"] {
+    for key in [
+        "videoRenderer",
+        "playlistVideoRenderer",
+        "gridVideoRenderer",
+        "videoWithContextRenderer",
+        "compactVideoRenderer",
+    ] {
         if let Some(renderer) = obj.get(key) {
             if let Some(item) = parse_legacy_video_renderer(renderer, collector.now) {
                 collector.push_item(item);
@@ -886,6 +1145,7 @@ fn parse_legacy_video_renderer(
 
     let title = renderer
         .get("title")
+        .or_else(|| renderer.get("headline"))
         .and_then(extract_yt_text)
         .map_or_default(|t| crate::math::normalize_title_text(&t));
 
@@ -1845,5 +2105,128 @@ mod tests {
 
         assert!(is_non_video_nav_url("HTTPS://WWW.YOUTUBE.COM/playlist?list=PL123"));
         assert!(is_non_video_nav_url("HTTP://youtube.com/@handle"));
+    }
+
+    #[test]
+    fn test_accepts_large_continuation_tokens_and_hex_escaped_yt_initial_data() {
+        let now = fixed_now();
+        let long_token = "4qmFsgLtHBIYVUN".to_owned() + &"A".repeat(4_960);
+        assert!(long_token.len() > 4_096);
+        assert!(is_valid_youtube_continuation_token(&long_token));
+        assert!(!is_valid_youtube_continuation_token(
+            &"A".repeat(MAX_YOUTUBE_CONTINUATION_LEN + 1)
+        ));
+
+        let continuation_json = format!(
+            r#"{{"onResponseReceivedActions":[{{"appendContinuationItemsAction":{{"continuationItems":[
+                {{"richItemRenderer":{{"content":{{"videoRenderer":{{"videoId":"dQw4w9WgXcQ","title":{{"simpleText":"Older Talk"}},"publishedTimeText":{{"simpleText":"2 years ago"}}}}}}}}}},
+                {{"continuationItemRenderer":{{"continuationEndpoint":{{"continuationCommand":{{"token":"{long_token}"}}}}}}}}
+            ]}}}}]}}"#
+        );
+        let cont_page = parse_youtube_browse_continuation(&continuation_json, now).unwrap();
+        assert_eq!(cont_page.items.len(), 1);
+        assert_eq!(cont_page.continuation.as_deref(), Some(long_token.as_str()));
+
+        // Hex-escaped single-quoted JS string literal (as served by m.youtube.com)
+        let mobile_html = concat!(
+            "<!DOCTYPE html><html><body><script>",
+            "var ytInitialData = '\\x7b\\x22metadata\\x22:\\x7b\\x22channelMetadataRenderer\\x22:\\x7b\\x22title\\x22:\\x223Blue1Brown\\x22\\x7d\\x7d,",
+            "\\x22contents\\x22:\\x7b\\x22singleColumnBrowseResultsRenderer\\x22:\\x7b\\x22tabs\\x22:[\\x7b\\x22tabRenderer\\x22:\\x7b",
+            "\\x22selected\\x22:true,\\x22content\\x22:\\x7b\\x22richGridRenderer\\x22:\\x7b\\x22contents\\x22:[",
+            "\\x7b\\x22richItemRenderer\\x22:\\x7b\\x22content\\x22:\\x7b\\x22videoRenderer\\x22:\\x7b",
+            "\\x22videoId\\x22:\\x22aircAruvnKk\\x22,\\x22title\\x22:\\x7b\\x22simpleText\\x22:\\x22Neural \\u0026 Math\\x22\\x7d,",
+            "\\x22publishedTimeText\\x22:\\x7b\\x22simpleText\\x22:\\x221 year ago\\x22\\x7d\\x7d\\x7d\\x7d\\x7d",
+            "]\\x7d\\x7d\\x7d\\x7d]\\x7d\\x7d\\x7d';",
+            "</script></body></html>"
+        );
+        let mobile_page = parse_youtube_browse_html(mobile_html, now).unwrap();
+        assert_eq!(mobile_page.channel_title.as_deref(), Some("3Blue1Brown"));
+        assert_eq!(mobile_page.items.len(), 1);
+        assert_eq!(mobile_page.items[0].video_id, "aircAruvnKk");
+        assert_eq!(mobile_page.items[0].title, "Neural & Math");
+        assert_eq!(mobile_page.items[0].published_at, Some(now - duration_days(365)));
+    }
+
+    #[test]
+    fn test_clamp_channel_backfill_timestamp_and_uniform_relative_date_cap() {
+        let t1 = fixed_now();
+        let t2 = t1.checked_add(SignedDuration::from_secs(15)).unwrap();
+
+        let mut oldest = None;
+        let p1_0 = clamp_channel_backfill_timestamp(t1 - duration_days(30), oldest);
+        oldest = Some(p1_0);
+        let p1_1 = clamp_channel_backfill_timestamp(t1 - duration_days(365), oldest);
+        oldest = Some(p1_1);
+        let p1_2 = clamp_channel_backfill_timestamp(t1 - duration_days(365), oldest);
+        oldest = Some(p1_2);
+
+        assert_eq!(p1_0, t1 - duration_days(30));
+        assert_eq!(p1_1, t1 - duration_days(365));
+        assert_eq!(
+            p1_2,
+            (t1 - duration_days(365)).checked_sub(SignedDuration::from_secs(1)).unwrap()
+        );
+
+        // Page 2 fetched 15 seconds later with another "1 year ago" video + "2 years ago" videos
+        let p2_0 = clamp_channel_backfill_timestamp(t2 - duration_days(365), oldest);
+        oldest = Some(p2_0);
+        let p2_1 = clamp_channel_backfill_timestamp(t2 - duration_days(730), oldest);
+        oldest = Some(p2_1);
+        let p2_2 = clamp_channel_backfill_timestamp(t2 - duration_days(730), oldest);
+        assert!(p2_0 < p1_2);
+        assert_eq!(p2_1, t2 - duration_days(730));
+        assert!(p2_2 < p2_1);
+
+        // Uniform 200-year cap blocks extreme months/weeks/days/years relative strings
+        assert_eq!(parse_relative_published_at("100000 months ago", t1), None);
+        assert_eq!(parse_relative_published_at("100000 weeks ago", t1), None);
+        assert_eq!(parse_relative_published_at("100000 days ago", t1), None);
+        assert_eq!(parse_relative_published_at("201 years ago", t1), None);
+        assert!(parse_relative_published_at("10 years ago", t1).is_some());
+    }
+
+    #[test]
+    fn test_js_string_literal_edge_cases_utf8_surrogates_and_mobile_renderers() {
+        let now = fixed_now();
+
+        // Regression: high surrogate followed by multi-byte UTF-8 must never panic on char boundary
+        let utf8_surrogate_html = concat!(
+            "<script>var ytInitialData = '{\"t\":\"\\uD83D€abc\",\"u\":\"\\uD83D😀ab\",",
+            "\"ok\":\"\\uD83D\\uDE00\",\"bad_hex\":\"\\x+1\\u+041\",",
+            "\"contents\":{\"twoColumnBrowseResultsRenderer\":{\"tabs\":[]}}}';</script>"
+        );
+        let parsed_utf8 = parse_youtube_browse_html(utf8_surrogate_html, now).unwrap();
+        assert_eq!(parsed_utf8.items.len(), 0);
+
+        // Line continuation, window.ytInitialData, and JSON.parse with whitespace + mobile videoWithContextRenderer
+        let mobile_context_html = concat!(
+            "<script>var ytInitialData = 'unclosed comment line\n",
+            "window.ytInitialData = JSON.parse ( '\\x7b\\x22contents\\x22:\\x7b",
+            "\\x22singleColumnBrowseResultsRenderer\\x22:\\x7b\\x22tabs\\x22:[\\x7b\\x22tabRenderer\\x22:\\x7b",
+            "\\x22selected\\x22:true,\\x22content\\x22:\\x7b\\x22richGridRenderer\\x22:\\x7b\\x22contents\\x22:[\\\n",
+            "\\x7b\\x22richItemRenderer\\x22:\\x7b\\x22content\\x22:\\x7b\\x22videoWithContextRenderer\\x22:\\x7b",
+            "\\x22videoId\\x22:\\x22mobVid00001\\x22,\\x22headline\\x22:\\x7b\\x22runs\\x22:[\\x7b\\x22text\\x22:\\x22Mobile \\uD83D\\uDE00 Talk\\x22\\x7d]\\x7d,",
+            "\\x22publishedTimeText\\x22:\\x7b\\x22runs\\x22:[\\x7b\\x22text\\x22:\\x222 years ago\\x22\\x7d]\\x7d\\x7d\\x7d\\x7d\\x7d,",
+            "\\x7b\\x22compactVideoRenderer\\x22:\\x7b\\x22videoId\\x22:\\x22cmpVid00002\\x22,",
+            "\\x22title\\x22:\\x7b\\x22simpleText\\x22:\\x22Compact Talk\\x22\\x7d\\x7d\\x7d",
+            "]\\x7d\\x7d\\x7d\\x7d]\\x7d\\x7d\\x7d' );</script>"
+        );
+        let page = parse_youtube_browse_html(mobile_context_html, now).unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].video_id, "mobVid00001");
+        assert_eq!(page.items[0].title, "Mobile 😀 Talk");
+        assert_eq!(page.items[0].published_at, Some(now - duration_days(730)));
+        assert_eq!(page.items[1].video_id, "cmpVid00002");
+        assert_eq!(page.items[1].title, "Compact Talk");
+
+        // Adversarial repeated unclosed JS string literals stay bounded and fail cleanly
+        let adversarial_quotes = "var ytInitialData = '".repeat(5_000);
+        assert!(parse_youtube_browse_html(&adversarial_quotes, now).is_err());
+
+        // Control chars, internal whitespace, and multi-byte overflow rejected in continuation tokens
+        assert!(!is_valid_youtube_continuation_token("tok\nnewline"));
+        assert!(!is_valid_youtube_continuation_token("tok with space"));
+        assert!(!is_valid_youtube_continuation_token(&"€".repeat(12_000)));
+        assert_eq!(parse_relative_published_at("5000 years ago", now), None);
     }
 }

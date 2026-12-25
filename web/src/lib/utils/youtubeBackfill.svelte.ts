@@ -7,9 +7,24 @@ import {
   type FeedBackfillCursor,
 } from './video';
 
+export interface FeedBackfillFingerprint {
+  url?: string | null;
+  includeShorts?: boolean | null;
+}
+
+export interface BackfillSuccessResult {
+  toastMessage?: string;
+}
+
 export interface BackfillRunOptions {
   silent?: boolean;
-  onSuccess?: (response: FeedBackfillResponse, addedToFeed: number) => void | Promise<void>;
+  maxPages?: number;
+  feedUrl?: string | null;
+  includeShorts?: boolean | null;
+  onSuccess?: (
+    response: FeedBackfillResponse,
+    addedToFeed: number,
+  ) => void | BackfillSuccessResult | Promise<void | BackfillSuccessResult>;
 }
 
 /**
@@ -18,9 +33,34 @@ export interface BackfillRunOptions {
 export class YouTubeBackfillController {
   cursors = $state<Record<string, FeedBackfillCursor>>({});
   busyIds = $state<Set<string>>(new Set());
+  #resetGeneration = 0;
+  #feedGenerations = new Map<string, number>();
+  #nextRunToken = 0;
+  #activeRuns = new Map<string, number>();
 
-  cursorFor(feedId: string): FeedBackfillCursor | null {
-    return this.cursors[feedId] ?? null;
+  cursorFor(
+    feedId: string,
+    fingerprint?: FeedBackfillFingerprint,
+  ): FeedBackfillCursor | null {
+    const cursor = this.cursors[feedId] ?? null;
+    if (!cursor) return null;
+    if (fingerprint) {
+      if (
+        fingerprint.url != null &&
+        cursor.feedUrl != null &&
+        cursor.feedUrl !== fingerprint.url
+      ) {
+        return null;
+      }
+      if (
+        fingerprint.includeShorts != null &&
+        cursor.includeShorts != null &&
+        cursor.includeShorts !== fingerprint.includeShorts
+      ) {
+        return null;
+      }
+    }
+    return cursor;
   }
 
   isBusy(feedId: string): boolean {
@@ -28,10 +68,37 @@ export class YouTubeBackfillController {
   }
 
   clearFeed(feedId: string): void {
+    this.#feedGenerations.set(feedId, (this.#feedGenerations.get(feedId) ?? 0) + 1);
+    this.#activeRuns.delete(feedId);
+    if (this.busyIds.has(feedId)) {
+      const nextBusy = new Set(this.busyIds);
+      nextBusy.delete(feedId);
+      this.busyIds = nextBusy;
+    }
     if (!(feedId in this.cursors)) return;
     const next = { ...this.cursors };
     delete next[feedId];
     this.cursors = next;
+  }
+
+  reset(): void {
+    this.#resetGeneration += 1;
+    this.#feedGenerations.clear();
+    this.#activeRuns.clear();
+    this.cursors = {};
+    this.busyIds = new Set();
+  }
+
+  markAutoPaused(feedId: string): void {
+    const prev = this.cursors[feedId];
+    if (!prev) return;
+    this.cursors = {
+      ...this.cursors,
+      [feedId]: {
+        ...prev,
+        consecutiveZeroInserts: Math.max(1, prev.consecutiveZeroInserts ?? 0),
+      },
+    };
   }
 
   async backfill(
@@ -40,34 +107,61 @@ export class YouTubeBackfillController {
   ): Promise<FeedBackfillResponse | null> {
     if (this.busyIds.has(feedId)) return null;
     const silent = Boolean(options.silent);
+    const startResetGen = this.#resetGeneration;
+    const startFeedGen = this.#feedGenerations.get(feedId) ?? 0;
+    const runToken = ++this.#nextRunToken;
+    this.#activeRuns.set(feedId, runToken);
+    const isStale = (): boolean =>
+      this.#resetGeneration !== startResetGen ||
+      (this.#feedGenerations.get(feedId) ?? 0) !== startFeedGen ||
+      this.#activeRuns.get(feedId) !== runToken;
+
+    const fingerprint: FeedBackfillFingerprint | undefined =
+      options.feedUrl !== undefined || options.includeShorts !== undefined
+        ? { url: options.feedUrl, includeShorts: options.includeShorts }
+        : undefined;
+    const initialCursor = this.cursorFor(feedId, fingerprint);
+
     this.busyIds = new Set([...this.busyIds, feedId]);
     try {
-      const { response, nextCursor } = await backfillYouTubeFeed(
-        feedId,
-        this.cursors[feedId] ?? null,
-      );
+      const { response, nextCursor } = await backfillYouTubeFeed(feedId, initialCursor, {
+        maxPages: options.maxPages,
+        feedUrl: options.feedUrl,
+        includeShorts: options.includeShorts,
+      });
+      if (isStale()) return null;
+
       this.cursors = {
         ...this.cursors,
         [feedId]: nextCursor,
       };
-      if (!silent) {
-        toast.show(formatBackfillToast(response));
-      }
       const addedToFeed = response.inserted + (response.linked ?? 0);
-      await options.onSuccess?.(response, addedToFeed);
+      let customToast: string | undefined;
+      if (options.onSuccess) {
+        const hookOutcome = await options.onSuccess(response, addedToFeed);
+        if (isStale()) return null;
+        customToast = hookOutcome?.toastMessage;
+      }
+      if (!silent) {
+        toast.show(customToast ?? formatBackfillToast(response));
+      }
       return response;
     } catch (err) {
-      const prev = this.cursors[feedId];
+      if (isStale()) return null;
+      const prev = this.cursorFor(feedId, fingerprint);
       this.cursors = {
         ...this.cursors,
         [feedId]: {
           continuation: prev?.continuation ?? null,
           apiKey: prev?.apiKey ?? null,
           clientVersion: prev?.clientVersion ?? null,
+          oldestPublishedAt: prev?.oldestPublishedAt ?? null,
           hasMore: prev?.hasMore ?? true,
           loadedOnce: prev?.loadedOnce ?? false,
           failed: true,
           consecutiveZeroInserts: prev?.consecutiveZeroInserts ?? 0,
+          feedUrl: options.feedUrl ?? prev?.feedUrl ?? null,
+          includeShorts: options.includeShorts ?? prev?.includeShorts ?? null,
         },
       };
       toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
@@ -75,9 +169,20 @@ export class YouTubeBackfillController {
       });
       return null;
     } finally {
-      const next = new Set(this.busyIds);
-      next.delete(feedId);
-      this.busyIds = next;
+      if (this.#activeRuns.get(feedId) === runToken) {
+        this.#activeRuns.delete(feedId);
+        if (this.busyIds.has(feedId)) {
+          const next = new Set(this.busyIds);
+          next.delete(feedId);
+          this.busyIds = next;
+        }
+      }
     }
   }
 }
+
+/**
+ * Session-scoped singleton shared between `HomePage` and `FeedsPage` so navigating to a video
+ * and returning Back to the channel stream preserves the active continuation cursor.
+ */
+export const sharedYouTubeBackfill = new YouTubeBackfillController();

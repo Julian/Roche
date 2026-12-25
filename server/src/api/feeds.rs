@@ -9,6 +9,7 @@ use axum::{
 };
 use futures_util::StreamExt as _;
 use roche_core::{
+    UtcDateTime,
     feeds::{AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, validate_antennapod_db_header},
     math::strip_inline_math_delimiters,
 };
@@ -82,6 +83,9 @@ pub(super) struct BackfillFeedRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     client_version: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    oldest_published_at: Option<UtcDateTime>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     max_pages: Option<usize>,
@@ -188,11 +192,12 @@ pub(super) async fn feeds_backfill(
     OptionalProblemJson(req): OptionalProblemJson<BackfillFeedRequest>,
 ) -> Result<Json<FeedBackfillResult>, ApiError> {
     let skip_known_pages = req.skip_known_pages.unwrap_or(true);
-    let default_max_pages = if skip_known_pages { 3 } else { 1 };
+    let default_max_pages = if skip_known_pages { 10 } else { 1 };
     let opts = FeedBackfillOptions {
         continuation: req.continuation,
         api_key: req.api_key,
         client_version: req.client_version,
+        oldest_published_at: req.oldest_published_at,
         max_pages: req.max_pages.unwrap_or(default_max_pages),
         skip_known_pages,
         archive_only: req.archive_only.unwrap_or(false),

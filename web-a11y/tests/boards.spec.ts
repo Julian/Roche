@@ -213,6 +213,12 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
 
     // 4. Populated /boards view passes axe WCAG AA (light & dark themes) + zero overflow + ViewMode + Settings popover
     await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
+    const boardHeadingLink = page.locator('.board-toolbar-title h2 a.stream-heading-link');
+    await expect(boardHeadingLink).toBeVisible();
+    await expect(boardHeadingLink).toContainText('Hacker News');
+    await expect(boardHeadingLink).toHaveAttribute('href', 'https://news.ycombinator.com/');
+    await expect(boardHeadingLink).toHaveAttribute('target', '_blank');
+    await expect(boardHeadingLink).toHaveAttribute('rel', 'noopener noreferrer');
     await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
     await expect(page.locator('.board-comments-link').first()).toContainText('38 comments');
     const feedMatchedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');

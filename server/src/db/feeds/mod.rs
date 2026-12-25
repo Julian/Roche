@@ -341,6 +341,8 @@ pub struct BackfillBatchCounts {
     #[serde(default)]
     pub linked: usize,
     pub existing: usize,
+    #[serde(default)]
+    pub oldest_published_at: Option<UtcDateTime>,
 }
 
 pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {

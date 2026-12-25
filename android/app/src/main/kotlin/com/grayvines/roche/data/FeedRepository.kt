@@ -167,6 +167,9 @@ internal constructor(
             dao.updateFeedShowInInboxGraph(feedId, showInInbox, markDirty, nodeId)
         }
 
+    internal suspend fun loadFeedBackfillIdentity(feedId: String): Pair<String, Boolean>? =
+        dao.getFeedById(feedId)?.let { feed -> feed.url to feed.includeShorts }
+
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
         dao.getFeedById(feedId)?.let { feed ->
             FeedPlaybackTarget(

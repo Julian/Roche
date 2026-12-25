@@ -421,24 +421,30 @@ pub fn is_youtube_channel_or_feed(raw_input: &str) -> bool {
 ///
 /// Rewrites video links (`youtu.be`, `/shorts/`, `/live/`, `/embed/`, `m.youtube.com`,
 /// `youtube-nocookie.com`) to `https://www.youtube.com/watch?v=<id>`.
+/// Returns the trimmed input unchanged for any non-public, credentialed, non-default-port,
+/// control-character, or malformed URL so downstream strict validators reject it cleanly.
 #[must_use]
 pub fn canonicalize_youtube_web_url(raw_url: &str) -> String {
     let trimmed = raw_url.trim();
-    let Ok(parsed) = Url::parse(trimmed) else {
+    let Ok(parsed) = parse_public_url(trimmed) else {
         return trimmed.to_owned();
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if parsed.port().is_some() {
         return trimmed.to_owned();
     }
     if let Some(vid) = extract_youtube_video_id(&parsed) {
         return format!("https://www.youtube.com/watch?v={vid}");
     }
-    let host = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase());
-    let Some(host_str) = host.as_deref() else {
+    let Some(raw_host) = parsed.host_str() else {
         return trimmed.to_owned();
     };
-    let is_yt_web = is_youtube_web_host(Some(host_str)) || is_youtube_nocookie_host(Some(host_str));
-    let needs_rewrite = is_yt_web && (host_str != "www.youtube.com" || parsed.scheme() == "http");
+    let normalized_host = raw_host.strip_suffix('.').unwrap_or(raw_host).to_ascii_lowercase();
+    let is_yt_web = is_youtube_web_host(Some(&normalized_host))
+        || is_youtube_nocookie_host(Some(&normalized_host));
+    let needs_rewrite = is_yt_web
+        && (normalized_host != "www.youtube.com"
+            || raw_host.ends_with('.')
+            || parsed.scheme() == "http");
     if !needs_rewrite {
         return trimmed.to_owned();
     }
@@ -1029,6 +1035,36 @@ mod tests {
             )
             .as_deref(),
             Some("https://example.com/hero.jpg")
+        );
+    }
+
+    #[test]
+    fn test_canonicalize_youtube_web_url_preserves_credentials_and_normalizes_trailing_dot() {
+        for rejected in [
+            "https://user:pass@m.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw",
+            "https://@m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com:6379/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com:6379/watch?v=dQw4w9WgXcQ",
+            "http://m.youtube.com:8080/@Veritasium",
+            "https://m.you\ttube.com/watch?v=dQw4w9WgXcQ",
+            "https://m.youtube.com\\@Veritasium",
+            "https://www.youtube.com.../channel/UCYO_jab_esuFRV4b17AJtAw/videos",
+        ] {
+            assert_eq!(
+                canonicalize_youtube_web_url(rejected),
+                rejected,
+                "canonicalize_youtube_web_url must preserve invalid URL for downstream rejection: {rejected}"
+            );
+        }
+        assert_eq!(
+            canonicalize_youtube_web_url(
+                "https://www.youtube.com./channel/UCYO_jab_esuFRV4b17AJtAw/videos"
+            ),
+            "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos"
+        );
+        assert_eq!(
+            canonicalize_youtube_web_url("https://m.youtube.com:443/watch?v=dQw4w9WgXcQ"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
         );
     }
 }
