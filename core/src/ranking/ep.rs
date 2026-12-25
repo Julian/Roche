@@ -210,7 +210,6 @@ pub fn infer_scores(item_ids: &[String], orderings: &[Vec<Vec<String>>]) -> Hash
     scores
 }
 
-#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
 fn ep_pairwise_component(
     n_items: usize,
     pairs: &[(usize, usize)],
@@ -223,6 +222,40 @@ fn ep_pairwise_component(
     ep_pairwise_component_sequential(n_items, pairs, alpha, max_iter)
 }
 
+/// Computes the Gaussian cavity distribution and moment-matched site proposal `(tau_hat, nu_hat)`
+/// for a single pairwise comparison factor `(f_mean, f_var)` given its current site parameters.
+fn compute_ep_site_proposal(
+    f_mean: f64,
+    f_var: f64,
+    site_tau: f64,
+    site_nu: f64,
+) -> Option<(f64, f64)> {
+    if f_var <= 0.0 || !f_var.is_finite() {
+        return None;
+    }
+    let tau_tot = 1.0 / f_var;
+    let nu_tot = tau_tot * f_mean;
+    let tau_cav = tau_tot - site_tau;
+    if tau_cav <= 0.0 || !tau_cav.is_finite() {
+        return None;
+    }
+    let nu_cav = nu_tot - site_nu;
+    let cov_cav = 1.0 / tau_cav;
+    let mean_cav = cov_cav * nu_cav;
+
+    let (_, dlogpart, d2logpart) = match_moments_logit(mean_cav, cov_cav);
+    if !dlogpart.is_finite() || !d2logpart.is_finite() {
+        return None;
+    }
+    let denom = 1.0 + d2logpart / tau_cav;
+    if !denom.is_finite() || denom.abs() <= f64::EPSILON {
+        return None;
+    }
+    let t_hat = -d2logpart / denom;
+    let n_hat = (dlogpart - (nu_cav / tau_cav) * d2logpart) / denom;
+    (t_hat.is_finite() && n_hat.is_finite()).then_some((t_hat, n_hat))
+}
+
 /// Synchronous (parallel-site) Expectation Propagation over a single connected component.
 ///
 /// Updates all `M` pairwise sites in `O(M)` per sweep against the current joint Gaussian and
@@ -230,7 +263,6 @@ fn ep_pairwise_component(
 /// covariance entries only along the diagonal and unique undirected edges `U`. Uses adaptive
 /// damping when oscillation is detected and bails out early to sequential EP if stalled at the
 /// damping floor.
-#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
 fn ep_pairwise_component_parallel(
     n_items: usize,
     pairs: &[(usize, usize)],
@@ -277,32 +309,7 @@ fn ep_pairwise_component_parallel(
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
             let f_var = diag_cov[a] + diag_cov[b] - 2.0 * edge_cov[pair_edge_idx[i]];
             let f_mean = mean[a] - mean[b];
-            if f_var <= 0.0 || !f_var.is_finite() {
-                return None;
-            }
-            let tau_tot = 1.0 / f_var;
-            let nu_tot = tau_tot * f_mean;
-            let tau_cav = tau_tot - tau[i];
-            if tau_cav <= 0.0 || !tau_cav.is_finite() {
-                return None;
-            }
-            let nu_cav = nu_tot - nu[i];
-            let cov_cav = 1.0 / tau_cav;
-            let mean_cav = cov_cav * nu_cav;
-
-            let (_, dlogpart, d2logpart) = match_moments_logit(mean_cav, cov_cav);
-            if !dlogpart.is_finite() || !d2logpart.is_finite() {
-                return None;
-            }
-            let denom = 1.0 + d2logpart / tau_cav;
-            if !denom.is_finite() || denom.abs() <= f64::EPSILON {
-                return None;
-            }
-            let t_hat = -d2logpart / denom;
-            let n_hat = (dlogpart - (nu_cav / tau_cav) * d2logpart) / denom;
-            if !t_hat.is_finite() || !n_hat.is_finite() {
-                return None;
-            }
+            let (t_hat, n_hat) = compute_ep_site_proposal(f_mean, f_var, tau[i], nu[i])?;
 
             let res_t = (t_hat - tau[i]).abs();
             let res_n = (n_hat - nu[i]).abs();
@@ -370,7 +377,7 @@ fn ep_pairwise_component_parallel(
     None
 }
 
-#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+#[allow(clippy::needless_range_loop)]
 fn ep_pairwise_component_sequential(
     n_items: usize,
     pairs: &[(usize, usize)],
@@ -400,36 +407,12 @@ fn ep_pairwise_component_sequential(
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
             let f_var = cov[a * n_items + a] + cov[b * n_items + b] - 2.0 * cov[lo * n_items + hi];
             let f_mean = mean[a] - mean[b];
-            if f_var <= 0.0 || !f_var.is_finite() {
-                return None;
-            }
-            let tau_tot = 1.0 / f_var;
-            let nu_tot = tau_tot * f_mean;
-            let tau_cav = tau_tot - tau[i];
-            if tau_cav <= 0.0 || !tau_cav.is_finite() {
-                return None;
-            }
-            let nu_cav = nu_tot - nu[i];
-            let cov_cav = 1.0 / tau_cav;
-            let mean_cav = cov_cav * nu_cav;
-
-            let (_, dlogpart, d2logpart) = match_moments_logit(mean_cav, cov_cav);
-            if !dlogpart.is_finite() || !d2logpart.is_finite() {
-                return None;
-            }
-            let denom = 1.0 + d2logpart / tau_cav;
-            if !denom.is_finite() || denom.abs() <= f64::EPSILON {
-                return None;
-            }
-            tau[i] = -d2logpart / denom;
+            let (t_hat, n_hat) = compute_ep_site_proposal(f_mean, f_var, tau[i], nu[i])?;
+            tau[i] = t_hat;
             let delta_tau = tau[i] - tau_old[i];
-            nu[i] = (dlogpart - (nu_cav / tau_cav) * d2logpart) / denom;
+            nu[i] = n_hat;
             let delta_nu = nu[i] - nu_old[i];
-            if !tau[i].is_finite()
-                || !nu[i].is_finite()
-                || !delta_tau.is_finite()
-                || !delta_nu.is_finite()
-            {
+            if !delta_tau.is_finite() || !delta_nu.is_finite() {
                 return None;
             }
 

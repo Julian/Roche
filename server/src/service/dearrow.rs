@@ -1,11 +1,11 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use futures_util::stream::{self, StreamExt as _};
-use moka::{Expiry, sync::Cache};
+use moka::sync::Cache;
 use reqwest::StatusCode;
 use roche_core::dearrow::{
     DeArrowBranding, MAX_DEARROW_BATCH_VIDEO_IDS, dearrow_branding_prefix_url, dearrow_hash_prefix,
@@ -18,7 +18,10 @@ use super::{AppError, RocheService};
 use crate::{
     content::HttpFetchError,
     ingest::{FeedFetcher as _, is_offline_blocked},
-    util::keyed_locks::KeyedAsyncLocks,
+    util::{
+        CooldownPolicy, HardTtlExpiry, HostCooldownCircuit, MonotonicTestClock,
+        keyed_locks::KeyedAsyncLocks,
+    },
 };
 
 const MAX_DEARROW_CACHE_WEIGHT_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB estimated memory cap
@@ -33,9 +36,11 @@ const STALE_EVICTION_TTL: Duration = Duration::from_hours(24);
 const NOT_FOUND_BUCKET_TTL: Duration = Duration::from_mins(15);
 const TRANSIENT_ERROR_BUCKET_TTL: Duration = Duration::from_mins(2);
 
-const HOST_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(90);
-const HOST_TRANSIENT_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
-const CONSECUTIVE_FAILURES_FOR_COOLDOWN: u32 = 3;
+const DEARROW_COOLDOWN_POLICY: CooldownPolicy = CooldownPolicy {
+    rate_limit: Duration::from_secs(90),
+    transient_failure: Duration::from_secs(30),
+    failure_threshold: 3,
+};
 
 #[derive(Debug, Clone)]
 enum CachedPrefixKind {
@@ -118,35 +123,6 @@ impl CachedPrefixBucket {
     }
 }
 
-struct PrefixBucketExpiry;
-
-impl Expiry<String, CachedPrefixBucket> for PrefixBucketExpiry {
-    fn expire_after_create(
-        &self,
-        _key: &String,
-        value: &CachedPrefixBucket,
-        created_at: Instant,
-    ) -> Option<Duration> {
-        Some(value.remaining_hard_ttl(created_at))
-    }
-
-    fn expire_after_update(
-        &self,
-        _key: &String,
-        value: &CachedPrefixBucket,
-        updated_at: Instant,
-        _duration_until_expiry: Option<Duration>,
-    ) -> Option<Duration> {
-        Some(value.remaining_hard_ttl(updated_at))
-    }
-}
-
-#[derive(Debug, Default)]
-struct HostCooldownState {
-    cooldown_until: Option<Instant>,
-    consecutive_failures: u32,
-}
-
 /// Memory-bounded in-memory cache of `DeArrow` 4-hex SHA-256 prefix buckets with single-flight
 /// per-prefix locking, global outbound concurrency limiting, stale-while-error serving, and
 /// host-level rate-limit circuit breaking.
@@ -155,9 +131,8 @@ pub struct DeArrowCache {
     buckets: Cache<String, CachedPrefixBucket>,
     prefix_locks: KeyedAsyncLocks<String, ()>,
     fetch_semaphore: Arc<Semaphore>,
-    host_cooldown: Arc<Mutex<HostCooldownState>>,
-    #[cfg(test)]
-    test_time_offset_secs: Arc<std::sync::atomic::AtomicU64>,
+    host_cooldown: HostCooldownCircuit,
+    clock: MonotonicTestClock,
 }
 
 impl Default for DeArrowCache {
@@ -176,66 +151,22 @@ impl DeArrowCache {
                     let key_bytes = u32::try_from(key.len()).unwrap_or(u32::MAX);
                     value.estimated_bytes().saturating_add(key_bytes)
                 })
-                .expire_after(PrefixBucketExpiry)
+                .expire_after(HardTtlExpiry::new(CachedPrefixBucket::remaining_hard_ttl))
                 .build(),
             prefix_locks: KeyedAsyncLocks::new(),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_GLOBAL_DEARROW_CONCURRENCY)),
-            host_cooldown: Arc::new(Mutex::new(HostCooldownState::default())),
-            #[cfg(test)]
-            test_time_offset_secs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            host_cooldown: HostCooldownCircuit::new(&DEARROW_COOLDOWN_POLICY),
+            clock: MonotonicTestClock::new(),
         }
     }
 
-    #[cfg(not(test))]
-    #[allow(clippy::unused_self)]
     fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    #[cfg(test)]
-    fn now(&self) -> Instant {
-        Instant::now()
-            + Duration::from_secs(
-                self.test_time_offset_secs.load(std::sync::atomic::Ordering::Acquire),
-            )
+        self.clock.now()
     }
 
     #[cfg(test)]
     fn advance_clock_for_test(&self, delta: Duration) {
-        self.test_time_offset_secs.fetch_add(delta.as_secs(), std::sync::atomic::Ordering::AcqRel);
-    }
-
-    fn is_in_host_cooldown(&self, now: Instant) -> bool {
-        let guard = self.host_cooldown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cooldown_until.is_some_and(|until| now < until)
-    }
-
-    fn record_upstream_success(&self, fetch_started_at: Instant) {
-        let mut guard =
-            self.host_cooldown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.cooldown_until.is_some_and(|until| fetch_started_at < until) {
-            return;
-        }
-        guard.consecutive_failures = 0;
-        guard.cooldown_until = None;
-    }
-
-    fn record_upstream_rate_limited(&self, now: Instant) {
-        let mut guard =
-            self.host_cooldown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
-        let until = now + HOST_RATE_LIMIT_COOLDOWN;
-        guard.cooldown_until = Some(guard.cooldown_until.map_or(until, |cur| cur.max(until)));
-    }
-
-    fn record_upstream_transient_failure(&self, now: Instant) {
-        let mut guard =
-            self.host_cooldown.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
-        if guard.consecutive_failures >= CONSECUTIVE_FAILURES_FOR_COOLDOWN {
-            let until = now + HOST_TRANSIENT_FAILURE_COOLDOWN;
-            guard.cooldown_until = Some(guard.cooldown_until.map_or(until, |cur| cur.max(until)));
-        }
+        self.clock.advance(delta);
     }
 
     #[cfg(test)]
@@ -410,7 +341,7 @@ impl DeArrowService<'_> {
             return outcome;
         }
 
-        if cache.is_in_host_cooldown(now) {
+        if cache.host_cooldown.is_in_cooldown(now) {
             return Self::serve_stale_read_only(existing.as_ref(), now);
         }
 
@@ -430,7 +361,7 @@ impl DeArrowService<'_> {
         };
 
         let fetch_started_at = cache.now();
-        if cache.is_in_host_cooldown(fetch_started_at) {
+        if cache.host_cooldown.is_in_cooldown(fetch_started_at) {
             return Self::serve_stale_read_only(existing.as_ref(), fetch_started_at);
         }
 
@@ -484,11 +415,11 @@ impl DeArrowService<'_> {
                             prefix = %prefix,
                             "DeArrow branding prefix lookup returned invalid JSON payload"
                         );
-                        cache.record_upstream_transient_failure(finished_at);
+                        cache.host_cooldown.record_transient_failure(finished_at);
                         Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
                     },
                     |entries| {
-                        cache.record_upstream_success(fetch_started_at);
+                        cache.host_cooldown.record_success(fetch_started_at);
                         let entries_arc = Arc::new(entries);
                         cache.buckets.insert(
                             prefix.to_owned(),
@@ -499,7 +430,7 @@ impl DeArrowService<'_> {
                 )
             }
             Ok(Err(err)) if is_http_status(&err, StatusCode::NOT_FOUND) => {
-                cache.record_upstream_success(fetch_started_at);
+                cache.host_cooldown.record_success(fetch_started_at);
                 cache.buckets.insert(prefix.to_owned(), CachedPrefixBucket::not_found(finished_at));
                 PrefixFetchOutcome::NotFound
             }
@@ -509,7 +440,7 @@ impl DeArrowService<'_> {
                     error = %err,
                     "DeArrow branding API rate-limited or bot-challenged"
                 );
-                cache.record_upstream_rate_limited(finished_at);
+                cache.host_cooldown.record_rate_limited(finished_at);
                 Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
             }
             Ok(Err(err)) if is_offline_blocked(&err) => {
@@ -521,7 +452,7 @@ impl DeArrowService<'_> {
                     error = %err,
                     "DeArrow branding prefix lookup failed"
                 );
-                cache.record_upstream_transient_failure(finished_at);
+                cache.host_cooldown.record_transient_failure(finished_at);
                 Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
             }
             Err(_) => {
@@ -533,7 +464,7 @@ impl DeArrowService<'_> {
                 if truncated_by_batch_deadline {
                     Self::serve_stale_read_only(existing, finished_at)
                 } else {
-                    cache.record_upstream_transient_failure(finished_at);
+                    cache.host_cooldown.record_transient_failure(finished_at);
                     Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
                 }
             }
@@ -936,7 +867,7 @@ mod tests {
         }
 
         assert_eq!(calls.load(Ordering::Acquire), 4);
-        assert!(!svc.dearrow_cache.is_in_host_cooldown(Instant::now()));
+        assert!(!svc.dearrow_cache.host_cooldown.is_in_cooldown(Instant::now()));
         assert!(svc.dearrow_cache.buckets.get(&prefix).is_none());
     }
 
@@ -999,7 +930,7 @@ mod tests {
         let svc = RocheService::new(db, fetcher, Config::default());
         let first = svc.dearrow().lookup_branding(&["dQw4w9WgXcQ".to_owned()]).await.unwrap();
         assert_eq!(first.failed_ids, vec!["dQw4w9WgXcQ".to_owned()]);
-        assert!(svc.dearrow_cache.is_in_host_cooldown(Instant::now()));
+        assert!(svc.dearrow_cache.host_cooldown.is_in_cooldown(Instant::now()));
 
         // Different prefix must short-circuit during bot-challenge cooldown.
         let second = svc.dearrow().lookup_branding(&["9bZkp7q19f0".to_owned()]).await.unwrap();
@@ -1026,17 +957,18 @@ mod tests {
         for vid in ["dQw4w9WgXcQ", "9bZkp7q19f0", "jNQXAC9IVRw"] {
             let _ = svc2.dearrow().lookup_branding(&[vid.to_owned()]).await.unwrap();
         }
-        assert!(svc2.dearrow_cache.is_in_host_cooldown(Instant::now()));
+        assert!(svc2.dearrow_cache.host_cooldown.is_in_cooldown(Instant::now()));
         let blocked = svc2.dearrow().lookup_branding(&["M7lc1UVf-VE".to_owned()]).await.unwrap();
         assert_eq!(blocked.failed_ids, vec!["M7lc1UVf-VE".to_owned()]);
-        assert_eq!(svc2.dearrow_cache.host_cooldown.lock().unwrap().consecutive_failures, 3);
+        assert_eq!(svc2.dearrow_cache.host_cooldown.consecutive_failures(), 3);
 
         // Recording a post-cooldown success resets cooldown and consecutive failure counter.
-        svc2.dearrow_cache
-            .advance_clock_for_test(HOST_TRANSIENT_FAILURE_COOLDOWN + Duration::from_secs(1));
-        svc2.dearrow_cache.record_upstream_success(svc2.dearrow_cache.now());
-        assert!(!svc2.dearrow_cache.is_in_host_cooldown(svc2.dearrow_cache.now()));
-        assert_eq!(svc2.dearrow_cache.host_cooldown.lock().unwrap().consecutive_failures, 0);
+        svc2.dearrow_cache.advance_clock_for_test(
+            DEARROW_COOLDOWN_POLICY.transient_failure + Duration::from_secs(1),
+        );
+        svc2.dearrow_cache.host_cooldown.record_success(svc2.dearrow_cache.now());
+        assert!(!svc2.dearrow_cache.host_cooldown.is_in_cooldown(svc2.dearrow_cache.now()));
+        assert_eq!(svc2.dearrow_cache.host_cooldown.consecutive_failures(), 0);
     }
 
     #[tokio::test]
@@ -1099,13 +1031,13 @@ mod tests {
 
         let p1_outcome = svc.dearrow().resolve_prefix(&p1, deadline).await;
         assert!(matches!(p1_outcome, PrefixFetchOutcome::Failed));
-        assert!(svc.dearrow_cache.is_in_host_cooldown(svc.dearrow_cache.now()));
+        assert!(svc.dearrow_cache.host_cooldown.is_in_cooldown(svc.dearrow_cache.now()));
 
         // Now let P2 complete with 200 OK: cooldown MUST remain active!
         release_p2.notify_one();
         let p2_outcome = h_p2.await.unwrap();
         assert!(matches!(p2_outcome, PrefixFetchOutcome::Found(_)));
-        assert!(svc.dearrow_cache.is_in_host_cooldown(svc.dearrow_cache.now()));
+        assert!(svc.dearrow_cache.host_cooldown.is_in_cooldown(svc.dearrow_cache.now()));
 
         // Verify a semaphore-queued waiter also observes cooldown tripped while waiting:
         let svc2 = Arc::new(RocheService::new(
@@ -1130,7 +1062,7 @@ mod tests {
                 .await
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
-        svc2.dearrow_cache.record_upstream_rate_limited(svc2.dearrow_cache.now());
+        svc2.dearrow_cache.host_cooldown.record_rate_limited(svc2.dearrow_cache.now());
         drop(permits);
         let waiter_outcome = h_waiter.await.unwrap();
         assert!(matches!(waiter_outcome, PrefixFetchOutcome::Failed));
@@ -1175,6 +1107,6 @@ mod tests {
             _ => panic!("expected stale read-only Found on batch-deadline cutoff"),
         }
         assert!(svc.dearrow_cache.buckets.get(&prefix).unwrap().retry_after.is_none());
-        assert!(!svc.dearrow_cache.is_in_host_cooldown(svc.dearrow_cache.now()));
+        assert!(!svc.dearrow_cache.host_cooldown.is_in_cooldown(svc.dearrow_cache.now()));
     }
 }

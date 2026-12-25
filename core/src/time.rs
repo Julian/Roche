@@ -182,18 +182,6 @@ impl UtcDateTime {
         i32::from(self.date_utc().year())
     }
 
-    /// Returns the UTC calendar month (`1..=12`).
-    #[must_use]
-    pub fn month(self) -> u32 {
-        u32::try_from(self.date_utc().month()).unwrap_or(1)
-    }
-
-    /// Returns the UTC day of month (`1..=31`).
-    #[must_use]
-    pub fn day(self) -> u32 {
-        u32::try_from(self.date_utc().day()).unwrap_or(1)
-    }
-
     /// Returns the UTC hour (`0..=23`).
     #[must_use]
     pub fn hour(self) -> u32 {
@@ -204,18 +192,6 @@ impl UtcDateTime {
     #[must_use]
     pub fn minute(self) -> u32 {
         u32::try_from(self.to_utc_datetime().minute()).unwrap_or(0)
-    }
-
-    /// Returns the UTC second (`0..=59`).
-    #[must_use]
-    pub fn second(self) -> u32 {
-        u32::try_from(self.to_utc_datetime().second()).unwrap_or(0)
-    }
-
-    /// Returns the non-negative subsecond nanoseconds (`0..=999_999_999`) within the UTC second.
-    #[must_use]
-    pub fn subsec_nanos(self) -> u32 {
-        u32::try_from(self.to_utc_datetime().subsec_nanosecond()).unwrap_or(0)
     }
 
     /// Returns `(iso_week_year, iso_week)` for the UTC calendar date.

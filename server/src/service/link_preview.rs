@@ -5,7 +5,7 @@ use std::{
 };
 
 use futures_util::stream::{self, StreamExt as _};
-use moka::{Expiry, sync::Cache};
+use moka::sync::Cache;
 use reqwest::StatusCode;
 use roche_core::{
     classify::classify_url,
@@ -23,7 +23,10 @@ use super::{AppError, RocheService};
 use crate::{
     content::{HtmlHeadPrefix, HttpFetchError},
     ingest::{FeedFetcher as _, is_offline_blocked},
-    util::keyed_locks::KeyedAsyncLocks,
+    util::{
+        CooldownPolicy, HardTtlExpiry, HostCooldownCircuit, MonotonicTestClock,
+        keyed_locks::KeyedAsyncLocks,
+    },
 };
 
 /// Maximum number of URLs accepted per `POST /api/v1/boards/previews` batch request.
@@ -42,9 +45,11 @@ const POSITIVE_PREVIEW_STALE_TTL: Duration = Duration::from_hours(24);
 const AUTHORITATIVE_EMPTY_TTL: Duration = Duration::from_hours(2);
 const TRANSIENT_ERROR_TTL: Duration = Duration::from_mins(5);
 
-const HOST_RATE_LIMIT_COOLDOWN: Duration = Duration::from_mins(10);
-const HOST_TRANSIENT_FAILURE_COOLDOWN: Duration = Duration::from_mins(2);
-const CONSECUTIVE_FAILURES_FOR_COOLDOWN: u32 = 3;
+const LINK_PREVIEW_COOLDOWN_POLICY: CooldownPolicy = CooldownPolicy {
+    rate_limit: Duration::from_mins(10),
+    transient_failure: Duration::from_mins(2),
+    failure_threshold: 3,
+};
 const MAX_TRACKED_COOLDOWN_HOSTS: u64 = 2_048;
 const HOST_COOLDOWN_IDLE_TTL: Duration = Duration::from_mins(30);
 
@@ -110,35 +115,6 @@ impl CachedPreview {
     }
 }
 
-struct PreviewEntryExpiry;
-
-impl Expiry<String, CachedPreview> for PreviewEntryExpiry {
-    fn expire_after_create(
-        &self,
-        _key: &String,
-        value: &CachedPreview,
-        created_at: Instant,
-    ) -> Option<Duration> {
-        Some(value.remaining_hard_ttl(created_at))
-    }
-
-    fn expire_after_update(
-        &self,
-        _key: &String,
-        value: &CachedPreview,
-        updated_at: Instant,
-        _duration_until_expiry: Option<Duration>,
-    ) -> Option<Duration> {
-        Some(value.remaining_hard_ttl(updated_at))
-    }
-}
-
-#[derive(Debug, Default)]
-struct HostCooldownState {
-    cooldown_until: Option<Instant>,
-    consecutive_failures: u32,
-}
-
 #[derive(Debug, Default)]
 struct HostSemaphores {
     inner: Mutex<HashMap<String, Weak<Semaphore>>>,
@@ -169,9 +145,8 @@ pub struct LinkPreviewCache {
     url_locks: KeyedAsyncLocks<String, ()>,
     fetch_semaphore: Arc<Semaphore>,
     host_semaphores: Arc<HostSemaphores>,
-    host_cooldowns: Cache<String, Arc<Mutex<HostCooldownState>>>,
-    #[cfg(test)]
-    test_time_offset_secs: Arc<std::sync::atomic::AtomicU64>,
+    host_cooldowns: Cache<String, HostCooldownCircuit>,
+    clock: MonotonicTestClock,
 }
 
 impl Default for LinkPreviewCache {
@@ -190,7 +165,7 @@ impl LinkPreviewCache {
                     let key_bytes = u32::try_from(key.len()).unwrap_or(u32::MAX);
                     value.estimated_bytes().saturating_add(key_bytes)
                 })
-                .expire_after(PreviewEntryExpiry)
+                .expire_after(HardTtlExpiry::new(CachedPreview::remaining_hard_ttl))
                 .build(),
             url_locks: KeyedAsyncLocks::new(),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_GLOBAL_PREVIEW_CONCURRENCY)),
@@ -199,28 +174,17 @@ impl LinkPreviewCache {
                 .max_capacity(MAX_TRACKED_COOLDOWN_HOSTS)
                 .time_to_idle(HOST_COOLDOWN_IDLE_TTL)
                 .build(),
-            #[cfg(test)]
-            test_time_offset_secs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            clock: MonotonicTestClock::new(),
         }
     }
 
-    #[cfg(not(test))]
-    #[allow(clippy::unused_self)]
     fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    #[cfg(test)]
-    fn now(&self) -> Instant {
-        Instant::now()
-            + Duration::from_secs(
-                self.test_time_offset_secs.load(std::sync::atomic::Ordering::Acquire),
-            )
+        self.clock.now()
     }
 
     #[cfg(test)]
     pub(crate) fn advance_clock_for_test(&self, delta: Duration) {
-        self.test_time_offset_secs.fetch_add(delta.as_secs(), std::sync::atomic::Ordering::AcqRel);
+        self.clock.advance(delta);
     }
 
     /// Read-only peek returning a cached positive thumbnail URL when present within the stale
@@ -248,45 +212,26 @@ impl LinkPreviewCache {
     }
 
     fn is_host_in_cooldown(&self, host: &str, now: Instant) -> bool {
-        let Some(state) = self.host_cooldowns.get(host) else {
-            return false;
-        };
-        let guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.cooldown_until.is_some_and(|until| now < until)
+        self.host_cooldowns.get(host).is_some_and(|circuit| circuit.is_in_cooldown(now))
     }
 
     fn record_host_success(&self, host: &str, fetch_started_at: Instant) {
-        let Some(state) = self.host_cooldowns.get(host) else {
-            return;
-        };
-        let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.cooldown_until.is_some_and(|until| fetch_started_at < until) {
-            return;
+        if let Some(circuit) = self.host_cooldowns.get(host) {
+            circuit.record_success(fetch_started_at);
         }
-        guard.consecutive_failures = 0;
-        guard.cooldown_until = None;
+    }
+
+    fn cooldown_for_host(&self, host: &str) -> HostCooldownCircuit {
+        self.host_cooldowns
+            .get_with(host.to_owned(), || HostCooldownCircuit::new(&LINK_PREVIEW_COOLDOWN_POLICY))
     }
 
     fn record_host_rate_limited(&self, host: &str, now: Instant) {
-        let state = self
-            .host_cooldowns
-            .get_with(host.to_owned(), || Arc::new(Mutex::new(HostCooldownState::default())));
-        let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
-        let until = now + HOST_RATE_LIMIT_COOLDOWN;
-        guard.cooldown_until = Some(guard.cooldown_until.map_or(until, |cur| cur.max(until)));
+        self.cooldown_for_host(host).record_rate_limited(now);
     }
 
     fn record_host_transient_failure(&self, host: &str, now: Instant) {
-        let state = self
-            .host_cooldowns
-            .get_with(host.to_owned(), || Arc::new(Mutex::new(HostCooldownState::default())));
-        let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
-        if guard.consecutive_failures >= CONSECUTIVE_FAILURES_FOR_COOLDOWN {
-            let until = now + HOST_TRANSIENT_FAILURE_COOLDOWN;
-            guard.cooldown_until = Some(guard.cooldown_until.map_or(until, |cur| cur.max(until)));
-        }
+        self.cooldown_for_host(host).record_transient_failure(now);
     }
 }
 

@@ -46,12 +46,6 @@ pub struct ExtractedDocumentMetadata {
 }
 
 impl ExtractedDocumentMetadata {
-    /// Formats `published_at` as a UTC RFC 3339 whole-seconds timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-    #[must_use]
-    pub fn published_at_iso(&self) -> Option<String> {
-        self.published_at.map(crate::UtcDateTime::to_rfc3339_secs)
-    }
-
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.title.is_none()

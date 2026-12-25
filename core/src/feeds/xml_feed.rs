@@ -20,7 +20,7 @@ use crate::{
         normalize_feed_plain_text, normalize_feed_title_text, normalize_plain_text,
         normalize_title_text,
     },
-    url_guard::resolve_public_url as guard_resolve_public_url,
+    url_guard::resolve_public_url,
     xml_util,
 };
 
@@ -279,7 +279,7 @@ impl XmlFeedParserState {
         if raw_base.len() > MAX_XML_BASE_LEN {
             return None;
         }
-        let resolved = guard_resolve_public_url(&raw_base, self.current_xml_base().as_deref())?;
+        let resolved = resolve_public_url(&raw_base, self.current_xml_base().as_deref())?;
         if resolved.as_str().len() > MAX_XML_BASE_LEN {
             return None;
         }
@@ -1881,12 +1881,6 @@ pub(super) fn parse_xml_feed(content: &str, base_url: Option<&Url>) -> Result<Ra
     }
 
     state.finish()
-}
-
-/// Resolves a raw link URL against an optional base URL and enforces SSRF/public-host validation.
-#[must_use]
-pub(super) fn resolve_public_url(raw: &str, base_url: Option<&Url>) -> Option<Url> {
-    guard_resolve_public_url(raw, base_url)
 }
 
 /// Picks the preferred validated HTTP(S) content link for an item/entry.

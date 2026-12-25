@@ -340,7 +340,10 @@ fn test_preceding_image_stream_does_not_poison_following_content_stream_dict() {
     assert_eq!(meta.title.as_deref(), Some("Fast Modular Multiplication"));
     assert_eq!(meta.authors, vec!["Grace Hopper"]);
     assert_eq!(meta.release_year, Some(2024));
-    assert_eq!(meta.published_at_iso().as_deref(), Some("2024-03-10T12:00:00Z"));
+    assert_eq!(
+        meta.published_at.map(crate::UtcDateTime::to_rfc3339_secs).as_deref(),
+        Some("2024-03-10T12:00:00Z")
+    );
 }
 
 #[test]

@@ -27,18 +27,6 @@ pub enum NetworkTier {
     Offline,
 }
 
-impl NetworkTier {
-    #[must_use]
-    pub fn parse_flexible(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "wired" => Self::Wired,
-            "cellular" => Self::Cellular,
-            "offline" => Self::Offline,
-            _ => Self::Wifi,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerNode {
     pub peer_id: String,
