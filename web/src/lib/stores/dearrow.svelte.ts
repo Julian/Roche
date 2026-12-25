@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { endpoints } from '../api/endpoints';
 import {
@@ -247,6 +248,24 @@ class DeArrowStore {
       showOriginal: this.#showOriginalIds.has(videoId),
     });
     return presentation.display_title;
+  }
+
+  /**
+   * Proactively queues DeArrow branding fetches for any uncached or expired YouTube URLs
+   * without subscribing the caller to cache mutations (e.g., when a client-side filter
+   * hides YouTube rows before their row components mount).
+   */
+  prefetchUrls(urls: Iterable<string | null | undefined>): void {
+    if (!this.enabled || !this.#authenticated) return;
+    const now = Date.now();
+    for (const url of urls) {
+      const videoId = extractYouTubeVideoId(url);
+      if (!videoId || this.#inFlightIds.has(videoId)) continue;
+      const cached = untrack(() => this.#entries.get(videoId));
+      if (!cached || now >= cached.expiresAtMs) {
+        this.#scheduleFetch(videoId);
+      }
+    }
   }
 
   resolve(input: DeArrowResolveInput): DeArrowResolvedItem {

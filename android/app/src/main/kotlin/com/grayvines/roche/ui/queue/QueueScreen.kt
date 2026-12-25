@@ -59,6 +59,7 @@ import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ViewModeChange
+import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.computeArtworkCoverage
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
@@ -109,6 +110,7 @@ private data class QueuePaneModel(
     val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
+    val visibleInProgressItems: List<InProgressItem>,
     val kindCounts: List<Pair<EntryKind, Int>>,
     val viewPresentation: CoverViewPresentation?,
     val viewModeMenuExpanded: Boolean,
@@ -212,25 +214,16 @@ private fun rememberQueuePaneModel(
     val unfilteredCoverage =
         rememberStableWantQueueArtworkCoverage(activeQueue, state.activeWantQueue, entries)
     val viewPresentation =
-        remember(
+        rememberWantQueueViewPresentation(
             activeQueue,
             kindCounts,
             unfilteredCoverage,
             effectiveKind,
             state.settings.viewModeOverrides,
-        ) {
-            resolveWantQueueViewPresentation(
-                queue = activeQueue,
-                kindCounts = kindCounts,
-                unfilteredArtworkCoverage = unfilteredCoverage,
-                overrides = state.settings.viewModeOverrides,
-                selectedKind = effectiveKind,
-            )
-        }
+        )
     val visibleEntries =
-        remember(entries, selectedSort, filterQuery, effectiveKind) {
-            filterAndSortWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind)
-        }
+        rememberVisibleWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind, state)
+    val visibleInProgressItems = rememberVisibleInProgressItems(filterQuery, effectiveKind, state)
     return QueuePaneModel(
         state = state,
         queues = queues,
@@ -238,6 +231,7 @@ private fun rememberQueuePaneModel(
         pickerScrollState = pickerScrollState,
         totalLoadedCount = entries.size,
         visibleEntries = visibleEntries,
+        visibleInProgressItems = visibleInProgressItems,
         kindCounts = kindCounts,
         viewPresentation = viewPresentation,
         viewModeMenuExpanded = viewModeMenuExpanded,
@@ -258,6 +252,63 @@ private fun rememberQueuePaneModel(
         onOpenExternalUrl = onOpenExternalUrl,
     )
 }
+
+@Composable
+private fun rememberWantQueueViewPresentation(
+    activeQueue: CatalogListSummary?,
+    kindCounts: List<Pair<EntryKind, Int>>,
+    unfilteredCoverage: Float,
+    effectiveKind: EntryKind?,
+    overrides: Map<String, ViewModeOverride>,
+): CoverViewPresentation? =
+    remember(activeQueue, kindCounts, unfilteredCoverage, effectiveKind, overrides) {
+        resolveWantQueueViewPresentation(
+            queue = activeQueue,
+            kindCounts = kindCounts,
+            unfilteredArtworkCoverage = unfilteredCoverage,
+            overrides = overrides,
+            selectedKind = effectiveKind,
+        )
+    }
+
+@Composable
+private fun rememberVisibleWantQueueEntries(
+    entries: List<RankedCatalogEntry>,
+    selectedSort: WantQueueSort,
+    filterQuery: String,
+    effectiveKind: EntryKind?,
+    state: QueueUiState,
+): List<RankedCatalogEntry> =
+    remember(
+        entries,
+        selectedSort,
+        filterQuery,
+        effectiveKind,
+        state.feedTitleByEntryId,
+        state.entryById,
+    ) {
+        filterAndSortWantQueueEntries(entries, selectedSort, filterQuery, effectiveKind) { id ->
+            resolveWantEntryFeedTitle(id, state.feedTitleByEntryId, state.entryById)
+        }
+    }
+
+@Composable
+private fun rememberVisibleInProgressItems(
+    filterQuery: String,
+    effectiveKind: EntryKind?,
+    state: QueueUiState,
+): List<InProgressItem> =
+    remember(
+        state.inProgressItems,
+        filterQuery,
+        effectiveKind,
+        state.feedTitleByEntryId,
+        state.entryById,
+    ) {
+        filterInProgressItems(state.inProgressItems, filterQuery, effectiveKind) { id ->
+            resolveWantEntryFeedTitle(id, state.feedTitleByEntryId, state.entryById)
+        }
+    }
 
 @Composable
 private fun rememberStableWantQueueArtworkCoverage(
@@ -355,7 +406,8 @@ private fun QueueTabScaffold(
     onFilterQueryChange: (String) -> Unit,
 ) {
     val activeQueueCount = pane.activeQueue?.entryCount ?: 0
-    val hasFilterableEntries = pane.totalLoadedCount > 0 || activeQueueCount > 0
+    val hasFilterableEntries =
+        pane.totalLoadedCount > 0 || activeQueueCount > 0 || pane.state.inProgressItems.isNotEmpty()
     LaunchedEffect(hasFilterableEntries) {
         if (!hasFilterableEntries && isFilterBarOpen) {
             onDismissFilter()
@@ -581,10 +633,11 @@ private fun UnifiedQueuePane(
     listState: LazyListState,
     gridState: LazyGridState,
 ) {
-    val inProgress = pane.state.inProgressItems
+    val allInProgress = pane.state.inProgressItems
+    val visibleInProgress = pane.visibleInProgressItems
     val isCompletelyEmpty =
         pane.state.queueEntries.isEmpty() &&
-            inProgress.isEmpty() &&
+            allInProgress.isEmpty() &&
             pane.queues.all { it.entryCount == 0 }
     if (isCompletelyEmpty) {
         if (pane.state.isInitialLoading) {
@@ -595,7 +648,7 @@ private fun UnifiedQueuePane(
         return
     }
     val isLoadingQueue = isWantQueueLoading(pane.activeQueue, pane.state.activeWantQueue)
-    val inProgressBadges = remember(inProgress) { buildInProgressBadgeMap(inProgress) }
+    val inProgressBadges = remember(allInProgress) { buildInProgressBadgeMap(allInProgress) }
     val activeQueue = pane.activeQueue
     val presentation = pane.viewPresentation
     if (
@@ -605,7 +658,7 @@ private fun UnifiedQueuePane(
             collectionId = activeQueue.collectionId,
             menuExpanded = pane.viewModeMenuExpanded,
             hasAudio = pane.state.queueEntries.isNotEmpty(),
-            hasInProgress = inProgress.isNotEmpty(),
+            hasInProgress = visibleInProgress.isNotEmpty(),
             gridState = gridState,
         )
         UnifiedQueueCoverGrid(
@@ -616,7 +669,7 @@ private fun UnifiedQueuePane(
         UnifiedQueueLazyList(
             pane = pane,
             listState = listState,
-            inProgress = inProgress,
+            inProgress = visibleInProgress,
             isLoadingQueue = isLoadingQueue,
             inProgressBadges = inProgressBadges,
         )
@@ -658,6 +711,7 @@ private fun QueuePaneModel.toGridParams(
         pickerScrollState = pickerScrollState,
         totalLoadedCount = totalLoadedCount,
         visibleEntries = visibleEntries,
+        visibleInProgressItems = visibleInProgressItems,
         kindCounts = kindCounts,
         selectedKind = selectedKind,
         selectedSort = selectedSort,
@@ -925,6 +979,7 @@ private fun LazyListScope.activeWantQueueItems(
         onOpenExternalUrl = pane.onOpenExternalUrl,
         colors = colors,
         subscribedFeedIds = pane.state.subscribedFeedIds,
+        hasVisibleInProgress = pane.visibleInProgressItems.isNotEmpty(),
     )
 }
 
@@ -944,6 +999,7 @@ private fun LazyListScope.activeWantQueueBody(
     onOpenExternalUrl: (String) -> Unit,
     colors: com.grayvines.roche.ui.theme.RocheColors,
     subscribedFeedIds: Set<String> = emptySet(),
+    hasVisibleInProgress: Boolean = false,
 ) {
     when {
         totalLoadedCount == 0 ->
@@ -953,12 +1009,14 @@ private fun LazyListScope.activeWantQueueBody(
                 }
             }
         visibleEntries.isEmpty() ->
-            item(key = "want_filtered_empty_${activeQueue.collectionId}") {
-                WantQueueFilteredEmptySection(
-                    filterQuery = filterQuery,
-                    selectedKind = selectedKind,
-                    onClearFilters = onClearFilters,
-                )
+            if (!hasVisibleInProgress) {
+                item(key = "want_filtered_empty_${activeQueue.collectionId}") {
+                    WantQueueFilteredEmptySection(
+                        filterQuery = filterQuery,
+                        selectedKind = selectedKind,
+                        onClearFilters = onClearFilters,
+                    )
+                }
             }
         else ->
             itemsIndexed(

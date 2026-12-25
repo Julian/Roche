@@ -163,8 +163,87 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     // 4. Global search (/search), masthead + Log modal, unified Diary status labels
     await gotoAndAssertOk(page, baseUrl, '/search?q=Design', '/search');
     await expect(page.locator('#roche-global-search')).toHaveValue('Design');
-    await expect(page.locator('#search-catalog')).toBeVisible();
+    const jumpNav = page.locator('nav.pill-bar[aria-label="Jump to result group"]');
+    await expect(jumpNav).toBeVisible();
+    const firstJumpPill = jumpNav.locator('a.pill').first();
+    await expect(firstJumpPill).toHaveAttribute('href', '#search-feeds');
+    await expect(firstJumpPill).toHaveText('Feeds (1)');
+    const feedsSection = page.locator('#search-feeds');
+    await expect(feedsSection).toBeVisible();
+    await expect(feedsSection).toHaveAttribute('aria-labelledby', 'search-feeds-heading');
+    const feedsHeading = page.locator('#search-feeds-heading');
+    await expect(feedsHeading).toHaveText('Feeds (1)');
+    await expect(feedsHeading).toHaveAttribute('tabindex', '-1');
+    await firstJumpPill.click();
+    await expect(feedsHeading).toBeFocused();
+    const designTalksRow = feedsSection.locator('.search-feed-row', { hasText: 'Design Talks' });
+    await expect(designTalksRow).toBeVisible();
+    await expect(
+      designTalksRow.locator('.search-feed-avatar :is(.feed-list-avatar, .feed-favicon)'),
+    ).toBeVisible();
+    const designTalksLink = designTalksRow.locator('a.result-title');
+    await expect(designTalksLink).toHaveText('Design Talks');
+    await expect(designTalksLink).toHaveAttribute('href', /^\/\?status=(?:new|all)&feed=[^&]+$/);
+    await expect(designTalksRow.locator('.badge', { hasText: 'YouTube' })).toBeVisible();
+    await expect(designTalksRow.locator('.result-meta')).toContainText('youtube.com');
+    const catalogSection = page.locator('#search-catalog');
+    await expect(catalogSection).toBeVisible();
+    await expect(catalogSection).toHaveAttribute('aria-labelledby', 'search-catalog-heading');
+    await expect(catalogSection).not.toContainText('Design Talks');
+    await expect(catalogSection.locator('a.result-title').first()).toHaveAttribute(
+      'href',
+      /return_to=%2Fsearch%3Fq%3DDesign/,
+    );
+    const feedsBeforeCatalog = await page.evaluate(() => {
+      const feeds = document.getElementById('search-feeds');
+      const catalog = document.getElementById('search-catalog');
+      return Boolean(
+        feeds &&
+          catalog &&
+          (feeds.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      );
+    });
+    expect(feedsBeforeCatalog, '#search-feeds should render before #search-catalog').toBe(true);
+    await assertNoHorizontalOverflow(page, '/search?q=Design');
     await assertAccessible(page, '/search?q=Design');
+
+    // Clicking a matched feed opens its filtered inbox view directly
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === '/' && url.searchParams.has('feed')),
+      designTalksLink.click(),
+    ]);
+    await expect(page.locator('.home-stream-title-group h2')).toContainText('Design Talks');
+
+    // Pause an RSS feed and verify /search renders both RSS + Paused badges & favicon cleanly
+    await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
+    const editorialCard = page.locator('.feed-card', { hasText: 'Editorial Essays' });
+    await expect(editorialCard).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.url().includes('/api/v1/feeds/') &&
+          r.url().endsWith('/archive') &&
+          r.ok(),
+      ),
+      editorialCard.locator('button', { hasText: 'Pause' }).click(),
+    ]);
+    await expect(editorialCard).toHaveClass(/is-paused/);
+
+    await gotoAndAssertOk(page, baseUrl, '/search?q=Editorial', '/search');
+    const editorialSearchRow = page.locator('#search-feeds .search-feed-row', {
+      hasText: 'Editorial Essays',
+    });
+    await expect(editorialSearchRow).toBeVisible();
+    await expect(editorialSearchRow).toHaveClass(/is-paused/);
+    await expect(editorialSearchRow.locator('.search-feed-avatar .feed-favicon')).toBeVisible();
+    await expect(editorialSearchRow.locator('.badge', { hasText: 'RSS' })).toBeVisible();
+    await expect(
+      editorialSearchRow.locator('.badge.badge-dismissed', { hasText: 'Paused' }),
+    ).toBeVisible();
+    await expect(editorialSearchRow.locator('.result-meta')).toContainText('editorial.example');
+    await assertNoHorizontalOverflow(page, '/search?q=Editorial (paused RSS feed)');
+    await assertAccessible(page, '/search?q=Editorial (paused RSS feed)');
 
     await page.locator('#roche-quick-log-btn').click();
     const qlDialog = page.locator('#roche-quick-log-dialog');
@@ -225,8 +304,14 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(qlDialog).not.toBeVisible();
 
     await gotoAndAssertOk(page, baseUrl, '/diary', '/diary');
-    await expect(page.locator('.diary-toolbar-pills')).toContainText('Finished');
-    await expect(page.locator('.diary-toolbar-pills')).toContainText('Skipped');
+    await expect(page.locator('nav.diary-toolbar-pills')).toContainText('Finished');
+    await expect(page.locator('nav.diary-toolbar-pills')).toContainText('Skipped');
+    await expect(page.locator('nav.pill-bar[aria-label="Filter by media type"]')).toBeVisible();
+    const diarySearch = page.locator('#roche-diary-search');
+    await diarySearch.fill('norman');
+    await expect(page.locator('.list-detail-title-group .list-count-badge')).toHaveText(/^1 of \d+$/);
+    await expect(page.locator('.diary-entry-row')).toHaveCount(1);
+    await diarySearch.fill('');
     await assertAccessible(page, '/diary (unified status labels)');
     const firstDiaryEdit = page.locator('.diary-entry-row .log-edit-details summary').first();
     await firstDiaryEdit.click();

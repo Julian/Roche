@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     api::error::{ApiError, ProblemJson, ProblemPath, ProblemQuery},
-    db::{CatalogEntry, CollectionGeneratorState, CollectionSummary},
+    db::{CatalogEntry, CatalogSearchOptions, CollectionGeneratorState, CollectionSummary},
     domain::{EntryKind, ListStatusFilter},
     service::{
         RankedCollectionFilter, RankedCollectionView, ResolveAddListEntryOutcome, RocheService,
@@ -88,17 +88,16 @@ pub(in crate::api) async fn lists_overview_get(
     let (mut search_entries, search_truncated) = if invalid_kind.is_some() {
         (Some(Vec::new()), false)
     } else if is_searching {
-        let fetch_limit = if parsed_kind.is_none() { 500 } else { CATALOG_SEARCH_LIMIT + 1 };
-        let non_collections: Vec<CatalogEntry> = catalog_repo
-            .search_entries(clean_q, parsed_kind, fetch_limit)
-            .await?
-            .into_iter()
-            .filter(|e| e.kind != EntryKind::Collection)
-            .take(CATALOG_SEARCH_LIMIT + 1)
-            .collect();
-        let truncated = non_collections.len() > CATALOG_SEARCH_LIMIT;
-        let matched: Vec<CatalogEntry> =
-            non_collections.into_iter().take(CATALOG_SEARCH_LIMIT).collect();
+        let mut matched = catalog_repo
+            .search_entries_with_options(
+                clean_q,
+                parsed_kind,
+                CATALOG_SEARCH_LIMIT + 1,
+                CatalogSearchOptions { exclude_collections: true, exclude_subscribed_feeds: false },
+            )
+            .await?;
+        let truncated = matched.len() > CATALOG_SEARCH_LIMIT;
+        matched.truncate(CATALOG_SEARCH_LIMIT);
         (Some(matched), truncated)
     } else {
         (None, false)
@@ -196,6 +195,7 @@ pub(in crate::api) struct ListDetailPayload {
     generator_tags: Vec<String>,
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
+    entry_feed_titles: HashMap<String, String>,
 }
 
 pub(in crate::api) async fn list_detail_get(
@@ -246,8 +246,10 @@ pub(in crate::api) async fn list_detail_get(
     };
 
     let mut hydration = ViewHydrationInput::default();
+    let mut row_entry_ids = Vec::with_capacity(page.view.rows.len());
     for r in &page.view.rows {
         hydration.push_entry(&r.entry, true);
+        row_entry_ids.push(r.entry.id.clone());
     }
     let (generator_external_links, generator_tags) =
         generator.as_ref().and_then(|gs| gs.current_entry.as_ref()).map_or_else(
@@ -257,7 +259,12 @@ pub(in crate::api) async fn list_detail_get(
                 (collect_web_external_links(drawn, None), extract_entry_tags(drawn))
             },
         );
-    let meta = hydration.hydrate(&service).await;
+    let catalog_repo = service.db().catalog();
+    let (meta, entry_feed_titles_res) = tokio::join!(
+        hydration.hydrate(&service),
+        catalog_repo.load_primary_feed_titles_for_entries(&row_entry_ids),
+    );
+    let entry_feed_titles = entry_feed_titles_res?;
 
     let is_dynamic = page.view.collection.is_dynamic();
     sanitize_collection_plain_fields(&mut page.view.collection);
@@ -288,6 +295,7 @@ pub(in crate::api) async fn list_detail_get(
         generator_tags,
         title_html: meta.title_html,
         title_plain: meta.title_plain,
+        entry_feed_titles,
     }))
 }
 

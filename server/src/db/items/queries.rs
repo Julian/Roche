@@ -156,9 +156,27 @@ impl ItemRepo<'_> {
 
     #[allow(clippy::too_many_lines)]
     pub async fn list_filtered_page(&self, filter: &ItemFilter) -> Result<ItemPage> {
+        let per_page = filter.per_page.unwrap_or(50).clamp(1, 200);
+        let page = filter.page.unwrap_or(1).max(1);
+        let offset = page.saturating_sub(1).saturating_mul(per_page);
+        let fetch_limit = per_page.saturating_add(1);
+
         let trimmed_search = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let search_terms = trimmed_search.map_or_default(ItemFilter::tokenize_search_terms);
-        let fts_query = trimmed_search.and_then(ItemFilter::build_fts_query);
+        let fts_query = ItemFilter::join_fts_terms(&search_terms);
+        if trimmed_search.is_some() && fts_query.is_none() {
+            // Punctuation-only queries cannot match word/feed/tag tokens; fail closed immediately.
+            return Ok(ItemPage { items: Vec::new(), page, per_page, has_more: false });
+        }
+
+        let sort_by_relevance = fts_query.is_some()
+            && matches!(filter.sort, None | Some(ItemSortField::Relevance))
+            && !(filter.in_progress_only == Some(true) && filter.sort.is_none());
+        let fts_meta_query = if sort_by_relevance {
+            crate::db::search_sql::build_scoped_fts_query(&search_terms, "title creators")
+        } else {
+            None
+        };
 
         let proj = if filter.include_content == Some(false) {
             ItemContentProjection::MetadataOnly
@@ -173,29 +191,45 @@ impl ItemRepo<'_> {
             || filter.content_type.is_some()
             || filter.has_audio.is_some();
 
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "WITH page_ids(id, ord) AS MATERIALIZED (
-                 SELECT page_inner.id, ROW_NUMBER() OVER () AS ord
-                 FROM (
-                     SELECT i.id
-                     FROM entries i
-                     LEFT JOIN entry_state es ON es.entry_id = i.id",
-        );
-        if let Some(col_id) = &filter.collection_id {
-            qb.push(" JOIN collection_entries ce_cf ON ce_cf.collection_id = ")
-                .push_bind(col_id)
-                .push(" AND ce_cf.entry_id = i.id");
-        }
-        if needs_ec {
-            qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
-        }
-        if let Some(fts_match) = &fts_query {
-            qb.push(
-                " LEFT JOIN (SELECT rowid AS fts_rowid, bm25(entries_fts, 10.0, 5.0, 2.0, 1.0) AS fts_rank FROM entries_fts WHERE entries_fts MATCH ",
+        let mut read_tx =
+            if fts_query.is_some() { Some(crate::db::begin_read(self.pool).await?) } else { None };
+        let (matched_feeds, matched_tags) = if let Some(tx) = read_tx.as_mut() {
+            let feeds =
+                crate::db::FeedRepo::find_matching_feed_ids_in_conn(tx.conn(), &search_terms)
+                    .await?;
+            let tags =
+                crate::db::search_sql::find_matching_tag_ids_in_conn(tx.conn(), &search_terms)
+                    .await?;
+            (feeds, tags)
+        } else {
+            (
+                crate::db::search_sql::MatchedCollectionIds::default(),
+                crate::db::search_sql::MatchedCollectionIds::default(),
             )
-            .push_bind(fts_match.clone())
-            .push(") fts ON fts.fts_rowid = i.rowid");
-        }
+        };
+
+        let all_feeds_json = matched_feeds.all_terms_json();
+        let any_feeds_json =
+            (search_terms.len() > 1).then(|| matched_feeds.any_term_json()).flatten();
+        let fts_any_meta_query = if sort_by_relevance && any_feeds_json.is_some() {
+            crate::db::search_sql::build_scoped_fts_or_query(&search_terms, "title creators")
+        } else {
+            None
+        };
+        let has_any_term_feeds = fts_any_meta_query.is_some();
+
+        let search_ctx = ItemPageSearchContext {
+            search_terms: &search_terms,
+            fts_query: fts_query.as_deref(),
+            fts_meta_query: fts_meta_query.as_deref(),
+            fts_any_meta_query: fts_any_meta_query.as_deref(),
+            matched_feeds: &matched_feeds,
+            matched_tags: &matched_tags,
+            all_feeds_json: all_feeds_json.as_deref(),
+            any_feeds_json: any_feeds_json.as_deref(),
+        };
+
+        let mut qb = build_list_filtered_page_header_qb(filter, &search_ctx, needs_ec);
         qb.push(" WHERE i.merged_into_id IS NULL AND ");
         if filter.inbox_only == Some(true) {
             if filter.feed_id.is_some() {
@@ -213,7 +247,7 @@ impl ItemRepo<'_> {
         // views unshadowed.
         let apply_global_shadowing = filter.feed_id.is_none() && filter.collection_id.is_none();
         if apply_global_shadowing {
-            push_simulcast_shadow_clause(&mut qb, filter, fts_query.as_deref(), &search_terms);
+            push_simulcast_shadow_clause(&mut qb, filter, fts_query.is_some());
         }
 
         match filter.status {
@@ -313,24 +347,13 @@ impl ItemRepo<'_> {
                 .push(" AND COALESCE(es.progress, 0.0) < ")
                 .push_bind(READER_AUTO_READ_THRESHOLD);
         }
-        if let Some(search) = trimmed_search {
-            Self::append_search_where_clause(&mut qb, search, &search_terms);
-        }
 
-        let sort_by_relevance =
-            fts_query.is_some() && matches!(filter.sort, None | Some(ItemSortField::Relevance));
         if filter.in_progress_only == Some(true) && filter.sort.is_none() {
             qb.push(
                 " ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at), strftime('%Y-%m-%dT%H:%M:%fZ', es.read_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.published_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)) DESC, i.id DESC",
             );
         } else if sort_by_relevance {
-            let rank_dir = match filter.order.unwrap_or_default() {
-                SortOrder::Desc => "ASC",
-                SortOrder::Asc => "DESC",
-            };
-            qb.push(format_args!(
-                " ORDER BY CASE WHEN fts.fts_rank IS NULL THEN 1 ELSE 0 END ASC, fts.fts_rank {rank_dir}, COALESCE(i.published_at, i.created_at) DESC, i.id DESC"
-            ));
+            push_relevance_order_by(&mut qb, filter.order.unwrap_or_default(), has_any_term_feeds);
         } else {
             let sort_field = filter.sort.unwrap_or_default();
             let sort_order = filter.order.unwrap_or_default();
@@ -358,10 +381,6 @@ impl ItemRepo<'_> {
             }
         }
 
-        let per_page = filter.per_page.unwrap_or(50).clamp(1, 200);
-        let page = filter.page.unwrap_or(1).max(1);
-        let offset = page.saturating_sub(1).saturating_mul(per_page);
-        let fetch_limit = per_page.saturating_add(1);
         qb.push(" LIMIT ")
             .push_bind(i64::try_from(fetch_limit).unwrap_or(51))
             .push(" OFFSET ")
@@ -371,7 +390,13 @@ impl ItemRepo<'_> {
         push_item_select_projection(&mut qb, proj, "FROM page_ids p JOIN entries i ON i.id = p.id");
         qb.push(" ORDER BY p.ord ASC");
 
-        let mut items = qb.build_query_as::<Item>().fetch_all(self.pool).await?;
+        let mut items = if let Some(mut tx) = read_tx {
+            let rows = qb.build_query_as::<Item>().fetch_all(tx.conn()).await?;
+            tx.commit().await?;
+            rows
+        } else {
+            qb.build_query_as::<Item>().fetch_all(self.pool).await?
+        };
         let has_more = items.len() > per_page;
         items.truncate(per_page);
         Ok(ItemPage { items, page, per_page, has_more })
@@ -479,11 +504,149 @@ const fn sort_order_sql(order: SortOrder) -> &'static str {
     }
 }
 
+struct ItemPageSearchContext<'a> {
+    search_terms: &'a [super::fts::SearchTerm],
+    fts_query: Option<&'a str>,
+    fts_meta_query: Option<&'a str>,
+    fts_any_meta_query: Option<&'a str>,
+    matched_feeds: &'a crate::db::search_sql::MatchedCollectionIds,
+    matched_tags: &'a crate::db::search_sql::MatchedCollectionIds,
+    all_feeds_json: Option<&'a str>,
+    any_feeds_json: Option<&'a str>,
+}
+
+fn build_list_filtered_page_header_qb(
+    filter: &ItemFilter,
+    ctx: &ItemPageSearchContext<'_>,
+    needs_ec: bool,
+) -> QueryBuilder<Sqlite> {
+    let sort_by_relevance = ctx.fts_meta_query.is_some();
+    let mut qb = QueryBuilder::<Sqlite>::new("WITH ");
+    if let Some(fts_match) = ctx.fts_query {
+        super::fts::append_search_candidates_cte(
+            &mut qb,
+            fts_match,
+            ctx.search_terms,
+            ctx.matched_feeds,
+            ctx.matched_tags,
+        );
+        qb.push(", ");
+    }
+    qb.push(
+        "page_ids(id, ord) AS MATERIALIZED (
+             SELECT page_inner.id, ROW_NUMBER() OVER () AS ord
+             FROM (
+                 SELECT i.id",
+    );
+    if sort_by_relevance {
+        if let Some(all_json) = ctx.all_feeds_json {
+            qb.push(", ");
+            crate::db::search_sql::append_entry_in_json_collection_ids(&mut qb, "i.id", all_json);
+            qb.push(" AS in_matched_feeds");
+        } else {
+            qb.push(", 0 AS in_matched_feeds");
+        }
+        if let Some(any_json) = ctx.any_feeds_json {
+            qb.push(", ");
+            crate::db::search_sql::append_entry_in_json_collection_ids(&mut qb, "i.id", any_json);
+            qb.push(" AS in_any_term_feeds");
+        }
+    }
+    if ctx.fts_query.is_some() {
+        qb.push(
+            " FROM search_candidates sc
+              JOIN entries i ON i.rowid = sc.rowid
+              LEFT JOIN entry_state es ON es.entry_id = i.id",
+        );
+    } else {
+        qb.push(
+            " FROM entries i
+              LEFT JOIN entry_state es ON es.entry_id = i.id",
+        );
+    }
+    if let Some(col_id) = &filter.collection_id {
+        qb.push(" JOIN collection_entries ce_cf ON ce_cf.collection_id = ")
+            .push_bind(col_id.clone())
+            .push(" AND ce_cf.entry_id = i.id");
+    }
+    if needs_ec {
+        qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
+    }
+    if sort_by_relevance && let Some(fts_match) = ctx.fts_query {
+        qb.push(
+            " LEFT JOIN (SELECT rowid AS fts_rowid, bm25(entries_fts, 10.0, 5.0, 2.0, 1.0) AS fts_rank FROM entries_fts WHERE entries_fts MATCH ",
+        )
+        .push_bind(fts_match.to_owned())
+        .push(") fts ON fts.fts_rowid = i.rowid");
+    }
+    if let Some(meta_match) = ctx.fts_meta_query {
+        qb.push(" LEFT JOIN (SELECT rowid AS fts_rowid FROM entries_fts WHERE entries_fts MATCH ")
+            .push_bind(meta_match.to_owned())
+            .push(") fts_meta ON fts_meta.fts_rowid = i.rowid");
+    }
+    if let Some(any_meta_match) = ctx.fts_any_meta_query {
+        qb.push(" LEFT JOIN (SELECT rowid AS fts_rowid FROM entries_fts WHERE entries_fts MATCH ")
+            .push_bind(any_meta_match.to_owned())
+            .push(") fts_any_meta ON fts_any_meta.fts_rowid = i.rowid");
+    }
+    qb
+}
+
+fn push_relevance_order_by(
+    qb: &mut QueryBuilder<Sqlite>,
+    order: SortOrder,
+    has_any_term_feeds: bool,
+) {
+    let dir = match order {
+        SortOrder::Desc => "ASC",
+        SortOrder::Asc => "DESC",
+    };
+    if has_any_term_feeds {
+        qb.push(format_args!(
+            " ORDER BY \
+             CASE \
+                 WHEN fts_meta.fts_rowid IS NOT NULL OR in_matched_feeds THEN 0 \
+                 WHEN in_any_term_feeds OR fts.fts_rowid IS NOT NULL THEN 1 \
+                 ELSE 2 \
+             END {dir}, \
+             CASE \
+                 WHEN fts_meta.fts_rowid IS NOT NULL THEN 0 \
+                 WHEN in_matched_feeds THEN 1 \
+                 WHEN in_any_term_feeds AND fts_any_meta.fts_rowid IS NOT NULL THEN 0 \
+                 WHEN in_any_term_feeds THEN 1 \
+                 WHEN fts.fts_rowid IS NOT NULL THEN 2 \
+                 ELSE 3 \
+             END {dir}, \
+             CASE \
+                 WHEN fts_meta.fts_rowid IS NOT NULL THEN fts.fts_rank \
+                 WHEN in_matched_feeds THEN 0.0 \
+                 ELSE COALESCE(fts.fts_rank, 0.0) \
+             END {dir}, \
+             COALESCE(i.published_at, i.created_at) DESC, i.id DESC"
+        ));
+    } else {
+        qb.push(format_args!(
+            " ORDER BY \
+             CASE \
+                 WHEN fts_meta.fts_rowid IS NOT NULL OR in_matched_feeds THEN 0 \
+                 WHEN fts.fts_rowid IS NOT NULL THEN 1 \
+                 ELSE 2 \
+             END {dir}, \
+             CASE WHEN fts_meta.fts_rowid IS NOT NULL THEN 0 ELSE 1 END {dir}, \
+             CASE \
+                 WHEN fts_meta.fts_rowid IS NOT NULL THEN fts.fts_rank \
+                 WHEN in_matched_feeds THEN 0.0 \
+                 ELSE COALESCE(fts.fts_rank, 0.0) \
+             END {dir}, \
+             COALESCE(i.published_at, i.created_at) DESC, i.id DESC"
+        ));
+    }
+}
+
 fn push_sibling_orthogonal_filters(
     qb: &mut QueryBuilder<Sqlite>,
     filter: &ItemFilter,
-    fts_query: Option<&str>,
-    search_terms: &[super::fts::SearchTerm],
+    has_search: bool,
 ) {
     if let Some(ref tag_id) = filter.tag_id {
         qb.push(
@@ -498,21 +661,18 @@ fn push_sibling_orthogonal_filters(
             .push(" AND COALESCE(es_sib.progress, 0.0) < ")
             .push_bind(READER_AUTO_READ_THRESHOLD);
     }
-    if filter.search.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-        qb.push(" AND ");
-        ItemRepo::append_sibling_search_predicate(qb, fts_query, search_terms);
+    if has_search {
+        qb.push(" AND e_sib.rowid IN (SELECT rowid FROM search_candidates)");
     }
 }
 
 fn push_simulcast_shadow_clause(
     qb: &mut QueryBuilder<Sqlite>,
     filter: &ItemFilter,
-    fts_query: Option<&str>,
-    search_terms: &[super::fts::SearchTerm],
+    has_search: bool,
 ) {
-    let has_orthogonal = filter.search.as_deref().is_some_and(|s| !s.trim().is_empty())
-        || filter.tag_id.is_some()
-        || filter.in_progress_only == Some(true);
+    let has_orthogonal =
+        has_search || filter.tag_id.is_some() || filter.in_progress_only == Some(true);
 
     if filter.inbox_only == Some(true) && !has_orthogonal {
         qb.push(" AND NOT ").push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I);
@@ -557,7 +717,7 @@ fn push_simulcast_shadow_clause(
                 .push(" AND (")
                 .push(SIBLING_IS_HIDDEN_FEED_SQL)
                 .push(" OR (1 = 1");
-            push_sibling_orthogonal_filters(qb, filter, fts_query, search_terms);
+            push_sibling_orthogonal_filters(qb, filter, has_search);
             qb.push("))");
         } else {
             qb.push(" AND ").push(IS_LIVE_SIBLING_SQL);
@@ -578,7 +738,7 @@ fn push_simulcast_shadow_clause(
                 }
                 Some(ItemStatusFilter::Finished | ItemStatusFilter::All) | None => {}
             }
-            push_sibling_orthogonal_filters(qb, filter, fts_query, search_terms);
+            push_sibling_orthogonal_filters(qb, filter, has_search);
         }
         qb.push(")");
     }

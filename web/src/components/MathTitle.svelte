@@ -9,7 +9,7 @@
   let { html = null, text }: Props = $props();
 </script>
 
-{#if html}
+{#if html && html.trim().length > 0}
   {@html html}
 {:else}
   {text}

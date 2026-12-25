@@ -81,6 +81,7 @@ import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.extractSearchMatchSnippet
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
@@ -116,6 +117,8 @@ private fun rememberSearchOverlayComputed(
 ): SearchOverlayComputed =
     remember(
         displayState.searchResults,
+        displayState.feeds,
+        displayState.feedsLoaded,
         displayState.workspaceSearch,
         displayState.catalogBrowseSearch,
         displayState.catalog,
@@ -129,6 +132,8 @@ private fun rememberSearchOverlayComputed(
             catalogBrowseSearch = displayState.catalogBrowseSearch,
             catalog = displayState.catalog,
             scopeFilter = scopeFilter,
+            feeds = displayState.feeds,
+            feedsLoaded = displayState.feedsLoaded,
         )
     }
 
@@ -177,6 +182,8 @@ fun SearchOverlay(
         }
         SearchResultsBody(
             results = computed.visibleResults,
+            feedMatches = computed.shownFeedMatches,
+            feedTotalCount = computed.feedTotalCount,
             catalogMatches = computed.shownCatalogMatches,
             catalogTotalCount = computed.catalogTotalCount,
             listMatches = computed.shownListMatches,
@@ -185,6 +192,7 @@ fun SearchOverlay(
             diaryTotalCount = computed.diaryTotalCount,
             onShowMoreCatalog = { onAction(MainAction.LoadMoreCatalogSearch) },
             onSelectAllScope = { scopeFilter = SearchScopeFilter.ALL },
+            onSelectFeedsScope = { scopeFilter = SearchScopeFilter.FEEDS },
             state = state,
             selectedScope = scopeFilter,
             playingEntryId = activeAudioEntryId,
@@ -264,7 +272,7 @@ private fun SearchInputPillRow(
         SearchIcon(tint = colors.textMuted, size = 16.dp)
         SearchPillTextField(
             query = query,
-            placeholder = "Search $totalEntryCount entries, albums, #tags…",
+            placeholder = "Search $totalEntryCount entries, feeds, albums, #tags…",
             canEditQuery = canEditQuery,
             focusRequester = focusRequester,
             onQueryChange = onQueryChange,
@@ -368,12 +376,25 @@ internal fun SearchScopeFilterStrip(
     }
 }
 
+private data class SearchUpperSectionsData(
+    val state: SearchUiState,
+    val feedMatches: List<FeedItem>,
+    val feedTotalCount: Int,
+    val showSeeAllFeeds: Boolean,
+    val listMatches: List<CatalogListSummary>,
+    val catalogMatches: List<CatalogSearchEntryMatch>,
+    val catalogTotalCount: Int,
+    val diaryMatches: List<DiaryEntryItem>,
+)
+
 @Composable
 internal fun SearchResultsBody(
     results: List<InboxEntry>,
     catalogMatches: List<CatalogSearchEntryMatch>,
     state: SearchUiState,
     selectedScope: SearchScopeFilter = SearchScopeFilter.ALL,
+    feedMatches: List<FeedItem> = emptyList(),
+    feedTotalCount: Int = feedMatches.size,
     catalogTotalCount: Int = catalogMatches.size,
     listMatches: List<CatalogListSummary> = emptyList(),
     listTotalCount: Int = listMatches.size,
@@ -381,6 +402,7 @@ internal fun SearchResultsBody(
     diaryTotalCount: Int = diaryMatches.size,
     onShowMoreCatalog: (() -> Unit)? = null,
     onSelectAllScope: (() -> Unit)? = null,
+    onSelectFeedsScope: (() -> Unit)? = null,
     playingEntryId: String? = null,
     nextQueuedAudioEntryId: String? = null,
     onAction: (MainAction) -> Unit,
@@ -389,12 +411,17 @@ internal fun SearchResultsBody(
 ) {
     val hasAnyResults =
         results.isNotEmpty() ||
+            feedMatches.isNotEmpty() ||
             catalogMatches.isNotEmpty() ||
             listMatches.isNotEmpty() ||
             diaryMatches.isNotEmpty()
     if (!hasAnyResults) {
         val totalElsewhere =
-            state.searchResults.size + catalogTotalCount + listTotalCount + diaryTotalCount
+            state.searchResults.size +
+                feedTotalCount +
+                catalogTotalCount +
+                listTotalCount +
+                diaryTotalCount
         val hasOtherScopeMatches = selectedScope != SearchScopeFilter.ALL && totalElsewhere > 0
         SearchEmptyState(
             searchQuery = state.searchQuery,
@@ -408,14 +435,25 @@ internal fun SearchResultsBody(
     }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
+        val showSeeAllFeeds =
+            feedMatches.isNotEmpty() &&
+                feedTotalCount > feedMatches.size &&
+                onSelectFeedsScope != null
         SearchResultsList(
             results = results,
-            catalogMatches = catalogMatches,
-            listMatches = listMatches,
-            diaryMatches = diaryMatches,
-            state = state,
-            catalogTotalCount = catalogTotalCount,
+            sections =
+                SearchUpperSectionsData(
+                    state = state,
+                    feedMatches = feedMatches,
+                    feedTotalCount = feedTotalCount,
+                    showSeeAllFeeds = showSeeAllFeeds,
+                    listMatches = listMatches,
+                    catalogMatches = catalogMatches,
+                    catalogTotalCount = catalogTotalCount,
+                    diaryMatches = diaryMatches,
+                ),
             onShowMoreCatalog = onShowMoreCatalog,
+            onSelectFeedsScope = onSelectFeedsScope ?: {},
             isCompactWidth = isCompactWidth,
             playingEntryId = playingEntryId,
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
@@ -429,12 +467,9 @@ internal fun SearchResultsBody(
 @Composable
 private fun SearchResultsList(
     results: List<InboxEntry>,
-    catalogMatches: List<CatalogSearchEntryMatch>,
-    listMatches: List<CatalogListSummary>,
-    diaryMatches: List<DiaryEntryItem>,
-    state: SearchUiState,
-    catalogTotalCount: Int,
+    sections: SearchUpperSectionsData,
     onShowMoreCatalog: (() -> Unit)?,
+    onSelectFeedsScope: () -> Unit,
     isCompactWidth: Boolean,
     playingEntryId: String?,
     nextQueuedAudioEntryId: String?,
@@ -444,18 +479,25 @@ private fun SearchResultsList(
 ) {
     val colors = LocalRocheColors.current
     val hasUpperSections =
-        catalogMatches.isNotEmpty() || listMatches.isNotEmpty() || diaryMatches.isNotEmpty()
+        sections.feedMatches.isNotEmpty() ||
+            sections.catalogMatches.isNotEmpty() ||
+            sections.listMatches.isNotEmpty() ||
+            sections.diaryMatches.isNotEmpty()
     val lastCatalogIndex =
         resolveCatalogEndIndex(
-            state.tags.isNotEmpty(),
-            listMatches.isNotEmpty(),
-            catalogMatches.size,
+            hasTags = sections.state.tags.isNotEmpty(),
+            shownFeedCount = sections.feedMatches.size,
+            hasSeeAllFeeds = sections.showSeeAllFeeds,
+            hasLists = sections.listMatches.isNotEmpty(),
+            catalogSize = sections.catalogMatches.size,
         )
     SearchCatalogAutoLoadEffect(
         listState = listState,
-        loadedCount = catalogMatches.size,
+        loadedCount = sections.catalogMatches.size,
         lastCatalogIndex = lastCatalogIndex,
-        hasMore = catalogMatches.isNotEmpty() && catalogTotalCount > catalogMatches.size,
+        hasMore =
+            sections.catalogMatches.isNotEmpty() &&
+                sections.catalogTotalCount > sections.catalogMatches.size,
         onShowMore = onShowMoreCatalog,
     )
     LazyColumn(
@@ -463,33 +505,17 @@ private fun SearchResultsList(
         modifier = Modifier.fillMaxSize().testTag("search_results_list"),
         contentPadding = PaddingValues(bottom = 88.dp),
     ) {
-        if (state.tags.isNotEmpty()) {
-            item(key = "search_tags_strip") { SearchQuickTagStrip(state, onAction) }
-        }
-        if (listMatches.isNotEmpty()) {
-            item(key = "search_lists_section") { SearchListMatchesSection(listMatches, onAction) }
-        }
-        if (catalogMatches.isNotEmpty()) {
-            searchCatalogMatchItems(
-                matches = catalogMatches,
-                totalCount = catalogTotalCount,
-                surfaceColor = colors.surface,
-                borderColor = colors.border,
-                onOpenEntry = {
-                    onAction(resolveSearchCatalogOpenAction(it.entry, state.subscribedFeedIds))
-                },
-                onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
-            )
-        }
-        if (diaryMatches.isNotEmpty()) {
-            item(key = "search_diary_section") {
-                SearchDiaryMatchesSection(diaryMatches, state, onAction)
-            }
-        }
+        searchUpperMatchSections(
+            sections = sections,
+            surfaceColor = colors.surface,
+            borderColor = colors.border,
+            onSelectFeedsScope = onSelectFeedsScope,
+            onAction = onAction,
+        )
         searchInboxMatchItems(
             results = results,
             showHeader = hasUpperSections,
-            state = state,
+            state = sections.state,
             isCompactWidth = isCompactWidth,
             playingEntryId = playingEntryId,
             nextQueuedAudioEntryId = nextQueuedAudioEntryId,
@@ -499,12 +525,62 @@ private fun SearchResultsList(
     }
 }
 
-private fun resolveCatalogEndIndex(
+private fun LazyListScope.searchUpperMatchSections(
+    sections: SearchUpperSectionsData,
+    surfaceColor: Color,
+    borderColor: Color,
+    onSelectFeedsScope: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    if (sections.state.tags.isNotEmpty()) {
+        item(key = "search_tags_strip") { SearchQuickTagStrip(sections.state, onAction) }
+    }
+    if (sections.feedMatches.isNotEmpty()) {
+        searchFeedMatchItems(
+            feeds = sections.feedMatches,
+            totalCount = sections.feedTotalCount,
+            showSeeAllFooter = sections.showSeeAllFeeds,
+            surfaceColor = surfaceColor,
+            borderColor = borderColor,
+            onSelectFeed = { onAction(MainAction.FilterByFeed(it.id)) },
+            onOpenFeedMenu = { onAction(MainAction.OpenFeedContextSheet(it.id)) },
+            onSeeAllFeeds = onSelectFeedsScope,
+        )
+    }
+    if (sections.listMatches.isNotEmpty()) {
+        item(key = "search_lists_section") {
+            SearchListMatchesSection(sections.listMatches, onAction)
+        }
+    }
+    if (sections.catalogMatches.isNotEmpty()) {
+        searchCatalogMatchItems(
+            matches = sections.catalogMatches,
+            totalCount = sections.catalogTotalCount,
+            surfaceColor = surfaceColor,
+            borderColor = borderColor,
+            onOpenEntry = {
+                onAction(resolveSearchCatalogOpenAction(it.entry, sections.state.subscribedFeedIds))
+            },
+            onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
+        )
+    }
+    if (sections.diaryMatches.isNotEmpty()) {
+        item(key = "search_diary_section") {
+            SearchDiaryMatchesSection(sections.diaryMatches, sections.state, onAction)
+        }
+    }
+}
+
+internal fun resolveCatalogEndIndex(
     hasTags: Boolean,
+    shownFeedCount: Int,
+    hasSeeAllFeeds: Boolean,
     hasLists: Boolean,
     catalogSize: Int,
 ): Int {
-    val offset = (if (hasTags) 1 else 0) + (if (hasLists) 1 else 0) + 1
+    val feedSlots =
+        if (shownFeedCount > 0) 1 + shownFeedCount + (if (hasSeeAllFeeds) 1 else 0) else 0
+    val offset = (if (hasTags) 1 else 0) + feedSlots + (if (hasLists) 1 else 0) + 1
     return offset + catalogSize - 1
 }
 
@@ -894,7 +970,7 @@ private fun SearchCatalogMatchRow(
 }
 
 @Composable
-private fun SearchSectionLabelRow(
+internal fun SearchSectionLabelRow(
     title: String,
     count: Int = 0,
     countLabel: String = count.toString(),
@@ -958,7 +1034,14 @@ private fun SearchInboxMatchRow(
     )
     val ftsSnippet = state.workspaceSearch.snippetsByEntryId[entry.id]
     val matchSnippet =
-        remember(entry.id, entry.contentText, state.searchQuery, ftsSnippet) {
+        remember(
+            entry.id,
+            entry.summary,
+            entry.contentText,
+            entry.contentHtml,
+            state.searchQuery,
+            ftsSnippet,
+        ) {
             ftsSnippet?.takeIf { it.isNotBlank() }
                 ?: extractSearchMatchSnippet(entry = entry, rawQuery = state.searchQuery)
         }

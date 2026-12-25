@@ -141,6 +141,8 @@ internal suspend fun loadSearchDomainDataFromDao(
         SearchDomainData(
             recentEntries = recentIds.mapNotNull { byId[it] },
             entryById = byId,
+            feeds = feedsAndTags.feeds,
+            feedsLoaded = true,
             tags = feedsAndTags.tags,
             audioQueueEntryIds = audioQueueIds,
             catalog = catalogSnap.copy(recentDiaryEntries = recentDiary),

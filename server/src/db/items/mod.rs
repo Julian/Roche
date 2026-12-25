@@ -34,6 +34,7 @@ use super::{
 
 pub use batch::ArchiveBatchOutcome;
 pub use fts::MAX_SEARCH_QUERY_CHARS;
+pub use fts::SearchTerm;
 pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
 
 #[derive(Debug, Clone, Copy)]

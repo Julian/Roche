@@ -514,4 +514,44 @@ describe('dearrow store', () => {
       }).canToggle,
     ).toBe(false);
   });
+
+  it('prefetchUrls batches uncached YouTube URLs so peekTitle resolves without mounting rows', async () => {
+    const spy = vi.spyOn(endpoints.dearrow, 'branding').mockResolvedValue({
+      entries: {
+        dQw4w9WgXcQ: {
+          video_id: 'dQw4w9WgXcQ',
+          title: 'Rust Memory Model Benchmarks',
+          title_is_original: false,
+          thumbnail_timestamp: null,
+          thumbnail_is_original: true,
+          thumbnail_is_crowdsourced: false,
+          thumbnail_url: null,
+        },
+      },
+      failed_ids: [],
+    });
+
+    // Disabled store ignores prefetch requests cleanly
+    dearrow.prefetchUrls(['https://www.youtube.com/watch?v=dQw4w9WgXcQ']);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(spy).not.toHaveBeenCalled();
+
+    dearrow.setEnabled(true);
+    dearrow.prefetchUrls([
+      null,
+      undefined,
+      'https://example.org/not-youtube',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    ]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(
+      dearrow.peekTitle('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'SHOCKING CLICKBAIT!!!'),
+    ).toBe('Rust Memory Model Benchmarks');
+
+    // Repeat prefetch for already-cached video ID does not schedule another request
+    dearrow.prefetchUrls(['https://www.youtube.com/watch?v=dQw4w9WgXcQ']);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -87,6 +87,21 @@ interface FeedDao {
 
     @Query(FEED_STATS_SQL) suspend fun getFeedStats(): List<FeedStatsRow>
 
+    @Query(FEED_STATS_BY_IDS_SQL)
+    suspend fun getFeedStatsByIds(feedIds: List<String>): List<FeedStatsRow>
+
+    @Query(
+        "SELECT ce.entryId AS entryId, " +
+            "COALESCE(NULLIF(TRIM(fs.feedTitle), ''), NULLIF(TRIM(fe.title), '')) AS feedTitle, " +
+            "fs.feedUrl AS feedUrl " +
+            "FROM collection_entries ce " +
+            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
+            "WHERE ce.entryId IN (:entryIds) AND fe.mergedIntoId IS NULL " +
+            "ORDER BY ce.entryId ASC, ce.addedAt ASC, ce.collectionId ASC"
+    )
+    suspend fun getPrimaryFeedTitlesForEntries(entryIds: List<String>): List<EntryFeedTitleRow>
+
     @Query(TAG_UNREAD_COUNTS_SQL) suspend fun getTagUnreadCounts(): List<IdUnreadCountRow>
 
     // --- Tags (`collection_specs.role = 'tag'`) ---

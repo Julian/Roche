@@ -12,6 +12,7 @@ import com.grayvines.roche.data.WorkspaceSearchResult
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.playback.findNextQueuedAudioEntry
@@ -28,6 +29,8 @@ data class SearchUiState(
     val allEntries: List<InboxEntry> = emptyList(),
     val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
     val readableEntryIds: Set<String> = entryById.keys,
+    val feeds: List<FeedItem> = emptyList(),
+    val feedsLoaded: Boolean = false,
     val subscribedFeedIds: Set<String> = emptySet(),
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),

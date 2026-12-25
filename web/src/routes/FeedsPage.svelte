@@ -33,6 +33,8 @@
     sortFeeds,
     type FeedSortKey,
   } from '../lib/utils/feedSort';
+  import { feedInboxHref } from '../lib/utils/searchFeeds';
+  import { matchesFeedFilter } from '../lib/utils/textSearch';
   import { isYouTubeChannelInput } from '../lib/utils/video';
   import {
     computeBackfillUnreadDelta,
@@ -181,15 +183,12 @@
   }
 
   let filteredFeeds = $derived.by(() => {
-    const q = searchQuery.trim().toLowerCase();
     return sortFeeds(feeds, sortOrder, displayFeedLabel).filter((f) => {
       if (statusFilter === 'active' && !f.is_active) return false;
       if (statusFilter === 'paused' && f.is_active) return false;
       if (statusFilter === 'errors' && (!f.is_active || !f.last_error)) return false;
       if (kindFilter !== 'all' && f.feed_type !== kindFilter) return false;
-      if (q && !`${displayFeedLabel(f)} ${f.title ?? ''} ${f.url}`.toLowerCase().includes(q)) {
-        return false;
-      }
+      if (!matchesFeedFilter(f, searchQuery, displayFeedLabel(f))) return false;
       return true;
     });
   });
@@ -722,7 +721,7 @@
                 <div class="feed-title-line">
                   <a
                     class="feed-title"
-                    href={`/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`}
+                    href={feedInboxHref(feed)}
                   >
                     {title}
                   </a>

@@ -4,41 +4,159 @@ import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
+import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WANT_ADDED_AT_DESC_COMPARATOR
 import com.grayvines.roche.data.catalog.WantQueueSort
+import com.grayvines.roche.data.cleanSearchQuery
+import com.grayvines.roche.data.normalizeForSearchFolded
+import com.grayvines.roche.data.resolveSearchableFeedTitle
+import com.grayvines.roche.data.stripUrlScheme
+import com.grayvines.roche.data.tokenizeSearchQuery
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
+import com.grayvines.roche.ui.shell.InProgressItem
 import java.time.Instant
 import java.util.Locale
+
+internal fun resolveQueueEntryFeedTitle(entry: InboxEntry?): String? =
+    resolveSearchableFeedTitle(entry?.feedId, entry?.feedTitle)
+
+internal fun resolveWantEntryFeedTitle(
+    entryId: String,
+    feedTitleByEntryId: Map<String, String>,
+    entryById: Map<String, InboxEntry>,
+): String? = feedTitleByEntryId[entryId] ?: resolveQueueEntryFeedTitle(entryById[entryId])
 
 internal fun filterAndSortWantQueueEntries(
     entries: List<RankedCatalogEntry>,
     sort: WantQueueSort,
     query: String,
     selectedKind: EntryKind?,
+    feedTitleProvider: (String) -> String? = { null },
 ): List<RankedCatalogEntry> =
-    sortWantQueueEntries(filterWantQueueEntries(entries, query, selectedKind), sort)
+    sortWantQueueEntries(
+        filterWantQueueEntries(entries, query, selectedKind, feedTitleProvider),
+        sort,
+    )
 
 internal fun filterWantQueueEntries(
     entries: List<RankedCatalogEntry>,
     query: String,
     selectedKind: EntryKind?,
+    feedTitleProvider: (String) -> String? = { null },
 ): List<RankedCatalogEntry> {
-    val needle = query.trim()
-    if (needle.isEmpty() && selectedKind == null) return entries
+    val hasRawQuery = cleanSearchQuery(query).isNotEmpty()
+    val foldedTokens = tokenizeFoldedQueueQuery(query)
+    if (!hasRawQuery && selectedKind == null) return entries
+    if (hasRawQuery && foldedTokens.isEmpty()) return emptyList()
     return entries.filter { item ->
         val matchesKind = selectedKind == null || item.entry.kind == selectedKind
-        val matchesQuery = needle.isEmpty() || matchesWantQueueQuery(item.entry, needle)
+        val matchesQuery =
+            foldedTokens.isEmpty() ||
+                matchesWantQueueTokens(item.entry, foldedTokens, feedTitleProvider(item.entry.id))
         matchesKind && matchesQuery
     }
 }
 
-private fun matchesWantQueueQuery(entry: CatalogEntryItem, needle: String): Boolean =
-    stripInlineMathDelimiters(entry.title).contains(needle, ignoreCase = true) ||
-        entry.creators.any { stripInlineMathDelimiters(it).contains(needle, ignoreCase = true) } ||
-        entry.url?.let(::extractCleanDomain)?.contains(needle, ignoreCase = true) == true ||
-        entry.kind.displayLabel.contains(needle, ignoreCase = true)
+internal fun filterInProgressItems(
+    items: List<InProgressItem>,
+    query: String,
+    selectedKind: EntryKind?,
+    feedTitleProvider: (String) -> String? = { null },
+): List<InProgressItem> {
+    val hasRawQuery = cleanSearchQuery(query).isNotEmpty()
+    val foldedTokens = tokenizeFoldedQueueQuery(query)
+    if (!hasRawQuery && selectedKind == null) return items
+    if (hasRawQuery && foldedTokens.isEmpty()) return emptyList()
+    return items.filter { item ->
+        when (item) {
+            is InProgressItem.ReaderItem ->
+                matchesReaderInProgress(
+                    entry = item.entry,
+                    selectedKind = selectedKind,
+                    foldedTokens = foldedTokens,
+                    extraFeedTitle = feedTitleProvider(item.entry.id),
+                )
+            is InProgressItem.StartedCatalogItem ->
+                matchesStartedInProgress(
+                    item = item.item,
+                    selectedKind = selectedKind,
+                    foldedTokens = foldedTokens,
+                    feedTitle = feedTitleProvider(item.item.entryId),
+                )
+        }
+    }
+}
+
+private fun tokenizeFoldedQueueQuery(query: String): List<String> =
+    tokenizeSearchQuery(query).map(::normalizeForSearchFolded).filter { it.isNotEmpty() }
+
+private fun matchesWantQueueTokens(
+    entry: CatalogEntryItem,
+    foldedTokens: List<String>,
+    feedTitle: String?,
+): Boolean {
+    val haystacks = buildList {
+        addFoldedTextVariants(entry.title)
+        feedTitle?.let { addFoldedTextVariants(it) }
+        entry.creators.forEach { addFoldedTextVariants(it) }
+        entry.url?.let { addFoldedUrlVariants(it) }
+        add(normalizeForSearchFolded(entry.kind.displayLabel))
+    }
+    return foldedTokens.all { token -> haystacks.any { it.contains(token) } }
+}
+
+private fun matchesReaderInProgress(
+    entry: InboxEntry,
+    selectedKind: EntryKind?,
+    foldedTokens: List<String>,
+    extraFeedTitle: String?,
+): Boolean {
+    if (selectedKind != null && entry.entryKind != selectedKind) return false
+    if (foldedTokens.isEmpty()) return true
+    val haystacks = buildList {
+        addFoldedTextVariants(entry.title)
+        entry.author?.let { addFoldedTextVariants(it) }
+        resolveQueueEntryFeedTitle(entry)?.let { addFoldedTextVariants(it) }
+        extraFeedTitle?.let { addFoldedTextVariants(it) }
+        addFoldedUrlVariants(entry.url)
+        add(normalizeForSearchFolded(entry.entryKind.displayLabel))
+    }
+    return foldedTokens.all { token -> haystacks.any { it.contains(token) } }
+}
+
+private fun matchesStartedInProgress(
+    item: DiaryEntryItem,
+    selectedKind: EntryKind?,
+    foldedTokens: List<String>,
+    feedTitle: String?,
+): Boolean {
+    if (selectedKind != null && item.kind != selectedKind) return false
+    if (foldedTokens.isEmpty()) return true
+    val haystacks = buildList {
+        addFoldedTextVariants(item.title)
+        item.creators.forEach { addFoldedTextVariants(it) }
+        feedTitle?.let { addFoldedTextVariants(it) }
+        item.url?.let { addFoldedUrlVariants(it) }
+        item.notes?.let { addFoldedTextVariants(it) }
+        add(normalizeForSearchFolded(item.kind.displayLabel))
+    }
+    return foldedTokens.all { token -> haystacks.any { it.contains(token) } }
+}
+
+private fun MutableList<String>.addFoldedTextVariants(raw: String) {
+    if (raw.isBlank()) return
+    add(normalizeForSearchFolded(stripInlineMathDelimiters(raw)))
+    add(normalizeForSearchFolded(raw))
+}
+
+private fun MutableList<String>.addFoldedUrlVariants(rawUrl: String) {
+    if (rawUrl.isBlank()) return
+    extractCleanDomain(rawUrl).takeIf { it.isNotBlank() }?.let { add(normalizeForSearchFolded(it)) }
+    add(normalizeForSearchFolded(stripUrlScheme(rawUrl)))
+}
 
 internal fun sortWantQueueEntries(
     entries: List<RankedCatalogEntry>,

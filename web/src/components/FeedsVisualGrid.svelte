@@ -2,6 +2,7 @@
   import type { Feed } from '../lib/api/types';
   import { formatFeedStatsLabel } from '../lib/utils/feedSort';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
+  import { feedInboxHref } from '../lib/utils/searchFeeds';
   import {
     formatUnreadBadgeCount,
     hasFeedCoverArt,
@@ -39,10 +40,6 @@
 
   let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
-  function streamHref(feed: Feed): string {
-    return `/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`;
-  }
-
   function buildGalleryAriaLabel(
     feed: Feed,
     title: string,
@@ -79,7 +76,7 @@
 >
   {#each feeds as feed (feed.id)}
     {@const title = displayLabel(feed)}
-    {@const href = streamHref(feed)}
+    {@const href = feedInboxHref(feed)}
     {@const statsLabel = formatFeedStatsLabel(feed)}
     {@const latestAge = feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : ''}
     {@const host = extractDisplayHost(feed.url) ?? feed.url}

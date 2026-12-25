@@ -8,18 +8,29 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
   import {
+    clampExcerpt,
     consumptionStatusLabel,
     entryKindLabel,
+    feedLabel,
+    feedTypeLabel,
     formatShortDate,
     statusBadgeClass,
   } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
+  import {
+    countWorkspaceSearchHits,
+    feedInboxHref,
+    formatSearchFeedMeta,
+    hasMoreWorkspaceSearchHits,
+  } from '../lib/utils/searchFeeds';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     resolvePreferredItemThumbnail,
     resolveSecondaryItemThumbnailFallback,
   } from '../lib/utils/thumbnails';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import FeedListAvatar from '../components/FeedListAvatar.svelte';
   import ListPreviewStrip from '../components/ListPreviewStrip.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
@@ -27,23 +38,16 @@
   const searchFetch = createRouteFetch({ fallbackError: 'Search failed.' });
 
   let data = $state<RichSearchPayload | null>(null);
+  let loadedQuery = $state('');
   let loading = $derived(searchFetch.loading);
   let errorMsg = $derived(searchFetch.error);
   let draft = $state('');
 
   let qParam = $derived((router.route.query.get('q') ?? '').trim());
 
-  let totalHits = $derived.by(() => {
-    if (!data) return 0;
-    const r = data.results;
-    return (
-      r.catalog_entries.length +
-      r.collections.length +
-      r.want_entries.length +
-      r.inbox_items.length +
-      r.diary_logs.length
-    );
-  });
+  let totalHits = $derived(data ? countWorkspaceSearchHits(data.results) : 0);
+  let hasAnyMore = $derived(data ? hasMoreWorkspaceSearchHits(data.results) : false);
+  let isCurrentQuery = $derived(Boolean(qParam && data && loadedQuery === qParam));
 
   let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
@@ -55,6 +59,7 @@
     if (!query) {
       searchFetch.reset();
       data = null;
+      loadedQuery = '';
       router.setTitle('Search');
       return;
     }
@@ -63,6 +68,7 @@
       void searchFetch.run((signal) => endpoints.home.searchRich(query, 24, signal), {
         onSuccess: (payload) => {
           data = payload;
+          loadedQuery = query;
         },
       });
     });
@@ -74,14 +80,35 @@
     const clean = draft.trim();
     router.navigate(clean ? `/search?q=${encodeURIComponent(clean)}` : '/search');
   }
+
+  function handleJumpToSection(e: MouseEvent, sectionId: string, headingId: string): void {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const heading = document.getElementById(headingId);
+    const section = document.getElementById(sectionId);
+    if (!heading && !section) return;
+    e.preventDefault();
+    (section ?? heading)?.scrollIntoView();
+    heading?.focus({ preventScroll: true });
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${window.location.pathname}${window.location.search}#${sectionId}`,
+        );
+      } catch {
+        // Ignore history restrictions on exotic origins
+      }
+    }
+  }
 </script>
 
 <section class="search-page" aria-label="Workspace search">
   <div class="list-detail-head">
     <div class="list-detail-title-group">
       <h2>Search</h2>
-      {#if qParam && data}
-        <span class="list-count-badge">{totalHits}</span>
+      {#if isCurrentQuery}
+        <span class="list-count-badge">{totalHits}{hasAnyMore ? '+' : ''}</span>
       {/if}
     </div>
   </div>
@@ -93,7 +120,7 @@
         id="page-search-input"
         type="search"
         class="search-input"
-        placeholder="Search works, lists, queue, inbox, diary…"
+        placeholder="Search feeds, works, lists, queue, inbox, diary…"
         bind:value={draft}
         use:registerPageSearch
       />
@@ -109,40 +136,140 @@
 
   {#if errorMsg}
     <div class="notice notice-error" role="alert">{errorMsg}</div>
-  {:else if loading && !data}
-    <p class="empty">Searching…</p>
   {:else if !qParam}
-    <p class="empty">Enter a query above to search your catalog, lists, queue, inbox, and diary.</p>
-  {:else if data && totalHits === 0}
+    <p class="empty">Enter a query above to search your feeds, catalog, lists, queue, inbox, and diary.</p>
+  {:else if loading && (!data || (loadedQuery !== qParam && totalHits === 0))}
+    <p class="empty">Searching…</p>
+  {:else if data && loadedQuery === qParam && totalHits === 0}
     <p class="empty">No results found for “{qParam}”.</p>
   {:else if data}
     {@const r = data.results}
     <div class:is-reloading={loading} aria-busy={loading}>
-    <div class="pill-bar" aria-label="Jump to result group">
+    <nav class="pill-bar" aria-label="Jump to result group">
+      {#if r.feeds.length > 0}
+        <a
+          class="pill"
+          href="#search-feeds"
+          onclick={(e) => handleJumpToSection(e, 'search-feeds', 'search-feeds-heading')}
+        >
+          Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
+        </a>
+      {/if}
       {#if r.catalog_entries.length > 0}
-        <a class="pill" href="#search-catalog">Catalog ({r.catalog_entries.length})</a>
+        <a
+          class="pill"
+          href="#search-catalog"
+          onclick={(e) => handleJumpToSection(e, 'search-catalog', 'search-catalog-heading')}
+        >
+          Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
+        </a>
       {/if}
       {#if r.collections.length > 0}
-        <a class="pill" href="#search-lists">Lists ({r.collections.length})</a>
+        <a
+          class="pill"
+          href="#search-lists"
+          onclick={(e) => handleJumpToSection(e, 'search-lists', 'search-lists-heading')}
+        >
+          Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
+        </a>
       {/if}
       {#if r.want_entries.length > 0}
-        <a class="pill" href="#search-queue">Queue ({r.want_entries.length})</a>
+        <a
+          class="pill"
+          href="#search-queue"
+          onclick={(e) => handleJumpToSection(e, 'search-queue', 'search-queue-heading')}
+        >
+          Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
+        </a>
       {/if}
       {#if r.inbox_items.length > 0}
-        <a class="pill" href="#search-inbox">Inbox ({r.inbox_items.length})</a>
+        <a
+          class="pill"
+          href="#search-inbox"
+          onclick={(e) => handleJumpToSection(e, 'search-inbox', 'search-inbox-heading')}
+        >
+          Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
+        </a>
       {/if}
       {#if r.diary_logs.length > 0}
-        <a class="pill" href="#search-diary">Diary ({r.diary_logs.length})</a>
+        <a
+          class="pill"
+          href="#search-diary"
+          onclick={(e) => handleJumpToSection(e, 'search-diary', 'search-diary-heading')}
+        >
+          Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
+        </a>
       {/if}
-    </div>
+    </nav>
+
+    {#if r.feeds.length > 0}
+      <section id="search-feeds" aria-labelledby="search-feeds-heading">
+        <h3 id="search-feeds-heading" tabindex="-1">
+          Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
+        </h3>
+        <ul class="search-results-list">
+          {#each r.feeds as feed (feed.id)}
+            {@const label = feedLabel(feed, data.title_plain[feed.id])}
+            {@const feedHref = feedInboxHref(feed)}
+            {@const metaLine = formatSearchFeedMeta(feed)}
+            {@const excerpt = clampExcerpt(feed.description, 160)}
+            <li class="search-result-row search-feed-row" class:is-paused={!feed.is_active}>
+              <a
+                class="search-feed-avatar"
+                href={feedHref}
+                tabindex="-1"
+                aria-hidden="true"
+              >
+                <FeedListAvatar
+                  title={label}
+                  feedType={feed.feed_type}
+                  thumbnailUrl={feed.thumbnail_url}
+                  faviconCandidates={data.favicon_candidates[feed.id] ?? []}
+                  size="lg"
+                />
+              </a>
+              <div class="search-result-body">
+                <div class="result-title-line">
+                  <a class="result-title" href={feedHref}>
+                    <MathTitle html={data.title_html[feed.id]} text={label} />
+                  </a>
+                  <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+                  {#if !feed.is_active}
+                    <span class="badge badge-dismissed">Paused</span>
+                  {/if}
+                </div>
+                {#if metaLine}
+                  <div class="result-meta">{metaLine}</div>
+                {/if}
+                {#if excerpt}
+                  <p class="result-excerpt">{excerpt}</p>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+        {#if r.feeds_has_more}
+          <p class="search-section-more">
+            <a href={`/feeds?q=${encodeURIComponent(qParam)}`}>View all matching feeds →</a>
+          </p>
+        {/if}
+      </section>
+    {/if}
 
     {#if r.catalog_entries.length > 0}
-      <section id="search-catalog">
-        <h3>Catalog Works ({r.catalog_entries.length})</h3>
+      <section id="search-catalog" aria-labelledby="search-catalog-heading">
+        <h3 id="search-catalog-heading" tabindex="-1">
+          Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
+        </h3>
         <ul class="search-results-list">
           {#each r.catalog_entries as entry (entry.id)}
-            {@const entryHref = resolveCatalogEntryHref(entry, { subscribedFeedIds })}
+            {@const entryHref = resolveCatalogEntryHref(entry, {
+              subscribedFeedIds,
+              readerItemIds: readerIds,
+              returnTo: router.fullPath,
+            })}
             {@const da = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
+            {@const feedTitle = distinctFeedTitle(data.entry_feed_titles?.[entry.id], entry.creators)}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
@@ -155,11 +282,14 @@
                   <MathTitle html={da.titleHtml} text={da.title} />
                 </a>
                 <span class="badge">{entryKindLabel(entry.kind)}</span>
-                {#if entry.creators.length > 0 || entry.release_year}
+                {#if entry.creators.length > 0 || feedTitle || entry.release_year}
                   <div class="result-meta">
                     <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
+                    {#if feedTitle}
+                      {#if entry.creators.length > 0} · {/if}{feedTitle}
+                    {/if}
                     {#if entry.release_year}
-                      {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                      {#if entry.creators.length > 0 || feedTitle} · {/if}{entry.release_year}
                     {/if}
                   </div>
                 {/if}
@@ -167,12 +297,19 @@
             </li>
           {/each}
         </ul>
+        {#if r.catalog_entries_has_more}
+          <p class="search-section-more">
+            <a href={`/lists?q=${encodeURIComponent(qParam)}`}>Search full catalog →</a>
+          </p>
+        {/if}
       </section>
     {/if}
 
     {#if r.collections.length > 0}
-      <section id="search-lists">
-        <h3>Lists ({r.collections.length})</h3>
+      <section id="search-lists" aria-labelledby="search-lists-heading">
+        <h3 id="search-lists-heading" tabindex="-1">
+          Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
+        </h3>
         <ul class="search-results-list">
           {#each r.collections as col (col.id)}
             {@const colThumbs = data.collection_previews[col.id] ?? []}
@@ -191,12 +328,19 @@
             </li>
           {/each}
         </ul>
+        {#if r.collections_has_more}
+          <p class="search-section-more">
+            Showing top {r.collections.length} lists · <a href="/lists">Browse all lists →</a>
+          </p>
+        {/if}
       </section>
     {/if}
 
     {#if r.want_entries.length > 0}
-      <section id="search-queue">
-        <h3>Queue ({r.want_entries.length})</h3>
+      <section id="search-queue" aria-labelledby="search-queue-heading">
+        <h3 id="search-queue-heading" tabindex="-1">
+          Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
+        </h3>
         <ul class="search-results-list">
           {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
             {@const href = resolveCatalogEntryHref(item.entry, {
@@ -205,6 +349,10 @@
               returnTo: router.fullPath,
             })}
             {@const da = dearrow.resolveEntry(item.entry, data.title_plain, data.title_html)}
+            {@const feedTitle = distinctFeedTitle(
+              data.entry_feed_titles?.[item.entry.id],
+              item.entry.creators,
+            )}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
@@ -217,21 +365,31 @@
                   <MathTitle html={da.titleHtml} text={da.title} />
                 </a>
                 <span class="badge badge-started">{item.queue_title}</span>
-                {#if item.entry.creators.length > 0}
+                {#if item.entry.creators.length > 0 || feedTitle}
                   <div class="result-meta">
                     <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
+                    {#if feedTitle}
+                      {#if item.entry.creators.length > 0} · {/if}{feedTitle}
+                    {/if}
                   </div>
                 {/if}
               </div>
             </li>
           {/each}
         </ul>
+        {#if r.want_entries_has_more}
+          <p class="search-section-more">
+            <a href={`/queue?q=${encodeURIComponent(qParam)}`}>View all queue matches →</a>
+          </p>
+        {/if}
       </section>
     {/if}
 
     {#if r.inbox_items.length > 0}
-      <section id="search-inbox">
-        <h3>Feed Inbox ({r.inbox_items.length})</h3>
+      <section id="search-inbox" aria-labelledby="search-inbox-heading">
+        <h3 id="search-inbox-heading" tabindex="-1">
+          Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
+        </h3>
         <ul class="search-results-list">
           {#each r.inbox_items as item (item.id)}
             {@const feedTitleText = item.feed_title?.trim() ?? ''}
@@ -283,16 +441,31 @@
             </li>
           {/each}
         </ul>
+        {#if r.inbox_items_has_more}
+          <p class="search-section-more">
+            <a href={`/?status=all&q=${encodeURIComponent(qParam)}`}>View all inbox matches →</a>
+          </p>
+        {/if}
       </section>
     {/if}
 
     {#if r.diary_logs.length > 0}
-      <section id="search-diary">
-        <h3>Diary ({r.diary_logs.length})</h3>
+      <section id="search-diary" aria-labelledby="search-diary-heading">
+        <h3 id="search-diary-heading" tabindex="-1">
+          Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
+        </h3>
         <ul class="search-results-list">
           {#each r.diary_logs as log (log.id)}
-            {@const entryHref = resolveCatalogEntryHref(log.entry, { subscribedFeedIds })}
+            {@const entryHref = resolveCatalogEntryHref(log.entry, {
+              subscribedFeedIds,
+              readerItemIds: readerIds,
+              returnTo: router.fullPath,
+            })}
             {@const da = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
+            {@const feedTitle = distinctFeedTitle(
+              data.entry_feed_titles?.[log.entry.id],
+              log.entry.creators,
+            )}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
@@ -310,6 +483,9 @@
                   {#if log.entry.creators.length > 0}
                     · <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
                   {/if}
+                  {#if feedTitle}
+                    · {feedTitle}
+                  {/if}
                   {#if log.notes}
                     — {log.notes}
                   {/if}
@@ -318,6 +494,11 @@
             </li>
           {/each}
         </ul>
+        {#if r.diary_logs_has_more}
+          <p class="search-section-more">
+            Showing top {r.diary_logs.length} diary logs · <a href="/diary?status=all">Open diary →</a>
+          </p>
+        {/if}
       </section>
     {/if}
     </div>
@@ -331,11 +512,16 @@
 
   .search-input-shell {
     flex: 1;
-    min-width: 12rem;
+    min-width: min(12rem, 100%);
   }
 
   .search-input-shell .search-input {
     width: 100%;
+    min-width: 0;
+  }
+
+  h3[tabindex='-1']:focus:not(:focus-visible) {
+    outline: none;
   }
 
   ul.search-results-list {
@@ -352,6 +538,36 @@
     gap: 0.7rem;
     padding: 0;
     border-bottom: 1px solid var(--rule-soft);
+  }
+
+  ul.search-results-list li.search-feed-row {
+    align-items: flex-start;
+    padding: 0.6rem 0;
+  }
+
+  ul.search-results-list li.search-feed-row .search-result-body {
+    padding-block: 0;
+  }
+
+  ul.search-results-list li.search-feed-row.is-paused :global(.feed-list-avatar),
+  ul.search-results-list li.search-feed-row.is-paused :global(.feed-favicon) {
+    opacity: 0.72;
+  }
+
+  .search-feed-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    flex-shrink: 0;
+    border-radius: 3px;
+    text-decoration: none;
+  }
+
+  .search-feed-avatar:has(:global(.feed-favicon)) {
+    background: var(--paper-deep);
+    border: 1px solid var(--rule-soft);
   }
 
   ul.search-results-list li.search-result-list-row {
@@ -373,12 +589,24 @@
     }
   }
 
+  .result-title-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.45rem;
+  }
+
   .result-title {
     font-family: var(--display);
     font-size: 1.02rem;
     color: var(--ink);
     text-decoration: none;
     margin-right: 0.45rem;
+    overflow-wrap: anywhere;
+  }
+
+  .result-title-line .result-title {
+    margin-right: 0;
   }
 
   .result-title:hover {
@@ -391,6 +619,17 @@
     color: var(--ink-faint);
     margin-top: 0.15rem;
     max-width: var(--prose-measure);
+    overflow-wrap: break-word;
+  }
+
+
+  .result-excerpt {
+    margin: 0.25rem 0 0;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: var(--ink-soft);
+    max-width: var(--prose-measure);
+    overflow-wrap: break-word;
   }
 
   .result-meta-feed {
@@ -404,5 +643,24 @@
     display: inline-flex;
     align-items: center;
     gap: 0.32rem;
+  }
+
+  .search-section-more {
+    margin: 0.55rem 0 0;
+    font-size: 0.84rem;
+    color: var(--ink-soft);
+  }
+
+  .search-section-more a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    color: var(--link);
+    text-decoration: none;
+  }
+
+  .search-section-more a:hover {
+    color: var(--link-hover);
+    text-decoration: underline;
   }
 </style>

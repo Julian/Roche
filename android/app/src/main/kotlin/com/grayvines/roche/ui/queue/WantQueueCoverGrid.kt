@@ -96,6 +96,7 @@ internal data class WantQueueGridParams(
     val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
+    val visibleInProgressItems: List<InProgressItem> = state.inProgressItems,
     val kindCounts: List<Pair<EntryKind, Int>>,
     val selectedKind: EntryKind?,
     val selectedSort: WantQueueSort,
@@ -276,7 +277,7 @@ private fun LazyGridScope.wantQueueGridSections(
 ) {
     val isCoverWall = params.presentation.config.isCoverWall
     val hasAudio = params.state.queueEntries.isNotEmpty()
-    val hasInProgress = params.state.inProgressItems.isNotEmpty()
+    val hasInProgress = params.visibleInProgressItems.isNotEmpty()
     if (hasAudio) {
         wantQueueAudioGridItem(params, isCoverWall, onRequestClearAudio)
     }
@@ -325,7 +326,7 @@ private fun LazyGridScope.wantQueueInProgressGridItem(
 ) {
     item(key = "queue_grid_in_progress", span = { GridItemSpan(maxLineSpan) }) {
         InProgressGridSectionCard(
-            inProgress = params.state.inProgressItems,
+            inProgress = params.visibleInProgressItems,
             state = params.state,
             activeAudioEntryId = params.activeAudioEntryId,
             horizontalPadding = LocalGridTileMetrics.current.fullWidthChromeExtraPadding,
@@ -353,17 +354,20 @@ private fun LazyGridScope.wantQueueGridBodyItems(params: WantQueueGridParams) {
                 }
             }
         params.visibleEntries.isEmpty() ->
-            item(
-                key = "want_grid_filtered_empty_${params.activeQueue.collectionId}",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                val chromeHorizontalPad = LocalGridTileMetrics.current.fullWidthChromeExtraPadding
-                Box(modifier = Modifier.padding(horizontal = chromeHorizontalPad)) {
-                    WantQueueFilteredEmptySection(
-                        filterQuery = params.filterQuery,
-                        selectedKind = params.selectedKind,
-                        onClearFilters = params.onClearFilters,
-                    )
+            if (params.visibleInProgressItems.isEmpty()) {
+                item(
+                    key = "want_grid_filtered_empty_${params.activeQueue.collectionId}",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    val chromeHorizontalPad =
+                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+                    Box(modifier = Modifier.padding(horizontal = chromeHorizontalPad)) {
+                        WantQueueFilteredEmptySection(
+                            filterQuery = params.filterQuery,
+                            selectedKind = params.selectedKind,
+                            onClearFilters = params.onClearFilters,
+                        )
+                    }
                 }
             }
         else ->

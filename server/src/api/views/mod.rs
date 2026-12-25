@@ -6,6 +6,8 @@ pub mod links;
 mod lists;
 mod rank;
 mod reader;
+#[cfg(test)]
+mod search_tests;
 
 use std::collections::{HashMap, HashSet};
 
@@ -241,6 +243,24 @@ impl AudioQueueResponse {
     }
 }
 
+/// Validates and resolves an icon/favicon URL against SSRF guards, upgrading default-port
+/// `http://` URLs to `https://` and dropping non-default-port `http://` URLs when `https_only` is
+/// true to avoid mixed-content blocks.
+#[must_use]
+pub(in crate::api) fn sanitize_web_favicon_url(
+    raw: Option<&str>,
+    base_hint: Option<&str>,
+    https_only: bool,
+) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    let resolved = resolve_and_validate_favicon_url(trimmed, base_hint)?;
+    if https_only && !resolved.starts_with("https://") {
+        upgrade_http_default_port_to_https(&resolved)
+    } else {
+        Some(resolved)
+    }
+}
+
 /// Resolves SSRF-safe, deduplicated favicon candidate URLs for web clients using
 /// `roche_core::feeds::resolve_favicon_candidates`. When `https_only` is true (the web
 /// request arrived over HTTPS), upgrades default-port `http://` stored icon URLs to `https://`
@@ -254,23 +274,12 @@ pub(in crate::api) fn resolve_web_favicon_candidates(
     https_only: bool,
 ) -> Vec<String> {
     let upgraded_stored = if https_only {
-        stored_icon_url.and_then(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let base_hint = [site_url, feed_url, item_url]
-                .into_iter()
-                .flatten()
-                .map(str::trim)
-                .find(|s| !s.is_empty());
-            let resolved = resolve_and_validate_favicon_url(trimmed, base_hint)?;
-            if resolved.starts_with("https://") {
-                Some(resolved)
-            } else {
-                upgrade_http_default_port_to_https(&resolved)
-            }
-        })
+        let base_hint = [site_url, feed_url, item_url]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty());
+        sanitize_web_favicon_url(stored_icon_url, base_hint, true)
     } else {
         None
     };

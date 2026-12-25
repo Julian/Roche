@@ -5,6 +5,7 @@
   import { entryKindLabel, extractDisplayHost } from '../lib/utils/format';
   import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
@@ -20,6 +21,7 @@
     showPriorityRank: boolean;
     titleHtml?: string;
     titlePlain?: string;
+    feedTitle?: string;
     faviconCandidates?: readonly string[];
     artistLinks: Record<string, string>;
     isReader: boolean;
@@ -41,6 +43,7 @@
     showPriorityRank,
     titleHtml,
     titlePlain,
+    feedTitle,
     faviconCandidates = [],
     artistLinks,
     isReader,
@@ -79,9 +82,10 @@
     }),
   );
   let host = $derived(extractDisplayHost(row.entry.url));
-  let showHostFavicon = $derived(
+  let sourceLabel = $derived(distinctFeedTitle(feedTitle, row.entry.creators) ?? host);
+  let showSourceFavicon = $derived(
     Boolean(
-      host &&
+      sourceLabel &&
         (isReader ||
           row.entry.kind === 'article' ||
           row.entry.kind === 'paper' ||
@@ -140,14 +144,14 @@
         {#if meta.videoDuration}
           <span>{meta.videoDuration}</span>
         {/if}
-        {#if host}
-          {#if showHostFavicon}
+        {#if sourceLabel}
+          {#if showSourceFavicon}
             <span class="queue-host-source">
-              <FeedFavicon title={host} candidates={faviconCandidates} size="sm" />
-              <span>{host}</span>
+              <FeedFavicon title={sourceLabel} candidates={faviconCandidates} size="sm" />
+              <span>{sourceLabel}</span>
             </span>
           {:else}
-            <span>{host}</span>
+            <span>{sourceLabel}</span>
           {/if}
         {/if}
         <span>{entryKindLabel(row.entry.kind)}</span>

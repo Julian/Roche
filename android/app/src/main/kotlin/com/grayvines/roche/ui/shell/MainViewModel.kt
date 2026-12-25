@@ -172,6 +172,7 @@ internal constructor(
             scope = viewModelScope,
             inbox = repository.inbox,
             catalog = repository.catalog,
+            isFeedsLoaded = { repository.domainStreams.latestSearch?.feedsLoaded == true },
             initialState =
                 restoredNavState?.toInitialSearchState(restoredBackStack) ?: SearchFeatureState(),
         )

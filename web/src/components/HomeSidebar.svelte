@@ -34,6 +34,7 @@
 <script lang="ts">
   import type { Feed, Tag } from '../lib/api/types';
   import { feedLabel } from '../lib/utils/format';
+  import { matchesFeedFilter } from '../lib/utils/textSearch';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
 
@@ -69,10 +70,9 @@
   let showAllTags = $state(false);
 
   let filteredFeeds = $derived.by(() => {
-    const q = sidebarFeedFilter.trim().toLowerCase();
-    if (!q) return sortedActiveFeeds;
+    if (!sidebarFeedFilter.trim()) return sortedActiveFeeds;
     return sortedActiveFeeds.filter((f) =>
-      feedLabel(f, feedTitlePlain[f.id]).toLowerCase().includes(q),
+      matchesFeedFilter(f, sidebarFeedFilter, feedLabel(f, feedTitlePlain[f.id])),
     );
   });
 

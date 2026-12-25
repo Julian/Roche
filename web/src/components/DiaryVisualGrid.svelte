@@ -13,6 +13,7 @@
     formatMonthDay,
     statusBadgeClass,
   } from '../lib/utils/format';
+  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     aspectForEntryKind,
     countRowKinds,
@@ -49,6 +50,7 @@
     subscribedFeedIds?: ReadonlySet<string>;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
+    entryFeedTitles?: Record<string, string>;
     returnTo: string;
   }
 
@@ -67,6 +69,7 @@
     subscribedFeedIds = new Set(),
     titleHtml = {},
     titlePlain = {},
+    entryFeedTitles = {},
     returnTo,
   }: Props = $props();
 
@@ -105,10 +108,14 @@
     plainTitle: string,
     dateLabel: string,
     tier: TierLetter | undefined,
+    feedTitle: string | null,
   ): string {
     const parts: string[] = [plainTitle];
     if (log.entry.creators.length > 0) {
       parts.push(log.entry.creators.join(', '));
+    }
+    if (feedTitle) {
+      parts.push(feedTitle);
     }
     if (dateLabel) {
       parts.push(dateLabel);
@@ -164,6 +171,11 @@
           })}
           {@const dateLabel = formatMonthDay(log.ts)}
           {@const creatorText = log.entry.creators.join(', ')}
+          {@const feedTitle = distinctFeedTitle(
+            entryFeedTitles[log.entry.id],
+            log.entry.creators,
+          )}
+          {@const gallerySubtitle = [creatorText, feedTitle].filter(Boolean).join(' · ')}
           {@const itemAspect = aspectForEntryKind(log.entry.kind)}
           {@const isCircularTile = isCircularArtistGrid && log.entry.kind === 'artist'}
           {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
@@ -208,7 +220,7 @@
                     {#if log.entry.creators.length > 0}<CreatorLinks
                         creators={log.entry.creators}
                         {artistLinks}
-                      />{:else}{entryKindLabel(log.entry.kind)}{/if}
+                      />{#if feedTitle} · {feedTitle}{/if}{:else if feedTitle}{feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
                   </span>
                   {#if log.status !== 'consumed'}
                     <span class={`badge ${statusBadgeClass(log.status)}`}>
@@ -239,13 +251,13 @@
                   title={plainTitle}
                   titleHtml={resolvedTitleHtml}
                   kicker={sleeveKicker}
-                  subtitle={creatorText}
+                  subtitle={gallerySubtitle}
                 />
 
                 <a
                   class="visual-gallery-cover-link diary-gallery-cover-link"
                   href={entryHref}
-                  aria-label={buildGalleryAriaLabel(log, plainTitle, dateLabel, tier)}
+                  aria-label={buildGalleryAriaLabel(log, plainTitle, dateLabel, tier, feedTitle)}
                 >
                   <span class="sr-only">{plainTitle}</span>
                 </a>
@@ -268,7 +280,7 @@
                       </span>
                     {/if}
                     <span class="visual-scrim-sub">
-                      {creatorText || entryKindLabel(log.entry.kind)}
+                      {gallerySubtitle || entryKindLabel(log.entry.kind)}
                     </span>
                   </span>
                 </div>

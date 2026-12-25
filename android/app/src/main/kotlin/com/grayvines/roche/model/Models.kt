@@ -209,6 +209,7 @@ data class FeedItem(
     val consumedCount: Int = 0,
     val entryCount: Int = 0,
     val latestEntryAt: String? = null,
+    val description: String? = null,
 ) {
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive

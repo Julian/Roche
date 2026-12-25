@@ -164,6 +164,7 @@ data class QueueUiState(
     val selectedWantCollectionId: String? = null,
     val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
     val readableEntryIds: Set<String> = entryById.keys,
+    val feedTitleByEntryId: Map<String, String> = emptyMap(),
     val subscribedFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),

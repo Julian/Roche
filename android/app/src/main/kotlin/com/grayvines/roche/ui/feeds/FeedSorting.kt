@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.feeds
 
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.data.matchesFeedSearch
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -137,7 +138,7 @@ private fun FeedItem.matchesComposableFilters(
 ): Boolean =
     matchesFeedStatus(statusFilter) &&
         matchesFeedType(typeFilter) &&
-        matchesFeedSearch(normalizedQuery)
+        matchesFeedSearch(this, normalizedQuery)
 
 private fun FeedItem.matchesFeedStatus(statusFilter: FeedStatusFilter): Boolean =
     when (statusFilter) {
@@ -154,11 +155,3 @@ private fun FeedItem.matchesFeedType(typeFilter: FeedTypeFilter): Boolean =
         FeedTypeFilter.YOUTUBE -> feedType == FeedType.YOUTUBE
         FeedTypeFilter.ARXIV -> feedType == FeedType.ARXIV
     }
-
-private fun FeedItem.matchesFeedSearch(normalizedQuery: String): Boolean {
-    if (normalizedQuery.isEmpty()) return true
-    return title.contains(normalizedQuery, ignoreCase = true) ||
-        url.contains(normalizedQuery, ignoreCase = true) ||
-        siteUrl?.contains(normalizedQuery, ignoreCase = true) == true ||
-        displayDomain.contains(normalizedQuery, ignoreCase = true)
-}

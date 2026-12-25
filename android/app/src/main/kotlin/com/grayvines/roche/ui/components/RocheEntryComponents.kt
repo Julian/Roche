@@ -668,3 +668,28 @@ private fun VideoDurationOverlayBadge(
                 .testTag("video_duration_badge_$entryId"),
     )
 }
+
+@Composable
+internal fun PausedFeedBadge(modifier: Modifier = Modifier) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Pill
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, shape)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = "Paused",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}

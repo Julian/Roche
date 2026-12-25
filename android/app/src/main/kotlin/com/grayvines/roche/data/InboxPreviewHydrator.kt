@@ -131,6 +131,7 @@ internal fun FeedRow.toDomainFeedItem(
         consumedCount = consumedCount,
         entryCount = entryCount,
         latestEntryAt = latestEntryAt,
+        description = description,
     )
 
 /**

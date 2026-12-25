@@ -70,6 +70,7 @@ internal fun matchesInboxFormatFilter(
 
 internal enum class SearchScopeFilter(val label: String) {
     ALL("All"),
+    FEEDS("Feeds"),
     CATALOG("Catalog"),
     LISTS("Lists"),
     DIARY("Diary"),
@@ -85,6 +86,7 @@ internal enum class SearchScopeFilter(val label: String) {
 internal fun matchesSearchScopeFilter(entry: InboxEntry, scope: SearchScopeFilter): Boolean =
     when (scope) {
         SearchScopeFilter.ALL -> true
+        SearchScopeFilter.FEEDS,
         SearchScopeFilter.CATALOG,
         SearchScopeFilter.LISTS,
         SearchScopeFilter.DIARY -> false
@@ -98,20 +100,55 @@ internal fun matchesSearchScopeFilter(entry: InboxEntry, scope: SearchScopeFilte
     }
 
 internal fun matchesSearchQuery(entry: InboxEntry, normalizedQuery: String): Boolean {
-    if (normalizedQuery.isBlank()) return true
-    val cleanQuery = normalizedQuery.trimStart('#')
-    if (cleanQuery.isBlank()) return true
-    return stripInlineMathDelimiters(entry.title).contains(cleanQuery, ignoreCase = true) ||
-        stripInlineMathDelimiters(entry.feedTitle).contains(cleanQuery, ignoreCase = true) ||
-        entry.author?.let(::stripInlineMathDelimiters)?.contains(cleanQuery, ignoreCase = true) ==
-            true ||
-        entry.url.contains(cleanQuery, ignoreCase = true) ||
-        entry.summary?.let(::stripInlineMathDelimiters)?.contains(cleanQuery, ignoreCase = true) ==
-            true ||
-        entry.contentText?.contains(cleanQuery, ignoreCase = true) == true ||
-        entry.contentHtml?.let(::stripBasicHtmlTags)?.contains(cleanQuery, ignoreCase = true) ==
-            true ||
-        entry.tags.any { it.contains(cleanQuery, ignoreCase = true) }
+    if (cleanSearchQuery(normalizedQuery).isEmpty()) return true
+    val foldedTokens =
+        tokenizeSearchQuery(normalizedQuery).map(::normalizeForSearchFolded).filter {
+            it.isNotEmpty()
+        }
+    if (foldedTokens.isEmpty()) return false
+    val fields = prepareInboxSearchFields(entry)
+    return foldedTokens.all { token -> fields.matchesToken(token) }
+}
+
+private class InboxSearchFields(
+    private val entry: InboxEntry,
+    private val foldedHaystacks: List<String>,
+) {
+    private var htmlStripped: Boolean = false
+    private var foldedContentHtml: String? = null
+
+    fun matchesToken(token: String): Boolean =
+        foldedHaystacks.any { it.contains(token) } || matchesContentHtml(token)
+
+    private fun matchesContentHtml(token: String): Boolean {
+        if (!htmlStripped) {
+            foldedContentHtml =
+                entry.contentHtml
+                    ?.let(::cleanSearchSnippetText)
+                    ?.let(::stripInlineMathDelimiters)
+                    ?.let(::normalizeForSearchFolded)
+            htmlStripped = true
+        }
+        return foldedContentHtml?.contains(token) == true
+    }
+}
+
+private fun prepareInboxSearchFields(entry: InboxEntry): InboxSearchFields {
+    val searchableFeedTitle = resolveSearchableFeedTitle(entry.feedId, entry.feedTitle)
+    val haystacks = buildList {
+        add(normalizeForSearchFolded(stripInlineMathDelimiters(entry.title)))
+        add(normalizeForSearchFolded(entry.title))
+        searchableFeedTitle?.let { ft ->
+            add(normalizeForSearchFolded(stripInlineMathDelimiters(ft)))
+            add(normalizeForSearchFolded(ft))
+        }
+        entry.author?.let { add(normalizeForSearchFolded(stripInlineMathDelimiters(it))) }
+        add(normalizeForSearchFolded(stripUrlScheme(entry.url)))
+        entry.summary?.let { add(normalizeForSearchFolded(stripInlineMathDelimiters(it))) }
+        entry.contentText?.let { add(normalizeForSearchFolded(stripInlineMathDelimiters(it))) }
+        entry.tags.forEach { add(normalizeForSearchFolded(it)) }
+    }
+    return InboxSearchFields(entry = entry, foldedHaystacks = haystacks)
 }
 
 internal fun extractSearchMatchSnippet(entry: InboxEntry, rawQuery: String): String? {

@@ -18,6 +18,7 @@ mod items;
 mod maintenance;
 mod media;
 pub mod query_util;
+pub mod search_sql;
 mod simulcast;
 mod sync;
 mod tags;
@@ -47,13 +48,14 @@ pub use boards::{
     Board, BoardItem, BoardItemState, BoardItemView, BoardPollBatch, BoardPollCandidate,
     BoardPromoteAction, BoardPromoteContent, BoardRepo, LiveBoardDiscussion,
 };
+pub use catalog::CollectionSearchFilter;
 pub use catalog::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
-    CatalogRepo, CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,
-    ConsumptionLogView, DiaryKindFilter, DiaryQuery, EntryDetailView, EntryIdentifier,
-    LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput, SongDedupApplyPlan,
-    SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot,
-    UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
+    CatalogRepo, CatalogSearchOptions, CollectionGeneratorState, CollectionSummary,
+    ComparedMemberStub, ComparisonRecord, ConsumptionLogView, DiaryKindFilter, DiaryQuery,
+    EntryDetailView, EntryIdentifier, LocalDocDbBatch, LocalDocDbBatchResult, LocalDocDbInput,
+    SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp, SongDedupMetadataOp,
+    SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput, WantQueueSort, WantSearchMatch,
     normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
 };
 #[cfg(test)]
@@ -70,9 +72,10 @@ pub use feeds::{
 };
 #[cfg(test)]
 pub use items::NewItem;
+pub use items::SearchTerm;
 pub use items::{
-    ArchiveBatchOutcome, Item, ItemFilter, ItemPage, ItemRepo, ManualItemInput,
-    set_favorite_membership_in_tx,
+    ArchiveBatchOutcome, Item, ItemFilter, ItemPage, ItemRepo, MAX_SEARCH_QUERY_CHARS,
+    ManualItemInput, set_favorite_membership_in_tx,
 };
 pub use maintenance::{
     DbCompactReport, PeriodicMaintenanceReport, PodcastCollisionRepairReport,

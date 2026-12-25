@@ -141,6 +141,40 @@ describe('filterQueueRows', () => {
     expect(filterQueueRows(taggedRows, 'café press', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
       't1',
     ]);
+    // Accent-insensitive diacritic folding and URL scheme exclusion
+    expect(filterQueueRows(taggedRows, 'cafe press', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
+      't1',
+    ]);
+    expect(filterQueueRows(rows, 'https', 'all')).toHaveLength(0);
+    expect(filterQueueRows(rows, '###', 'all')).toHaveLength(0);
+  });
+
+  it('filters queue rows by entryFeedTitles alone and combined with title tokens', () => {
+    const entryFeedTitles = {
+      '2': 'Typography Weekly',
+      '3': 'arXiv Machine Learning',
+    };
+
+    expect(
+      filterQueueRows(rows, 'typography weekly', 'all', undefined, undefined, entryFeedTitles).map(
+        (r) => r.entry.id,
+      ),
+    ).toEqual(['2']);
+    expect(
+      filterQueueRows(rows, 'weekly practical', 'all', undefined, undefined, entryFeedTitles).map(
+        (r) => r.entry.id,
+      ),
+    ).toEqual(['2']);
+    expect(
+      filterQueueRows(rows, 'machine attention', 'all', undefined, undefined, entryFeedTitles).map(
+        (r) => r.entry.id,
+      ),
+    ).toEqual(['3']);
+    expect(
+      filterQueueRows(rows, 'nonexistent feed', 'all', undefined, undefined, entryFeedTitles),
+    ).toHaveLength(0);
+    // Without entryFeedTitles, feed-title-only query does not match
+    expect(filterQueueRows(rows, 'typography weekly', 'all')).toHaveLength(0);
   });
 });
 
@@ -238,8 +272,19 @@ describe('filterInProgressRows', () => {
       rowIds(filterInProgressRows(taggedInProgress, 'h2o françois dupont', 'all', titlePlain)),
     ).toEqual(['item-tagged']);
     expect(
+      rowIds(filterInProgressRows(taggedInProgress, 'h2o francois dupont', 'all', titlePlain)),
+    ).toEqual(['item-tagged']);
+    expect(
       rowIds(filterInProgressRows(taggedInProgress, 'principia josé silva', 'all', titlePlain)),
     ).toEqual(['cat-tagged']);
+    expect(
+      rowIds(filterInProgressRows(taggedInProgress, 'principia jose silva', 'all', titlePlain)),
+    ).toEqual(['cat-tagged']);
+    // Matches InProgressRow::Catalog notes and excludes bare URL scheme tokens
+    expect(rowIds(filterInProgressRows(rows, 'vinyl', 'all'))).toEqual(['cat-1']);
+    expect(rowIds(filterInProgressRows(rows, 'miles vinyl', 'all'))).toEqual(['cat-1']);
+    expect(rowIds(filterInProgressRows(rows, 'https', 'all'))).toEqual([]);
+    expect(rowIds(filterInProgressRows(rows, '###', 'all'))).toEqual([]);
   });
 
   it('matches DeArrow display titles via resolveDisplayTitle while keeping original title searchable', () => {
@@ -277,6 +322,25 @@ describe('filterInProgressRows', () => {
     expect(
       rowIds(filterInProgressRows(ytInProgress, 'benchmarks', 'all', undefined, resolveTitle)),
     ).toEqual(['yt-item']);
+  });
+
+  it('filters in-progress catalog and item rows using entryFeedTitles', () => {
+    const entryFeedTitles = {
+      'cat-1': 'Jazz Classics Podcast',
+      'item-1': 'CSS Layout Dispatch',
+    };
+    expect(
+      rowIds(filterInProgressRows(rows, 'jazz podcast', 'all', undefined, undefined, entryFeedTitles)),
+    ).toEqual(['cat-1']);
+    expect(
+      rowIds(filterInProgressRows(rows, 'jazz blue', 'all', undefined, undefined, entryFeedTitles)),
+    ).toEqual(['cat-1']);
+    expect(
+      rowIds(filterInProgressRows(rows, 'dispatch grids', 'all', undefined, undefined, entryFeedTitles)),
+    ).toEqual(['item-1']);
+    expect(
+      rowIds(filterInProgressRows(rows, 'unknown show', 'all', undefined, undefined, entryFeedTitles)),
+    ).toEqual([]);
   });
 });
 
