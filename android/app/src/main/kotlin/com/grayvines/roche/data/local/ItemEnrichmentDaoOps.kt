@@ -243,29 +243,62 @@ private suspend fun RocheDao.applyEnrichedContentInTx(
     val existingContent = getEntryContentById(entryId)
     val cleanPatchDuration = patch.duration?.trim()?.takeIf { it.isNotEmpty() }
     return if (existingContent == null) {
-        insertVideoDurationIfEligible(entryId, cleanPatchDuration)
+        insertEnrichedContentIfEligible(entryId, patch, cleanPatchDuration, nextSummary)
     } else {
         updateEnrichedContentInTx(existingContent, patch, cleanPatchDuration, nextSummary)
     }
 }
 
-private suspend fun RocheDao.insertVideoDurationIfEligible(
+private suspend fun RocheDao.insertEnrichedContentIfEligible(
     entryId: String,
+    patch: DocumentEnrichmentPatch,
     cleanPatchDuration: String?,
+    nextSummary: String?,
 ): Boolean {
-    val isVideo =
-        cleanPatchDuration != null &&
-            getEntryById(entryId)?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true)
-    if (isVideo) {
-        upsertEntryContent(
-            EntryContentEntity(
-                entryId = entryId,
-                contentType = ContentType.VIDEO.wireValue,
-                duration = cleanPatchDuration,
-            )
-        )
+    val kind = getEntryById(entryId)?.kind?.let(EntryKind::fromWireValue) ?: return false
+    val boundedHtml = patch.contentHtml?.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_HTML_CHARS)
+    val contentRow =
+        when {
+            kind == EntryKind.VIDEO && cleanPatchDuration != null ->
+                EntryContentEntity(
+                    entryId = entryId,
+                    contentType = ContentType.VIDEO.wireValue,
+                    duration = cleanPatchDuration,
+                )
+            (kind == EntryKind.ARTICLE || kind == EntryKind.PAPER) && boundedHtml != null ->
+                buildEnrichedDocumentContentRow(
+                    entryId = entryId,
+                    kind = kind,
+                    boundedHtml = boundedHtml,
+                    cleanPatchDuration = cleanPatchDuration,
+                    nextSummary = nextSummary,
+                )
+            else -> null
+        }
+    if (contentRow != null) {
+        upsertEntryContent(contentRow)
     }
-    return isVideo
+    return contentRow != null
+}
+
+private fun buildEnrichedDocumentContentRow(
+    entryId: String,
+    kind: EntryKind,
+    boundedHtml: String,
+    cleanPatchDuration: String?,
+    nextSummary: String?,
+): EntryContentEntity {
+    val baseType =
+        if (kind == EntryKind.PAPER) {
+            ContentType.PDF.wireValue
+        } else {
+            ContentType.ARTICLE.wireValue
+        }
+    val seed = EntryContentEntity(entryId = entryId, contentType = baseType)
+    return seed.copy(
+        contentHtml = boundedHtml,
+        duration = cleanPatchDuration ?: resolveEnrichedDuration(seed, boundedHtml, nextSummary),
+    )
 }
 
 private suspend fun RocheDao.updateEnrichedContentInTx(

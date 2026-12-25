@@ -1,6 +1,7 @@
 #![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
 
 pub mod boards;
+pub mod catalog_url;
 pub mod classify;
 pub mod crdt;
 #[cfg(test)]

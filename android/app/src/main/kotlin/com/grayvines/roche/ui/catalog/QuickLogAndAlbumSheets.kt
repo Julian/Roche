@@ -547,17 +547,32 @@ private fun QuickLogSelectorsSection(
             onSelectKind = onSelectKind,
         )
         if (!addToWant && !addToListOnly) {
-            RocheSegmentedTrack(modifier = Modifier.fillMaxWidth()) {
-                ConsumptionStatus.entries.forEach { status ->
-                    RocheSegmentedOption(
-                        label = status.displayLabel,
-                        selected = selectedStatus == status,
-                        onClick = { onSelectStatus(status) },
-                        modifier =
-                            Modifier.weight(1f).testTag("quick_log_status_${status.wireValue}"),
-                    )
-                }
-            }
+            ConsumptionStatusSegmentedRow(
+                selected = selectedStatus,
+                onSelect = onSelectStatus,
+                testTagPrefix = "quick_log_status_",
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ConsumptionStatusSegmentedRow(
+    selected: ConsumptionStatus,
+    onSelect: (ConsumptionStatus) -> Unit,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    RocheSegmentedTrack(modifier = modifier.fillMaxWidth()) {
+        ConsumptionStatus.entries.forEach { status ->
+            RocheSegmentedOption(
+                label = status.displayLabel,
+                selected = selected == status,
+                enabled = enabled,
+                onClick = { onSelect(status) },
+                modifier = Modifier.weight(1f).testTag("$testTagPrefix${status.wireValue}"),
+            )
         }
     }
 }

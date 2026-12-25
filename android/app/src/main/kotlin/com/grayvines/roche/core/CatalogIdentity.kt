@@ -8,6 +8,7 @@ import uniffi.roche_core_ffi.catalogNormalizeIdentifierScheme
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierValue
 import uniffi.roche_core_ffi.catalogStripAlbumEditionSuffix
 import uniffi.roche_core_ffi.externalCanonicalArxivAbstractUrl
+import uniffi.roche_core_ffi.externalClassifyCatalogUrl
 import uniffi.roche_core_ffi.externalExtractArxivId
 import uniffi.roche_core_ffi.externalExtractHnItemId
 import uniffi.roche_core_ffi.externalIdentifierDisplayLabel
@@ -46,6 +47,57 @@ internal val WANT_TO_READ_BASE_SLUGS: Set<String> =
 internal const val SCHEME_DOI = "doi"
 internal const val SCHEME_ARXIV = "arxiv"
 internal const val SCHEME_ISBN = "isbn"
+internal const val SCHEME_GOODREADS = "goodreads"
+internal const val SCHEME_OPENLIBRARY = "openlibrary"
+internal const val SCHEME_LETTERBOXD = "letterboxd"
+internal const val SCHEME_IMDB = "imdb"
+internal const val SCHEME_TMDB = "tmdb"
+internal const val SCHEME_TMDB_MOVIE = "tmdb_movie"
+internal const val SCHEME_TMDB_TV = "tmdb_tv"
+internal const val SCHEME_STEAM = "steam"
+internal const val SCHEME_IGDB = "igdb"
+internal const val SCHEME_BANDCAMP = "bandcamp"
+internal const val SCHEME_DISCOGS = "discogs"
+internal const val SCHEME_RYM = "rym"
+internal const val SCHEME_MUSICBRAINZ = "musicbrainz"
+internal const val SCHEME_MUSICBRAINZ_RELEASE = "musicbrainz_release"
+internal const val SCHEME_MUSICBRAINZ_RECORDING = "musicbrainz_recording"
+
+internal const val CATALOG_YEAR_MIN = 1000
+internal const val CATALOG_YEAR_MAX = 2100
+
+internal data class ClassifiedCatalogUrl(
+    val schemeKey: String,
+    val sourceLabel: String,
+    val isEnglishWikipedia: Boolean,
+    val inferredKindWire: String?,
+    val identifierScheme: String?,
+    val identifierValue: String?,
+    val wikipediaSlugTitle: String?,
+)
+
+internal fun classifyCatalogUrl(rawUrl: String): ClassifiedCatalogUrl? =
+    externalClassifyCatalogUrl(rawUrl)?.let { c ->
+        ClassifiedCatalogUrl(
+            schemeKey = c.schemeKey,
+            sourceLabel = c.sourceLabel,
+            isEnglishWikipedia = c.isEnglishWikipedia,
+            inferredKindWire = c.inferredKind,
+            identifierScheme = c.identifierScheme,
+            identifierValue = c.identifierValue,
+            wikipediaSlugTitle = c.wikipediaSlugTitle,
+        )
+    }
+
+internal fun parseCreatorsCsv(raw: String): List<String> =
+    raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+internal fun validateCatalogReleaseYear(year: Int): Int {
+    require(year in CATALOG_YEAR_MIN..CATALOG_YEAR_MAX) {
+        "Year must be between $CATALOG_YEAR_MIN and $CATALOG_YEAR_MAX"
+    }
+    return year
+}
 
 internal data class DerivedCollectionId(
     val slug: String,

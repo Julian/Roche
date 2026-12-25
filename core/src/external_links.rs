@@ -116,7 +116,7 @@ fn is_disallowed_uri_scheme(v: &str) -> bool {
         || lower.starts_with("ftp:")
 }
 
-fn is_safe_bare_identifier(v: &str) -> bool {
+pub(crate) fn is_safe_bare_identifier(v: &str) -> bool {
     !v.is_empty()
         && !v.contains("://")
         && !v.contains("..")
@@ -138,7 +138,7 @@ fn validated_branded_https_url(scheme: &str, v: &str) -> Option<String> {
     parse_branded_https_url(scheme, v).map(String::from)
 }
 
-fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
+pub(crate) fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
     match scheme {
         "wikipedia" => is_wikipedia_host(host),
         "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
@@ -146,7 +146,7 @@ fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
         "youtube_music" => host == "music.youtube.com",
         "youtube" => is_youtube_host(Some(host)),
         "imdb" => matches!(host, "imdb.com" | "www.imdb.com" | "m.imdb.com"),
-        "doi" => matches!(host, "doi.org" | "dx.doi.org"),
+        "doi" => matches!(host, "doi.org" | "dx.doi.org" | "www.doi.org"),
         "rym" => matches!(host, "rateyourmusic.com" | "www.rateyourmusic.com"),
         "hacker_news" => host == HN_WEB_HOST,
         "tmdb_movie" | "tmdb_tv" | "tmdb" => {

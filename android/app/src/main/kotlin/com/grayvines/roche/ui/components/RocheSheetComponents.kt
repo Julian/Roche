@@ -337,6 +337,7 @@ internal fun SheetActionFooter(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     cancelLabel: String = "Cancel",
+    cancelEnabled: Boolean = true,
     cancelTestTag: String? = null,
     confirmEnabled: Boolean = true,
     confirmTestTag: String? = null,
@@ -347,7 +348,16 @@ internal fun SheetActionFooter(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val cancelMod = if (cancelTestTag != null) Modifier.testTag(cancelTestTag) else Modifier
-        HeaderActionButton(label = cancelLabel, onClick = onCancel, modifier = cancelMod)
+        HeaderActionButton(
+            label = cancelLabel,
+            enabled = cancelEnabled,
+            onClick = {
+                if (cancelEnabled) {
+                    onCancel()
+                }
+            },
+            modifier = cancelMod,
+        )
         Spacer(modifier = Modifier.size(8.dp))
         val confirmMod = if (confirmTestTag != null) Modifier.testTag(confirmTestTag) else Modifier
         HeaderActionButton(

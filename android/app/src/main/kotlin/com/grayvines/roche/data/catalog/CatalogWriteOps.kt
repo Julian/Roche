@@ -572,7 +572,7 @@ internal suspend fun ensureWantCollectionInDao(
             EntryKind.fromFlexibleAlias(rawBase)?.systemListSlug ?: rawBase
         }
     val wantSlug = if (isWantToRead) WANT_TO_READ_SLUG else "want:$baseSlug"
-    val title = if (isWantToRead) WANT_TO_READ_TITLE else "Want: ${kind.systemListTitle}"
+    val title = if (isWantToRead) WANT_TO_READ_TITLE else kind.defaultWantQueueTitle
     val existing =
         explicit?.let { dao.getCollectionSpecById(it) ?: dao.getCollectionSpecBySlug(it) }
             ?: dao.getCollectionSpecBySlug(wantSlug)

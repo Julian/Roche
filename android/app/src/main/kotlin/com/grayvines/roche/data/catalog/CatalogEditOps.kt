@@ -21,6 +21,7 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parsePublicationDateStr
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stampEntryEditedHlc
+import com.grayvines.roche.core.validateCatalogReleaseYear
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
 import com.grayvines.roche.data.local.MAX_SQLITE_SUMMARY_CHARS
@@ -260,9 +261,7 @@ private fun parsePatchedPublishedAt(raw: String?): com.grayvines.roche.core.Pars
 }
 
 private fun validateYearRange(year: Int) {
-    require(year in MIN_EDIT_YEAR..MAX_EDIT_YEAR) {
-        "Year must be between $MIN_EDIT_YEAR and $MAX_EDIT_YEAR"
-    }
+    validateCatalogReleaseYear(year)
 }
 
 private data class EditedIdentPatch(
@@ -385,6 +384,4 @@ private suspend fun syncContentTypeAfterKindEdit(
     }
 }
 
-private const val MIN_EDIT_YEAR = 1000
-private const val MAX_EDIT_YEAR = 2100
 private const val ISO_DATE_PREFIX_LEN = 10

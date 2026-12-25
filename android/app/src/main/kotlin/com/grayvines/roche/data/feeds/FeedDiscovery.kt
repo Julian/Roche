@@ -27,6 +27,7 @@ import com.grayvines.roche.core.isDirectFeedUrl
 import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
@@ -399,14 +400,25 @@ internal suspend fun enrichDocumentEntryOnDevice(
     val isDocKind = kind == EntryKind.PAPER || kind == EntryKind.ARTICLE || kind == EntryKind.BOOK
     if (!isDocKind) return false
     val url = entry.url?.trim().orEmpty()
+    val allowUrlEnrichment =
+        shouldRunOnDeviceUrlDocumentEnrichment(
+            dao = dao,
+            entryId = entryId,
+            kind = kind,
+            url = url,
+            cacheDir = cacheDir,
+            forceRefresh = forceRefresh,
+        )
+    val preserveNonPlaceholderTitle =
+        !forceRefresh && !isPlaceholderEntryTitle(entry.title, url.ifEmpty { null })
     val enrichedByUrl =
-        if (url.isNotEmpty() && (isLocalPdfUrl(url) || isSyncablePublicUrl(url))) {
+        if (allowUrlEnrichment) {
             enrichWantToReadItemOnDevice(
                 dao = dao,
                 publicWebFetcher = publicWebFetcher,
                 itemId = entryId,
                 url = url,
-                hasUserTitleOverride = false,
+                hasUserTitleOverride = preserveNonPlaceholderTitle,
                 nodeId = nodeId,
                 writeLock = writeLock,
                 cacheDir = cacheDir,
@@ -423,9 +435,27 @@ internal suspend fun enrichDocumentEntryOnDevice(
             entryUrl = entry.url,
             cacheDir = cacheDir,
             forceRefresh = forceRefresh,
+            hasUserTitleOverride = preserveNonPlaceholderTitle,
             nodeId = nodeId,
             writeLock = writeLock,
         )
+}
+
+private suspend fun shouldRunOnDeviceUrlDocumentEnrichment(
+    dao: RocheDao,
+    entryId: String,
+    kind: EntryKind,
+    url: String,
+    cacheDir: File?,
+    forceRefresh: Boolean,
+): Boolean {
+    if (url.isEmpty() || !isLocalPdfUrl(url) && !isSyncablePublicUrl(url)) return false
+    if (kind != EntryKind.BOOK || forceRefresh) return true
+    if (isLocalPdfUrl(url) || cacheDir?.let { findCachedPdfFileForEntry(it, entryId) } != null) {
+        return true
+    }
+    val idents = dao.getIdentifiersForEntry(entryId)
+    return idents.any { it.scheme == SCHEME_DOI || it.scheme == SCHEME_ARXIV }
 }
 
 private suspend fun enrichDocumentFromStoredIdents(
@@ -435,6 +465,7 @@ private suspend fun enrichDocumentFromStoredIdents(
     entryUrl: String?,
     cacheDir: File?,
     forceRefresh: Boolean,
+    hasUserTitleOverride: Boolean = false,
     nodeId: String,
     writeLock: DbWriteLock,
 ): Boolean {
@@ -461,7 +492,7 @@ private suspend fun enrichDocumentFromStoredIdents(
             DocumentEnrichmentPatch(
                 entryId = entryId,
                 title = discovered.title,
-                hasUserTitleOverride = false,
+                hasUserTitleOverride = hasUserTitleOverride,
                 authors = discovered.authors,
                 summary = discovered.summary,
                 publishedAt = discovered.publishedAt,

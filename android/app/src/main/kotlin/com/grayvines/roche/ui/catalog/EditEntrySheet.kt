@@ -30,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.CATALOG_YEAR_MAX
+import com.grayvines.roche.core.CATALOG_YEAR_MIN
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
@@ -39,7 +41,9 @@ import com.grayvines.roche.core.isHttpsUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
+import com.grayvines.roche.core.parseCreatorsCsv
 import com.grayvines.roche.core.parsePublicationDateStr
+import com.grayvines.roche.core.validateCatalogReleaseYear
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.validateEditableThumbnailUrl
@@ -507,12 +511,7 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
     runCatching {
         val cleanTitle = form.title.value.trim()
         require(cleanTitle.isNotEmpty()) { "Title cannot be empty" }
-        val creators =
-            form.creators.value
-                .split(',', '\n')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
+        val creators = parseCreatorsCsv(form.creators.value)
         val parsedDate = parseOptionalEditDate(form.date.value)
         val explicitYear = parseOptionalEditYear(form.year.value)
         val parsedYear =
@@ -578,10 +577,8 @@ private fun parseOptionalEditYear(raw: String): Int? {
     val clean = raw.trim()
     if (clean.isEmpty()) return null
     val yr = clean.toIntOrNull()
-    require(yr != null && yr in EDIT_YEAR_MIN..EDIT_YEAR_MAX) {
-        "Year must be between $EDIT_YEAR_MIN and $EDIT_YEAR_MAX"
-    }
-    return yr
+    require(yr != null) { "Year must be between $CATALOG_YEAR_MIN and $CATALOG_YEAR_MAX" }
+    return validateCatalogReleaseYear(yr)
 }
 
 internal fun parseOptionalEditUrl(raw: String): String? {
@@ -631,6 +628,4 @@ private const val YEAR_MAX_DIGITS = 4
 private const val ISO_YEAR_DASH_IDX = 4
 private const val ISO_MONTH_DASH_IDX = 7
 private const val ISO_DATE_PREFIX_LEN = 10
-private const val EDIT_YEAR_MIN = 1000
-private const val EDIT_YEAR_MAX = 2100
 private const val THUMBNAIL_SAVER_INDEX = 10
