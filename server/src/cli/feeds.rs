@@ -70,18 +70,18 @@ struct FeedBackfillReport {
 }
 
 #[derive(Debug, Serialize)]
-struct FeedBackfillItem {
-    id: String,
-    title: String,
-    pages_fetched: usize,
-    videos_seen: usize,
-    inserted: usize,
-    linked: usize,
-    existing: usize,
-    skipped_shorts: usize,
-    has_more: bool,
+pub(super) struct FeedBackfillItem {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) pages_fetched: usize,
+    pub(super) videos_seen: usize,
+    pub(super) inserted: usize,
+    pub(super) linked: usize,
+    pub(super) existing: usize,
+    pub(super) skipped_shorts: usize,
+    pub(super) has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 fn ensure_feeds_action_allowed(
@@ -742,6 +742,102 @@ struct FeedBackfillCliParams<'a> {
 }
 
 #[allow(clippy::too_many_lines)]
+pub(super) async fn backfill_single_feed_cli(
+    service: &RocheService,
+    feed: &Feed,
+    page_limit: usize,
+    full: bool,
+    archive: bool,
+    json: bool,
+) -> FeedBackfillItem {
+    let title = feed.title.clone().unwrap_or_else(|| feed.url.to_string());
+    let safe_title = sanitize_terminal_text(&title);
+
+    let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut continuation: Option<String> = None;
+    let mut api_key: Option<String> = None;
+    let mut client_version: Option<String> = None;
+    let mut oldest_published_at: Option<roche_core::UtcDateTime> = None;
+    let mut pages_fetched = 0usize;
+    let mut videos_seen = 0usize;
+    let mut inserted = 0usize;
+    let mut linked = 0usize;
+    let mut existing = 0usize;
+    let mut skipped_shorts = 0usize;
+    let mut has_more = false;
+    let mut feed_error: Option<String> = None;
+
+    while pages_fetched < page_limit {
+        #[cfg(not(test))]
+        if pages_fetched > 0 {
+            tokio::time::sleep(CLI_BACKFILL_INTER_PAGE_DELAY).await;
+        }
+
+        if let Some(ref tok) = continuation
+            && !seen_tokens.insert(tok.clone())
+        {
+            has_more = false;
+            break;
+        }
+
+        let opts = FeedBackfillOptions {
+            continuation: continuation.clone(),
+            api_key: api_key.clone(),
+            client_version: client_version.clone(),
+            oldest_published_at,
+            max_pages: 1,
+            skip_known_pages: false,
+            archive_only: archive,
+        };
+
+        match service.feeds().backfill_youtube(&feed.id, opts).await {
+            Ok(page) => {
+                pages_fetched = pages_fetched.saturating_add(page.pages_fetched);
+                videos_seen = videos_seen.saturating_add(page.videos_seen);
+                inserted = inserted.saturating_add(page.inserted);
+                linked = linked.saturating_add(page.linked);
+                existing = existing.saturating_add(page.existing);
+                skipped_shorts = skipped_shorts.saturating_add(page.skipped_shorts);
+                continuation = page.continuation;
+                api_key = page.api_key;
+                client_version = page.client_version;
+                oldest_published_at = page.oldest_published_at;
+                has_more = page.has_more;
+
+                if !json && (full || page_limit > 1) {
+                    let linked_note = format_linked_note(page.linked);
+                    eprintln!(
+                        "  [{safe_title}] page {pages_fetched}: +{} new{linked_note}, {} existing (seen {})",
+                        page.inserted, page.existing, page.videos_seen
+                    );
+                }
+
+                if !has_more {
+                    break;
+                }
+            }
+            Err(err) => {
+                feed_error = Some(err.to_string());
+                break;
+            }
+        }
+    }
+
+    FeedBackfillItem {
+        id: feed.id.clone(),
+        title,
+        pages_fetched,
+        videos_seen,
+        inserted,
+        linked,
+        existing,
+        skipped_shorts,
+        has_more,
+        error: feed_error,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 async fn run_feeds_backfill(
     service: &RocheService,
     params: FeedBackfillCliParams<'_>,
@@ -800,93 +896,22 @@ async fn run_feeds_backfill(
         #[cfg(test)]
         let _ = feed_idx;
 
-        let title = feed.title.clone().unwrap_or_else(|| feed.url.to_string());
-        let safe_title = sanitize_terminal_text(&title);
+        let item = backfill_single_feed_cli(service, &feed, page_limit, full, archive, json).await;
+        let safe_title = sanitize_terminal_text(&item.title);
+        total_inserted = total_inserted.saturating_add(item.inserted);
+        total_linked = total_linked.saturating_add(item.linked);
+        total_existing = total_existing.saturating_add(item.existing);
+        total_skipped_shorts = total_skipped_shorts.saturating_add(item.skipped_shorts);
 
-        let mut continuation: Option<String> = None;
-        let mut api_key: Option<String> = None;
-        let mut client_version: Option<String> = None;
-        let mut pages_fetched = 0usize;
-        let mut videos_seen = 0usize;
-        let mut inserted = 0usize;
-        let mut linked = 0usize;
-        let mut existing = 0usize;
-        let mut skipped_shorts = 0usize;
-        let mut has_more = false;
-        let mut feed_error: Option<String> = None;
-
-        while pages_fetched < page_limit {
-            #[cfg(not(test))]
-            if pages_fetched > 0 {
-                tokio::time::sleep(CLI_BACKFILL_INTER_PAGE_DELAY).await;
-            }
-
-            let opts = FeedBackfillOptions {
-                continuation: continuation.clone(),
-                api_key: api_key.clone(),
-                client_version: client_version.clone(),
-                max_pages: 1,
-                skip_known_pages: false,
-                archive_only: archive,
-            };
-
-            match service.feeds().backfill_youtube(&feed.id, opts).await {
-                Ok(page) => {
-                    pages_fetched = pages_fetched.saturating_add(page.pages_fetched);
-                    videos_seen = videos_seen.saturating_add(page.videos_seen);
-                    inserted = inserted.saturating_add(page.inserted);
-                    linked = linked.saturating_add(page.linked);
-                    existing = existing.saturating_add(page.existing);
-                    skipped_shorts = skipped_shorts.saturating_add(page.skipped_shorts);
-                    continuation = page.continuation;
-                    api_key = page.api_key;
-                    client_version = page.client_version;
-                    has_more = page.has_more;
-
-                    if !json && (full || page_limit > 1) {
-                        let linked_note = format_linked_note(page.linked);
-                        eprintln!(
-                            "  [{safe_title}] page {pages_fetched}: +{} new{linked_note}, {} existing (seen {})",
-                            page.inserted, page.existing, page.videos_seen
-                        );
-                    }
-
-                    if !has_more {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    feed_error = Some(err.to_string());
-                    break;
-                }
-            }
-        }
-
-        total_inserted = total_inserted.saturating_add(inserted);
-        total_linked = total_linked.saturating_add(linked);
-        total_existing = total_existing.saturating_add(existing);
-        total_skipped_shorts = total_skipped_shorts.saturating_add(skipped_shorts);
-
-        if let Some(err_msg) = feed_error {
+        if let Some(ref err_msg) = item.error {
             failed += 1;
             if !json {
                 eprintln!(
-                    "Backfill failed '{safe_title}' after {pages_fetched} page(s): {}",
-                    sanitize_terminal_text(&err_msg)
+                    "Backfill failed '{safe_title}' after {} page(s): {}",
+                    item.pages_fetched,
+                    sanitize_terminal_text(err_msg)
                 );
             }
-            results.push(FeedBackfillItem {
-                id: feed.id,
-                title,
-                pages_fetched,
-                videos_seen,
-                inserted,
-                linked,
-                existing,
-                skipped_shorts,
-                has_more,
-                error: Some(err_msg),
-            });
         } else {
             backfilled += 1;
             if !json {
@@ -895,28 +920,17 @@ async fn run_feeds_backfill(
                     format_backfill_summary_line(
                         &safe_title,
                         archive,
-                        pages_fetched,
-                        inserted,
-                        linked,
-                        existing,
-                        skipped_shorts,
-                        has_more,
+                        item.pages_fetched,
+                        item.inserted,
+                        item.linked,
+                        item.existing,
+                        item.skipped_shorts,
+                        item.has_more,
                     )
                 );
             }
-            results.push(FeedBackfillItem {
-                id: feed.id,
-                title,
-                pages_fetched,
-                videos_seen,
-                inserted,
-                linked,
-                existing,
-                skipped_shorts,
-                has_more,
-                error: None,
-            });
         }
+        results.push(item);
     }
 
     if json {

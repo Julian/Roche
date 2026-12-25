@@ -43,8 +43,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 pub use xml_feed::parse_duration_secs;
 pub use youtube_browse::{
-    YouTubeBrowseItem, YouTubeBrowsePage, build_youtube_browse_continuation_url,
-    build_youtube_browse_post_body, is_valid_youtube_api_key, is_valid_youtube_client_version,
+    DEFAULT_YOUTUBE_CLIENT_VERSION, MAX_YOUTUBE_CONTINUATION_LEN, YouTubeBrowseItem,
+    YouTubeBrowsePage, build_youtube_browse_continuation_url, build_youtube_browse_post_body,
+    clamp_channel_backfill_timestamp, is_valid_youtube_api_key, is_valid_youtube_client_version,
     is_valid_youtube_continuation_token, parse_youtube_browse_continuation,
     parse_youtube_browse_continuation_with_options, parse_youtube_browse_html,
     parse_youtube_browse_html_with_options,

@@ -2,6 +2,7 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
@@ -338,7 +339,9 @@ private fun buildNewFeedSourceEntity(
     return FeedSourceEntity(
         collectionId = targetId,
         feedUrl = trimmedUrl,
-        siteUrl = fsDto.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl),
+        siteUrl =
+            fsDto.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+                ?: deriveYoutubeFeedExternalUrl(trimmedUrl),
         sourceType = fsDto.sourceType.ifBlank { DEFAULT_FEED_SOURCE_TYPE },
         feedTitle = cleanFsTitle ?: cleanEntryTitle,
         language = fsDto.language?.trim()?.takeIf { it.isNotEmpty() },
@@ -457,12 +460,14 @@ private fun resolveMergedFeedSiteUrl(
     val incomingMatchesUrl =
         txCtx.canonicalizeSyncUrlCached(fsDto.feedUrl) ==
             txCtx.canonicalizeSyncUrlCached(resolvedFeedUrl)
-    return when {
-        urlChanged -> incomingSiteUrl
-        !incomingMatchesUrl -> existingSiteUrl
-        configWins -> incomingSiteUrl ?: existingSiteUrl
-        else -> existingSiteUrl ?: incomingSiteUrl
-    }
+    val resolved =
+        when {
+            urlChanged -> incomingSiteUrl
+            !incomingMatchesUrl -> existingSiteUrl
+            configWins -> incomingSiteUrl ?: existingSiteUrl
+            else -> existingSiteUrl ?: incomingSiteUrl
+        }
+    return resolved ?: deriveYoutubeFeedExternalUrl(resolvedFeedUrl)
 }
 
 private fun resolveMergedFeedPollTelemetry(

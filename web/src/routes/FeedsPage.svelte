@@ -35,12 +35,17 @@
   } from '../lib/utils/feedSort';
   import { feedInboxHref } from '../lib/utils/searchFeeds';
   import { matchesFeedFilter } from '../lib/utils/textSearch';
-  import { isYouTubeChannelInput } from '../lib/utils/video';
+  import {
+    computeInitialBackfillMaxPages,
+    DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
+    describeFeedExternalLink,
+    isYouTubeChannelInput,
+  } from '../lib/utils/video';
   import {
     computeBackfillUnreadDelta,
     shouldRefreshAfterFeedUpdate,
   } from '../lib/utils/inboxUnread';
-  import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
+  import { sharedYouTubeBackfill } from '../lib/utils/youtubeBackfill.svelte';
   import { isFeedEditDraftDirty, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
@@ -119,7 +124,7 @@
   let editModalTriggerEl = $state<HTMLElement | null>(null);
   let feedsHeadingEl = $state<HTMLHeadingElement | null>(null);
   let busyIds = $state<Set<string>>(new Set());
-  const ytBackfill = new YouTubeBackfillController();
+  const ytBackfill = sharedYouTubeBackfill;
 
   // Per-kind view mode state
   const viewMode = createScopedViewMode({
@@ -444,7 +449,17 @@
 
   async function handleBackfillFeed(feed: Feed): Promise<void> {
     if (busyIds.has(feed.id)) return;
+    const existingCursor = ytBackfill.cursorFor(feed.id, {
+      url: feed.url,
+      includeShorts: Boolean(feed.include_shorts),
+    });
+    const maxPages = existingCursor?.continuation
+      ? DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES
+      : computeInitialBackfillMaxPages(feed.entry_count ?? 0);
     await ytBackfill.backfill(feed.id, {
+      maxPages,
+      feedUrl: feed.url,
+      includeShorts: Boolean(feed.include_shorts),
       onSuccess: async (response, addedToFeed) => {
         const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
         const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
@@ -452,7 +467,11 @@
           refresh.adjustUnread(unreadDelta);
         }
         if (addedToFeed > 0) {
-          await loadFeeds({ preserveOpenDrafts: true });
+          if (feedsFetch.destroyed) {
+            refresh.invalidateData();
+          } else {
+            await loadFeeds({ preserveOpenDrafts: true });
+          }
         }
       },
     });
@@ -462,6 +481,9 @@
     busyIds = new Set([...busyIds, feed.id]);
     try {
       await endpoints.feeds.refresh(feed.id, { background: true });
+      if (ytBackfill.cursorFor(feed.id)?.hasMore === false) {
+        ytBackfill.clearFeed(feed.id);
+      }
       refresh.startPolling();
       toast.show(`Refreshing '${displayFeedLabel(feed)}'…`);
     } catch (err) {
@@ -704,8 +726,12 @@
           {@const draft = editDrafts[feed.id]}
           {@const busy = busyIds.has(feed.id)}
           {@const backfilling = ytBackfill.isBusy(feed.id)}
-          {@const backfillCursor = ytBackfill.cursorFor(feed.id)}
+          {@const backfillCursor = ytBackfill.cursorFor(feed.id, {
+            url: feed.url,
+            includeShorts: Boolean(feed.include_shorts),
+          })}
           {@const title = displayFeedLabel(feed)}
+          {@const externalLink = describeFeedExternalLink(feed)}
           {@const statsLabel = formatFeedStatsLabel(feed)}
           {@const latestAge = feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : ''}
           <li class="feed-card" class:is-paused={!feed.is_active}>
@@ -746,7 +772,18 @@
                   {/if}
                 </div>
                 <div class="feed-meta">
-                  <span>{extractDisplayHost(feed.url) ?? feed.url}</span>
+                  {#if externalLink}
+                    <a
+                      class="feed-meta-external-link"
+                      href={externalLink.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {externalLink.shortLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+                    </a>
+                  {:else}
+                    <span>{extractDisplayHost(feed.url) ?? feed.url}</span>
+                  {/if}
                   {#if statsLabel}
                     <span>· {statsLabel}</span>
                   {/if}
@@ -998,7 +1035,10 @@
       idPrefix={`modal-feed-${modalFeed.id}`}
       busy={busyIds.has(modalFeed.id)}
       backfilling={ytBackfill.isBusy(modalFeed.id)}
-      backfillCursor={ytBackfill.cursorFor(modalFeed.id)}
+      backfillCursor={ytBackfill.cursorFor(modalFeed.id, {
+        url: modalFeed.url,
+        includeShorts: Boolean(modalFeed.include_shorts),
+      })}
       showQuickActions={true}
       statsLabel={formatFeedStatsLabel(modalFeed)}
       onSubmit={(e) => void handleSaveFeed(e, modalFeed, { closeModalOnSuccess: true })}
@@ -1063,6 +1103,12 @@
   }
 
   .feed-card.is-paused {
+    background: var(--paper);
+    border-style: dashed;
+  }
+
+  .feed-card.is-paused :global(.feed-list-avatar),
+  .feed-card.is-paused :global(.feed-favicon) {
     opacity: 0.72;
   }
 
@@ -1098,9 +1144,36 @@
   }
 
   .feed-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.15rem 0.35rem;
     font-size: 0.8rem;
     color: var(--ink-faint);
-    margin-top: 0.15rem;
+    margin-top: 0.2rem;
+  }
+
+  .feed-meta-external-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.18em;
+    min-height: 24px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .feed-meta-external-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+
+  @media (pointer: coarse) {
+    .feed-meta-external-link {
+      min-height: 44px;
+      min-width: 44px;
+    }
   }
 
   .feed-error {

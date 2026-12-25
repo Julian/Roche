@@ -556,6 +556,24 @@ mod tests {
                 .to_owned();
         assert!(feed_is_placeholder_title(Some("youtube.com".to_owned()), yt_feed.clone()));
         assert!(!feed_is_placeholder_title(Some("3Blue1Brown".to_owned()), yt_feed));
+
+        // >4 KB YouTube continuation token + hex-escaped mobile HTML round-trip across FFI
+        let big_token = "4qmFsg".to_owned() + &"a".repeat(5_000);
+        assert!(youtube_is_valid_continuation_token(big_token.clone()));
+        assert!(youtube_build_browse_post_body(big_token, None).is_ok());
+        let mobile_html = concat!(
+            "<html><body><script>var ytInitialData = '\\x7b\\x22contents\\x22:\\x7b",
+            "\\x22singleColumnBrowseResultsRenderer\\x22:\\x7b\\x22tabs\\x22:[\\x7b\\x22tabRenderer\\x22:",
+            "\\x7b\\x22selected\\x22:true,\\x22content\\x22:\\x7b\\x22richGridRenderer\\x22:",
+            "\\x7b\\x22contents\\x22:[\\x7b\\x22videoWithContextRenderer\\x22:\\x7b",
+            "\\x22videoId\\x22:\\x22aircAruvnKk\\x22,\\x22headline\\x22:\\x7b\\x22simpleText\\x22:\\x22Talk\\x22\\x7d",
+            "\\x7d\\x7d]\\x7d\\x7d\\x7d\\x7d]\\x7d\\x7d\\x7d';</script></body></html>"
+        );
+        let parsed =
+            youtube_parse_browse_html(mobile_html.to_owned(), 1_750_000_000, false, None).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].video_id, "aircAruvnKk");
+        assert_eq!(parsed.items[0].title, "Talk");
     }
 
     #[test]

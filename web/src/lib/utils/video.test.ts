@@ -9,8 +9,11 @@ import {
   addItemToQueue,
   attachProseVideoEmbedHandlers,
   backfillYouTubeFeed,
+  computeInitialBackfillMaxPages,
   computeVideoResumeSeconds,
+  DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
   defaultQueueCollectionIdForItem,
+  describeFeedExternalLink,
   externalOnlyVideoHref,
   extractYouTubeVideoId,
   formatBackfillToast,
@@ -21,6 +24,8 @@ import {
   isYouTubeVideoUrl,
   removeItemFromQueue,
   resolveDirectVideoUrl,
+  resolveFeedExternalHref,
+  resolveFeedExternalLabel,
   shouldAutoBackfillYouTube,
   videoExternalHref,
 } from './video';
@@ -303,13 +308,38 @@ describe('video and YouTube utilities', () => {
     expect(
       formatBackfillToast(
         backfillRes({
+          pages_fetched: 1,
+          videos_seen: 30,
+          existing: 30,
+          has_more: true,
+        }),
+      ),
+    ).toBe('No new older videos on that page — click again to keep loading');
+
+    expect(
+      formatBackfillToast(
+        backfillRes({
           pages_fetched: 3,
           videos_seen: 90,
           existing: 90,
           has_more: true,
         }),
       ),
-    ).toBe('No new older videos on that page — click again to keep loading');
+    ).toBe('Checked 3 pages with no new older videos — click again to keep loading');
+
+    expect(
+      formatBackfillToast(
+        backfillRes({
+          pages_fetched: 1,
+          videos_seen: 12,
+          inserted: 0,
+          linked: 4,
+          existing: 8,
+          has_more: true,
+        }),
+        { visibleAdded: 0, status: 'new' },
+      ),
+    ).toBe('Linked 4 already-seen videos — switch to All to view');
 
     const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
       feed_id: 'yt-1',
@@ -321,6 +351,7 @@ describe('video and YouTube utilities', () => {
       continuation: 'tok-2',
       api_key: 'key-1',
       client_version: '2.20260101',
+      oldest_published_at: '2025-05-01T12:00:00Z',
       has_more: true,
     });
 
@@ -329,17 +360,21 @@ describe('video and YouTube utilities', () => {
       continuation: null,
       api_key: null,
       client_version: null,
-      max_pages: 3,
+      oldest_published_at: null,
+      max_pages: DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
       skip_known_pages: true,
     });
     expect(first.nextCursor).toEqual({
       continuation: 'tok-2',
       apiKey: 'key-1',
       clientVersion: '2.20260101',
+      oldestPublishedAt: '2025-05-01T12:00:00Z',
       hasMore: true,
       loadedOnce: true,
       failed: false,
       consecutiveZeroInserts: 0,
+      feedUrl: null,
+      includeShorts: null,
     });
 
     postSpy.mockResolvedValueOnce({
@@ -352,6 +387,7 @@ describe('video and YouTube utilities', () => {
       continuation: 'tok-3',
       api_key: 'key-1',
       client_version: '2.20260101',
+      oldest_published_at: '2025-05-01T11:59:45Z',
       has_more: true,
     });
 
@@ -360,14 +396,16 @@ describe('video and YouTube utilities', () => {
       continuation: 'tok-2',
       api_key: 'key-1',
       client_version: '2.20260101',
-      max_pages: 3,
+      oldest_published_at: '2025-05-01T12:00:00Z',
+      max_pages: DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
       skip_known_pages: true,
     });
+    expect(second.nextCursor.oldestPublishedAt).toBe('2025-05-01T11:59:45Z');
     expect(second.nextCursor.hasMore).toBe(true);
     expect(second.nextCursor.loadedOnce).toBe(true);
     expect(second.nextCursor.consecutiveZeroInserts).toBe(1);
 
-    // Existing videos newly linked into a playlist reset consecutiveZeroInserts
+    // Existing videos newly linked into a playlist reset consecutiveZeroInserts; !has_more clears oldestPublishedAt
     postSpy.mockResolvedValueOnce({
       feed_id: 'yt-1',
       pages_fetched: 1,
@@ -376,16 +414,145 @@ describe('video and YouTube utilities', () => {
       linked: 12,
       existing: 8,
       skipped_shorts: 0,
-      continuation: 'tok-4',
+      continuation: null,
       api_key: 'key-1',
       client_version: '2.20260101',
-      has_more: true,
+      oldest_published_at: '2025-04-01T00:00:00Z',
+      has_more: false,
     });
 
-    const third = await backfillYouTubeFeed('yt-1', second.nextCursor);
+    const third = await backfillYouTubeFeed('yt-1', second.nextCursor, { maxPages: 18 });
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/v1/feeds/yt-1/backfill',
+      expect.objectContaining({ max_pages: 18 }),
+    );
     expect(third.nextCursor.consecutiveZeroInserts).toBe(0);
     expect(third.nextCursor.failed).toBe(false);
-    expect(third.nextCursor.continuation).toBe('tok-4');
+    expect(third.nextCursor.continuation).toBeNull();
+    expect(third.nextCursor.oldestPublishedAt).toBeNull();
+  });
+
+  it('resolves safe external links and labels for YouTube channels, playlists, Unicode handles, and site_url feeds', () => {
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw');
+
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?playlist_id=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab');
+
+    // Trailing slash on /playlist/ and empty playlist_id fallback to list
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/playlist/?playlist_id=&list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab');
+
+    // XML site_url is normalized instead of opening raw Atom XML
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+        site_url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+      }),
+    ).toBe('https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw');
+
+    // Percent-encoded Unicode handle, legacy /c/, /user/, and ?user= feeds
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/@caf%C3%A9/videos',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/@caf%C3%A9');
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/c/3Blue1Brown',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/c/3Blue1Brown');
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?user=Computerphile',
+        site_url: null,
+      }),
+    ).toBe('https://www.youtube.com/user/Computerphile');
+
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+        site_url: 'https://m.youtube.com/@3Blue1Brown',
+      }),
+    ).toBe('https://www.youtube.com/@3Blue1Brown');
+
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'rss',
+        url: 'https://blog.example.com/feed.xml',
+        site_url: 'https://blog.example.com/',
+      }),
+    ).toBe('https://blog.example.com/');
+
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'rss',
+        url: 'https://blog.example.com/feed.xml',
+        site_url: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveFeedExternalHref({
+        feed_type: 'rss',
+        url: 'https://blog.example.com/feed.xml',
+        site_url: 'javascript:alert(1)',
+      }),
+    ).toBeNull();
+
+    // describeFeedExternalLink derives labels from resolved href (handles playlists and YouTube feeds with external site_url)
+    expect(
+      describeFeedExternalLink({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?playlist_id=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+        site_url: null,
+      }),
+    ).toEqual({
+      href: 'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
+      buttonLabel: 'Open Playlist on YouTube',
+      shortLabel: 'YouTube',
+      srAction: 'open playlist on YouTube',
+    });
+    expect(
+      describeFeedExternalLink({
+        feed_type: 'youtube',
+        url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+        site_url: 'https://www.3blue1brown.com/',
+      }),
+    ).toEqual({
+      href: 'https://www.3blue1brown.com/',
+      buttonLabel: 'Open Site',
+      shortLabel: '3blue1brown.com',
+      srAction: 'open site',
+    });
+    expect(
+      resolveFeedExternalLabel({ feed_type: 'youtube', url: '', site_url: null }),
+    ).toBe('Open on YouTube');
+    expect(
+      resolveFeedExternalLabel({ feed_type: 'rss', url: '', site_url: 'https://example.com' }),
+    ).toBe('Open Site');
   });
 
   it('guards auto-scroll YouTube backfill against DB pagination, errors, and zero-insert spin', () => {
@@ -394,14 +561,21 @@ describe('video and YouTube utilities', () => {
       hasMoreDbPages: false,
       loading: false,
       isBackfilling: false,
+      hasError: false,
       itemCount: 15,
       hasNarrowingFilters: false,
       status: 'new',
       cursor: null,
     };
 
+    expect(computeInitialBackfillMaxPages(0)).toBe(DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES);
+    expect(computeInitialBackfillMaxPages(100)).toBe(DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES);
+    expect(computeInitialBackfillMaxPages(400)).toBe(18);
+    expect(computeInitialBackfillMaxPages(5000)).toBe(50);
+
     expect(shouldAutoBackfillYouTube(base)).toBe(true);
     expect(shouldAutoBackfillYouTube({ ...base, status: 'all' })).toBe(true);
+    expect(shouldAutoBackfillYouTube({ ...base, hasError: true })).toBe(false);
     expect(shouldAutoBackfillYouTube({ ...base, isYouTubeFeed: false })).toBe(false);
     expect(shouldAutoBackfillYouTube({ ...base, hasMoreDbPages: true })).toBe(false);
     expect(shouldAutoBackfillYouTube({ ...base, loading: true })).toBe(false);

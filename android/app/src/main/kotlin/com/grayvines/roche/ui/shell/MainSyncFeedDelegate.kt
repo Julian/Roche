@@ -8,7 +8,9 @@ import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.feeds.YoutubeBackfillPartialFailureException
 import com.grayvines.roche.data.feeds.YoutubeBackfillResult
+import com.grayvines.roche.data.feeds.matchesFeed
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.RocheProblemTypes
@@ -171,8 +173,13 @@ internal class MainSyncFeedDelegate(
     }
 
     private suspend fun performBackfillYoutubeFeed(feedId: String, silent: Boolean = false) {
+        if (host.currentTransientState().backfillingFeedId != null) return
+        val liveIdentity = host.repository.feeds.loadFeedBackfillIdentity(feedId) ?: return
         val current = host.currentTransientState()
-        val existingCursor = current.feedBackfillCursors[feedId]
+        val rawCursor = current.feedBackfillCursors[feedId]
+        val existingCursor = rawCursor?.takeIf { cursor ->
+            cursor.matchesFeed(liveIdentity.first, liveIdentity.second)
+        }
         if (!canStartYoutubeBackfill(current.backfillingFeedId, existingCursor, silent)) {
             if (!silent && existingCursor?.hasMore == false) {
                 host.showStatusMessage("All available videos loaded")
@@ -184,7 +191,15 @@ internal class MainSyncFeedDelegate(
         val requestCursor = existingCursor?.takeIf {
             !it.continuation.isNullOrBlank() && !it.apiKey.isNullOrBlank()
         }
-        host.updateTransient { it.copy(backfillingFeedId = feedId) }
+        host.updateTransient { state ->
+            val cleanedCursors =
+                if (rawCursor != null && existingCursor == null) {
+                    state.feedBackfillCursors - feedId
+                } else {
+                    state.feedBackfillCursors
+                }
+            state.copy(backfillingFeedId = feedId, feedBackfillCursors = cleanedCursors)
+        }
         try {
             runSuspendCatching {
                 host.repository.feeds.backfillYoutubeFeed(
@@ -198,12 +213,17 @@ internal class MainSyncFeedDelegate(
                     applyBackfillSuccess(host, feedId, outcome, silent, isStillValid)
                 }
                 .onFailure { error ->
+                    val failedBaseCursor =
+                        (error as? YoutubeBackfillPartialFailureException)?.progressedCursor
+                            ?: existingCursor
                     applyBackfillFailure(
-                        host,
-                        feedId,
-                        existingCursor,
-                        formatErrorDetail(error, "unreachable"),
-                        isStillValid,
+                        host = host,
+                        feedId = feedId,
+                        existingCursor = failedBaseCursor,
+                        detail = formatErrorDetail(error, "unreachable"),
+                        isStillValid = isStillValid,
+                        feedUrl = liveIdentity.first,
+                        includeShorts = liveIdentity.second,
                     )
                 }
         } finally {
@@ -643,12 +663,20 @@ internal const val SYNC_STOPPED_MESSAGE = "Sync stopped — synced items kept"
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"
 
-internal fun formatYoutubeBackfillBanner(result: YoutubeBackfillResult): String =
-    when {
-        result.inserted > 0 -> formatLoadedOlderVideosBanner(result.inserted)
+internal fun formatYoutubeBackfillBanner(result: YoutubeBackfillResult): String {
+    val added = result.inserted + result.linked
+    return when {
+        result.inserted > 0 -> formatLoadedOlderVideosBanner(added)
+        result.linked > 0 -> formatLinkedExistingVideosBanner(result.linked)
         !result.cursor.hasMore -> "All available videos loaded"
         else -> "No new older videos found · Tap again to look further back"
     }
+}
+
+private fun formatLinkedExistingVideosBanner(linked: Int): String {
+    val noun = if (linked == 1) "existing video" else "existing videos"
+    return "Linked $linked $noun"
+}
 
 private fun formatLoadedOlderVideosBanner(inserted: Int): String {
     val noun = if (inserted == 1) "older video" else "older videos"
@@ -672,10 +700,17 @@ internal fun applyBackfillSuccess(
     silent: Boolean,
     isStillValid: () -> Boolean = { true },
 ) {
+    if (outcome.aborted) {
+        host.updateTransient { state ->
+            clearStaleBackfillingFeed(state, feedId)
+                .copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
+        }
+        return
+    }
     val updatedCursor =
         outcome.cursor.copy(
             lastFailed = false,
-            autoPaused = outcome.inserted == 0 && outcome.cursor.hasMore,
+            autoPaused = outcome.inserted + outcome.linked == 0 && outcome.cursor.hasMore,
         )
     val banner = if (silent) null else formatYoutubeBackfillBanner(outcome)
     host.updateTransient { state ->
@@ -712,15 +747,23 @@ internal fun applyBackfillFailure(
     existingCursor: YoutubeBackfillCursor?,
     detail: String,
     isStillValid: () -> Boolean = { true },
+    feedUrl: String? = null,
+    includeShorts: Boolean? = null,
 ) {
     val failedCursor =
-        existingCursor?.copy(lastFailed = true)
+        existingCursor?.copy(
+            lastFailed = true,
+            feedUrl = existingCursor.feedUrl ?: feedUrl,
+            includeShorts = existingCursor.includeShorts ?: includeShorts,
+        )
             ?: YoutubeBackfillCursor(
                 continuation = null,
                 apiKey = null,
                 clientVersion = null,
                 hasMore = true,
                 lastFailed = true,
+                feedUrl = feedUrl,
+                includeShorts = includeShorts,
             )
     host.updateTransient { state ->
         if (isStillValid()) {

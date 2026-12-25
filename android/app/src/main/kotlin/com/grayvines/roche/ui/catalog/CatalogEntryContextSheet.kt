@@ -31,8 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -636,7 +638,13 @@ private fun buildExternalContextActions(
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
-    val cleanUrl = entry.url?.trim()?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
+    val cleanUrl =
+        entry.url
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
+            ?.let { raw ->
+                if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
+            }
     val wikiUrl = presentation.wikiUrl
     val shareUrl = cleanUrl ?: wikiUrl
     if (shareUrl != null) {

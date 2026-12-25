@@ -6,6 +6,7 @@ mod import_export;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
+use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -50,6 +51,7 @@ pub struct FeedBackfillOptions {
     pub continuation: Option<String>,
     pub api_key: Option<String>,
     pub client_version: Option<String>,
+    pub oldest_published_at: Option<UtcDateTime>,
     pub max_pages: usize,
     pub skip_known_pages: bool,
     pub archive_only: bool,
@@ -61,6 +63,7 @@ impl Default for FeedBackfillOptions {
             continuation: None,
             api_key: None,
             client_version: None,
+            oldest_published_at: None,
             max_pages: 1,
             skip_known_pages: false,
             archive_only: false,
@@ -82,6 +85,9 @@ pub struct FeedBackfillResult {
     pub continuation: Option<String>,
     pub api_key: Option<String>,
     pub client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub oldest_published_at: Option<UtcDateTime>,
     pub has_more: bool,
 }
 

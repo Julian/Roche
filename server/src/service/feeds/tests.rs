@@ -542,6 +542,7 @@ async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handle
                 continuation: res1.continuation.clone(),
                 api_key: res1.api_key.clone(),
                 client_version: res1.client_version.clone(),
+                oldest_published_at: res1.oldest_published_at,
                 max_pages: 3,
                 skip_known_pages: true,
                 archive_only: true,
@@ -924,7 +925,7 @@ async fn test_youtube_backfill_linked_skip_known_pages_channel_title_retention_a
     assert_eq!(pl_second.existing, 1);
     assert!(!pl_second.has_more);
 
-    // 3. Oversized continuation token (> 4096 bytes) returns BadRequest
+    // 3. Oversized continuation token (> MAX_YOUTUBE_CONTINUATION_BYTES) returns BadRequest
     let oversized_err = svc
         .feeds()
         .backfill_youtube(
@@ -938,6 +939,526 @@ async fn test_youtube_backfill_linked_skip_known_pages_channel_title_retention_a
         .await
         .unwrap_err();
     assert!(matches!(oversized_err, AppError::BadRequest(_)));
+}
+
+struct LargeTokenFetcher {
+    browse_url: String,
+    page1_html: String,
+    long_tok_p2: String,
+    long_tok_p3: String,
+    page2_json: String,
+    page3_json: String,
+}
+
+impl FeedFetcher for LargeTokenFetcher {
+    fn fetch_feed(&self, url: &Url) -> impl std::future::Future<Output = anyhow::Result<String>> {
+        std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed {url}")))
+    }
+
+    fn fetch_html(
+        &self,
+        url: &Url,
+    ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> {
+        let result = (url.as_str() == self.browse_url).then(|| self.page1_html.clone());
+        std::future::ready(Ok(result))
+    }
+
+    fn post_json(
+        &self,
+        _url: &Url,
+        json_body: &str,
+    ) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> {
+        let result = if json_body.contains(&self.long_tok_p2) {
+            Some(self.page2_json.clone())
+        } else if json_body.contains(&self.long_tok_p3) {
+            Some(self.page3_json.clone())
+        } else {
+            None
+        };
+        std::future::ready(Ok(result))
+    }
+}
+
+fn build_large_token_backfill_fetcher(
+    browse_url: String,
+    long_tok_p2: &str,
+    long_tok_p3: &str,
+) -> LargeTokenFetcher {
+    let page1_html = format!(
+        r#"<!DOCTYPE html><html><head>
+            <script>ytcfg.set({{"INNERTUBE_API_KEY":"AIzaLargeTokKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"}});</script>
+        </head><body><script>
+            var ytInitialData = {{
+              "metadata": {{ "channelMetadataRenderer": {{ "title": "Long History" }} }},
+              "contents": {{ "twoColumnBrowseResultsRenderer": {{ "tabs": [{{ "tabRenderer": {{
+                "selected": true,
+                "content": {{ "richGridRenderer": {{ "contents": [
+                  {{ "richItemRenderer": {{ "content": {{ "videoRenderer": {{
+                    "videoId": "yrVidPage01",
+                    "title": {{ "simpleText": "Year Bucket Video 1" }},
+                    "publishedTimeText": {{ "simpleText": "1 year ago" }}
+                  }} }} }} }},
+                  {{ "richItemRenderer": {{ "content": {{ "videoRenderer": {{
+                    "videoId": "yrVidPage02",
+                    "title": {{ "simpleText": "Year Bucket Video 2" }},
+                    "publishedTimeText": {{ "simpleText": "1 year ago" }}
+                  }} }} }} }},
+                  {{ "continuationItemRenderer": {{ "continuationEndpoint": {{ "continuationCommand": {{
+                    "token": "{long_tok_p2}"
+                  }} }} }} }}
+                ] }} }}
+              }} }}] }} }}
+            }};
+        </script></body></html>"#
+    );
+    let page2_json = format!(
+        r#"{{
+          "onResponseReceivedActions": [{{ "appendContinuationItemsAction": {{ "continuationItems": [
+            {{ "richItemRenderer": {{ "content": {{ "videoRenderer": {{
+              "videoId": "yrVidPage03",
+              "title": {{ "simpleText": "Year Bucket Video 3" }},
+              "publishedTimeText": {{ "simpleText": "1 year ago" }}
+            }} }} }} }},
+            {{ "continuationItemRenderer": {{ "continuationEndpoint": {{ "continuationCommand": {{
+              "token": "{long_tok_p3}"
+            }} }} }} }}
+          ] }} }}]
+        }}"#
+    );
+    let page3_json = r#"{
+      "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
+        { "richItemRenderer": { "content": { "videoRenderer": {
+          "videoId": "yrVidPage04",
+          "title": { "simpleText": "Two Years Ago Video" },
+          "publishedTimeText": { "simpleText": "2 years ago" }
+        } } } }
+      ] } }]
+    }"#;
+    LargeTokenFetcher {
+        browse_url,
+        page1_html,
+        long_tok_p2: long_tok_p2.to_owned(),
+        long_tok_p3: long_tok_p3.to_owned(),
+        page2_json,
+        page3_json: page3_json.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn test_youtube_backfill_handles_large_continuation_tokens_and_monotonic_year_buckets() {
+    use crate::db::{ItemFilter, ItemStatusFilter};
+
+    let cid = "UCLargeTokenMonoTest0001";
+    let browse_url = format!("https://www.youtube.com/channel/{cid}/videos");
+    let feed_url =
+        Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}")).unwrap();
+    let long_tok_p2 = format!("4qmFsgPage2_{}", "x".repeat(4_800));
+    let long_tok_p3 = format!("4qmFsgPage3_{}", "y".repeat(4_950));
+    assert!(long_tok_p2.len() > 4_096 && long_tok_p3.len() > 4_096);
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed =
+        db.feeds().create(FeedType::Youtube, &feed_url, Some("Long History"), None).await.unwrap();
+    let fetcher = build_large_token_backfill_fetcher(browse_url, &long_tok_p2, &long_tok_p3);
+    let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+    let r1 = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions { max_pages: 1, skip_known_pages: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.inserted, 2);
+    assert!(r1.has_more);
+    assert_eq!(r1.continuation.as_deref(), Some(long_tok_p2.as_str()));
+    assert!(r1.oldest_published_at.is_some());
+
+    let r2 = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions {
+                continuation: r1.continuation,
+                api_key: r1.api_key,
+                client_version: r1.client_version,
+                oldest_published_at: r1.oldest_published_at,
+                max_pages: 1,
+                skip_known_pages: true,
+                archive_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.inserted, 1);
+    assert!(r2.has_more);
+    assert_eq!(r2.continuation.as_deref(), Some(long_tok_p3.as_str()));
+
+    let r3 = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions {
+                continuation: r2.continuation,
+                api_key: r2.api_key,
+                client_version: r2.client_version,
+                oldest_published_at: r2.oldest_published_at,
+                max_pages: 1,
+                skip_known_pages: true,
+                archive_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.inserted, 1);
+    assert!(!r3.has_more);
+
+    let ordered = svc
+        .items()
+        .list_page(&ItemFilter {
+            feed_id: Some(feed.id.clone()),
+            status: Some(ItemStatusFilter::All),
+            per_page: Some(20),
+            ..ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    let urls: Vec<&str> = ordered.items.iter().map(|i| i.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://www.youtube.com/watch?v=yrVidPage01",
+            "https://www.youtube.com/watch?v=yrVidPage02",
+            "https://www.youtube.com/watch?v=yrVidPage03",
+            "https://www.youtube.com/watch?v=yrVidPage04",
+        ]
+    );
+    assert!(ordered.items[0].published_at > ordered.items[1].published_at);
+    assert!(ordered.items[1].published_at > ordered.items[2].published_at);
+    assert!(ordered.items[2].published_at > ordered.items[3].published_at);
+}
+
+fn build_db_anchor_cycle_fetcher(browse_url: String) -> LargeTokenFetcher {
+    let page1_html = r#"<!DOCTYPE html><html><head>
+        <script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaCycleKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script>
+    </head><body><script>
+        var ytInitialData = {
+          "metadata": { "channelMetadataRenderer": { "title": "Anchor Chan" } },
+          "contents": { "twoColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+            "selected": true,
+            "content": { "richGridRenderer": { "contents": [
+              { "richItemRenderer": { "content": { "videoRenderer": {
+                "videoId": "atomAncVid1",
+                "title": { "simpleText": "Atom Exact Video" },
+                "publishedTimeText": { "simpleText": "1 year ago" }
+              } } } },
+              { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": {
+                "token": "TOK_CYCLE_A"
+              } } } }
+            ] } }
+          } }] } }
+        };
+    </script></body></html>"#;
+    let page_a = r#"{
+      "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
+        { "richItemRenderer": { "content": { "videoRenderer": {
+          "videoId": "backAncVid2",
+          "title": { "simpleText": "Older Year Video" },
+          "publishedTimeText": { "simpleText": "1 year ago" }
+        } } } },
+        { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": {
+          "token": "TOK_CYCLE_B"
+        } } } }
+      ] } }]
+    }"#;
+    let page_b = r#"{
+      "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
+        { "richItemRenderer": { "content": { "videoRenderer": {
+          "videoId": "atomAncVid1",
+          "title": { "simpleText": "Atom Exact Video" },
+          "publishedTimeText": { "simpleText": "1 year ago" }
+        } } } },
+        { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": {
+          "token": "TOK_CYCLE_A"
+        } } } }
+      ] } }]
+    }"#;
+    LargeTokenFetcher {
+        browse_url,
+        page1_html: page1_html.to_owned(),
+        long_tok_p2: "TOK_CYCLE_A".to_owned(),
+        long_tok_p3: "TOK_CYCLE_B".to_owned(),
+        page2_json: page_a.to_owned(),
+        page3_json: page_b.to_owned(),
+    }
+}
+
+async fn seed_single_atom_video(
+    db: &Db,
+    feed_id: &str,
+    channel_title: &str,
+    video_id: &str,
+    published_at: roche_core::UtcDateTime,
+) {
+    use crate::db::{PollBatch, PollItemCandidate};
+
+    db.feeds()
+        .record_poll_batch(
+            feed_id,
+            &PollBatch {
+                title: Some(channel_title.to_owned()),
+                description: None,
+                language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
+                items: vec![PollItemCandidate {
+                    title: "Atom Exact Video".to_owned(),
+                    url: Url::parse(&format!("https://www.youtube.com/watch?v={video_id}"))
+                        .unwrap(),
+                    guid: None,
+                    creators: vec![channel_title.to_owned()],
+                    published_at: Some(published_at),
+                    summary: String::new(),
+                    content_html: None,
+                    thumbnail_url: None,
+                    content_type: crate::domain::ContentType::Video,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                    podcast_meta: None,
+                    has_shared_url: false,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_youtube_backfill_anchors_against_db_timestamps_and_breaks_token_cycles() {
+    use roche_core::UtcDateTime;
+
+    use crate::db::{ItemFilter, ItemStatusFilter};
+
+    let cid = "UCDbAnchorCycleTest00001";
+    let browse_url = format!("https://www.youtube.com/channel/{cid}/videos");
+    let feed_url =
+        Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}")).unwrap();
+    let atom_ts = UtcDateTime::now() - jiff::SignedDuration::from_hours(24 * 450);
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed =
+        db.feeds().create(FeedType::Youtube, &feed_url, Some("Anchor Chan"), None).await.unwrap();
+    seed_single_atom_video(&db, &feed.id, "Anchor Chan", "atomAncVid1", atom_ts).await;
+
+    let svc =
+        RocheService::new(db.clone(), build_db_anchor_cycle_fetcher(browse_url), Config::default());
+
+    let res = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions { max_pages: 5, skip_known_pages: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.pages_fetched, 2);
+    assert_eq!(res.inserted, 1);
+
+    let items = svc
+        .items()
+        .list_page(&ItemFilter {
+            feed_id: Some(feed.id.clone()),
+            status: Some(ItemStatusFilter::All),
+            per_page: Some(10),
+            ..ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(items.items[0].url.as_str(), "https://www.youtube.com/watch?v=atomAncVid1");
+    assert_eq!(items.items[1].url.as_str(), "https://www.youtube.com/watch?v=backAncVid2");
+    assert!(items.items[1].published_at < items.items[0].published_at);
+
+    let cyc = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions {
+                continuation: res.continuation,
+                api_key: res.api_key,
+                client_version: res.client_version,
+                oldest_published_at: res.oldest_published_at,
+                max_pages: 10,
+                skip_known_pages: true,
+                archive_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cyc.pages_fetched, 2);
+    assert!(!cyc.has_more);
+    assert_eq!(cyc.oldest_published_at, None);
+
+    for bad_opts in [
+        FeedBackfillOptions { oldest_published_at: Some(atom_ts), ..Default::default() },
+        FeedBackfillOptions {
+            continuation: Some("TOK_CYCLE_A".to_owned()),
+            api_key: Some("AIzaCycleKey".to_owned()),
+            oldest_published_at: UtcDateTime::from_ymd_hms(1999, 1, 1, 0, 0, 0),
+            ..Default::default()
+        },
+        FeedBackfillOptions {
+            continuation: Some("TOK_CYCLE_A".to_owned()),
+            api_key: Some("AIzaCycleKey".to_owned()),
+            oldest_published_at: UtcDateTime::from_ymd_hms(2099, 1, 1, 0, 0, 0),
+            ..Default::default()
+        },
+    ] {
+        let err = svc.feeds().backfill_youtube(&feed.id, bad_opts).await.unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)));
+    }
+}
+
+struct MapBackfillFetcher {
+    html_by_url: HashMap<String, String>,
+    cont_by_token: HashMap<String, String>,
+}
+
+impl FeedFetcher for MapBackfillFetcher {
+    fn fetch_feed(&self, url: &Url) -> impl Future<Output = anyhow::Result<String>> {
+        std::future::ready(Err(anyhow::anyhow!("unexpected fetch_feed: {url}")))
+    }
+
+    fn fetch_html(&self, url: &Url) -> impl Future<Output = anyhow::Result<Option<String>>> {
+        std::future::ready(Ok(self.html_by_url.get(url.as_str()).cloned()))
+    }
+
+    fn post_json(
+        &self,
+        _url: &Url,
+        json_body: &str,
+    ) -> impl Future<Output = anyhow::Result<Option<String>>> {
+        let tok = serde_json::from_str::<serde_json::Value>(json_body)
+            .ok()
+            .and_then(|v| {
+                v.get("continuation").and_then(serde_json::Value::as_str).map(ToOwned::to_owned)
+            })
+            .unwrap_or_default();
+        std::future::ready(Ok(self.cont_by_token.get(&tok).cloned()))
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_youtube_backfill_ignores_out_of_range_db_anchors_and_leaves_playlists_unclamped() {
+    use roche_core::UtcDateTime;
+
+    use crate::db::{ItemFilter, ItemStatusFilter};
+
+    let cid = "UCOutOfRangeAnchor000001";
+    let browse_url = format!("https://www.youtube.com/channel/{cid}/videos");
+    let feed_url =
+        Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?channel_id={cid}")).unwrap();
+    let future_ts = UtcDateTime::now() + jiff::SignedDuration::from_hours(2);
+    let pre_2005_ts = UtcDateTime::from_ymd_hms(1998, 1, 1, 0, 0, 0).unwrap();
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed =
+        db.feeds().create(FeedType::Youtube, &feed_url, Some("Premiere Chan"), None).await.unwrap();
+    seed_single_atom_video(&db, &feed.id, "Premiere Chan", "futureVid01", future_ts).await;
+    seed_single_atom_video(&db, &feed.id, "Premiere Chan", "old1998Vid2", pre_2005_ts).await;
+
+    let chan_html = concat!(
+        r#"<html><head><script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaBoundKey","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script></head><body><script>"#,
+        r#"var ytInitialData={"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":["#,
+        r#"{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"futureVid01","title":{"simpleText":"Upcoming"}}}}},"#,
+        r#"{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"old1998Vid2","title":{"simpleText":"Old Row"}}}}},"#,
+        r#"{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"BOUND_TOK_2"}}}}"#,
+        r#"]}}}}]}}};</script></body></html>"#
+    );
+    let chan_p2 = r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"boundNewV03","title":{"simpleText":"Page 2 Video"},"publishedTimeText":{"simpleText":"2 days ago"}}}}}]}}]}"#;
+
+    let pid = "PLUnclampedPlaylist00001";
+    let pl_browse = format!("https://www.youtube.com/playlist?list={pid}");
+    let pl_feed_url =
+        Url::parse(&format!("https://www.youtube.com/feeds/videos.xml?playlist_id={pid}")).unwrap();
+    let pl_feed = db
+        .feeds()
+        .create(FeedType::Youtube, &pl_feed_url, Some("Pl Unclamped"), None)
+        .await
+        .unwrap();
+    let pl_html = concat!(
+        r#"<html><head><script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaPlKey01","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script></head><body><script>"#,
+        r#"var ytInitialData={"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"playlistVideoListRenderer":{"contents":["#,
+        r#"{"lockupViewModel":{"contentId":"plSameYr001","contentType":"LOCKUP_CONTENT_TYPE_VIDEO","metadata":{"lockupMetadataViewModel":{"title":{"content":"Pl 1"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"1 year ago"}}]}]}}}}}},"#,
+        r#"{"lockupViewModel":{"contentId":"plSameYr002","contentType":"LOCKUP_CONTENT_TYPE_VIDEO","metadata":{"lockupMetadataViewModel":{"title":{"content":"Pl 2"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"1 year ago"}}]}]}}}}}},"#,
+        r#"{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"PL_NEXT_TOK"}}}}"#,
+        r#"]}}]}}]}}}}]}}};</script></body></html>"#
+    );
+
+    let fetcher = MapBackfillFetcher {
+        html_by_url: HashMap::from([
+            (browse_url, chan_html.to_owned()),
+            (pl_browse, pl_html.to_owned()),
+        ]),
+        cont_by_token: HashMap::from([("BOUND_TOK_2".to_owned(), chan_p2.to_owned())]),
+    };
+    let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+    // Page 1 sees only future + pre-2005 DB rows -> must emit oldest_published_at = None so page 2 succeeds
+    let p1 = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions { max_pages: 1, skip_known_pages: false, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert!(p1.has_more);
+    assert_eq!(p1.oldest_published_at, None);
+
+    let p2 = svc
+        .feeds()
+        .backfill_youtube(
+            &feed.id,
+            FeedBackfillOptions {
+                continuation: p1.continuation,
+                api_key: p1.api_key,
+                client_version: p1.client_version,
+                oldest_published_at: p1.oldest_published_at,
+                max_pages: 1,
+                skip_known_pages: false,
+                archive_only: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(p2.inserted, 1);
+
+    // Playlist backfill keeps same-bucket timestamps unclamped and omits oldest_published_at even when has_more = true
+    let pl_res = svc
+        .feeds()
+        .backfill_youtube(
+            &pl_feed.id,
+            FeedBackfillOptions { max_pages: 1, skip_known_pages: false, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert!(pl_res.has_more);
+    assert_eq!(pl_res.oldest_published_at, None);
+    let pl_items = svc
+        .items()
+        .list_page(&ItemFilter {
+            feed_id: Some(pl_feed.id),
+            status: Some(ItemStatusFilter::All),
+            per_page: Some(10),
+            ..ItemFilter::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pl_items.items.len(), 2);
+    assert_eq!(pl_items.items[0].published_at, pl_items.items[1].published_at);
 }
 
 #[tokio::test]

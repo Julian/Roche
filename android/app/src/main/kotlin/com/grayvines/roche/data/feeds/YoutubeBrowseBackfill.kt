@@ -17,7 +17,7 @@ import uniffi.roche_core_ffi.youtubeIsValidContinuationToken
 import uniffi.roche_core_ffi.youtubeParseBrowseContinuation
 import uniffi.roche_core_ffi.youtubeParseBrowseHtml
 
-internal const val DEFAULT_YT_CLIENT_VERSION = "2.20260101.00.00"
+internal const val DEFAULT_YT_CLIENT_VERSION = "2.20260401.00.00"
 private const val CONTENT_TYPE_VIDEO = "video"
 
 internal data class YoutubeBrowsePage(

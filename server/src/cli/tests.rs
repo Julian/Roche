@@ -922,6 +922,40 @@ async fn test_cli_feeds_backfill_full_archive_all_and_offline_guard() {
         .unwrap();
     assert_eq!(items.items.len(), 2);
     assert!(items.items.iter().all(|i| i.inbox_state == InboxState::Dismissed));
+
+    // Multi-token continuation cycle (P1 -> CYC_A -> CYC_B -> CYC_A) must stop cleanly with has_more = false
+    let cyc_cid = "UCCycleCliTestChan000001";
+    let cyc_browse = format!("https://www.youtube.com/channel/{cyc_cid}/videos");
+    let cyc_p1 = r#"<html><head><script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaCliCyc","INNERTUBE_CLIENT_VERSION":"2.20260401.00.00"});</script></head><body><script>var ytInitialData={"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"cliCycVid01","title":{"simpleText":"Cyc 1"}}}}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"CLI_CYC_A"}}}}]}}}}]}}};</script></body></html>"#;
+    let cyc_a = r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"cliCycVid02","title":{"simpleText":"Cyc 2"}}}}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"CLI_CYC_B"}}}}]}}]}"#;
+    let cyc_b = r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"CLI_CYC_A"}}}}]}}]}"#;
+    let cyc_fetcher = CliBackfillFetcher {
+        html: HashMap::from([(cyc_browse, cyc_p1.to_owned())]),
+        cont: HashMap::from([
+            ("CLI_CYC_A".to_owned(), cyc_a.to_owned()),
+            ("CLI_CYC_B".to_owned(), cyc_b.to_owned()),
+        ]),
+    };
+    let cyc_feed = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &url::Url::parse(&format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={cyc_cid}"
+            ))
+            .unwrap(),
+            Some("Cycle Chan"),
+            None,
+        )
+        .await
+        .unwrap();
+    let cyc_service = RocheService::new(db.clone(), cyc_fetcher, Config::default());
+    let cyc_item =
+        feeds::backfill_single_feed_cli(&cyc_service, &cyc_feed, 10, true, false, true).await;
+    assert_eq!(cyc_item.error, None);
+    assert_eq!(cyc_item.pages_fetched, 3);
+    assert_eq!(cyc_item.inserted, 2);
+    assert!(!cyc_item.has_more);
 }
 
 #[test]

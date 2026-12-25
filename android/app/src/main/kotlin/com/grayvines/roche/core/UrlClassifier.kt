@@ -60,6 +60,28 @@ internal fun buildYoutubePlaylistFeedUrl(playlistId: String): String =
 internal fun buildYoutubePlaylistUrl(playlistId: String): String =
     "https://www.youtube.com/playlist?list=${playlistId.trim()}"
 
+internal fun deriveYoutubeFeedExternalUrl(feedUrl: String): String? =
+    extractYoutubeFeedChannelId(feedUrl)?.let(::buildYoutubeChannelUrl)
+        ?: extractYoutubePlaylistId(feedUrl)?.let(::buildYoutubePlaylistUrl)
+
+internal fun resolveFeedExternalUrl(feedUrl: String, siteUrl: String?): String {
+    val cleanSite = siteUrl?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanSite != null && !isYoutubeFeedUrl(cleanSite)) {
+        return if (isYoutubeUrl(cleanSite)) canonicalizeYoutubeWebUrl(cleanSite) else cleanSite
+    }
+    return cleanSite?.let(::deriveYoutubeFeedExternalUrl)
+        ?: deriveYoutubeFeedExternalUrl(feedUrl)
+        ?: cleanSite
+        ?: feedUrl
+}
+
+internal fun resolveFeedExternalLabel(resolvedUrl: String): String =
+    when {
+        extractYoutubePlaylistId(resolvedUrl) != null -> "Open Playlist on YouTube ↗"
+        isYoutubeUrl(resolvedUrl) -> "Open on YouTube ↗"
+        else -> "Open Feed / Site URL ↗"
+    }
+
 internal fun isYoutubeChannelOrFeed(rawInput: String): Boolean = urlIsYoutubeChannelOrFeed(rawInput)
 
 internal fun isArxivUrl(url: String): Boolean = urlIsArxiv(url)

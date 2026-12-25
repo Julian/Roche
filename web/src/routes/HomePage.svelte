@@ -51,11 +51,15 @@
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch, isAbortError, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
+    computeInitialBackfillMaxPages,
+    DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
+    describeFeedExternalLink,
     externalOnlyVideoHref,
+    formatBackfillToast,
     isVideoItem,
     shouldAutoBackfillYouTube,
   } from '../lib/utils/video';
-  import { YouTubeBackfillController } from '../lib/utils/youtubeBackfill.svelte';
+  import { sharedYouTubeBackfill } from '../lib/utils/youtubeBackfill.svelte';
   import {
     aspectForInboxStream,
     canSwitchInboxView,
@@ -122,7 +126,8 @@
   let batchUndoInFlight = $state(0);
   let overflowBusy = $derived(batchRequestBusy || batchUndoInFlight > 0);
   let feedInboxBusy = $state(false);
-  const ytBackfill = new YouTubeBackfillController();
+  let backfillAnnouncement = $state('');
+  const ytBackfill = sharedYouTubeBackfill;
   const kbdActionBusy = new Set<string>();
 
   let statusParam = $derived.by(() => {
@@ -140,7 +145,15 @@
   );
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
-  let activeBackfillCursor = $derived(activeFeed ? ytBackfill.cursorFor(activeFeed.id) : null);
+  let activeFeedExternalLink = $derived(describeFeedExternalLink(activeFeed));
+  let activeBackfillCursor = $derived(
+    activeFeed
+      ? ytBackfill.cursorFor(activeFeed.id, {
+          url: activeFeed.url,
+          includeShorts: Boolean(activeFeed.include_shorts),
+        })
+      : null,
+  );
   let activeBackfillBusy = $derived(activeFeed ? ytBackfill.isBusy(activeFeed.id) : false);
   let activeTag = $derived(tags.find((t) => t.id === tagParam) ?? null);
 
@@ -293,6 +306,7 @@
       hasMoreDbPages: hasMore,
       loading: streamLoading || pager.loadingMore,
       isBackfilling: activeBackfillBusy,
+      hasError: Boolean(streamError) || pager.failed,
       itemCount: items.length,
       hasNarrowingFilters,
       status: statusParam,
@@ -515,6 +529,7 @@
   $effect(() => {
     void currentFilterKey;
     untrack(() => {
+      backfillAnnouncement = '';
       abortBatchPreview();
       void loadStream({ clearOnError: true });
     });
@@ -849,28 +864,68 @@
     }
   }
 
+  function announceBackfill(message: string): void {
+    backfillAnnouncement = '';
+    queueMicrotask(() => {
+      if (!streamFetch.destroyed) {
+        backfillAnnouncement = message;
+      }
+    });
+  }
+
   async function handleBackfillYouTube(
     feed: Feed,
     options: { silent?: boolean } = {},
   ): Promise<void> {
+    const existingCursor = ytBackfill.cursorFor(feed.id, {
+      url: feed.url,
+      includeShorts: Boolean(feed.include_shorts),
+    });
+    const maxPages = existingCursor?.continuation
+      ? DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES
+      : computeInitialBackfillMaxPages(Math.max(items.length, feed.entry_count ?? 0));
     await ytBackfill.backfill(feed.id, {
       silent: options.silent,
+      maxPages,
+      feedUrl: feed.url,
+      includeShorts: Boolean(feed.include_shorts),
       onSuccess: async (response, addedToFeed) => {
         if (addedToFeed <= 0) return;
+        if (streamFetch.destroyed) {
+          const unreadDelta = computeBackfillUnreadDelta(feed, response.inserted);
+          if (unreadDelta > 0) {
+            refresh.adjustUnread(unreadDelta);
+          }
+          refresh.invalidateData();
+          return;
+        }
         const viewingBackfilledStream =
           feedParam === feed.id &&
           !hasNarrowingFilters &&
           (statusParam === 'new' || statusParam === 'all');
         if (viewingBackfilledStream) {
+          const filterKeyAtStart = currentFilterKey;
+          const visibleBefore = visibleStreamItems.length;
+          const batchOldest =
+            response.oldest_published_at ??
+            (!response.has_more ? (existingCursor?.oldestPublishedAt ?? null) : null);
+          const tailItem = items[items.length - 1];
+          const tailTimestamp = tailItem?.published_at ?? tailItem?.created_at ?? null;
+          const batchOldestMs = batchOldest ? Date.parse(batchOldest) : Number.NaN;
+          const tailMs = tailTimestamp ? Date.parse(tailTimestamp) : Number.NaN;
+          const canAppendAtTail =
+            Number.isFinite(batchOldestMs) && (!Number.isFinite(tailMs) || batchOldestMs <= tailMs);
+          let usedTailAppend = false;
           const refreshStreamAfterBackfill = async (): Promise<void> => {
-            if (!streamLoading && !pager.loadingMore && items.length >= PER_PAGE) {
+            if (canAppendAtTail && !streamLoading && !pager.loadingMore && items.length >= PER_PAGE) {
               const appendResult = await loadMoreStream({ manual: true });
               if (appendResult.completed && appendResult.freshCount > 0) {
+                usedTailAppend = true;
                 return;
               }
             }
-            // Fall back to a window reload when fewer than one page is loaded, another fetch
-            // was in flight, or backfilled items (e.g. playlists without published_at) sorted onto page 1.
+            // Reload the loaded window for playlists (null oldest_published_at), fewer than
+            // one page loaded, or when backfilled entries sort ahead of the current tail.
             await loadStream({ preserveSelection: true, preserveLoadedWindow: true });
           };
           await Promise.all([
@@ -878,6 +933,22 @@
             loadHomeWidgets(),
             loadFeedsAndTags(),
           ]);
+          if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
+          const visibleAdded = Math.max(0, visibleStreamItems.length - visibleBefore);
+          if (options.silent && visibleAdded > 0 && !usedTailAppend) {
+            announceBackfill(`Loaded ${visibleAdded} older video${visibleAdded === 1 ? '' : 's'}.`);
+          }
+          if (visibleAdded === 0 && !hasMore) {
+            ytBackfill.markAutoPaused(feed.id);
+            if (!options.silent && response.inserted === 0 && (response.linked ?? 0) > 0 && statusParam === 'new') {
+              return {
+                toastMessage: formatBackfillToast(response, {
+                  visibleAdded: 0,
+                  status: statusParam,
+                }),
+              };
+            }
+          }
         } else {
           const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
           const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
@@ -1177,7 +1248,20 @@
             size="md"
           />
         {/if}
-        <h2 bind:this={streamHeadingEl} tabindex="-1">{viewTitle}</h2>
+        <h2 bind:this={streamHeadingEl} tabindex="-1">
+          {#if activeFeed && activeFeedExternalLink}
+            <a
+              class="stream-heading-link"
+              href={activeFeedExternalLink.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {viewTitle}<span class="stream-heading-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> ({activeFeedExternalLink.srAction} in new tab)</span>
+            </a>
+          {:else}
+            {viewTitle}
+          {/if}
+        </h2>
         <span class="list-count-badge">{streamCountBadge}</span>
         {#if activeFeed && !activeFeed.show_in_inbox}
           <span class="badge badge-dismissed">Hidden from inbox</span>
@@ -1423,16 +1507,18 @@
       {/if}
 
       <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
+      <p class="sr-only" role="status" aria-live="polite">{backfillAnnouncement}</p>
     </div>
 
-    {#if activeFeed?.feed_type === 'youtube' && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
+    {#if activeFeed?.feed_type === 'youtube' && !waitingInitialPaint && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
       {@const youtubeFeed = activeFeed}
+      {@const isAutoPausedScan = (activeBackfillCursor?.consecutiveZeroInserts ?? 0) >= 1 && activeBackfillCursor?.hasMore !== false}
       <div
         class="inbox-backfill-footer"
         use:observeIntersection={{
           enabled: canAutoBackfill,
           rootMargin: '240px 0px',
-          reobserveKey: youtubeFeed.id,
+          reobserveKey: `${youtubeFeed.id}:${items.length}:${activeBackfillCursor?.continuation ?? ''}`,
           onIntersect: () => void handleBackfillYouTube(youtubeFeed, { silent: true }),
         }}
       >
@@ -1453,10 +1539,15 @@
               Loading older videos…
             {:else if activeBackfillCursor?.failed}
               Retry loading older videos
+            {:else if isAutoPausedScan}
+              Continue scanning older videos
             {:else}
               Load older videos
             {/if}
           </button>
+          {#if isAutoPausedScan && !activeBackfillBusy}
+            <p class="inbox-backfill-note" role="status">Skipped already-loaded pages</p>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -1556,7 +1647,9 @@
 
   .inbox-backfill-footer {
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
     margin: 1.35rem 0 0.5rem;
   }
 

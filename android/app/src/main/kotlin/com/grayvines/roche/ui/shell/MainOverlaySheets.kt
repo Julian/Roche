@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.generatorFor
+import com.grayvines.roche.data.feeds.cursorForFeed
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.cast.ChromecastUiState
@@ -137,7 +138,13 @@ private fun FeedContextSheetSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val contextFeed = state.contextSheetFeed ?: return
-    val hasMoreBackfill = state.feedBackfillCursors[contextFeed.id]?.hasMore != false
+    val cursor =
+        state.feedBackfillCursors.cursorForFeed(
+            contextFeed.id,
+            contextFeed.url,
+            contextFeed.includeShorts,
+        )
+    val hasMoreBackfill = cursor?.hasMore != false
     FeedContextBottomSheet(
         feed = contextFeed,
         batchDismissSummary = state.feedBatchDismissSummary,

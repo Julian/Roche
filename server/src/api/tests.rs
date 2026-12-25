@@ -2917,7 +2917,7 @@ async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
         .await
         .unwrap();
 
-    // 1. Empty body uses defaults (skip_known_pages=true, max_pages=3) -> stops after page 1 once new video inserted
+    // 1. Empty body uses defaults (skip_known_pages=true, max_pages=10) -> stops after page 1 once new video inserted
     let res1 = app
         .clone()
         .oneshot(
@@ -2940,11 +2940,12 @@ async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
     assert_eq!(body1.api_key.as_deref(), Some("AIzaApiTestKey"));
     assert!(body1.has_more);
 
-    // 2. Follow continuation with archive_only = true
+    // 2. Follow continuation with archive_only = true and oldest_published_at
     let cont_payload = serde_json::json!({
         "continuation": body1.continuation,
         "api_key": body1.api_key,
         "client_version": body1.client_version,
+        "oldest_published_at": body1.oldest_published_at,
         "archive_only": true,
     })
     .to_string();
@@ -2967,6 +2968,32 @@ async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
     assert_eq!(body2.pages_fetched, 1);
     assert_eq!(body2.inserted, 1);
     assert!(!body2.has_more);
+    assert_eq!(body2.oldest_published_at, None);
+
+    // 2b. Reject oldest_published_at without continuation and out-of-bounds timestamps
+    for bad_body in [
+        serde_json::json!({ "oldest_published_at": "2025-01-01T00:00:00Z" }),
+        serde_json::json!({
+            "continuation": "API_CONT_2",
+            "api_key": "AIzaApiTestKey",
+            "oldest_published_at": "1970-01-01T00:00:00Z",
+        }),
+    ] {
+        let bad_ts = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/feeds/{}/backfill", yt_feed.id))
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(bad_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_ts.status(), StatusCode::BAD_REQUEST);
+    }
 
     // 3. Non-YouTube feed returns 400 Bad Request
     let bad_rss = app
