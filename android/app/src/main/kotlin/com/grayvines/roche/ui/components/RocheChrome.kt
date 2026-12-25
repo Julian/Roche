@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -449,51 +451,40 @@ private fun TopHeaderTitleSlot(
         return
     }
     val haptic = LocalHapticFeedback.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.Center) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(modifier = Modifier.weight(1f, fill = false)) {
-                TopHeaderTitleCluster(
-                    title = title,
-                    subtitle = null,
-                    badgeText = null,
-                    showSwitcherCaret = true,
-                    clearTitleSemantics = true,
-                    modifier =
-                        Modifier.minimumInteractiveComponentSize()
-                            .clip(RocheShapes.Small)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                titleSwitcher.onExpandedChange(!titleSwitcher.expanded)
-                            }
-                            .semantics {
-                                heading()
-                                role = Role.DropdownList
-                                contentDescription = titleSwitcher.contentDescription
-                                stateDescription =
-                                    if (titleSwitcher.expanded) "Expanded" else "Collapsed"
-                            }
-                            .testTag(titleSwitcher.testTag),
-                    content = content,
-                )
-                RocheDropdownMenu(
-                    expanded = titleSwitcher.expanded,
-                    onDismissRequest = { titleSwitcher.onExpandedChange(false) },
-                    content = titleSwitcher.menuContent,
-                )
-            }
-            if (!badgeText.isNullOrBlank()) {
-                TopHeaderCountPill(text = badgeText)
-            }
-        }
-        TopHeaderSubtitleText(subtitle = subtitle)
+    Box(modifier = modifier) {
+        TopHeaderTitleCluster(
+            title = title,
+            subtitle = subtitle,
+            badgeText = badgeText,
+            showSwitcherCaret = true,
+            clearTitleSemantics = true,
+            modifier =
+                Modifier.minimumInteractiveComponentSize()
+                    .clip(RocheShapes.Small)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                        titleSwitcher.onExpandedChange(!titleSwitcher.expanded)
+                    }
+                    .semantics {
+                        heading()
+                        role = Role.DropdownList
+                        contentDescription = titleSwitcher.contentDescription
+                        stateDescription = if (titleSwitcher.expanded) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .testTag(titleSwitcher.testTag),
+            content = content,
+        )
+        RocheDropdownMenu(
+            expanded = titleSwitcher.expanded,
+            onDismissRequest = { titleSwitcher.onExpandedChange(false) },
+            content = titleSwitcher.menuContent,
+        )
     }
 }
 
 @Composable
-private fun TopHeaderSubtitleText(subtitle: String?, clearSemantics: Boolean = false) {
+private fun TopHeaderSubtitleText(subtitle: String?) {
     if (subtitle.isNullOrBlank()) return
     val colors = LocalRocheColors.current
     Text(
@@ -503,7 +494,6 @@ private fun TopHeaderSubtitleText(subtitle: String?, clearSemantics: Boolean = f
         fontSize = 10.5.sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier,
     )
 }
 
@@ -525,7 +515,7 @@ private fun TopHeaderTitleCluster(
             clearTitleSemantics = clearTitleSemantics,
             content = content,
         )
-        TopHeaderSubtitleText(subtitle = subtitle, clearSemantics = clearTitleSemantics)
+        TopHeaderSubtitleText(subtitle = subtitle)
     }
 }
 
@@ -567,7 +557,7 @@ private fun TopHeaderTitleRow(
             )
         }
         if (!badgeText.isNullOrBlank()) {
-            TopHeaderCountPill(text = badgeText)
+            TopHeaderCountPill(text = badgeText, clearSemantics = clearTitleSemantics)
         }
     }
 }
@@ -578,14 +568,16 @@ internal fun TopHeaderCountPill(count: Int) {
 }
 
 @Composable
-internal fun TopHeaderCountPill(text: String) {
+internal fun TopHeaderCountPill(text: String, clearSemantics: Boolean = false) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Pill
     val formattedText = text.toIntOrNull()?.let(::formatIntegerCount) ?: text
+    val semMod = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.clip(shape)
+            semMod
+                .clip(shape)
                 .background(colors.surfaceElevated)
                 .border(1.dp, colors.border, shape)
                 .padding(horizontal = 7.dp, vertical = 1.dp),
@@ -749,6 +741,61 @@ private fun resolveHeaderActionColors(
     }
 
 @Composable
+internal fun RocheActionPillVisual(
+    label: String,
+    modifier: Modifier = Modifier,
+    style: RocheButtonStyle = RocheButtonStyle.SECONDARY,
+    horizontalPadding: Dp = 14.dp,
+    enabled: Boolean = true,
+    fillWidth: Boolean = false,
+    clearSemantics: Boolean = false,
+) {
+    val palette = resolveHeaderActionColors(LocalRocheColors.current, style, enabled)
+    val shape = RocheShapes.Control
+    val labelModifier = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .heightIn(min = 36.dp)
+                .clip(shape)
+                .background(palette.background)
+                .border(1.dp, palette.border, shape)
+                .padding(horizontal = horizontalPadding, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            color = palette.text,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = labelModifier,
+        )
+    }
+}
+
+@Composable
+internal fun RocheInlineActionCue(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = LocalRocheColors.current.accentBlue,
+    clearSemantics: Boolean = false,
+) {
+    val semMod = if (clearSemantics) Modifier.clearAndSetSemantics {} else Modifier
+    Text(
+        text = label,
+        color = color,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.then(semMod),
+    )
+}
+
+@Composable
 fun HeaderActionButton(
     label: String,
     onClick: () -> Unit,
@@ -759,11 +806,7 @@ fun HeaderActionButton(
     enabled: Boolean = true,
     fillWidth: Boolean = false,
 ) {
-    val palette = resolveHeaderActionColors(LocalRocheColors.current, style, enabled)
     val shape = RocheShapes.Control
-    val labelModifier =
-        if (contentDescription != null) Modifier.clearAndSetSemantics {} else Modifier
-
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -781,26 +824,14 @@ fun HeaderActionButton(
                     }
                 },
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-                    .heightIn(min = 36.dp)
-                    .clip(shape)
-                    .background(palette.background)
-                    .border(1.dp, palette.border, shape)
-                    .padding(horizontal = horizontalPadding, vertical = 8.dp),
-        ) {
-            Text(
-                text = label,
-                color = palette.text,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = labelModifier,
-            )
-        }
+        RocheActionPillVisual(
+            label = label,
+            style = style,
+            horizontalPadding = horizontalPadding,
+            enabled = enabled,
+            fillWidth = fillWidth,
+            clearSemantics = contentDescription != null,
+        )
     }
 }
 
@@ -857,21 +888,24 @@ fun SettingToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(vertical = 4.dp),
+    clipShape: Shape? = RocheShapes.Control,
 ) {
     val colors = LocalRocheColors.current
+    val clipMod = if (clipShape != null) Modifier.clip(clipShape) else Modifier
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RocheShapes.Control)
+                .then(clipMod)
                 .toggleable(
                     value = checked,
                     enabled = enabled,
                     role = Role.Switch,
                     onValueChange = onCheckedChange,
                 )
-                .padding(vertical = 4.dp),
+                .padding(contentPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1197,6 +1231,11 @@ private fun SingleActionSectionHeaderRow(
     }
 }
 
+private fun resolveSectionHeaderOpenLabel(label: String, actionLabel: String?): String {
+    val cleanAction = actionLabel?.replace("→", "")?.trim().orEmpty()
+    return if (cleanAction.isNotEmpty()) "Open $label ($cleanAction)" else "Open $label"
+}
+
 @Composable
 private fun DualActionSectionHeaderRow(
     label: String,
@@ -1210,16 +1249,27 @@ private fun DualActionSectionHeaderRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
+    val openLabel = resolveSectionHeaderOpenLabel(label, actionLabel)
+    val labelClickMod =
+        if (onActionClick != null) {
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RocheShapes.Small)
+                .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onActionClick)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+        } else {
+            Modifier.padding(start = 2.dp, end = 4.dp)
+        }
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SectionHeaderLabelGroup(
-            label = label,
-            badgeText = badgeText,
-            modifier = Modifier.weight(1f, fill = false).padding(end = 4.dp),
-        )
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.weight(1f, fill = false).then(labelClickMod),
+        ) {
+            SectionHeaderLabelGroup(label = label, badgeText = badgeText)
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),

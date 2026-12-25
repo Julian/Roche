@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -654,6 +657,65 @@ internal fun Modifier.dashedRoundBorder(
             ),
     )
 }
+
+@Composable
+internal fun RocheFallbackPreviewImage(
+    painter: Painter,
+    aspectRatio: Float,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    clickDescription: String = "Open original link",
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Control
+    val clickMod =
+        if (onClick != null) {
+            Modifier.clickable(role = Role.Button, onClick = onClick).semantics {
+                contentDescription = clickDescription
+            }
+        } else {
+            Modifier
+        }
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape)
+                .then(clickMod)
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (onClick != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(FALLBACK_PREVIEW_BADGE_SCRIM)
+                        .border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                        .clearAndSetSemantics {},
+            ) {
+                Text(
+                    text = "↗",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+private val FALLBACK_PREVIEW_BADGE_SCRIM = Color(0xCC141413)
 
 internal fun formatIntegerCount(value: Int): String =
     NumberFormat.getIntegerInstance(Locale.US).format(value)

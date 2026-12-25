@@ -66,9 +66,11 @@ import com.grayvines.roche.playback.smarttube.SmartTubeLoungeParser
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
+import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -589,28 +591,53 @@ private fun SmartTubeDeviceRow(
     onRemove: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val toggleLabel = if (isConnected) "Disconnect" else "Connect"
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        SmartTubeDeviceStatusHeader(
-            deviceName = device.name,
-            isConnected = isConnected,
-            isOnline = isOnline,
-            modifier = Modifier.weight(1f),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            HeaderActionButton(
-                label = if (isConnected) "Disconnect" else "Connect",
-                style = if (isConnected) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
-                enabled = !isBusy,
-                onClick = if (isConnected) onDisconnect else onConnect,
-                modifier = Modifier.testTag("smarttube_toggle_${device.id}"),
+        Row(
+            modifier =
+                Modifier.weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clickable(
+                        enabled = !isBusy,
+                        role = Role.Button,
+                        onClickLabel = "$toggleLabel ${device.name}",
+                        onClick = if (isConnected) onDisconnect else onConnect,
+                    )
+                    .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
+                    .testTag("smarttube_toggle_${device.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SmartTubeDeviceStatusHeader(
+                deviceName = device.name,
+                isConnected = isConnected,
+                isOnline = isOnline,
+                modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onRemove) {
-                Text(text = "Remove", color = colors.accentIndianRed, fontSize = 12.sp)
-            }
+            RocheActionPillVisual(
+                label = toggleLabel,
+                style = if (isConnected) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
+                horizontalPadding = 10.dp,
+                enabled = !isBusy,
+                clearSemantics = true,
+            )
+        }
+        RocheIconActionButton(
+            contentDescription = "Remove ${device.name}",
+            outlined = false,
+            enabled = !isBusy,
+            onClick = onRemove,
+            modifier = Modifier.testTag("smarttube_remove_${device.id}"),
+        ) {
+            Text(
+                text = "✕",
+                color =
+                    if (isBusy) colors.textMuted else colors.accentIndianRed.copy(alpha = 0.85f),
+                fontSize = 13.sp,
+            )
         }
     }
 }

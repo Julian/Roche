@@ -534,32 +534,35 @@ internal fun PodcastFiltersCardShell(
     onSave: () -> Unit,
     onClear: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
+    val collapsedSummary = if (!expanded && hasActive) summarizePodcastFilters(settings) else null
     RocheSurfaceCard {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PodcastFiltersHeaderRow(hasActive, hasDirty, expanded, onToggleExpanded)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            PodcastFiltersHeader(
+                hasActiveFilters = hasActive,
+                hasUnsavedChanges = hasDirty,
+                expanded = expanded,
+                collapsedSummary = collapsedSummary,
+                onToggleExpanded = onToggleExpanded,
+            )
             if (expanded) {
-                PodcastEpisodeFiltersBody(
-                    includeDraft = includeDraft,
-                    excludeDraft = excludeDraft,
-                    minDurDraft = minDurDraft,
-                    parsedMin = parsedMin,
-                    hasDirty = hasDirty,
-                    onIncludeChange = onIncludeChange,
-                    onExcludeChange = onExcludeChange,
-                    onMinDurChange = onMinDurChange,
-                    onSave = onSave,
-                    onClear = onClear,
-                )
-            } else if (hasActive) {
-                Text(
-                    summarizePodcastFilters(settings),
-                    color = colors.textMuted,
-                    fontSize = 11.5.sp,
-                )
+                Column(
+                    modifier =
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PodcastEpisodeFiltersBody(
+                        includeDraft = includeDraft,
+                        excludeDraft = excludeDraft,
+                        minDurDraft = minDurDraft,
+                        parsedMin = parsedMin,
+                        hasDirty = hasDirty,
+                        onIncludeChange = onIncludeChange,
+                        onExcludeChange = onExcludeChange,
+                        onMinDurChange = onMinDurChange,
+                        onSave = onSave,
+                        onClear = onClear,
+                    )
+                }
             }
         }
     }
@@ -571,33 +574,53 @@ internal fun hasActivePodcastFilters(settings: PodcastFeedSettings): Boolean =
         settings.minDurationSecs != null && settings.minDurationSecs > 0
 
 @Composable
+private fun PodcastFiltersHeader(
+    hasActiveFilters: Boolean,
+    hasUnsavedChanges: Boolean,
+    expanded: Boolean,
+    collapsedSummary: String?,
+    onToggleExpanded: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val toggleState = if (expanded) "Expanded" else "Collapsed"
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onToggleExpanded)
+                .semantics { stateDescription = toggleState }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("podcast_filters_toggle"),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+    ) {
+        PodcastFiltersHeaderRow(
+            hasActiveFilters = hasActiveFilters,
+            hasUnsavedChanges = hasUnsavedChanges,
+            expanded = expanded,
+        )
+        if (collapsedSummary != null) {
+            Text(text = collapsedSummary, color = colors.textMuted, fontSize = 11.5.sp)
+        }
+    }
+}
+
+@Composable
 private fun PodcastFiltersHeaderRow(
     hasActiveFilters: Boolean,
     hasUnsavedChanges: Boolean,
     expanded: Boolean,
-    onToggleExpanded: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val headerTitle = if (hasActiveFilters) "EPISODE FILTERS · ACTIVE" else "EPISODE FILTERS"
     val headerColor = if (hasActiveFilters) colors.accentBlue else colors.textMuted
     val toggleLabel = if (expanded) "Hide" else "Edit"
     val chevron = if (expanded) "▴" else "▾"
-    val toggleState = if (expanded) "Expanded" else "Collapsed"
-
     Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(onClick = onToggleExpanded)
-                .semantics {
-                    role = Role.Button
-                    stateDescription = toggleState
-                }
-                .testTag("podcast_filters_toggle"),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = headerTitle,
                 color = headerColor,
@@ -623,6 +646,7 @@ private fun PodcastFiltersHeaderRow(
                 color = colors.textSecondary,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
+                maxLines = 1,
             )
             Text(
                 text = chevron,

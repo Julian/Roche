@@ -3,16 +3,20 @@
 package com.grayvines.roche.ui.catalog
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +48,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -65,6 +70,7 @@ import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SkipDrawIcon
@@ -78,6 +84,26 @@ import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+
+private const val VIEW_DETAILS_LABEL = "View details"
+
+internal fun CollectionDrawSnapshot.isResolvingMusic(resolvingMusicEntryId: String?): Boolean =
+    resolvingMusicEntryId != null && resolvingMusicEntryId == musicResolveKey()
+
+private fun resolveDrawDetailAction(
+    draw: CollectionDrawSnapshot,
+    subscribedFeedIds: Set<String>,
+    onAction: (MainAction) -> Unit,
+): (() -> Unit)? =
+    when {
+        draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds -> {
+            { onAction(MainAction.FilterByFeed(draw.entryId)) }
+        }
+        draw.entryId.isNotBlank() -> {
+            { onAction(MainAction.OpenCatalogDetailSheet(draw.entryId)) }
+        }
+        else -> null
+    }
 
 @Composable
 internal fun HomeCollectionDrawWidget(
@@ -107,9 +133,7 @@ internal fun HomeCollectionDrawWidget(
                 CollectionDrawCardBody(
                     generator = generator,
                     draw = draw,
-                    isResolvingMusic =
-                        resolvingMusicEntryId != null &&
-                            resolvingMusicEntryId == draw.musicResolveKey(),
+                    isResolvingMusic = draw.isResolvingMusic(resolvingMusicEntryId),
                     isCompactColumn = isCompactColumn,
                     subscribedFeedIds = subscribedFeedIds,
                     onAction = onAction,
@@ -140,14 +164,8 @@ private fun CollectionDrawCardBody(
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val openDrawDetail = {
-        when {
-            draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds ->
-                onAction(MainAction.FilterByFeed(draw.entryId))
-            draw.entryId.isNotBlank() -> onAction(MainAction.OpenCatalogDetailSheet(draw.entryId))
-            else -> onOpenCollectionDraw(draw)
-        }
-    }
+    val openDrawDetail =
+        resolveDrawDetailAction(draw, subscribedFeedIds, onAction) ?: { onOpenCollectionDraw(draw) }
     Column(
         modifier = Modifier.fillMaxWidth().padding(bottom = if (isCompactColumn) 8.dp else 11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -226,6 +244,7 @@ private fun CollectionDrawUpperBody(
             deArrow = deArrow,
             isResolvingMusic = isResolvingMusic,
             onOpenCover = onOpenCover,
+            onOpenDetail = onOpenDetail,
             onOpenExternalUrl = onOpenExternalUrl,
         )
     }
@@ -344,7 +363,8 @@ private fun rememberDrawTitleText(
 ): AnnotatedString {
     val colors = LocalRocheColors.current
     val headlineFamily = currentHeadlineFontFamily()
-    return remember(title, releaseDate, titleFontSize, colors, headlineFamily) {
+    val formattedYear = formatDrawReleaseYear(releaseDate)
+    return remember(title, formattedYear, titleFontSize, colors, headlineFamily) {
         buildAnnotatedString {
             withStyle(
                 SpanStyle(
@@ -356,7 +376,7 @@ private fun rememberDrawTitleText(
             ) {
                 append(formatInlineMathAnnotated(title))
             }
-            if (releaseDate.isNotBlank()) {
+            if (formattedYear != null) {
                 append("  ")
                 withStyle(
                     SpanStyle(
@@ -366,7 +386,7 @@ private fun rememberDrawTitleText(
                         fontWeight = FontWeight.Normal,
                     )
                 ) {
-                    append(releaseDate)
+                    append(formattedYear)
                 }
             }
         }
@@ -397,7 +417,12 @@ private fun CollectionDrawTitleRow(
             modifier =
                 Modifier.weight(1f)
                     .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClick = onOpenDetail)
+                    .clip(RocheShapes.Small)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = VIEW_DETAILS_LABEL,
+                        onClick = onOpenDetail,
+                    )
                     .padding(vertical = 4.dp)
                     .testTag("collection_draw_meta"),
         ) {
@@ -418,14 +443,17 @@ private fun CollectionDrawMediaRow(
     deArrow: DeArrowUiResult,
     isResolvingMusic: Boolean,
     onOpenCover: () -> Unit,
+    onOpenDetail: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val genreText = remember(draw.tags) { buildCollectionDrawGenresLine(draw) }
+    val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
+    val wikiUrl = draw.wikipediaUrl?.takeIf { it.isNotBlank() }
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        modifier =
+            Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = if (wikiUrl != null) 2.dp else 12.dp),
         verticalAlignment = Alignment.Top,
     ) {
         CollectionDrawCompactCover(
@@ -434,47 +462,79 @@ private fun CollectionDrawMediaRow(
             isResolvingMusic = isResolvingMusic,
             onClick = onOpenCover,
         )
-        Column(
-            modifier = Modifier.weight(1f).heightIn(min = 74.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
-            if (cleanCreator.isNotBlank()) {
-                Text(
-                    text = cleanCreator,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+        CollectionDrawMediaMetaColumn(
+            cleanCreator = cleanCreator,
+            genreText = genreText,
+            bottomPadding = if (wikiUrl != null) 10.dp else 2.dp,
+            onOpenDetail = onOpenDetail,
+            modifier =
+                Modifier.weight(1f)
+                    .padding(start = 11.dp, end = if (wikiUrl != null) 2.dp else 0.dp),
+        )
+        if (wikiUrl != null) {
+            CollectionDrawWikiIconButton(
+                title = deArrow.displayTitle,
+                onClick = { onOpenExternalUrl(wikiUrl) },
+                modifier = Modifier.align(Alignment.Bottom),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionDrawMediaMetaColumn(
+    cleanCreator: String,
+    genreText: String,
+    bottomPadding: Dp,
+    onOpenDetail: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val hasMeta = cleanCreator.isNotBlank() || genreText.isNotBlank()
+    val clickMod =
+        if (hasMeta) {
+            Modifier.clip(RocheShapes.Small)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = VIEW_DETAILS_LABEL,
+                    onClick = onOpenDetail,
                 )
-            } else {
-                Spacer(modifier = Modifier.height(1.dp))
-            }
-            Row(
+        } else {
+            Modifier
+        }
+    Column(
+        modifier =
+            modifier
+                .heightIn(min = 74.dp)
+                .then(clickMod)
+                .padding(top = 2.dp, bottom = bottomPadding)
+                .testTag("collection_draw_media_meta"),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (cleanCreator.isNotBlank()) {
+            Text(
+                text = cleanCreator,
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+            )
+        } else {
+            Spacer(modifier = Modifier.height(1.dp))
+        }
+        if (genreText.isNotBlank()) {
+            Text(
+                text = genreText,
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = genreText,
-                    color = colors.textMuted,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                )
-                val wikiUrl = draw.wikipediaUrl
-                if (!wikiUrl.isNullOrBlank()) {
-                    CollectionDrawWikiIconButton(
-                        title = deArrow.displayTitle,
-                        onClick = { onOpenExternalUrl(wikiUrl) },
-                    )
-                }
-            }
+            )
         }
     }
 }
@@ -483,6 +543,7 @@ private fun CollectionDrawMediaRow(
 private fun CollectionDrawWikiIconButton(
     title: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Control
@@ -490,7 +551,8 @@ private fun CollectionDrawWikiIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(shape)
                 .clickable(onClick = onClick)
                 .semantics {
@@ -674,15 +736,6 @@ private fun CollectionDrawCompactCover(
     onClick: () -> Unit,
     coverSize: Dp = 74.dp,
 ) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
-    val painter =
-        rememberHighResImagePainter(
-            primaryKey = deArrow.primaryThumbnailUrl,
-            fallbackKey = deArrow.fallbackThumbnailUrl ?: draw.imageUrl,
-            secondaryFallbackKey = draw.thumbnailUrl,
-            filterQuality = FilterQuality.Medium,
-        )
     val cleanTitle =
         remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
     val cleanCreator = remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
@@ -690,34 +743,79 @@ private fun CollectionDrawCompactCover(
         (if (cleanCreator.isNotBlank()) "$cleanTitle by $cleanCreator" else cleanTitle).ifBlank {
             "Open draw"
         }
-
-    Box(
+    val openLabel = if (draw.isMusicKind) "Play" else "Open"
+    CollectionDrawCoverArtwork(
+        draw = draw,
+        deArrow = deArrow,
+        isResolvingMusic = isResolvingMusic,
+        coverSize = coverSize,
         modifier =
-            Modifier.size(coverSize)
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-                .clickable(onClick = onClick)
+            Modifier.clip(RocheShapes.Small)
+                .clickable(
+                    enabled = !isResolvingMusic,
+                    role = Role.Button,
+                    onClickLabel = openLabel,
+                    onClick = onClick,
+                )
                 .semantics {
-                    role = Role.Button
                     contentDescription = desc
+                    if (isResolvingMusic) {
+                        stateDescription = "Opening music app"
+                    }
                 }
-                .testTag("collection_draw_cover")
-    ) {
-        if (painter != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                .testTag("collection_draw_cover"),
+    )
+}
+
+@Composable
+private fun CollectionDrawCoverArtwork(
+    draw: CollectionDrawSnapshot,
+    deArrow: DeArrowUiResult,
+    isResolvingMusic: Boolean,
+    coverSize: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Small
+    if (draw.isMusicKind) {
+        val painter =
+            rememberHighResImagePainter(
+                primaryKey = deArrow.primaryThumbnailUrl,
+                fallbackKey = deArrow.fallbackThumbnailUrl ?: draw.imageUrl,
+                secondaryFallbackKey = draw.thumbnailUrl,
+                filterQuality = FilterQuality.Medium,
             )
-        } else {
-            Canvas(modifier = Modifier.fillMaxSize()) { drawVinylSleeveArtwork(colors) }
+        Box(
+            modifier =
+                modifier
+                    .size(coverSize)
+                    .clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.border, shape)
+        ) {
+            if (painter != null) {
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) { drawVinylSleeveArtwork(colors) }
+            }
+            CollectionDrawCoverStatusOverlay(
+                isResolvingMusic = isResolvingMusic,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
-        CollectionDrawCoverStatusOverlay(
-            isResolvingMusic = isResolvingMusic,
-            isMusicKind = draw.isMusicKind,
-            modifier = Modifier.align(Alignment.BottomEnd),
+    } else {
+        CatalogCoverThumbnail(
+            thumbnailUrl = deArrow.primaryThumbnailUrl ?: draw.imageUrl ?: draw.thumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl ?: draw.thumbnailUrl,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            kind = draw.kind,
+            size = coverSize,
+            modifier = modifier,
         )
     }
 }
@@ -725,7 +823,6 @@ private fun CollectionDrawCompactCover(
 @Composable
 private fun CollectionDrawCoverStatusOverlay(
     isResolvingMusic: Boolean,
-    isMusicKind: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
@@ -743,7 +840,7 @@ private fun CollectionDrawCoverStatusOverlay(
                 modifier = Modifier.size(22.dp),
             )
         }
-    } else if (isMusicKind) {
+    } else {
         AlbumCoverPlayBadge(
             accentColor = colors.accentVerdigris,
             modifier = modifier.padding(4.dp),
@@ -832,7 +929,12 @@ private fun CollectionDrawPlaceholderBody(
             "Add unconsumed entries to $cleanCollectionTitle to draw your next item."
         }
     Column(
-        modifier = Modifier.fillMaxWidth().padding(12.dp),
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClickLabel = "View list", onClick = onOpenList)
+                .padding(12.dp)
+                .testTag("collection_draw_view_list_btn"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
@@ -841,122 +943,135 @@ private fun CollectionDrawPlaceholderBody(
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
         )
-        HeaderActionButton(
-            label = "View List",
-            style = RocheButtonStyle.PRIMARY,
-            onClick = onOpenList,
-            modifier = Modifier.testTag("collection_draw_view_list_btn"),
-        )
+        RocheInlineActionCue(label = "View List →", clearSemantics = true)
     }
 }
 
 private fun buildCollectionDrawGenresLine(draw: CollectionDrawSnapshot): String =
     draw.tags.take(3).joinToString(", ")
 
+internal fun formatDrawReleaseYear(releaseDate: String): String? {
+    val rawDate = releaseDate.trim()
+    if (rawDate.isEmpty()) return null
+    val isIsoYearPrefix =
+        rawDate.length >= 4 &&
+            rawDate.take(4).all(Char::isDigit) &&
+            (rawDate.length == 4 || rawDate[4] == '-' || rawDate[4] == '/')
+    return if (isIsoYearPrefix) rawDate.take(4) else rawDate
+}
+
+internal fun formatActiveDrawSubtitle(creator: String, releaseDate: String): String {
+    val cleanCreator = stripInlineMathDelimiters(creator).trim()
+    val year = formatDrawReleaseYear(releaseDate)
+    return listOfNotNull(cleanCreator.takeIf { it.isNotEmpty() }, year).joinToString(" · ")
+}
+
+private fun hasDirectDrawLaunchTarget(
+    draw: CollectionDrawSnapshot,
+    readableIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+): Boolean =
+    draw.isMusicKind ||
+        !draw.primaryExternalUrl.isNullOrBlank() ||
+        draw.entryId in readableIds ||
+        draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds
+
 @Composable
 internal fun ActiveCollectionDrawListCard(
     draw: CollectionDrawSnapshot,
     onAction: (MainAction) -> Unit,
     onOpen: () -> Unit,
+    isResolvingMusic: Boolean = false,
+    readableIds: Set<String> = emptySet(),
+    subscribedFeedIds: Set<String> = emptySet(),
 ) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
-    val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.thumbnailUrl ?: draw.imageUrl)
-    val yearSuffix = draw.releaseDate.take(4).takeIf { it.length == 4 }?.let { "  $it" }.orEmpty()
+    val deArrow = rememberDeArrowUi(draw.url, draw.title, draw.imageUrl ?: draw.thumbnailUrl)
+    val openDetail = resolveDrawDetailAction(draw, subscribedFeedIds, onAction)
+    val isSubscribedPodcast = draw.kind == EntryKind.PODCAST && draw.entryId in subscribedFeedIds
+    val canDirectLaunch = hasDirectDrawLaunchTarget(draw, readableIds, subscribedFeedIds)
+    val effectiveOpen = if (canDirectLaunch || openDetail == null) onOpen else openDetail
     RocheSurfaceCard {
-        Column(
+        Row(
             modifier =
                 Modifier.fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .height(IntrinsicSize.Min)
                     .testTag("companion_active_draw_card"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ActiveDrawListHeaderRow(draw = draw, onAction = onAction)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CatalogCoverThumbnail(
-                    thumbnailUrl = deArrow.primaryThumbnailUrl,
-                    fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-                    preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-                    kind = draw.kind,
-                    size = 44.dp,
-                )
-                val formattedDrawTitle =
-                    remember(deArrow.displayTitle, yearSuffix) {
-                        buildAnnotatedString {
-                            append(formatInlineMathAnnotated(deArrow.displayTitle))
-                            append(yearSuffix)
-                        }
-                    }
-                val cleanCreator =
-                    remember(draw.creator) { stripInlineMathDelimiters(draw.creator) }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = formattedDrawTitle,
-                        color = colors.textPrimary,
-                        fontFamily = headlineFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (cleanCreator.isNotBlank()) {
-                        Text(
-                            text = cleanCreator,
-                            color = colors.textSecondary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                ActiveDrawCardButtons(draw = draw, onOpen = onOpen, onAction = onAction)
-            }
+            ActiveDrawOpenContent(
+                draw = draw,
+                deArrow = deArrow,
+                isResolvingMusic = isResolvingMusic,
+                onOpen = effectiveOpen,
+                onLongPressDetail = openDetail.takeIf { canDirectLaunch && !isSubscribedPodcast },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            ActiveDrawTrailingControls(
+                draw = draw,
+                displayTitle = deArrow.displayTitle,
+                onAction = onAction,
+                modifier = Modifier.fillMaxHeight(),
+            )
         }
     }
 }
 
-@Composable
-private fun ActiveDrawCardButtons(
-    draw: CollectionDrawSnapshot,
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.activeDrawOpenClick(
+    isMusicKind: Boolean,
+    isResolvingMusic: Boolean,
     onOpen: () -> Unit,
-    onAction: (MainAction) -> Unit,
-) {
-    HeaderActionButton(
-        label = if (draw.isMusicKind) "Play" else "Open",
-        onClick = onOpen,
-        horizontalPadding = 10.dp,
-        modifier = Modifier.testTag("companion_draw_open_btn"),
-    )
-    HeaderActionButton(
-        label = "Rank",
-        style = RocheButtonStyle.PRIMARY,
-        onClick = {
-            onAction(
-                MainAction.OpenDrawNoteDialog(
-                    draw.collectionId,
-                    DrawNoteDialogMode.FINISH_AND_RANK,
-                )
+    onLongPressDetail: (() -> Unit)?,
+): Modifier {
+    val openLabel = if (isMusicKind) "Play" else "Open"
+    val clickModifier =
+        if (onLongPressDetail != null) {
+            combinedClickable(
+                enabled = !isResolvingMusic,
+                role = Role.Button,
+                onClickLabel = openLabel,
+                onClick = onOpen,
+                onLongClickLabel = VIEW_DETAILS_LABEL,
+                onLongClick = onLongPressDetail,
             )
-        },
-        horizontalPadding = 10.dp,
-        modifier = Modifier.testTag("companion_draw_finish_btn"),
-    )
+        } else {
+            clickable(
+                enabled = !isResolvingMusic,
+                role = Role.Button,
+                onClickLabel = openLabel,
+                onClick = onOpen,
+            )
+        }
+    return if (isResolvingMusic) {
+        clickModifier.semantics { stateDescription = "Opening music app" }
+    } else {
+        clickModifier
+    }
 }
 
 @Composable
-private fun ActiveDrawListHeaderRow(
+private fun ActiveDrawOpenContent(
     draw: CollectionDrawSnapshot,
-    onAction: (MainAction) -> Unit,
+    deArrow: DeArrowUiResult,
+    isResolvingMusic: Boolean,
+    onOpen: () -> Unit,
+    onLongPressDetail: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier =
+            modifier
+                .heightIn(min = 96.dp)
+                .activeDrawOpenClick(
+                    isMusicKind = draw.isMusicKind,
+                    isResolvingMusic = isResolvingMusic,
+                    onOpen = onOpen,
+                    onLongPressDetail = onLongPressDetail,
+                )
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp)
+                .testTag("companion_draw_open_area"),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
     ) {
         Text(
             text = "TODAY'S DRAW · #${draw.drawNumber} / ${formatIntegerCount(draw.totalCount)}",
@@ -964,9 +1079,89 @@ private fun ActiveDrawListHeaderRow(
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             letterSpacing = 0.6.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CollectionDrawCoverArtwork(
+                draw = draw,
+                deArrow = deArrow,
+                isResolvingMusic = isResolvingMusic,
+                coverSize = 52.dp,
+            )
+            ActiveDrawTitleMetaColumn(
+                title = deArrow.displayTitle,
+                creator = draw.creator,
+                releaseDate = draw.releaseDate,
+                modifier = Modifier.weight(1f),
+            )
+            if (!draw.isMusicKind) {
+                Text(
+                    text = "›",
+                    color = colors.textMuted,
+                    fontSize = 18.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveDrawTitleMetaColumn(
+    title: String,
+    creator: String,
+    releaseDate: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val headlineFamily = currentHeadlineFontFamily()
+    val formattedTitle = remember(title) { formatInlineMathAnnotated(title) }
+    val subtitle = remember(creator, releaseDate) { formatActiveDrawSubtitle(creator, releaseDate) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = formattedTitle,
+            color = colors.textPrimary,
+            fontFamily = headlineFamily,
+            fontSize = 15.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveDrawTrailingControls(
+    draw: CollectionDrawSnapshot,
+    displayTitle: String,
+    onAction: (MainAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val cleanTitle = remember(displayTitle) { stripInlineMathDelimiters(displayTitle) }
+    val skipDesc = if (cleanTitle.isNotBlank()) "Skip $cleanTitle" else "Skip draw"
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier.padding(top = 2.dp, bottom = 6.dp, end = 8.dp),
+    ) {
         RocheIconActionButton(
-            contentDescription = "Skip draw",
+            contentDescription = skipDesc,
             outlined = false,
             onClick = {
                 onAction(
@@ -977,5 +1172,19 @@ private fun ActiveDrawListHeaderRow(
         ) {
             SkipDrawIcon(tint = colors.textMuted, size = 15.dp)
         }
+        HeaderActionButton(
+            label = "Rank",
+            style = RocheButtonStyle.PRIMARY,
+            onClick = {
+                onAction(
+                    MainAction.OpenDrawNoteDialog(
+                        draw.collectionId,
+                        DrawNoteDialogMode.FINISH_AND_RANK,
+                    )
+                )
+            },
+            horizontalPadding = 12.dp,
+            modifier = Modifier.testTag("companion_draw_finish_btn"),
+        )
     }
 }

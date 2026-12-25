@@ -5,6 +5,7 @@ package com.grayvines.roche.ui.boards
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +58,7 @@ import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -497,9 +500,23 @@ private fun BoardHealthCard(
             formatBoardFreshnessLabel(board)
         }
     val errorText = board.lastError?.trim()?.takeIf { it.isNotEmpty() }
+    val clickMod =
+        if (errorText != null) {
+            Modifier.heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Retry refresh",
+                    onClick = onRetryRefresh,
+                )
+        } else {
+            Modifier
+        }
     RocheSurfaceCard {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .then(clickMod)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -522,20 +539,27 @@ private fun BoardHealthCard(
                 )
             }
             if (errorText != null) {
-                Text(
-                    text = errorText,
-                    color = colors.accentIndianRed,
-                    fontSize = 12.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                HeaderActionButton(
-                    label = "Retry Refresh",
-                    onClick = onRetryRefresh,
-                )
+                BoardHealthErrorBlock(errorText = errorText)
             }
         }
     }
+}
+
+@Composable
+private fun BoardHealthErrorBlock(errorText: String) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = errorText,
+        color = colors.accentIndianRed,
+        fontSize = 12.sp,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+    )
+    RocheActionPillVisual(
+        label = "↻ Retry Refresh",
+        style = RocheButtonStyle.SECONDARY,
+        clearSemantics = true,
+    )
 }
 
 @Composable

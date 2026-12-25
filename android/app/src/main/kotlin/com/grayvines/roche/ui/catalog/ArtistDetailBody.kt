@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,9 +27,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -506,40 +508,64 @@ private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> 
 
 @Composable
 private fun ArtistBioCard(entryId: String, bio: String) {
-    val colors = LocalRocheColors.current
     var expanded by rememberSaveable(entryId) { mutableStateOf(false) }
     val formattedBio = remember(bio) { formatInlineMathAnnotated(bio) }
     val isLong = formattedBio.length > ARTIST_BIO_COLLAPSE_CHARS
     RocheSurfaceCard {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("catalog_artist_bio"),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        ArtistBioCardBody(
+            formattedBio = formattedBio,
+            isLong = isLong,
+            expanded = expanded,
+            onToggleExpanded = { expanded = !expanded },
+        )
+    }
+}
+
+@Composable
+private fun ArtistBioCardBody(
+    formattedBio: AnnotatedString,
+    isLong: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val actionLabel = if (expanded) "Show less" else "Read more"
+    val stateLabel = if (expanded) "Expanded" else "Collapsed"
+    val toggleModifier =
+        if (isLong) {
+            Modifier.clickable(
+                    role = Role.Button,
+                    onClickLabel = actionLabel,
+                    onClick = onToggleExpanded,
+                )
+                .semantics { stateDescription = stateLabel }
+        } else {
+            Modifier
+        }
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .then(toggleModifier)
+                .padding(14.dp)
+                .testTag("catalog_artist_bio"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = formattedBio,
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            maxLines = if (expanded || !isLong) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (isLong) {
             Text(
-                text = formattedBio,
-                color = colors.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                maxLines = if (expanded || !isLong) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis,
+                text = actionLabel,
+                color = colors.accentBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.clearAndSetSemantics {},
             )
-            if (isLong) {
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier =
-                        Modifier.minimumInteractiveComponentSize()
-                            .clip(RocheShapes.Small)
-                            .clickable { expanded = !expanded }
-                            .semantics { role = Role.Button }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = if (expanded) "Show less" else "Read more",
-                        color = colors.accentBlue,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
         }
     }
 }

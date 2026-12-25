@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -266,7 +267,11 @@ fun SmartTubeRemoteBottomSheet(
                     .testTag("smarttube_remote_sheet"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SmartTubeRemoteHeader(tvName = tvName, playback = playback)
+            SmartTubeRemoteHeader(
+                tvName = tvName,
+                playback = playback,
+                onOpenCastPicker = { onAction(MainAction.OpenCastPicker) },
+            )
             SmartTubeRemoteScrubber(playback = playback, onAction = onAction)
             SmartTubeRemoteTransportRow(playback = playback, onAction = onAction)
             SmartTubeRemoteVolumeRow(volume = smartTubeState.volume, onAction = onAction)
@@ -299,57 +304,101 @@ fun SmartTubeRemoteBottomSheet(
 }
 
 @Composable
-private fun SmartTubeRemoteHeader(tvName: String, playback: SmartTubePlaybackState) {
+private fun SmartTubeRemoteHeader(
+    tvName: String,
+    playback: SmartTubePlaybackState,
+    onOpenCastPicker: () -> Unit,
+) {
     val colors = LocalRocheColors.current
     val rawTitle = playback.title.ifBlank { "YouTube Video" }
     val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
     val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SmartTubeVideoThumbnail(
-            deArrow = deArrow,
-            width = 72.dp,
-            height = 40.dp,
-            fallbackIconSize = 20.dp,
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                CastConnectedIcon(tint = colors.accentVerdigris, size = 16.dp)
-                Text(
-                    text = "Casting to $tvName",
-                    color = colors.accentVerdigris,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Text(
-                text =
-                    remember(deArrow.displayTitle) {
-                        formatInlineMathAnnotated(deArrow.displayTitle)
-                    },
-                color = colors.textPrimary,
-                fontFamily = currentHeadlineFontFamily(),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SmartTubeRemoteCastPill(tvName = tvName, onOpenCastPicker = onOpenCastPicker)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmartTubeVideoThumbnail(
+                deArrow = deArrow,
+                width = 72.dp,
+                height = 40.dp,
+                fallbackIconSize = 20.dp,
             )
-            if (playback.channel.isNotBlank()) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text =
-                        remember(playback.channel) { stripInlineMathDelimiters(playback.channel) },
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
+                        remember(deArrow.displayTitle) {
+                            formatInlineMathAnnotated(deArrow.displayTitle)
+                        },
+                    color = colors.textPrimary,
+                    fontFamily = currentHeadlineFontFamily(),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (playback.channel.isNotBlank()) {
+                    Text(
+                        text =
+                            remember(playback.channel) {
+                                stripInlineMathDelimiters(playback.channel)
+                            },
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SmartTubeRemoteCastPill(
+    tvName: String,
+    onOpenCastPicker: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier =
+            Modifier.heightIn(min = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Switch cast device",
+                    onClick = onOpenCastPicker,
+                )
+                .testTag("smarttube_remote_cast_banner"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier =
+                Modifier.clip(RocheShapes.Pill)
+                    .background(colors.accentVerdigris.copy(alpha = 0.14f))
+                    .border(
+                        1.dp,
+                        colors.accentVerdigris.copy(alpha = 0.45f),
+                        RocheShapes.Pill,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            CastConnectedIcon(tint = colors.accentVerdigris, size = 14.dp)
+            Text(
+                text = "Casting to $tvName",
+                color = colors.accentVerdigris,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

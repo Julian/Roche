@@ -1,21 +1,15 @@
 package com.grayvines.roche.ui.reader
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,11 +21,11 @@ import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheFallbackPreviewImage
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 import uniffi.roche_core.ArticleFetchErrorKind as CoreArticleFetchErrorKind
@@ -85,9 +79,10 @@ internal fun ReaderFallbackPreviewImage(
     entry: InboxEntry,
     testTag: String,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    clickDescription: String = "Open original article",
 ) {
     if (entry.isVideo) return
-    val colors = LocalRocheColors.current
     val deArrow = rememberInboxEntryDeArrow(entry)
     val primaryUrl = deArrow.primaryThumbnailUrl ?: entry.effectiveThumbnailUrl
     val models =
@@ -114,18 +109,12 @@ internal fun ReaderFallbackPreviewImage(
     val painter =
         rememberFallbackImagePainter(models = models, targetSizePx = TARGET_INLINE_IMAGE_PX)
     if (painter != null) {
-        Image(
+        RocheFallbackPreviewImage(
             painter = painter,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier =
-                modifier
-                    .fillMaxWidth()
-                    .aspectRatio(READER_FALLBACK_PREVIEW_ASPECT_RATIO)
-                    .clip(RocheShapes.Control)
-                    .background(colors.surfaceElevated)
-                    .border(0.75.dp, colors.border.copy(alpha = 0.7f), RocheShapes.Control)
-                    .testTag(testTag),
+            aspectRatio = READER_FALLBACK_PREVIEW_ASPECT_RATIO,
+            onClick = onClick,
+            clickDescription = clickDescription,
+            modifier = modifier.testTag(testTag),
         )
     }
 }
@@ -150,7 +139,16 @@ internal fun ReaderFetchErrorCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             entry?.let {
-                ReaderFallbackPreviewImage(entry = it, testTag = "reader_fetch_error_preview_img")
+                ReaderFallbackPreviewImage(
+                    entry = it,
+                    testTag = "reader_fetch_error_preview_img",
+                    onClick =
+                        externalUrl
+                            ?.takeIf { url -> url.isNotBlank() }
+                            ?.let { url ->
+                                { onOpenExternalUrl(url) }
+                            },
+                )
             }
             Text(
                 text = presentation.heading,

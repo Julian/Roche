@@ -1,10 +1,12 @@
 package com.grayvines.roche.ui.catalog
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -12,8 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -243,7 +247,17 @@ private fun GenericCatalogHeroMetaColumn(
                 )
                 .joinToString(" · ")
         }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val playMod =
+        if (onPlaySong != null) {
+            Modifier.heightIn(min = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(role = Role.Button, onClickLabel = "Play", onClick = onPlaySong)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .testTag("catalog_detail_play_title")
+        } else {
+            Modifier
+        }
+    Column(modifier = modifier.then(playMod), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = entry.kind.displayLabel.uppercase(),
             color = colors.textMuted,
@@ -254,27 +268,8 @@ private fun GenericCatalogHeroMetaColumn(
         HeroTitleWithYear(
             title = displayTitle,
             releaseYear = if (formattedPubDate == null) entry.releaseYear else null,
-            onClick = onPlaySong,
-            testTag = onPlaySong?.let { "catalog_detail_play_title" },
         )
-        if (entry.creators.isNotEmpty()) {
-            val cleanCreators =
-                remember(entry.creators) {
-                    entry.creators
-                        .map(::stripInlineMathDelimiters)
-                        .filter { it.isNotEmpty() }
-                        .joinToString(", ")
-                }
-            if (cleanCreators.isNotBlank()) {
-                Text(
-                    text = cleanCreators,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        GenericCatalogHeroCreatorsText(creators = entry.creators)
         if (metaSubLine.isNotBlank()) {
             Text(
                 text = metaSubLine,
@@ -284,5 +279,24 @@ private fun GenericCatalogHeroMetaColumn(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun GenericCatalogHeroCreatorsText(creators: List<String>) {
+    if (creators.isEmpty()) return
+    val colors = LocalRocheColors.current
+    val cleanCreators =
+        remember(creators) {
+            creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }.joinToString(", ")
+        }
+    if (cleanCreators.isNotBlank()) {
+        Text(
+            text = cleanCreators,
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

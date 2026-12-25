@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -75,6 +76,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheFallbackPreviewImage
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheMetaPillLabel
@@ -1165,7 +1167,13 @@ private fun BoardReaderFallbackCard(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            previewPainter?.let { BoardFallbackPreviewImage(painter = it) }
+            previewPainter?.let {
+                val openUrl = item?.url?.takeIf { url -> url.isNotBlank() }
+                BoardFallbackPreviewImage(
+                    painter = it,
+                    onClick = openUrl?.let { url -> { callbacks.onOpenExternalUrl(url) } },
+                )
+            }
             Text(
                 text = fallback.heading,
                 color = colors.textPrimary,
@@ -1218,19 +1226,16 @@ private fun rememberBoardFallbackPreviewPainter(
 }
 
 @Composable
-private fun BoardFallbackPreviewImage(painter: androidx.compose.ui.graphics.painter.Painter) {
-    val colors = LocalRocheColors.current
-    Image(
+private fun BoardFallbackPreviewImage(
+    painter: Painter,
+    onClick: (() -> Unit)? = null,
+) {
+    RocheFallbackPreviewImage(
         painter = painter,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier =
-            Modifier.fillMaxWidth()
-                .aspectRatio(BOARD_PREVIEW_ASPECT_RATIO)
-                .clip(RocheShapes.Control)
-                .background(colors.surfaceElevated)
-                .border(0.75.dp, colors.border.copy(alpha = 0.7f), RocheShapes.Control)
-                .testTag("board_reader_fallback_preview_img"),
+        aspectRatio = BOARD_PREVIEW_ASPECT_RATIO,
+        onClick = onClick,
+        clickDescription = "Open original link",
+        modifier = Modifier.testTag("board_reader_fallback_preview_img"),
     )
 }
 

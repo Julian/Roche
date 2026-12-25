@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.extractCleanDomain
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.canDecreaseReaderFontScale
 import com.grayvines.roche.data.settings.canIncreaseReaderFontScale
@@ -444,16 +446,16 @@ internal fun SettingsAppearancePage(
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 RocheSectionHeader(label = "YouTube")
                 RocheSurfaceCard {
-                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        SettingToggleRow(
-                            title = "DeArrow for YouTube",
-                            subtitle =
-                                "Replace clickbait YouTube titles and thumbnails with crowdsourced alternatives and clean video frames",
-                            checked = state.settings.deArrowEnabled,
-                            onCheckedChange = { onAction(MainAction.SetDeArrowEnabled(it)) },
-                            modifier = Modifier.testTag("dearrow_youtube_toggle"),
-                        )
-                    }
+                    SettingToggleRow(
+                        title = "DeArrow for YouTube",
+                        subtitle =
+                            "Replace clickbait YouTube titles and thumbnails with crowdsourced alternatives and clean video frames",
+                        checked = state.settings.deArrowEnabled,
+                        onCheckedChange = { onAction(MainAction.SetDeArrowEnabled(it)) },
+                        contentPadding = SETTINGS_TOGGLE_PADDING,
+                        clipShape = null,
+                        modifier = Modifier.testTag("dearrow_youtube_toggle"),
+                    )
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -491,25 +493,24 @@ private fun InboxAndHomeSettingsContent(
         )
     }
     HorizontalDivider(color = colors.border, thickness = 1.dp)
-    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-        SettingToggleRow(
-            title = "Swipe-Left to Dismiss",
-            subtitle =
-                "Swipe rows left to dismiss in Inbox, Boards, and Search (replaces inline dismiss button on compact screens)",
-            checked = state.settings.swipeToArchive,
-            onCheckedChange = { onAction(MainAction.SetSwipeToArchive(it)) },
-        )
-    }
+    SettingToggleRow(
+        title = "Swipe-Left to Dismiss",
+        subtitle =
+            "Swipe rows left to dismiss in Inbox, Boards, and Search (replaces inline dismiss button on compact screens)",
+        checked = state.settings.swipeToArchive,
+        onCheckedChange = { onAction(MainAction.SetSwipeToArchive(it)) },
+        contentPadding = SETTINGS_TOGGLE_PADDING,
+        clipShape = null,
+    )
     HorizontalDivider(color = colors.border, thickness = 1.dp)
-    Column(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         SettingToggleRow(
             title = "Active List Draws on Home",
             subtitle = "Show active collection draws from generator-enabled lists on Home.",
             checked = state.settings.showCollectionDrawsOnHome,
             onCheckedChange = { onAction(MainAction.SetShowCollectionDrawsOnHome(it)) },
+            contentPadding = SETTINGS_TOGGLE_PADDING,
+            clipShape = null,
             modifier = Modifier.testTag("collection_draws_home_toggle"),
         )
         HomeDrawsStatusLines(state = state)
@@ -757,25 +758,25 @@ private fun PodcastPlaybackSettingsContent(
         )
     }
     HorizontalDivider(color = colors.border, thickness = 1.dp)
-    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-        SettingToggleRow(
-            title = "Smart Rewind",
-            subtitle = "Rewind a few seconds automatically after pausing",
-            checked = state.settings.smartRewindEnabled,
-            onCheckedChange = { onAction(MainAction.SetSmartRewind(it)) },
-            modifier = Modifier.testTag("settings_smart_rewind_toggle"),
-        )
-    }
+    SettingToggleRow(
+        title = "Smart Rewind",
+        subtitle = "Rewind a few seconds automatically after pausing",
+        checked = state.settings.smartRewindEnabled,
+        onCheckedChange = { onAction(MainAction.SetSmartRewind(it)) },
+        contentPadding = SETTINGS_TOGGLE_PADDING,
+        clipShape = null,
+        modifier = Modifier.testTag("settings_smart_rewind_toggle"),
+    )
     HorizontalDivider(color = colors.border, thickness = 1.dp)
-    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-        SettingToggleRow(
-            title = "Skip Silence",
-            subtitle = "Shorten long silent pauses during podcast playback",
-            checked = state.settings.skipSilenceEnabled,
-            onCheckedChange = { onAction(MainAction.SetSkipSilence(it)) },
-            modifier = Modifier.testTag("settings_skip_silence_toggle"),
-        )
-    }
+    SettingToggleRow(
+        title = "Skip Silence",
+        subtitle = "Shorten long silent pauses during podcast playback",
+        checked = state.settings.skipSilenceEnabled,
+        onCheckedChange = { onAction(MainAction.SetSkipSilence(it)) },
+        contentPadding = SETTINGS_TOGGLE_PADDING,
+        clipShape = null,
+        modifier = Modifier.testTag("settings_skip_silence_toggle"),
+    )
     HorizontalDivider(color = colors.border, thickness = 1.dp)
     DefaultVolumeBoostSettingsBlock(state = state, onAction = onAction)
 }
@@ -824,25 +825,35 @@ internal fun HomeDrawsStatusLines(state: SettingsUiState) {
     val enabled = state.enabledGenerators
     if (!state.settings.showCollectionDrawsOnHome || enabled.isEmpty()) return
     val colors = LocalRocheColors.current
-    enabled.forEach { gen ->
-        val draw = gen.currentDraw
-        val summary =
-            if (draw != null) {
-                val byPart = draw.creator.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
-                "${gen.collectionTitle} (${gen.completedCount}/${gen.totalCount}): ${draw.title}$byPart"
-            } else {
-                "${gen.collectionTitle}: pool complete (${gen.completedCount}/${gen.totalCount})"
-            }
-        Text(
-            text = summary,
-            color = colors.textSecondary,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        enabled.forEach { gen ->
+            val draw = gen.currentDraw
+            val cleanColTitle = stripInlineMathDelimiters(gen.collectionTitle)
+            val summary =
+                if (draw != null) {
+                    val cleanTitle = stripInlineMathDelimiters(draw.title)
+                    val cleanCreator = stripInlineMathDelimiters(draw.creator)
+                    val byPart = cleanCreator.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    "$cleanColTitle (${gen.completedCount}/${gen.totalCount}): $cleanTitle$byPart"
+                } else {
+                    "$cleanColTitle: pool complete (${gen.completedCount}/${gen.totalCount})"
+                }
+            Text(
+                text = summary,
+                color = colors.textSecondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
+
+private val SETTINGS_TOGGLE_PADDING = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
 
 @Composable
 internal fun SegmentedSettingBlock(

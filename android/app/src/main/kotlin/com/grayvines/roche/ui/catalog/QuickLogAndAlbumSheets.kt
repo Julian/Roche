@@ -1,12 +1,15 @@
 package com.grayvines.roche.ui.catalog
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -23,9 +26,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -35,7 +46,8 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.RocheFilterDropdownChip
+import com.grayvines.roche.ui.components.RocheDropdownMenu
+import com.grayvines.roche.ui.components.RocheDropdownValuePill
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
@@ -48,6 +60,7 @@ import com.grayvines.roche.ui.shell.DrawNoteDialogMode
 import com.grayvines.roche.ui.shell.DrawNoteDialogState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
+import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,36 +597,51 @@ private fun QuickLogKindSelectorRow(
     onSelectKind: (EntryKind) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
     var kindMenuExpanded by rememberSaveable { mutableStateOf(false) }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RocheShapes.Control)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                    kindMenuExpanded = true
+                }
+                .semantics {
+                    role = Role.DropdownList
+                    contentDescription = "Media type: ${selectedKind.displayLabel}"
+                    stateDescription = if (kindMenuExpanded) "Expanded" else "Collapsed"
+                }
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .testTag("quick_log_kind_dropdown"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = "Media Type",
             color = colors.textSecondary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).clearAndSetSemantics {},
         )
-        RocheFilterDropdownChip(
-            label = selectedKind.displayLabel,
-            active = true,
-            contentDescription = "Media type: ${selectedKind.displayLabel}",
-            expanded = kindMenuExpanded,
-            onExpandedChange = { kindMenuExpanded = it },
-            modifier = Modifier.testTag("quick_log_kind_dropdown"),
-        ) {
-            loggableKinds.forEach { kind ->
-                RocheSelectMenuItem(
-                    label = kind.displayLabel,
-                    selected = selectedKind == kind,
-                    onClick = {
-                        kindMenuExpanded = false
-                        onSelectKind(kind)
-                    },
-                    modifier = Modifier.testTag("quick_log_kind_${kind.wireValue}"),
-                )
+        Box {
+            RocheDropdownValuePill(label = selectedKind.displayLabel, active = true)
+            RocheDropdownMenu(
+                expanded = kindMenuExpanded,
+                onDismissRequest = { kindMenuExpanded = false },
+            ) {
+                loggableKinds.forEach { kind ->
+                    RocheSelectMenuItem(
+                        label = kind.displayLabel,
+                        selected = selectedKind == kind,
+                        onClick = {
+                            kindMenuExpanded = false
+                            onSelectKind(kind)
+                        },
+                        modifier = Modifier.testTag("quick_log_kind_${kind.wireValue}"),
+                    )
+                }
             }
         }
     }

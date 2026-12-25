@@ -2,12 +2,14 @@
 
 package com.grayvines.roche.ui.reader
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,7 +30,7 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.LinkCandidate
-import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
@@ -158,18 +161,19 @@ private fun LinkCandidateRow(
         remember(candidate.feedTitle) {
             candidate.feedTitle?.let(::stripInlineMathDelimiters).orEmpty()
         }
-    val meta =
-        remember(candidate, cleanFeed) {
-            listOfNotNull(
-                    cleanFeed.takeIf { it.isNotBlank() },
-                    candidateKindLabel(candidate),
-                    candidate.duration?.takeIf { it.isNotBlank() },
-                )
-                .joinToString(" · ")
-        }
+    val meta = remember(candidate, cleanFeed) { formatLinkCandidateMeta(candidate, cleanFeed) }
     RocheSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Link $cleanTitle",
+                        onClick = onLink,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("link_candidate_btn_${candidate.entryId}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -187,16 +191,23 @@ private fun LinkCandidateRow(
                 meta = meta,
                 modifier = Modifier.weight(1f),
             )
-            HeaderActionButton(
+            RocheActionPillVisual(
                 label = "Link",
-                contentDescription = "Link $cleanTitle",
                 style = RocheButtonStyle.PRIMARY,
-                onClick = onLink,
-                modifier = Modifier.testTag("link_candidate_btn_${candidate.entryId}"),
+                horizontalPadding = 12.dp,
+                clearSemantics = true,
             )
         }
     }
 }
+
+private fun formatLinkCandidateMeta(candidate: LinkCandidate, cleanFeed: String): String =
+    listOfNotNull(
+            cleanFeed.takeIf { it.isNotBlank() },
+            candidateKindLabel(candidate),
+            candidate.duration?.takeIf { it.isNotBlank() },
+        )
+        .joinToString(" · ")
 
 private fun candidateKindLabel(candidate: LinkCandidate): String =
     when {
