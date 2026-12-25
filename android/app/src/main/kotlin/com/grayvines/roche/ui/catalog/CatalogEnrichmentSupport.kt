@@ -58,15 +58,7 @@ internal val SERVER_REFRESH_SUPPORTED_KINDS: Set<EntryKind> =
     )
 
 internal val AUTO_ENRICH_SUPPORTED_KINDS: Set<EntryKind> =
-    setOf(
-        EntryKind.ARTIST,
-        EntryKind.ALBUM,
-        EntryKind.BOOK,
-        EntryKind.MOVIE,
-        EntryKind.TV,
-        EntryKind.GAME,
-        EntryKind.PAPER,
-    )
+    EntryKind.entries.filterTo(linkedSetOf()) { it.supportsCatalogAutoEnrich }
 
 private fun CatalogEntryItem.identifierValue(scheme: String): String? =
     identifiers

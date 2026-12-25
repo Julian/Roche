@@ -158,21 +158,27 @@ private fun rememberGuardedSheetState(
     hasUnsavedChanges: Boolean,
     showDiscardConfirm: Boolean,
     skipPartiallyExpanded: Boolean,
+    dismissEnabled: Boolean,
     onRequestDiscardConfirm: () -> Unit,
 ) = run {
     val latestHasUnsaved by rememberUpdatedState(hasUnsavedChanges)
     val latestShowDiscardConfirm by rememberUpdatedState(showDiscardConfirm)
+    val latestDismissEnabled by rememberUpdatedState(dismissEnabled)
     val latestOnRequestDiscardConfirm by rememberUpdatedState(onRequestDiscardConfirm)
     val enabledValues = if (skipPartiallyExpanded) EXPANDED_ONLY_SHEET_VALUES else ALL_SHEET_VALUES
     rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = enabledValues,
         confirmValueChange = { target ->
-            val allow = shouldAllowSheetValueChange(target, latestHasUnsaved)
-            if (!allow && !latestShowDiscardConfirm) {
-                latestOnRequestDiscardConfirm()
+            if (target == SheetValue.Hidden && !latestDismissEnabled) {
+                false
+            } else {
+                val allow = shouldAllowSheetValueChange(target, latestHasUnsaved)
+                if (!allow && !latestShowDiscardConfirm) {
+                    latestOnRequestDiscardConfirm()
+                }
+                allow
             }
-            allow
         },
     )
 }
@@ -189,22 +195,27 @@ private class SheetGuardController(
 
 private fun buildSheetGuardScope(
     hasUnsaved: () -> Boolean,
+    isDismissEnabled: () -> Boolean,
     onDismiss: () -> Unit,
     onPromptDiscard: (PendingDiscardAction?) -> Unit,
 ): SheetUnsavedGuardScope =
     SheetUnsavedGuardScope(
         requestDismiss = {
-            if (resolveDismissDecision(hasUnsaved()) == SheetDismissDecision.DISMISS) {
-                onDismiss()
-            } else {
-                onPromptDiscard(null)
+            if (isDismissEnabled()) {
+                if (resolveDismissDecision(hasUnsaved()) == SheetDismissDecision.DISMISS) {
+                    onDismiss()
+                } else {
+                    onPromptDiscard(null)
+                }
             }
         },
         confirmDiscardAction = { closesSheet, action ->
-            if (resolveDismissDecision(hasUnsaved()) == SheetDismissDecision.DISMISS) {
-                action()
-            } else {
-                onPromptDiscard(PendingDiscardAction(closesSheet, action))
+            if (!closesSheet || isDismissEnabled()) {
+                if (resolveDismissDecision(hasUnsaved()) == SheetDismissDecision.DISMISS) {
+                    action()
+                } else {
+                    onPromptDiscard(PendingDiscardAction(closesSheet, action))
+                }
             }
         },
     )
@@ -229,11 +240,13 @@ private fun executeDiscard(
 private fun rememberSheetGuardController(
     guardKey: Any,
     hasUnsavedChanges: Boolean,
+    dismissEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ): SheetGuardController {
     val tracker = remember(guardKey) { UnsavedChangesTracker() }
     val effectiveHasUnsaved = hasUnsavedChanges || tracker.hasAnyDirty
     val latestHasUnsaved by rememberUpdatedState(effectiveHasUnsaved)
+    val latestDismissEnabled by rememberUpdatedState(dismissEnabled)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     var showDiscardConfirm by remember(guardKey) { mutableStateOf(false) }
     var pendingDiscardAction by remember(guardKey) { mutableStateOf<PendingDiscardAction?>(null) }
@@ -249,6 +262,7 @@ private fun rememberSheetGuardController(
         remember(guardKey) {
             buildSheetGuardScope(
                 hasUnsaved = { latestHasUnsaved },
+                isDismissEnabled = { latestDismissEnabled },
                 onDismiss = { latestOnDismiss() },
                 onPromptDiscard = { pending ->
                     pendingDiscardAction = pending
@@ -288,6 +302,7 @@ internal fun RocheFormModalBottomSheet(
     guardKey: Any = Unit,
     skipPartiallyExpanded: Boolean = true,
     sheetGesturesEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
     dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
     additionalBackHandlerEnabled: Boolean = false,
     onAdditionalBack: ((SheetUnsavedGuardScope) -> Unit)? = null,
@@ -299,6 +314,7 @@ internal fun RocheFormModalBottomSheet(
         rememberSheetGuardController(
             guardKey = guardKey,
             hasUnsavedChanges = hasUnsavedChanges,
+            dismissEnabled = dismissEnabled,
             onDismiss = onDismiss,
         )
     val sheetState =
@@ -306,6 +322,7 @@ internal fun RocheFormModalBottomSheet(
             hasUnsavedChanges = controller.effectiveHasUnsaved,
             showDiscardConfirm = controller.showDiscardConfirm,
             skipPartiallyExpanded = skipPartiallyExpanded,
+            dismissEnabled = dismissEnabled,
             onRequestDiscardConfirm = controller.onRequestDiscardConfirm,
         )
     LaunchedEffect(controller.showDiscardConfirm, sheetState.currentValue) {
@@ -314,7 +331,9 @@ internal fun RocheFormModalBottomSheet(
         }
     }
     val onBackPressed: () -> Unit =
-        if (additionalBackHandlerEnabled && onAdditionalBack != null) {
+        if (!dismissEnabled) {
+            {}
+        } else if (additionalBackHandlerEnabled && onAdditionalBack != null) {
             { onAdditionalBack(controller.guardScope) }
         } else {
             controller.guardScope.requestDismiss
@@ -322,10 +341,14 @@ internal fun RocheFormModalBottomSheet(
 
     CompositionLocalProvider(LocalUnsavedChangesTracker provides controller.tracker) {
         RocheModalBottomSheet(
-            onDismissRequest = controller.guardScope.requestDismiss,
+            onDismissRequest = {
+                if (dismissEnabled) {
+                    controller.guardScope.requestDismiss()
+                }
+            },
             modifier = modifier,
             sheetState = sheetState,
-            sheetGesturesEnabled = sheetGesturesEnabled,
+            sheetGesturesEnabled = sheetGesturesEnabled && dismissEnabled,
             dragHandle = dragHandle,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         ) {

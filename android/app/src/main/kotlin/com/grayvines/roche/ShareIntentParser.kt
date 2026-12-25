@@ -36,7 +36,7 @@ fun extractSharedContent(
     streamDisplayName: String? = null,
 ): SharedContentPayload? {
     if (!isSupportedShareMime(action, mimeType)) return null
-    val isPdfMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) == PDF_MIME_TYPE
+    val isPdfMime = normalizeShareMimeType(mimeType) == PDF_MIME_TYPE
     val httpCandidate =
         findHttpMatchAcrossSources(
             extraText = extraText,
@@ -74,10 +74,25 @@ fun extractSharedContent(
     )
 }
 
-fun extractSharedContentFromIntent(
+internal data class RawShareIntentData(
+    val action: String?,
+    val mimeType: String?,
+    val extraText: String? = null,
+    val extraHtmlText: String? = null,
+    val extraSubject: String? = null,
+    val extraTitle: String? = null,
+    val clipText: String? = null,
+    val clipUri: String? = null,
+    val originatingUri: String? = null,
+    val dataUri: String? = null,
+    val streamUri: String? = null,
+    val streamDisplayName: String? = null,
+)
+
+internal fun readRawShareIntentData(
     intent: Intent?,
     displayNameResolver: (Uri) -> String? = { null },
-): SharedContentPayload? {
+): RawShareIntentData? {
     val current = intent ?: return null
     val clipItems =
         current.clipData?.let { clip -> (0 until clip.itemCount).map(clip::getItemAt) }.orEmpty()
@@ -89,8 +104,7 @@ fun extractSharedContentFromIntent(
             ?: clipItems.firstNotNullOfOrNull { it.text?.toString()?.takeIf(String::isNotBlank) }
     val streamUriObj = readParcelableUriExtra(current, Intent.EXTRA_STREAM) ?: firstClipUri
     val originatingUriObj = readParcelableUriExtra(current, Intent.EXTRA_ORIGINATING_URI)
-    val displayName = streamUriObj?.let(displayNameResolver)
-    return extractSharedContent(
+    return RawShareIntentData(
         action = current.action,
         mimeType = current.type,
         extraText = current.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
@@ -102,7 +116,28 @@ fun extractSharedContentFromIntent(
         originatingUri = originatingUriObj?.toString(),
         dataUri = current.dataString,
         streamUri = streamUriObj?.toString(),
-        streamDisplayName = displayName,
+        streamDisplayName = streamUriObj?.let(displayNameResolver),
+    )
+}
+
+fun extractSharedContentFromIntent(
+    intent: Intent?,
+    displayNameResolver: (Uri) -> String? = { null },
+): SharedContentPayload? {
+    val raw = readRawShareIntentData(intent, displayNameResolver) ?: return null
+    return extractSharedContent(
+        action = raw.action,
+        mimeType = raw.mimeType,
+        extraText = raw.extraText,
+        extraHtmlText = raw.extraHtmlText,
+        extraSubject = raw.extraSubject,
+        extraTitle = raw.extraTitle,
+        clipText = raw.clipText,
+        clipUri = raw.clipUri,
+        originatingUri = raw.originatingUri,
+        dataUri = raw.dataUri,
+        streamUri = raw.streamUri,
+        streamDisplayName = raw.streamDisplayName,
     )
 }
 
@@ -195,20 +230,40 @@ private fun stripPdfExtension(raw: String?): String? {
 private fun findFirstHttpUrl(extraText: String): MatchedHttpUrl? =
     HTTP_URL_CANDIDATE_REGEX.findAll(extraText)
         .mapNotNull { candidate ->
-            val cleaned = cleanUrlToken(candidate.value)
-            if (isValidHttpUrl(cleaned)) {
-                MatchedHttpUrl(url = cleaned, startIndex = candidate.range.first)
-            } else {
+            if (isInsideDisallowedSchemeToken(extraText, candidate.range.first)) {
                 null
+            } else {
+                val cleaned = cleanUrlToken(candidate.value)
+                if (isValidHttpUrl(cleaned)) {
+                    MatchedHttpUrl(url = cleaned, startIndex = candidate.range.first)
+                } else {
+                    null
+                }
             }
         }
         .firstOrNull()
 
-private fun isSupportedShareMime(action: String?, mimeType: String?): Boolean {
-    if (action != Intent.ACTION_SEND) return false
-    val base = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    return base.startsWith(TEXT_MIME_PREFIX) || base == PDF_MIME_TYPE
+private fun isInsideDisallowedSchemeToken(extraText: String, matchStart: Int): Boolean {
+    if (matchStart <= 0) return false
+    var tokenStart = matchStart
+    while (tokenStart > 0 && !extraText[tokenStart - 1].isWhitespace()) {
+        tokenStart -= 1
+    }
+    if (tokenStart == matchStart) return false
+    val tokenPrefix =
+        extraText.substring(tokenStart, matchStart).trimStart { it in LEADING_URL_WRAPPERS }
+    return DISALLOWED_SHARE_URI_SCHEMES.any { tokenPrefix.startsWith(it, ignoreCase = true) }
 }
+
+private fun normalizeShareMimeType(mimeType: String?): String =
+    mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+internal fun isSupportedTextShareMime(action: String?, mimeType: String?): Boolean =
+    action == Intent.ACTION_SEND && normalizeShareMimeType(mimeType).startsWith(TEXT_MIME_PREFIX)
+
+private fun isSupportedShareMime(action: String?, mimeType: String?): Boolean =
+    isSupportedTextShareMime(action, mimeType) ||
+        action == Intent.ACTION_SEND && normalizeShareMimeType(mimeType) == PDF_MIME_TYPE
 
 internal fun cleanUrlToken(rawToken: String): String {
     var current = rawToken.trim().trimStart { it in LEADING_URL_WRAPPERS }
@@ -225,11 +280,26 @@ internal fun cleanUrlToken(rawToken: String): String {
     return current
 }
 
-private fun isValidHttpUrl(candidate: String): Boolean {
+internal fun isValidHttpUrl(candidate: String): Boolean {
     val uri = runCatching { URI(candidate) }.getOrNull() ?: return false
     val scheme = uri.scheme?.lowercase()
     val host = uri.host
     return scheme in ALLOWED_HTTP_SCHEMES && !host.isNullOrBlank()
+}
+
+internal fun unwrapSurroundingTitleDelimiters(raw: String): String {
+    val trimmed = raw.trim()
+    val matchingPair = SURROUNDING_TITLE_DELIMITERS.firstOrNull { (open, close) ->
+        trimmed.length >= MIN_DELIMITED_LENGTH &&
+            trimmed.startsWith(open) &&
+            trimmed.endsWith(close) &&
+            close !in trimmed.substring(1, trimmed.length - 1)
+    }
+    return if (matchingPair != null) {
+        trimmed.substring(1, trimmed.length - 1).trim()
+    } else {
+        trimmed
+    }
 }
 
 private fun extractPrefixTitle(extraText: String, urlStartIndex: Int): String? {
@@ -240,18 +310,7 @@ private fun extractPrefixTitle(extraText: String, urlStartIndex: Int): String? {
             .trim()
             .trimEnd { it.isWhitespace() || it in TITLE_TRAILING_SEPARATORS }
             .trim()
-    val matchingPair = SURROUNDING_TITLE_DELIMITERS.firstOrNull { (open, close) ->
-        trimmedPrefix.length >= MIN_DELIMITED_LENGTH &&
-            trimmedPrefix.startsWith(open) &&
-            trimmedPrefix.endsWith(close) &&
-            close !in trimmedPrefix.substring(1, trimmedPrefix.length - 1)
-    }
-    val unwrapped =
-        if (matchingPair != null) {
-            trimmedPrefix.substring(1, trimmedPrefix.length - 1).trim()
-        } else {
-            trimmedPrefix
-        }
+    val unwrapped = unwrapSurroundingTitleDelimiters(trimmedPrefix)
     return unwrapped.takeIf { candidate -> candidate.any { it.isLetterOrDigit() } }
 }
 
@@ -269,6 +328,21 @@ private const val PDF_EXT_LEN = 4
 private const val MAX_PDF_SLUG_LEN = 48
 private const val MIN_DELIMITED_LENGTH = 2
 private val ALLOWED_HTTP_SCHEMES = setOf("http", "https")
+internal val DISALLOWED_SHARE_URI_SCHEMES =
+    listOf(
+        "blob:",
+        "javascript:",
+        "vbscript:",
+        "data:",
+        "file:",
+        "ftp:",
+        "mailto:",
+        "content:",
+        "tel:",
+        "intent:",
+        "localpdf:",
+        "view-source:",
+    )
 private val HTTP_URL_CANDIDATE_REGEX = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
 private val ARXIV_PDF_FILENAME_REGEX =
     Regex("""(?:arxiv[_:\s-]*)?(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\b""", RegexOption.IGNORE_CASE)

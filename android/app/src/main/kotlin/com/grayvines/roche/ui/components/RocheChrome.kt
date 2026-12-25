@@ -626,6 +626,17 @@ private fun Modifier.filterChipSemantics(role: Role, selected: Boolean): Modifie
     }
 }
 
+private fun resolveFilterChipTextColor(
+    colors: RocheColors,
+    selected: Boolean,
+    enabled: Boolean,
+): Color =
+    when {
+        !enabled -> colors.textMuted
+        selected -> colors.textPrimary
+        else -> colors.textSecondary
+    }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FilterChipPill(
@@ -634,6 +645,7 @@ fun FilterChipPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     role: Role = Role.Tab,
+    enabled: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
     val haptic = LocalHapticFeedback.current
@@ -658,12 +670,13 @@ fun FilterChipPill(
             modifier
                 .minimumInteractiveComponentSize()
                 .clip(shape)
-                .clickable {
+                .clickable(enabled = enabled) {
                     if (role == Role.Checkbox || !selected) {
                         haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                     }
                     onClick()
                 }
+                .semantics { if (!enabled) disabled() }
                 .filterChipSemantics(role = role, selected = selected),
     ) {
         Box(
@@ -679,7 +692,7 @@ fun FilterChipPill(
         ) {
             Text(
                 text = label,
-                color = if (selected) colors.textPrimary else colors.textSecondary,
+                color = resolveFilterChipTextColor(colors, selected, enabled),
                 fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,

@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.parseCreatorsCsv
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
@@ -578,7 +579,7 @@ internal fun buildQuickLogUpsertInput(
     action: MainAction.SubmitQuickLog,
     cleanTitle: String = action.title.trim(),
 ): UpsertCatalogEntryInput {
-    val creators = action.creatorsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val creators = parseCreatorsCsv(action.creatorsCsv)
     val metadataJson =
         if (action.kind == EntryKind.ALBUM) {
             buildReleaseTypeMetadataJson(action.releaseType)

@@ -1,6 +1,7 @@
 package com.grayvines.roche.model
 
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
@@ -34,9 +35,29 @@ enum class EntryKind(
     val isDiaryVisibleKind: Boolean
         get() = this != ARTIST && this != PODCAST && this != PUBLICATION && this != CHANNEL
 
+    val isReaderOpenable: Boolean
+        get() = this == ARTICLE || this == PAPER || this == VIDEO || this == PODCAST_EPISODE
+
+    val supportsCatalogAutoEnrich: Boolean
+        get() =
+            this == ARTIST ||
+                this == ALBUM ||
+                this == BOOK ||
+                this == MOVIE ||
+                this == TV ||
+                this == GAME ||
+                this == PAPER
+
+    val defaultWantQueueTitle: String
+        get() =
+            if (this == ARTICLE || this == PAPER) WANT_TO_READ_TITLE else "Want: $systemListTitle"
+
     companion object {
         val quickLogKinds: List<EntryKind> =
             listOf(ALBUM, MOVIE, BOOK, TV, GAME, SONG, ARTICLE, PAPER, VIDEO, PODCAST_EPISODE)
+
+        val shareCatalogKinds: List<EntryKind> =
+            listOf(BOOK, MOVIE, TV, ALBUM, GAME, SONG, ARTICLE, PAPER, VIDEO, PODCAST_EPISODE)
 
         val loggableKinds: List<EntryKind> = quickLogKinds + listOf(PODCAST)
 
