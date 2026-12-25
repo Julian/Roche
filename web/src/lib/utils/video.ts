@@ -272,15 +272,6 @@ export function describeFeedExternalLink(
   };
 }
 
-export function resolveFeedExternalLabel(
-  feed: Pick<Feed, 'feed_type' | 'url' | 'site_url'> | null | undefined,
-): string {
-  return (
-    describeFeedExternalLink(feed)?.buttonLabel ??
-    (feed?.feed_type === 'youtube' ? 'Open on YouTube' : 'Open Site')
-  );
-}
-
 export function isVideoItem(item: VideoLikeItem | null | undefined): boolean {
   if (!item) return false;
   if (item.kind === 'channel' || item.entry_kind === 'channel') return false;

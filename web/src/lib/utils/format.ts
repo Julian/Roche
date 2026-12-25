@@ -5,7 +5,7 @@ import type {
   EntryKind,
   FeedType,
 } from '../api/types';
-import { isIconAssetUrl, safeHttpHref, safeImageSrc } from './urlSecurity';
+import { isIconAssetUrl, safeHttpHref } from './urlSecurity';
 
 export * from './dates';
 export * from './urlSecurity';
@@ -65,30 +65,6 @@ export function resolveFeedMediaArtworkUrl(
   const safe = safeHttpHref(feedThumbnailUrl);
   if (!safe || isIconAssetUrl(safe)) return null;
   return safe;
-}
-
-/**
- * Resolves cover artwork / video poster URL for an item, preferring the item's own `thumbnail_url`
- * (when non-icon) and falling back to feed-level artwork only for podcast/YouTube feeds (or, when
- * `feedType` is unavailable on list items, `entryKind === 'podcast_episode'`) with non-icon URLs.
- */
-export function resolveItemAudioArtworkUrl(
-  itemThumbnailUrl: string | null | undefined,
-  feedThumbnailUrl: string | null | undefined,
-  entryKind?: EntryKind | null,
-  feedType?: FeedType | null,
-): string | null {
-  const itemThumb = safeImageSrc(itemThumbnailUrl);
-  if (itemThumb && !isIconAssetUrl(itemThumb)) return itemThumb;
-
-  if (feedType !== undefined && feedType !== null) {
-    return resolveFeedMediaArtworkUrl(feedThumbnailUrl, feedType);
-  }
-  if (entryKind === 'podcast_episode') {
-    const feedThumb = safeHttpHref(feedThumbnailUrl);
-    return feedThumb && !isIconAssetUrl(feedThumb) ? feedThumb : null;
-  }
-  return null;
 }
 
 export function entryKindLabel(kind: EntryKind): string {

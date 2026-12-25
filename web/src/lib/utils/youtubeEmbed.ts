@@ -13,9 +13,6 @@ export const YOUTUBE_PLAYER_STATE = {
   CUED: 5,
 } as const;
 
-export type YouTubePlayerState =
-  (typeof YOUTUBE_PLAYER_STATE)[keyof typeof YOUTUBE_PLAYER_STATE];
-
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const MAX_YOUTUBE_MESSAGE_CHARS = 262_144;
 
@@ -263,7 +260,6 @@ export function postYouTubeIframeCommand(
 }
 
 export interface YouTubeEmbedCallbacks {
-  onReady?: () => void;
   onStateChange?: (state: number) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onError?: (code: number, message: string) => void;
@@ -294,7 +290,7 @@ export class YouTubeEmbedBridge {
   #duration = 0;
   #playerState: number = YOUTUBE_PLAYER_STATE.UNSTARTED;
   #pendingSeek: { seconds: number; playAfter: boolean } | null = null;
-  #pendingAction: 'play' | 'pause' | null = null;
+  #pendingPause = false;
 
   constructor(
     iframe: HTMLIFrameElement,
@@ -308,20 +304,8 @@ export class YouTubeEmbedBridge {
     this.#maxHandshakeAttempts = opts.maxHandshakeAttempts ?? 24;
   }
 
-  get widgetId(): number {
-    return this.#widgetId;
-  }
-
   get ready(): boolean {
     return this.#ready;
-  }
-
-  get currentTime(): number {
-    return this.#currentTime;
-  }
-
-  get duration(): number {
-    return this.#duration;
   }
 
   get playerState(): number {
@@ -335,22 +319,10 @@ export class YouTubeEmbedBridge {
     this.#startHandshake();
   }
 
-  play(): void {
-    if (this.#destroyed) return;
-    if (!this.#ready) {
-      this.#pendingAction = 'play';
-      if (this.#pendingSeek) {
-        this.#pendingSeek.playAfter = true;
-      }
-      return;
-    }
-    postYouTubeIframeCommand(this.#iframe, 'playVideo', [], this.#widgetId);
-  }
-
   pause(): void {
     if (this.#destroyed) return;
     if (!this.#ready) {
-      this.#pendingAction = 'pause';
+      this.#pendingPause = true;
       if (this.#pendingSeek) {
         this.#pendingSeek.playAfter = false;
       }
@@ -364,7 +336,7 @@ export class YouTubeEmbedBridge {
     const clamped = Math.max(0, seconds);
     if (!this.#ready) {
       this.#pendingSeek = { seconds: clamped, playAfter };
-      this.#pendingAction = playAfter ? 'play' : null;
+      this.#pendingPause = false;
       return;
     }
     postYouTubeIframeCommand(this.#iframe, 'seekTo', [clamped, true], this.#widgetId);
@@ -382,7 +354,7 @@ export class YouTubeEmbedBridge {
     }
     this.#iframe.removeEventListener('load', this.#handleIframeLoad);
     this.#pendingSeek = null;
-    this.#pendingAction = null;
+    this.#pendingPause = false;
   }
 
   #startHandshake(): void {
@@ -435,20 +407,15 @@ export class YouTubeEmbedBridge {
     postYouTubeIframeCommand(this.#iframe, 'addEventListener', ['onError'], this.#widgetId);
 
     const pendingSeek = this.#pendingSeek;
-    const pendingAction = this.#pendingAction;
+    const pendingPause = this.#pendingPause;
     this.#pendingSeek = null;
-    this.#pendingAction = null;
-
-    this.#callbacks.onReady?.();
-    if (this.#destroyed) return;
+    this.#pendingPause = false;
 
     if (pendingSeek) {
       this.seekTo(pendingSeek.seconds, pendingSeek.playAfter);
     }
-    if (pendingAction === 'pause') {
+    if (pendingPause) {
       this.pause();
-    } else if (!pendingSeek && pendingAction === 'play') {
-      this.play();
     }
   }
 

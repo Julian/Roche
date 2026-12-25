@@ -48,7 +48,6 @@ export interface ReaderItemMeta {
   durationDisplay: string | null;
   videoDurationDisplay: string | null;
   feedLabelText: string | null;
-  feedPlainTitle: string;
   authorText: string;
   detailFeedTitle: string;
   videoChannelName: string | null;
@@ -334,7 +333,6 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     durationDisplay,
     videoDurationDisplay,
     feedLabelText,
-    feedPlainTitle,
     authorText,
     detailFeedTitle,
     videoChannelName,
@@ -539,12 +537,6 @@ export function buildAudioPlayPayload(params: {
   const { data, meta, triggerEl, startTimeSeconds, titleOverride, titleHtmlOverride } = params;
   const audioSource = data.audio_source;
   const targetItemId = audioSource?.entry_id ?? data.detail.id;
-  const targetFeedId = audioSource
-    ? (audioSource.feed_id ??
-      (audioSource.entry_id === data.detail.id
-        ? (data.detail.feed_id ?? data.feed?.id ?? null)
-        : null))
-    : (data.detail.feed_id ?? data.feed?.id ?? null);
   const targetFeed =
     audioSource?.feed_title?.trim() || meta.feedLabelText || meta.detailFeedTitle || null;
   const targetAudioUrl = audioSource ? audioSource.audio_url : data.detail.audio_url;
@@ -557,7 +549,7 @@ export function buildAudioPlayPayload(params: {
 
   return {
     itemId: targetItemId,
-    feedId: targetFeedId,
+    feedId: meta.audioFeedId,
     title: titleOverride?.trim() || data.title_plain,
     titleHtml: titleHtmlOverride !== undefined ? titleHtmlOverride : data.title_html,
     feed: targetFeed,

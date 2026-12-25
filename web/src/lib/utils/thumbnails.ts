@@ -55,6 +55,48 @@ export function resolveYoutubeThumbnailFallback(
   return videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null;
 }
 
+function findItemThumbnailCandidate(
+  item: PreferredThumbnailInput,
+  opts: PreferredThumbnailOptions,
+  includeLocal: boolean,
+  excludeUrl?: string | null,
+): string | null {
+  if (includeLocal) {
+    const localUrl = resolveLocalThumbnailUrl(item.thumbnail_media_id);
+    if (localUrl && localUrl !== excludeUrl) return localUrl;
+  }
+
+  const itemThumb = safeImageSrc(item.thumbnail_url);
+  if (itemThumb && !isIconAssetUrl(itemThumb) && itemThumb !== excludeUrl) {
+    return itemThumb;
+  }
+
+  const effectiveFeedThumb = item.feed_thumbnail_url || opts.feedThumbnailUrl || null;
+  if (effectiveFeedThumb) {
+    let feedArt: string | null = null;
+    if (opts.includeAnyMediaFeedFallback) {
+      if (opts.feedType !== undefined && opts.feedType !== null) {
+        feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, opts.feedType);
+      } else if (item.entry_kind === 'podcast_episode') {
+        feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast');
+      }
+    } else if (opts.includePodcastFeedFallback) {
+      const isPodcastContext =
+        opts.feedType === 'podcast' ||
+        (opts.feedType !== 'youtube' && item.entry_kind === 'podcast_episode');
+      if (isPodcastContext) {
+        feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast');
+      }
+    }
+    if (feedArt && feedArt !== excludeUrl) return feedArt;
+  }
+
+  const ytFallback = resolveYoutubeThumbnailFallback(item.url, opts.videoId);
+  if (ytFallback && ytFallback !== excludeUrl) return ytFallback;
+
+  return null;
+}
+
 /**
  * Resolves the preferred thumbnail URL for an item/entry:
  * 1. Local downloaded thumbnail asset (`/api/v1/media/<thumbnail_media_id>`)
@@ -69,37 +111,7 @@ export function resolvePreferredItemThumbnail(
   if (!item) {
     return resolveYoutubeThumbnailFallback(null, opts.videoId);
   }
-
-  const localUrl = resolveLocalThumbnailUrl(item.thumbnail_media_id);
-  if (localUrl) return localUrl;
-
-  const itemThumb = safeImageSrc(item.thumbnail_url);
-  if (itemThumb && !isIconAssetUrl(itemThumb)) {
-    return itemThumb;
-  }
-
-  const effectiveFeedThumb = item.feed_thumbnail_url || opts.feedThumbnailUrl || null;
-  if (effectiveFeedThumb) {
-    if (opts.includeAnyMediaFeedFallback) {
-      if (opts.feedType !== undefined && opts.feedType !== null) {
-        const feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, opts.feedType);
-        if (feedArt) return feedArt;
-      } else if (item.entry_kind === 'podcast_episode') {
-        const feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast');
-        if (feedArt) return feedArt;
-      }
-    } else if (opts.includePodcastFeedFallback) {
-      const isPodcastContext =
-        opts.feedType === 'podcast' ||
-        (opts.feedType !== 'youtube' && item.entry_kind === 'podcast_episode');
-      if (isPodcastContext) {
-        const feedArt = resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast');
-        if (feedArt) return feedArt;
-      }
-    }
-  }
-
-  return resolveYoutubeThumbnailFallback(item.url, opts.videoId);
+  return findItemThumbnailCandidate(item, opts, true);
 }
 
 /**
@@ -112,36 +124,7 @@ export function resolveSecondaryItemThumbnailFallback(
   opts: PreferredThumbnailOptions = {},
 ): string | null {
   if (!item) return null;
-  const candidates: Array<string | null> = [];
-  const remoteThumb = safeImageSrc(item.thumbnail_url);
-  if (remoteThumb && !isIconAssetUrl(remoteThumb)) {
-    candidates.push(remoteThumb);
-  }
-  const effectiveFeedThumb = item.feed_thumbnail_url || opts.feedThumbnailUrl || null;
-  if (effectiveFeedThumb) {
-    if (opts.includeAnyMediaFeedFallback) {
-      if (opts.feedType !== undefined && opts.feedType !== null) {
-        candidates.push(resolveFeedMediaArtworkUrl(effectiveFeedThumb, opts.feedType));
-      } else if (item.entry_kind === 'podcast_episode') {
-        candidates.push(resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast'));
-      }
-    } else if (opts.includePodcastFeedFallback) {
-      const isPodcastContext =
-        opts.feedType === 'podcast' ||
-        (opts.feedType !== 'youtube' && item.entry_kind === 'podcast_episode');
-      if (isPodcastContext) {
-        candidates.push(resolveFeedMediaArtworkUrl(effectiveFeedThumb, 'podcast'));
-      }
-    }
-  }
-  candidates.push(resolveYoutubeThumbnailFallback(item.url, opts.videoId));
-
-  for (const candidate of candidates) {
-    if (candidate && candidate !== primaryUrl) {
-      return candidate;
-    }
-  }
-  return null;
+  return findItemThumbnailCandidate(item, opts, false, primaryUrl);
 }
 
 /**

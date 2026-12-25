@@ -350,18 +350,6 @@ export function writeSavedViewOverride(
   }
 }
 
-export function clearSavedViewOverride(
-  scopeKey: string,
-  storage: Pick<Storage, 'removeItem'> | null = defaultStorage(),
-): void {
-  if (!scopeKey || !storage) return;
-  try {
-    storage.removeItem(`${VIEW_MODE_STORAGE_PREFIX}${scopeKey}`);
-  } catch {
-    // Ignore storage failures
-  }
-}
-
 const DEFAULT_ROOT_FONT_PX = 17;
 const MIN_MAX_GRID_COLUMNS = 2;
 const MIN_LABELED_TILE_PX = 68;
@@ -842,15 +830,6 @@ export function defaultFeedsViewConfig(kindFilter: 'all' | FeedType): ViewModeCo
     case 'arxiv':
       return { mode: 'list', showLabels: true, columns: null };
   }
-}
-
-/** Whether the Inbox / Feed Stream header should display the view switcher. */
-export function canSwitchInboxView(_opts?: {
-  activeFeed?: Pick<Feed, 'id' | 'feed_type'> | null;
-  kindParam?: string | null;
-  tagId?: string | null;
-}): boolean {
-  return true;
 }
 
 /** Default Web view config for the Inbox / Feed Stream. */

@@ -1,7 +1,6 @@
 import { router } from '../router.svelte';
 import {
   clampGridColumns,
-  clearSavedViewOverride,
   computeAutoWebColumns,
   estimateDefaultWebColumns,
   parseUrlViewOverride,
@@ -31,7 +30,6 @@ export interface ScopedViewModeOptions {
   getDefaultConfig?: () => ViewModeConfig;
   getAspect?: () => ArtworkAspect;
   variant?: WebGridVariant;
-  isEnabled?: () => boolean;
   onSyncUrl?: (nextMode: ViewMode) => void;
 }
 
@@ -50,15 +48,12 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
     );
     aspect = $derived<ArtworkAspect>(opts.getAspect ? opts.getAspect() : 'square');
     savedOverride = $derived(this.readSavedFor(this.scopeKey));
-    #enabled = $derived(opts.isEnabled ? opts.isEnabled() : true);
     config = $derived<ViewModeConfig>(
-      this.#enabled
-        ? resolveViewConfig({
-            urlOverride: this.urlOverride,
-            savedOverride: this.savedOverride,
-            defaultConfig: this.defaultConfig,
-          })
-        : DEFAULT_LIST_CONFIG,
+      resolveViewConfig({
+        urlOverride: this.urlOverride,
+        savedOverride: this.savedOverride,
+        defaultConfig: this.defaultConfig,
+      }),
     );
     mode = $derived<ViewMode>(this.config.mode);
     showLabels = $derived<boolean>(this.config.showLabels);
@@ -229,11 +224,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
     };
 
     #persistOverride(scopeKey: string, next: ViewModeOverride | null): void {
-      if (!next) {
-        clearSavedViewOverride(scopeKey);
-      } else {
-        writeSavedViewOverride(scopeKey, next);
-      }
+      writeSavedViewOverride(scopeKey, next);
       this.#savedOverrides = { ...this.#savedOverrides, [scopeKey]: next };
     }
 
@@ -374,8 +365,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return registerViewModeShortcut({
         getCurrentMode: () => this.mode,
         onCycle: this.setMode,
-        isEnabled: () =>
-          this.#enabled && (shortcutOpts?.isEnabled ? shortcutOpts.isEnabled() : true),
+        isEnabled: shortcutOpts?.isEnabled,
         isModalOpen: shortcutOpts?.isModalOpen,
       });
     }

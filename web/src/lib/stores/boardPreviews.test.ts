@@ -78,7 +78,7 @@ describe('boardPreviews store', () => {
     expect(boardPreviews.resolve('https://blog.example.com/deep-dive#appendix')).toBe(
       'https://cdn.example.com/deep-dive.jpg',
     );
-    expect(boardPreviews.peek('https://blog.example.com/deep-dive#notes')).toBe(
+    expect(boardPreviews.resolve('https://blog.example.com/deep-dive#notes')).toBe(
       'https://cdn.example.com/deep-dive.jpg',
     );
     expect(spy).toHaveBeenCalledTimes(1);
@@ -97,8 +97,6 @@ describe('boardPreviews store', () => {
     expect(boardPreviews.resolve('https://blog.example.com/story-1')).toBeNull();
     expect(boardPreviews.resolve('https://blog.example.com/story-empty')).toBeNull();
     expect(boardPreviews.resolve('https://blog.example.com/story-icon')).toBeNull();
-    // Side-effect-free peek does not schedule uncached URLs.
-    expect(boardPreviews.peek('https://blog.example.com/uncached')).toBeNull();
 
     await vi.advanceTimersByTimeAsync(45);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -112,9 +110,6 @@ describe('boardPreviews store', () => {
     );
 
     expect(boardPreviews.resolve('https://blog.example.com/story-1')).toBe(
-      'https://cdn.example.com/hero.webp',
-    );
-    expect(boardPreviews.peek('https://blog.example.com/story-1')).toBe(
       'https://cdn.example.com/hero.webp',
     );
     expect(boardPreviews.resolve('https://blog.example.com/story-empty')).toBeNull();
@@ -208,6 +203,8 @@ describe('boardPreviews store', () => {
       failed_urls: [],
     });
     await Promise.resolve();
-    expect(boardPreviews.peek('https://blog.example.com/a')).toBeNull();
+    expect(boardPreviews.resolve('https://blog.example.com/a')).toBeNull();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

@@ -22,7 +22,6 @@
     readProgress?: number;
     durationSeconds?: number | null;
     startSeconds?: number | null;
-    autoplay?: boolean;
     externalHref?: string | null;
     resetKey?: number;
     currentTime?: number;
@@ -37,7 +36,6 @@
     readProgress = 0,
     durationSeconds = null,
     startSeconds = null,
-    autoplay = true,
     externalHref = null,
     resetKey = 0,
     currentTime = $bindable(-1),
@@ -96,7 +94,7 @@
     void retryNonce;
     const { startSec, needsLateResume } = resolveInitialStart();
     const src = buildYouTubeEmbedUrl(videoId, {
-      autoplay: untrack(() => autoplay),
+      autoplay: true,
       startSeconds: startSec,
       enableJsApi: true,
     });
@@ -262,7 +260,7 @@
             lateResumeUntilMs = Date.now() + 3_000;
             lastCurrentTime = resumeSec;
             currentTime = resumeSec;
-            nextBridge.seekTo(resumeSec, untrack(() => autoplay));
+            nextBridge.seekTo(resumeSec, true);
             return;
           }
         }
@@ -337,7 +335,7 @@
   });
 
   onMount(() => {
-    if (autoplay && player.isPlaying) {
+    if (player.isPlaying) {
       player.pause();
     }
     const onPageHide = () => {

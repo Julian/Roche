@@ -38,8 +38,7 @@ class AuthStore {
       this.authenticated = false;
       this.csrfToken = null;
       this.initialized = true;
-      dearrow.setAuthenticated(false);
-      boardPreviews.setAuthenticated(false);
+      this.syncCacheAuth(false);
       return {
         authenticated: false,
         csrf_token: null,
@@ -52,17 +51,46 @@ class AuthStore {
     }
   }
 
+  private syncCacheAuth(authenticated: boolean): void {
+    dearrow.setAuthenticated(authenticated);
+    boardPreviews.setAuthenticated(authenticated);
+  }
+
   private applyStatus(status: SessionStatus): void {
     this.authenticated = status.authenticated;
     this.csrfToken = status.csrf_token;
     this.tailscaleEnabled = status.tailscale_enabled;
     this.tailscaleUser = status.tailscale_user;
     this.initialized = true;
-    dearrow.setAuthenticated(status.authenticated);
-    boardPreviews.setAuthenticated(status.authenticated);
+    this.syncCacheAuth(status.authenticated);
     if (status.authenticated) {
       this.sessionExpiredBanner = false;
     }
+  }
+
+  private applyLoginResult(res: { authenticated: boolean; csrf_token: string | null }): void {
+    this.authenticated = res.authenticated;
+    this.csrfToken = res.csrf_token;
+    this.sessionExpiredBanner = false;
+    this.initialized = true;
+    this.syncCacheAuth(res.authenticated);
+    if (res.authenticated) {
+      void smartTube.loadDevices();
+      void audioQueue.load(true);
+      void feedPrefs.load(true);
+    }
+  }
+
+  private resetSessionState(): void {
+    confirmDialog.reset();
+    this.authenticated = false;
+    this.csrfToken = null;
+    this.syncCacheAuth(false);
+    refresh.reset();
+    smartTube.reset();
+    audioQueue.reset();
+    feedPrefs.reset();
+    sharedYouTubeBackfill.reset();
   }
 
   async refreshSessionCsrf(): Promise<string | null> {
@@ -76,16 +104,7 @@ class AuthStore {
   }
 
   handleUnauthorized(): void {
-    confirmDialog.reset();
-    this.authenticated = false;
-    this.csrfToken = null;
-    dearrow.setAuthenticated(false);
-    boardPreviews.setAuthenticated(false);
-    refresh.reset();
-    smartTube.reset();
-    audioQueue.reset();
-    feedPrefs.reset();
-    sharedYouTubeBackfill.reset();
+    this.resetSessionState();
     if (player.hasActiveTrack) {
       // Keep persistent audio playback uninterrupted; surface inline sign-in banner.
       this.sessionExpiredBanner = true;
@@ -105,50 +124,21 @@ class AuthStore {
       pairing_code: pairingCode,
       device_name: deviceName?.trim() || undefined,
     });
-    this.authenticated = res.authenticated;
-    this.csrfToken = res.csrf_token;
-    this.sessionExpiredBanner = false;
-    this.initialized = true;
-    dearrow.setAuthenticated(res.authenticated);
-    boardPreviews.setAuthenticated(res.authenticated);
-    if (res.authenticated) {
-      void smartTube.loadDevices();
-      void audioQueue.load(true);
-      void feedPrefs.load(true);
-    }
+    this.applyLoginResult(res);
   }
 
   async loginWithTailscale(): Promise<void> {
     const res = await endpoints.auth.loginTailscale();
-    this.authenticated = res.authenticated;
-    this.csrfToken = res.csrf_token;
-    this.sessionExpiredBanner = false;
-    this.initialized = true;
-    dearrow.setAuthenticated(res.authenticated);
-    boardPreviews.setAuthenticated(res.authenticated);
-    if (res.authenticated) {
-      void smartTube.loadDevices();
-      void audioQueue.load(true);
-      void feedPrefs.load(true);
-    }
+    this.applyLoginResult(res);
   }
 
   async logout(): Promise<void> {
     try {
       await endpoints.auth.logout();
     } finally {
-      confirmDialog.reset();
-      this.authenticated = false;
-      this.csrfToken = null;
+      this.resetSessionState();
       this.sessionExpiredBanner = false;
-      dearrow.setAuthenticated(false);
-      boardPreviews.setAuthenticated(false);
-      refresh.reset();
       player.close();
-      audioQueue.reset();
-      feedPrefs.reset();
-      sharedYouTubeBackfill.reset();
-      smartTube.reset();
       if (chromecast.isConnected) {
         chromecast.disconnect(true);
       }
