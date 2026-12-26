@@ -8,7 +8,7 @@ use std::{
 };
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use roche_core::http_body::HttpBodyError;
+use roche_core::http_body::{HeadEndScanner, HttpBodyError, looks_like_binary_payload};
 use thiserror::Error;
 use url::Url;
 
@@ -496,261 +496,6 @@ fn map_http_body_error(err: HttpBodyError) -> HttpFetchError {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum HeadScanState {
-    #[default]
-    TopLevel,
-    InComment,
-    InRawText(&'static [u8]),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeadScanStep {
-    Continue,
-    NeedMore,
-    FoundHeadEnd(usize),
-}
-
-/// Incremental HTML `<head>` end scanner that skips HTML comments (`<!-- ... -->`), raw-text
-/// elements (`<script>`, `<style>`, `<title>`), and quoted `<meta>` attributes across arbitrary
-/// chunk boundaries in `O(n)` total time.
-#[derive(Debug, Default)]
-struct HeadEndScanner {
-    cursor: usize,
-    state: HeadScanState,
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|window| window == needle)
-}
-
-const fn find_open_tag_end(buf: &[u8], start: usize) -> Option<usize> {
-    let mut pos = start;
-    let mut quote: Option<u8> = None;
-    while pos < buf.len() {
-        let b = buf[pos];
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
-            }
-        } else {
-            match b {
-                b'>' => return Some(pos + 1),
-                b'"' | b'\'' => quote = Some(b),
-                _ => {}
-            }
-        }
-        pos += 1;
-    }
-    None
-}
-
-const fn is_tag_name_boundary(b: u8) -> bool {
-    matches!(b, b'>' | b'/') || b.is_ascii_whitespace()
-}
-
-impl HeadEndScanner {
-    fn advance(&mut self, buf: &[u8]) -> Option<usize> {
-        loop {
-            let step = match self.state {
-                HeadScanState::TopLevel => self.advance_top_level(buf),
-                HeadScanState::InComment => self.advance_in_comment(buf),
-                HeadScanState::InRawText(close_tag) => self.advance_in_raw_text(buf, close_tag),
-            };
-            match step {
-                HeadScanStep::Continue => {}
-                HeadScanStep::NeedMore => return None,
-                HeadScanStep::FoundHeadEnd(end) => return Some(end),
-            }
-        }
-    }
-
-    fn advance_in_comment(&mut self, buf: &[u8]) -> HeadScanStep {
-        if let Some(rel) = find_bytes(&buf[self.cursor..], b"-->") {
-            self.cursor += rel + 3;
-            self.state = HeadScanState::TopLevel;
-            return HeadScanStep::Continue;
-        }
-        self.cursor = self.cursor.max(buf.len().saturating_sub(2));
-        HeadScanStep::NeedMore
-    }
-
-    fn advance_in_raw_text(&mut self, buf: &[u8], close_tag: &'static [u8]) -> HeadScanStep {
-        let Some(rel) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
-            self.cursor = buf.len();
-            return HeadScanStep::NeedMore;
-        };
-        let lt = self.cursor + rel;
-        let rest = &buf[lt..];
-        if rest.len() <= close_tag.len() {
-            if close_tag[..rest.len()].eq_ignore_ascii_case(rest) {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            }
-            self.cursor = lt + 1;
-            return HeadScanStep::Continue;
-        }
-        if !rest[..close_tag.len()].eq_ignore_ascii_case(close_tag) {
-            self.cursor = lt + 1;
-            return HeadScanStep::Continue;
-        }
-        let boundary = rest[close_tag.len()];
-        if !is_tag_name_boundary(boundary) {
-            self.cursor = lt + 1;
-            return HeadScanStep::Continue;
-        }
-        let Some(gt_rel) = rest[close_tag.len()..].iter().position(|&b| b == b'>') else {
-            self.cursor = lt;
-            return HeadScanStep::NeedMore;
-        };
-        self.cursor = lt + close_tag.len() + gt_rel + 1;
-        self.state = HeadScanState::TopLevel;
-        HeadScanStep::Continue
-    }
-
-    fn advance_top_level(&mut self, buf: &[u8]) -> HeadScanStep {
-        const COMMENT_OPEN: &[u8] = b"<!--";
-        const HEAD_CLOSE: &[u8] = b"</head";
-        const META_OPEN: &[u8] = b"<meta";
-        const RAWTEXT_TAGS: [(&[u8], &[u8]); 3] =
-            [(b"<script", b"</script"), (b"<style", b"</style"), (b"<title", b"</title")];
-
-        let Some(rel) = buf[self.cursor..].iter().position(|&b| b == b'<') else {
-            self.cursor = buf.len();
-            return HeadScanStep::NeedMore;
-        };
-        let lt = self.cursor + rel;
-        let rest = &buf[lt..];
-
-        if rest.len() < COMMENT_OPEN.len() {
-            if rest == &COMMENT_OPEN[..rest.len()] {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            }
-        } else if rest.starts_with(COMMENT_OPEN) {
-            self.cursor = lt + COMMENT_OPEN.len();
-            self.state = HeadScanState::InComment;
-            return HeadScanStep::Continue;
-        }
-
-        if rest.len() <= HEAD_CLOSE.len() {
-            if HEAD_CLOSE[..rest.len()].eq_ignore_ascii_case(rest) {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            }
-        } else if rest[..HEAD_CLOSE.len()].eq_ignore_ascii_case(HEAD_CLOSE) {
-            let mut scan = lt + HEAD_CLOSE.len();
-            while scan < buf.len() && buf[scan].is_ascii_whitespace() {
-                scan += 1;
-            }
-            if scan == buf.len() {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            }
-            if buf[scan] == b'>' {
-                return HeadScanStep::FoundHeadEnd(scan + 1);
-            }
-        }
-
-        for (open_tag, close_tag) in RAWTEXT_TAGS {
-            if rest.len() <= open_tag.len() {
-                if open_tag[..rest.len()].eq_ignore_ascii_case(rest) {
-                    self.cursor = lt;
-                    return HeadScanStep::NeedMore;
-                }
-            } else if rest[..open_tag.len()].eq_ignore_ascii_case(open_tag)
-                && is_tag_name_boundary(rest[open_tag.len()])
-            {
-                let Some(tag_end) = find_open_tag_end(buf, lt + open_tag.len()) else {
-                    self.cursor = lt;
-                    return HeadScanStep::NeedMore;
-                };
-                self.cursor = tag_end;
-                self.state = HeadScanState::InRawText(close_tag);
-                return HeadScanStep::Continue;
-            }
-        }
-
-        if rest.len() <= META_OPEN.len() {
-            if META_OPEN[..rest.len()].eq_ignore_ascii_case(rest) {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            }
-        } else if rest[..META_OPEN.len()].eq_ignore_ascii_case(META_OPEN)
-            && is_tag_name_boundary(rest[META_OPEN.len()])
-        {
-            let Some(tag_end) = find_open_tag_end(buf, lt + META_OPEN.len()) else {
-                self.cursor = lt;
-                return HeadScanStep::NeedMore;
-            };
-            self.cursor = tag_end;
-            return HeadScanStep::Continue;
-        }
-
-        self.cursor = lt + 1;
-        HeadScanStep::Continue
-    }
-}
-
-#[cfg(test)]
-fn find_ascii_head_end(haystack: &[u8]) -> Option<usize> {
-    HeadEndScanner::default().advance(haystack)
-}
-
-fn is_likely_utf16_text(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
-    {
-        return false;
-    }
-    bytes.starts_with(&[0xFF, 0xFE])
-        || bytes.starts_with(&[0xFE, 0xFF])
-        || matches!(bytes, [b0, 0, b2, 0, ..] if *b0 != 0 && *b2 != 0)
-        || matches!(bytes, [0, b1, 0, b3, ..] if *b1 != 0 && *b3 != 0)
-}
-
-fn looks_like_binary_payload(bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
-        return false;
-    }
-    if is_valid_pdf_bytes(bytes)
-        || bytes.starts_with(b"\x89PNG\r\n\x1A\n")
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.len() >= 12
-            && &bytes[..4] == b"RIFF"
-            && matches!(&bytes[8..12], b"WEBP" | b"WAVE" | b"AVI "))
-        || bytes.starts_with(b"PK\x03\x04")
-        || bytes.starts_with(b"PK\x05\x06")
-        || bytes.starts_with(b"PK\x07\x08")
-        || bytes.starts_with(&[0x1F, 0x8B, 0x08])
-        || (bytes.len() >= 10
-            && &bytes[..3] == b"BZh"
-            && matches!(bytes[3], b'1'..=b'9')
-            && &bytes[4..10] == b"\x31\x41\x59\x26\x53\x59")
-        || bytes.starts_with(b"\xFD7zXZ\x00")
-        || bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
-        || bytes.starts_with(b"7z\xBC\xAF\x27\x1C")
-        || bytes.starts_with(b"OggS")
-        || bytes.starts_with(b"fLaC")
-        || (bytes.len() >= 5 && &bytes[..3] == b"ID3" && matches!(bytes[3], 2..=4) && bytes[4] == 0)
-        || (bytes.len() >= 8 && &bytes[4..8] == b"ftyp")
-        || bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
-        || bytes.starts_with(b"\x7FELF")
-        || bytes.starts_with(b"\x00asm")
-    {
-        return true;
-    }
-    if is_likely_utf16_text(bytes) {
-        return false;
-    }
-    let sample = &bytes[..bytes.len().min(4_096)];
-    sample.contains(&0)
-}
-
 fn validate_content_encoding_header(content_encoding: Option<&str>) -> Result<(), HttpFetchError> {
     roche_core::http_body::validate_content_encoding(content_encoding).map_err(map_http_body_error)
 }
@@ -1077,7 +822,7 @@ impl SafeHttpClient {
                 if missing_content_type && prev_len < 12 && looks_like_binary_payload(&wire_bytes) {
                     return Ok(None);
                 }
-                if head_scanner.advance(&wire_bytes).is_some() {
+                if head_scanner.feed(&chunk[..take]).is_some() {
                     break;
                 }
             }
@@ -3092,7 +2837,7 @@ mod tests {
         );
         let bytes = html.as_bytes();
         let expected_end = html.find("<body>").unwrap();
-        assert_eq!(find_ascii_head_end(bytes), Some(expected_end));
+        assert_eq!(roche_core::http_body::find_html_head_end(bytes), Some(expected_end));
         assert!(html[..expected_end].contains("https://cdn.example.com/after-script.webp"));
 
         // Incremental 1-byte feeding must produce the exact same split point.

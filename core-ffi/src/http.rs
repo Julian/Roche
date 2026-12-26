@@ -1,11 +1,13 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
+use std::sync::Mutex;
+
 use roche_core::{
     fetch_error::{detect_bot_challenge_provider, format_bot_challenge_message},
     http_body::{
-        HttpBodyError, decode_http_text_body_owned, decode_http_text_prefix,
-        decode_xml_or_text_owned,
+        HeadEndScanner, HttpBodyError, decode_http_text_body_owned, decode_http_text_prefix,
+        decode_xml_or_text_owned, looks_like_binary_payload,
     },
 };
 
@@ -110,6 +112,47 @@ pub fn http_detect_bot_challenge_provider(
 #[must_use]
 pub fn http_format_bot_challenge_message(provider: Option<String>) -> String {
     format_bot_challenge_message(provider.as_deref())
+}
+
+/// Returns `true` when `bytes` appears to be a non-text binary payload.
+///
+/// Matches known binary magic signatures (PDF within the first 1,024 bytes, raster images,
+/// archives, audio/video containers, ELF, and `WebAssembly`) or any NUL byte within the first
+/// 4 KiB outside likely `UTF-16` text.
+#[uniffi::export]
+#[must_use]
+pub fn http_looks_like_binary_prefix(bytes: Vec<u8>) -> bool {
+    looks_like_binary_payload(&bytes)
+}
+
+/// Incremental HTML `<head>` end scanner backed by [`HeadEndScanner`].
+///
+/// Stops at `</head>` (returning the byte offset immediately after `>`) or at an
+/// implicit-head-closing `<body>` (returning the byte offset of `<`) across chunk boundaries.
+/// Callers should close the handle promptly (e.g. via Kotlin `.use {}`) when scanning finishes.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct FfiHtmlHeadEndScanner {
+    inner: Mutex<HeadEndScanner>,
+}
+
+#[uniffi::export]
+impl FfiHtmlHeadEndScanner {
+    /// Creates a fresh incremental HTML `<head>` end scanner.
+    #[uniffi::constructor]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { inner: Mutex::new(HeadEndScanner::new()) }
+    }
+
+    /// Feeds the next consecutive chunk of bytes from an HTML stream.
+    ///
+    /// Returns `Some(offset)` (total stream bytes from the start of the stream) once `</head>` or
+    /// `<body>` is reached, or `None` when more bytes are required.
+    #[must_use]
+    pub fn feed_chunk(&self, chunk: Vec<u8>) -> Option<u32> {
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.feed(&chunk).map(|offset| u32::try_from(offset).unwrap_or(u32::MAX))
+    }
 }
 
 #[cfg(test)]
@@ -276,5 +319,41 @@ mod tests {
             http_decode_text_prefix(b"corrupt".to_vec(), Some("gzip".to_owned()), None, 1024),
             Err(FfiHttpBodyError::InvalidCompressedStream { .. })
         ));
+    }
+
+    #[test]
+    fn ffi_http_binary_prefix_and_incremental_head_end_scanner() {
+        assert!(http_looks_like_binary_prefix(b"\x89PNG\r\n\x1A\nIHDR".to_vec()));
+        assert!(http_looks_like_binary_prefix(b"   %PDF-1.7".to_vec()));
+        assert!(!http_looks_like_binary_prefix(
+            b"<!doctype html><html><head></head></html>".to_vec()
+        ));
+        assert!(!http_looks_like_binary_prefix(vec![0xFF, 0xFE, b'<', 0, b'h', 0]));
+
+        let html = concat!(
+            "<html><head>",
+            "<!-- </head> -->",
+            r#"<script>const x = "</head>";</script>"#,
+            r#"<meta property="og:image" content="a </head> b">"#,
+            "</head><body>tail</body></html>",
+        );
+        let expected = u32::try_from(html.find("<body>").unwrap()).unwrap();
+        let scanner = FfiHtmlHeadEndScanner::new();
+        let mut found = None;
+        for chunk in html.as_bytes().chunks(5) {
+            if let Some(offset) = scanner.feed_chunk(chunk.to_vec()) {
+                found = Some(offset);
+                break;
+            }
+        }
+        assert_eq!(found, Some(expected));
+        assert_eq!(scanner.feed_chunk(b"more".to_vec()), Some(expected));
+
+        // Implicit <body> cutoff when </head> is omitted.
+        let body_only = b"<html><head><meta property='og:image' content='/a.jpg'><body>hi</body>";
+        let expected_body =
+            u32::try_from(std::str::from_utf8(body_only).unwrap().find("<body>").unwrap()).unwrap();
+        let body_scanner = FfiHtmlHeadEndScanner::new();
+        assert_eq!(body_scanner.feed_chunk(body_only.to_vec()), Some(expected_body));
     }
 }
