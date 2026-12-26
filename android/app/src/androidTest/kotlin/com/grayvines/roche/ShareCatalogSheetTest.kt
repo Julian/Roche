@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -224,11 +223,8 @@ class ShareCatalogSheetTest {
         assertTrue(clearErrorCalls > 0)
         composeRule.onNodeWithTag("share_catalog_error_text").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("share_catalog_cancel_btn").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("discard_changes_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("discard_changes_keep_btn").performClick()
-        composeRule.waitForIdle()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithTag("share_catalog_cancel_btn"))
+        composeRule.keepEditingChanges()
         assertEquals(0, dismissCalls)
 
         // While busy, controls and Cancel/Submit are disabled.
@@ -242,10 +238,8 @@ class ShareCatalogSheetTest {
         // Once no longer busy, Cancel -> Discard invokes onDismiss cleanly.
         composeRule.runOnIdle { isBusy = false }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("share_catalog_cancel_btn").assertIsEnabled().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("discard_changes_confirm_btn").performClick()
-        composeRule.waitForIdle()
+        composeRule.clickScrolledFormButton(composeRule.onNodeWithTag("share_catalog_cancel_btn"))
+        composeRule.confirmDiscardChanges()
         assertEquals(1, dismissCalls)
     }
 

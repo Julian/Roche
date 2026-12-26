@@ -259,7 +259,12 @@ class TopBarOverflowConsistencyTest {
         composeRule.onNodeWithTag("board_reader_more_btn").performClick()
         assertTrue(
             dispatched.contains(
-                MainAction.OpenBoardStoryContextSheet(board.id, story.externalId, story)
+                MainAction.OpenBoardStoryContextSheet(
+                    board.id,
+                    story.externalId,
+                    story,
+                    fromBoardReader = true,
+                )
             )
         )
     }
