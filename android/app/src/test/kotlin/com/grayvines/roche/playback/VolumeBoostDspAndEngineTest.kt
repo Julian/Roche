@@ -427,8 +427,6 @@ private class RecordingVolumeBoostBackend : AudioPlayerBackend {
 
     override fun currentPositionMs(): Long = 0L
 
-    override fun durationMs(): Long = 600_000L
-
     override fun isPlaying(): Boolean = playing
 
     override fun release() {

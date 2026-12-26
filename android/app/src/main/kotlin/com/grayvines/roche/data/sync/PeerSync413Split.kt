@@ -333,7 +333,7 @@ private fun removeOneWireStubPass(
     return removedAny
 }
 
-private fun buildSubsetEntryRequest(
+internal fun buildSubsetEntryRequest(
     request: PeerSyncRequestDto,
     keptEntries: List<SyncEntryRecordDto>,
 ): PeerSyncRequestDto {

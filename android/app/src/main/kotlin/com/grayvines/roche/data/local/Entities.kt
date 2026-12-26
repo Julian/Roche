@@ -420,6 +420,23 @@ data class BoardEntity(
     val isSnapshotDirty: Boolean = false,
 )
 
+@Suppress("ComplexInterface")
+interface BoardItemFields {
+    val externalId: String
+    val rank: Int
+    val title: String
+    val url: String
+    val discussionUrl: String?
+    val author: String?
+    val domain: String?
+    val publishedAt: String?
+    val score: Int?
+    val commentCount: Int?
+    val summary: String?
+    val selfTextHtml: String?
+    val metadataJson: String
+}
+
 @Entity(
     tableName = "board_items",
     primaryKeys = ["boardId", "externalId"],
@@ -440,22 +457,22 @@ data class BoardEntity(
 )
 data class BoardItemEntity(
     val boardId: String,
-    val externalId: String,
-    val rank: Int,
-    val title: String,
-    val url: String,
-    val discussionUrl: String? = null,
-    val author: String? = null,
-    val domain: String? = null,
-    val publishedAt: String? = null,
-    val score: Int? = null,
-    val commentCount: Int? = null,
-    val summary: String? = null,
-    val selfTextHtml: String? = null,
-    val metadataJson: String = "{}",
+    override val externalId: String,
+    override val rank: Int,
+    override val title: String,
+    override val url: String,
+    override val discussionUrl: String? = null,
+    override val author: String? = null,
+    override val domain: String? = null,
+    override val publishedAt: String? = null,
+    override val score: Int? = null,
+    override val commentCount: Int? = null,
+    override val summary: String? = null,
+    override val selfTextHtml: String? = null,
+    override val metadataJson: String = "{}",
     val fetchedAt: String,
     val urlMatchKey: String? = null,
-)
+) : BoardItemFields
 
 @Entity(
     tableName = "board_item_states",

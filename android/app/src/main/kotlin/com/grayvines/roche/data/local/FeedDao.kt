@@ -25,12 +25,7 @@ interface FeedDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFeedSourceIgnore(source: FeedSourceEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertFeedSourcesIgnore(sources: List<FeedSourceEntity>): List<Long>
-
     @Update suspend fun updateFeedSource(source: FeedSourceEntity)
-
-    @Update suspend fun updateFeedSources(sources: List<FeedSourceEntity>)
 
     /**
      * FK-safe upsert (`INSERT OR IGNORE` + `UPDATE`) so updating a `feed_sources` row never fires
@@ -40,17 +35,6 @@ interface FeedDao {
     suspend fun upsertFeedSource(source: FeedSourceEntity) {
         if (insertFeedSourceIgnore(source) == -1L) {
             updateFeedSource(source)
-        }
-    }
-
-    @Transaction
-    suspend fun upsertFeedSources(sources: List<FeedSourceEntity>) {
-        if (sources.isEmpty()) return
-        val deduped = sources.associateBy { it.collectionId }.values.toList()
-        val rowIds = insertFeedSourcesIgnore(deduped)
-        val existing = deduped.filterIndexed { index, _ -> rowIds[index] == -1L }
-        if (existing.isNotEmpty()) {
-            updateFeedSources(existing)
         }
     }
 

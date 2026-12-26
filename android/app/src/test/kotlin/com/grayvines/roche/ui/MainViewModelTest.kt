@@ -50,9 +50,8 @@ import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.extractPlainTextHeadings
-import com.grayvines.roche.reader.mapBlockHeadingIndices
 import com.grayvines.roche.reader.parseHtmlArticleBlocks
+import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.ui.feeds.FeedSortOrder
 import com.grayvines.roche.ui.feeds.FeedStatusFilter
@@ -745,7 +744,7 @@ class MainViewModelTest {
         assertNull(com.grayvines.roche.data.extractSearchMatchSnippet(entry, "Speculative"))
         assertEquals(
             listOf("Introduction", "Benchmarks"),
-            extractPlainTextHeadings(parseHtmlArticleBlocks(entry.contentHtml.orEmpty())),
+            parseHtmlArticleDocument(entry.contentHtml.orEmpty()).outlineHeadings,
         )
     }
 
@@ -1314,12 +1313,10 @@ class MainViewModelTest {
                 "<h3>   </h3>" +
                 "<h2>Benchmarks</h2>" +
                 "<p>Short conclusion</p>"
-        val blocks = parseHtmlArticleBlocks(rawHtml = html, baseUrl = "https://example.com/post")
-        val headings = extractPlainTextHeadings(blocks)
-        val blockHeadingMap = mapBlockHeadingIndices(blocks)
+        val doc = parseHtmlArticleDocument(rawHtml = html, baseUrl = "https://example.com/post")
 
-        assertEquals(listOf("Overview", "Benchmarks"), headings)
-        assertEquals(mapOf(1 to 0, 4 to 1), blockHeadingMap)
+        assertEquals(listOf("Overview", "Benchmarks"), doc.outlineHeadings)
+        assertEquals(listOf(1, 4), doc.orderedHeadingBlockIndices)
     }
 
     @Test
@@ -2348,13 +2345,7 @@ class MainViewModelTest {
             lastHasNextQueuedAudio = hasNext
         }
 
-        override fun updateMetadata(metadata: AudioPlaybackMetadata?) {
-            lastMetadata = metadata
-        }
-
         override fun currentPositionMs(): Long = positionMs
-
-        override fun durationMs(): Long = durationMs
 
         override fun isPlaying(): Boolean = playing
 

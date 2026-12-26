@@ -234,8 +234,6 @@ class CastHandoffAndConverterTest {
 
         override fun currentPositionMs(): Long = 0L
 
-        override fun durationMs(): Long = 0L
-
         override fun release() = Unit
     }
 }

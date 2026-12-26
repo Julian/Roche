@@ -5,6 +5,7 @@ import com.grayvines.roche.core.HACKER_NEWS_ITEM_URL_PREFIX
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveFaviconCandidates
+import com.grayvines.roche.data.local.BoardItemFields
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.model.FeedType
@@ -87,20 +88,20 @@ enum class HackerNewsSection(
 }
 
 data class BoardPollCandidate(
-    val externalId: String,
-    val rank: Int,
-    val title: String,
-    val url: String,
-    val discussionUrl: String?,
-    val author: String?,
-    val domain: String?,
-    val publishedAt: String?,
-    val score: Int?,
-    val commentCount: Int?,
-    val summary: String?,
-    val selfTextHtml: String?,
-    val metadataJson: String = "{}",
-)
+    override val externalId: String,
+    override val rank: Int,
+    override val title: String,
+    override val url: String,
+    override val discussionUrl: String?,
+    override val author: String?,
+    override val domain: String?,
+    override val publishedAt: String?,
+    override val score: Int?,
+    override val commentCount: Int?,
+    override val summary: String?,
+    override val selfTextHtml: String?,
+    override val metadataJson: String = "{}",
+) : BoardItemFields
 
 data class BoardPollBatch(
     val items: List<BoardPollCandidate>,
@@ -128,7 +129,6 @@ data class BoardSummary(
     val createdAt: String = "",
     val updatedAt: String = "",
     val visibleItemCount: Int = 0,
-    val unseenItemCount: Int = 0,
     val dismissedItemCount: Int = 0,
     val bufferedItemCount: Int = 0,
 ) {
@@ -238,8 +238,6 @@ data class BoardReaderContent(
     val item: BoardItemView,
     val contentHtml: String?,
     val contentText: String?,
-    val extractedTitle: String? = null,
-    val extractedAuthor: String? = null,
     val extractedSummary: String? = null,
     val extractedThumbnailUrl: String? = null,
     val isSelfPost: Boolean = item.isSelfPost,

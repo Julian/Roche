@@ -563,11 +563,6 @@ private fun TopHeaderTitleRow(
 }
 
 @Composable
-internal fun TopHeaderCountPill(count: Int) {
-    TopHeaderCountPill(text = formatIntegerCount(count))
-}
-
-@Composable
 internal fun TopHeaderCountPill(text: String, clearSemantics: Boolean = false) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Pill

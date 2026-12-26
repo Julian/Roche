@@ -492,14 +492,12 @@ internal class FakeTrimAudioBackend : AudioPlayerBackend {
     var lastLoaded: AudioLoadRequest? = null
     var lastSeekMs: Long? = null
     var positionMs: Long = 0L
-    var durationMsValue: Long = 0L
     var playing: Boolean = false
     var skipSilenceEnabled: Boolean = false
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         lastLoaded = request
         positionMs = request.initialPositionMs
-        durationMsValue = request.fallbackDurationMs
         playing = request.playWhenReady
         skipSilenceEnabled = request.skipSilenceEnabled
     }
@@ -524,8 +522,6 @@ internal class FakeTrimAudioBackend : AudioPlayerBackend {
     }
 
     override fun currentPositionMs(): Long = positionMs
-
-    override fun durationMs(): Long = durationMsValue
 
     override fun isPlaying(): Boolean = playing
 

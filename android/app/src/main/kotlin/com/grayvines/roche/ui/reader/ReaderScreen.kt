@@ -64,7 +64,6 @@ import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.mapBlockHeadingIndices
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
@@ -1513,6 +1512,3 @@ internal fun computeReaderBodyItemCount(
         !hasPdfPages && !showUncachedPdfCard -> 1
         else -> 0
     }
-
-internal fun orderedHeadingBlockIndices(blocks: List<ArticleBlock>): List<Int> =
-    mapBlockHeadingIndices(blocks).entries.sortedBy { it.value }.map { it.key }

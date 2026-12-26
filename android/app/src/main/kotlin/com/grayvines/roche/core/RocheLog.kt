@@ -9,10 +9,6 @@ import android.util.Log
 internal object RocheLog {
     private const val TAG_PREFIX = "Roche."
 
-    fun debug(tag: String, message: String) {
-        runCatchingIgnoring { Log.d(TAG_PREFIX + tag, message) }
-    }
-
     fun info(tag: String, message: String) {
         runCatchingIgnoring { Log.i(TAG_PREFIX + tag, message) }
     }
@@ -23,16 +19,6 @@ internal object RocheLog {
                 Log.w(TAG_PREFIX + tag, message, error)
             } else {
                 Log.w(TAG_PREFIX + tag, message)
-            }
-        }
-    }
-
-    fun error(tag: String, message: String, error: Throwable? = null) {
-        runCatchingIgnoring {
-            if (error != null) {
-                Log.e(TAG_PREFIX + tag, message, error)
-            } else {
-                Log.e(TAG_PREFIX + tag, message)
             }
         }
     }

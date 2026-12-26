@@ -74,10 +74,7 @@ sealed interface SyncFallbackOutcome {
 
     data class UnpairedPolledLocally(val polledSourceCount: Int) : SyncFallbackOutcome
 
-    data class ServerUnreachablePolledLocally(
-        val polledSourceCount: Int,
-        val serverError: String,
-    ) : SyncFallbackOutcome
+    data class ServerUnreachablePolledLocally(val polledSourceCount: Int) : SyncFallbackOutcome
 }
 
 class SyncManager
@@ -802,10 +799,7 @@ private class SyncFallbackRunner(
             isAuthError = false,
         )
         val polled = pollOfflineSources(currentSettings.peerId, runToken)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = reason,
-        )
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(polledSourceCount = polled)
     }
 
     private suspend fun pollWhileServerInBackoff(
@@ -813,10 +807,7 @@ private class SyncFallbackRunner(
         runToken: Long,
     ): SyncFallbackOutcome {
         val polled = pollOfflineSources(peerId, runToken)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = statusStore.syncStatus.value.lastError ?: SERVER_UNREACHABLE_ERROR,
-        )
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(polledSourceCount = polled)
     }
 
     private suspend fun attemptPairedServerSync(
@@ -877,10 +868,7 @@ private class SyncFallbackRunner(
             serverConnectivity.recordTransportFailure()
         }
         val polled = pollOfflineSources(peerId, runToken)
-        return SyncFallbackOutcome.ServerUnreachablePolledLocally(
-            polledSourceCount = polled,
-            serverError = err.message ?: SERVER_UNREACHABLE_ERROR,
-        )
+        return SyncFallbackOutcome.ServerUnreachablePolledLocally(polledSourceCount = polled)
     }
 }
 
@@ -1276,7 +1264,6 @@ private const val PAIR_BEFORE_SYNC_ERROR = "Pair device in Settings before synci
 private const val PAIR_TO_SYNC_ERROR = "Pair device in Settings to sync"
 private const val PEER_SYNC_UNAVAILABLE_ERROR = "Peer sync endpoint unavailable on server"
 private const val DEFAULT_SYNC_FAILED_ERROR = "Sync failed"
-private const val SERVER_UNREACHABLE_ERROR = "Server unreachable"
 private const val SERVER_ENDPOINT_UNAVAILABLE_ERROR = "Server endpoint unavailable"
 
 internal fun isAuthFailure(error: Throwable): Boolean =

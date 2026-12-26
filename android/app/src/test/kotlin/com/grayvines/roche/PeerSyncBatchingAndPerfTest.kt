@@ -1321,25 +1321,25 @@ private suspend fun seedCleanAndDirtyOutgoingFixture(
             ),
         )
     )
-    dao.upsertFeedSources(
-        listOf(
-            FeedSourceEntity(
-                collectionId = "feed-clean",
-                feedUrl = "https://example.com/clean.xml",
-                feedTitle = "Clean Feed",
-                hlc = sentHlc,
-                isLocalDirty = false,
-            ),
-            FeedSourceEntity(
-                collectionId = "feed-dirty",
-                feedUrl = "https://example.com/dirty.xml",
-                feedTitle = "Dirty Feed",
-                hlc = sentHlc,
-                isLocalDirty = true,
-            ),
+    dao.upsertFeedSource(
+        FeedSourceEntity(
+            collectionId = "feed-clean",
+            feedUrl = "https://example.com/clean.xml",
+            feedTitle = "Clean Feed",
+            hlc = sentHlc,
+            isLocalDirty = false,
         )
     )
-    dao.insertCollectionSpecsIgnore(
+    dao.upsertFeedSource(
+        FeedSourceEntity(
+            collectionId = "feed-dirty",
+            feedUrl = "https://example.com/dirty.xml",
+            feedTitle = "Dirty Feed",
+            hlc = sentHlc,
+            isLocalDirty = true,
+        )
+    )
+    dao.upsertCollectionSpecs(
         listOf(
             CollectionSpecEntity(collectionId = "feed-clean", role = "feed"),
             CollectionSpecEntity(collectionId = "feed-dirty", role = "feed"),
@@ -1568,7 +1568,7 @@ private suspend fun seedCleanFullSync413Fixture(
             ),
         )
     )
-    dao.insertCollectionSpecsIgnore(
+    dao.upsertCollectionSpecs(
         listOf(
             CollectionSpecEntity(
                 collectionId = "col-413-clean",
@@ -1752,17 +1752,15 @@ private suspend fun seedTargetedTombstoneLookupFixture(
             )
         )
     )
-    dao.upsertFeedSources(
-        listOf(
-            FeedSourceEntity(
-                collectionId = "feed-detach",
-                feedUrl = "https://feeds.example.com/detach.xml",
-                feedTitle = "Detach Feed",
-                hlc = oldHlc,
-            )
+    dao.upsertFeedSource(
+        FeedSourceEntity(
+            collectionId = "feed-detach",
+            feedUrl = "https://feeds.example.com/detach.xml",
+            feedTitle = "Detach Feed",
+            hlc = oldHlc,
         )
     )
-    dao.insertCollectionSpecsIgnore(
+    dao.upsertCollectionSpecs(
         listOf(
             CollectionSpecEntity(
                 collectionId = "feed-detach",

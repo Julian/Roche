@@ -8,7 +8,6 @@ import com.grayvines.roche.core.stripHtmlTags
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.BoardAdapterType
-import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.reader.sanitizeRocheHtml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -26,12 +25,6 @@ private const val MAX_BOARD_SUMMARY_CHARS = 512
 
 class HackerNewsBoardAdapter(private val publicWebFetcher: PublicWebFetcher) : BoardAdapter {
     override val adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS
-
-    override fun orderMode(sourceKey: String, sourceConfigJson: String): BoardOrderMode =
-        resolveSection(sourceKey, sourceConfigJson).orderMode
-
-    override fun defaultTitle(sourceKey: String, sourceConfigJson: String): String =
-        resolveSection(sourceKey, sourceConfigJson).defaultTitle
 
     override suspend fun fetchSnapshot(
         sourceKey: String,

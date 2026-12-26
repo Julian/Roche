@@ -2,7 +2,6 @@ package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.BoardAdapterType
-import com.grayvines.roche.model.BoardOrderMode
 
 /**
  * Pluggable board source abstraction for ephemeral, snapshot-based external boards (Hacker News,
@@ -10,10 +9,6 @@ import com.grayvines.roche.model.BoardOrderMode
  */
 interface BoardAdapter {
     val adapterType: BoardAdapterType
-
-    fun orderMode(sourceKey: String, sourceConfigJson: String): BoardOrderMode
-
-    fun defaultTitle(sourceKey: String, sourceConfigJson: String): String
 
     suspend fun fetchSnapshot(
         sourceKey: String,

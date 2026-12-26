@@ -540,8 +540,6 @@ private class CountingAudioBackend : AudioPlayerBackend {
 
     override fun currentPositionMs(): Long = 0L
 
-    override fun durationMs(): Long = 60_000L
-
     override fun isPlaying(): Boolean = true
 
     override fun release() {

@@ -325,10 +325,7 @@ sealed interface MainAction {
 
     data object ClearAudioQueue : QueueFeedAudioMutation
 
-    data class ToggleArchive(
-        val entry: InboxEntry,
-        val liveReadProgress: Double? = null,
-    ) : EntryMutation
+    data class ToggleArchive(val entry: InboxEntry) : EntryMutation
 
     data object UndoLastArchive : EntryMutation
 

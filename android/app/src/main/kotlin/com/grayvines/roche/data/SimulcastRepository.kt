@@ -162,11 +162,6 @@ internal constructor(
             loadFeedLinksOverviewFromDao(dao, feeds)
         }
 
-    suspend fun loadFeedLinksOverview(): FeedLinksOverviewState = database.inReadTx {
-        val feeds = dao.getAllFeeds().map { it.toDomainFeedItem(unreadCount = 0) }
-        loadFeedLinksOverviewFromDao(dao, feeds)
-    }
-
     suspend fun applyDiscoveredAutoFeedLinks(feeds: List<FeedItem>): Int =
         applyDiscoveredAutoFeedLinksDetailed(feeds).createdCount
 
