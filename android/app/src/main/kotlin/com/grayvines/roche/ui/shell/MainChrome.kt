@@ -3,10 +3,8 @@ package com.grayvines.roche.ui.shell
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +58,7 @@ import com.grayvines.roche.ui.components.LocalContentPaneWidthDp
 import com.grayvines.roche.ui.components.LocalHasLiveSyncProgressBanner
 import com.grayvines.roche.ui.components.PlusIcon
 import com.grayvines.roche.ui.components.RocheBottomBar
+import com.grayvines.roche.ui.components.RocheVerticalRevealVisibility
 import com.grayvines.roche.ui.components.SearchIcon
 import com.grayvines.roche.ui.components.SyncProgressBanner
 import com.grayvines.roche.ui.components.UndoOrStatusSnackbar
@@ -210,7 +209,6 @@ internal fun MainDestinationScaffold(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MainScaffoldContentBody(
     innerPadding: PaddingValues,
@@ -221,7 +219,6 @@ private fun MainScaffoldContentBody(
     content: @Composable () -> Unit,
 ) {
     val displayedProgress = rememberLastNonNull(syncProgress.takeIf { it.isActive }) ?: syncProgress
-    val motion = MaterialTheme.motionScheme
     CompositionLocalProvider(LocalHasLiveSyncProgressBanner provides showSyncProgressBanner) {
         Box(
             modifier =
@@ -231,19 +228,7 @@ private fun MainScaffoldContentBody(
                     .imePadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = showSyncProgressBanner,
-                    enter =
-                        expandVertically(
-                            animationSpec = motion.fastSpatialSpec(),
-                            expandFrom = Alignment.Top,
-                        ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
-                    exit =
-                        shrinkVertically(
-                            animationSpec = motion.fastSpatialSpec(),
-                            shrinkTowards = Alignment.Top,
-                        ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
-                ) {
+                RocheVerticalRevealVisibility(visible = showSyncProgressBanner) {
                     SyncProgressBanner(
                         progress = displayedProgress,
                         onCancel = onCancelSync,
@@ -372,30 +357,6 @@ private fun GlobalSyncActivityBanner(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DockedChromeAnimatedSlot(
-    visible: Boolean,
-    content: @Composable () -> Unit,
-) {
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(
-        visible = visible,
-        enter =
-            expandVertically(
-                animationSpec = motion.fastSpatialSpec(),
-                expandFrom = Alignment.Bottom,
-            ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
-        exit =
-            shrinkVertically(
-                animationSpec = motion.fastSpatialSpec(),
-                shrinkTowards = Alignment.Bottom,
-            ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
-    ) {
-        content()
-    }
-}
-
 @Composable
 internal fun MainBottomBarChrome(
     shellState: ShellUiState,
@@ -412,7 +373,10 @@ internal fun MainBottomBarChrome(
     val displayedAudioId = rememberLastNonNull(activeAudioEntryId)
     val displayedSmartTube = rememberLastNonNull(smartTubeState.takeIf { it.isCastingVideo })
     Column(modifier = modifier) {
-        DockedChromeAnimatedSlot(visible = smartTubeState.isCastingVideo) {
+        RocheVerticalRevealVisibility(
+            visible = smartTubeState.isCastingVideo,
+            edge = Alignment.Bottom,
+        ) {
             if (displayedSmartTube != null) {
                 DockedSmartTubeMiniBar(
                     smartTubeState = displayedSmartTube,
@@ -421,7 +385,10 @@ internal fun MainBottomBarChrome(
                 )
             }
         }
-        DockedChromeAnimatedSlot(visible = activeAudioEntryId != null) {
+        RocheVerticalRevealVisibility(
+            visible = activeAudioEntryId != null,
+            edge = Alignment.Bottom,
+        ) {
             if (displayedAudioId != null) {
                 DockedMiniPlayerSlot(
                     activeAudioEntryId = displayedAudioId,

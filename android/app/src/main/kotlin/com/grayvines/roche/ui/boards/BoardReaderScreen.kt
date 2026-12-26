@@ -11,13 +11,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -81,8 +80,8 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFallbackPreviewImage
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
-import com.grayvines.roche.ui.components.RocheMetaPillLabel
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -118,6 +117,7 @@ private data class BoardReaderBundle(
     val parsedState: ParsedArticleBlocksState,
     val plainParagraphs: List<String>,
     val isLoading: Boolean,
+    val isPromoting: Boolean,
     val hasReadableBody: Boolean,
     val errorMessage: String?,
 )
@@ -183,6 +183,7 @@ private fun rememberBoardReaderBundle(
         parsedState = parsedState,
         plainParagraphs = plainParagraphs,
         isLoading = isLoading,
+        isPromoting = readerState?.isPromoting == true,
         hasReadableBody = hasReadable,
         errorMessage = effectiveFetchError,
     )
@@ -224,7 +225,13 @@ fun BoardReaderScreen(
 
     BoardReaderAutoFinishEffect(
         itemKey = bundle.itemKey,
-        canAutoFinish = canAutoFinishBoardReader(item, bundle.hasReadableBody, suppressAutoFinish),
+        canAutoFinish =
+            canAutoFinishBoardReader(
+                item = item,
+                hasReadableBody = bundle.hasReadableBody,
+                suppressAutoFinish = suppressAutoFinish,
+                isPromoting = bundle.isPromoting,
+            ),
         listState = listState,
         onAutoFinish = callbacks.onAutoFinish,
     )
@@ -450,6 +457,7 @@ private fun BoardReaderScaffold(
             BoardReaderToolbar(
                 board = board,
                 item = item,
+                isPromoting = bundle.isPromoting,
                 showTypographyDrawer = showTypographyDrawer,
                 callbacks = callbacks,
                 onToggleTypography = onToggleTypography,
@@ -481,6 +489,7 @@ private fun BoardReaderScaffold(
 private fun BoardReaderToolbar(
     board: BoardSummary?,
     item: BoardItemView?,
+    isPromoting: Boolean,
     showTypographyDrawer: Boolean,
     callbacks: BoardReaderCallbacks,
     onToggleTypography: () -> Unit,
@@ -497,6 +506,7 @@ private fun BoardReaderToolbar(
         if (item != null) {
             BoardReaderItemToolbarActions(
                 item = item,
+                isPromoting = isPromoting,
                 onToggleQueue = callbacks.onToggleQueue,
                 onToggleStar = callbacks.onToggleStar,
                 onOpenMore = callbacks.onOpenMore,
@@ -530,7 +540,9 @@ internal fun canAutoFinishBoardReader(
     item: BoardItemView?,
     hasReadableBody: Boolean,
     suppressAutoFinish: Boolean,
-): Boolean = hasReadableBody && item != null && !item.isFinished && !suppressAutoFinish
+    isPromoting: Boolean = false,
+): Boolean =
+    hasReadableBody && item != null && !item.isFinished && !suppressAutoFinish && !isPromoting
 
 @Composable
 private fun BoardReaderAutoFinishEffect(
@@ -591,20 +603,32 @@ private fun BoardShortPostDwellEffect(
 @Composable
 private fun BoardReaderItemToolbarActions(
     item: BoardItemView,
+    isPromoting: Boolean,
     onToggleQueue: () -> Unit,
     onToggleStar: () -> Unit,
     onOpenMore: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    BoardReaderTopQueuePill(isInQueue = item.isInQueue, onClick = onToggleQueue)
+    val enabled = !isPromoting
+    val iconAlpha = if (enabled) 1f else 0.45f
+    BoardQueueTogglePill(
+        isInQueue = item.isInQueue,
+        enabled = enabled,
+        onClick = onToggleQueue,
+        modifier = Modifier.testTag("board_reader_top_queue_btn"),
+    )
     RocheIconActionButton(
         contentDescription = if (item.isStarred) "Remove star" else "Star story",
         outlined = false,
+        enabled = enabled,
         onClick = onToggleStar,
         modifier = Modifier.testTag("board_reader_star_btn"),
     ) {
         StarIcon(
-            tint = if (item.isStarred) colors.accentEcru else colors.textSecondary,
+            tint =
+                (if (item.isStarred) colors.accentEcru else colors.textSecondary).copy(
+                    alpha = iconAlpha
+                ),
             isStarred = item.isStarred,
             size = 16.dp,
         )
@@ -612,53 +636,11 @@ private fun BoardReaderItemToolbarActions(
     RocheIconActionButton(
         contentDescription = "More story actions",
         outlined = false,
+        enabled = enabled,
         onClick = onOpenMore,
         modifier = Modifier.testTag("board_reader_more_btn"),
     ) {
-        MoreDotsIcon(tint = colors.textSecondary, size = 17.dp)
-    }
-}
-
-@Composable
-private fun BoardReaderTopQueuePill(
-    isInQueue: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
-    val bg = if (isInQueue) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val border = if (isInQueue) colors.accentBlue.copy(alpha = 0.5f) else colors.border
-    val fg = if (isInQueue) colors.accentBlue else colors.textSecondary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = if (isInQueue) "Remove from Queue" else "Add to Queue"
-                }
-                .testTag("board_reader_top_queue_btn"),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 28.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(1.dp, border, shape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clearAndSetSemantics {},
-        ) {
-            Text(
-                text = if (isInQueue) "✓ Queue" else "+ Queue",
-                color = fg,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
+        MoreDotsIcon(tint = colors.textSecondary.copy(alpha = iconAlpha), size = 17.dp)
     }
 }
 
@@ -688,6 +670,7 @@ private fun LazyListScope.boardReaderMainBodyItems(
             BoardReaderVideoHeroCard(
                 item = item,
                 content = bundle.content,
+                isPromoting = bundle.isPromoting,
                 showPromotionButtons = !bundle.hasReadableBody,
                 callbacks = callbacks,
             )
@@ -703,20 +686,21 @@ private fun LazyListScope.boardReaderMainBodyItems(
                 onOpenUrl = callbacks.onOpenExternalUrl,
                 onZoomImage = callbacks.onZoomImage,
             )
-            boardReaderEndCardItem(item, callbacks)
+            boardReaderEndCardItem(item, bundle.isPromoting, callbacks)
         }
         bundle.hasReadableBody && bundle.plainParagraphs.isNotEmpty() -> {
             readerPlainParagraphItems(
                 paragraphs = bundle.plainParagraphs,
                 keyPrefix = "board_plain",
             )
-            boardReaderEndCardItem(item, callbacks)
+            boardReaderEndCardItem(item, bundle.isPromoting, callbacks)
         }
         !showVideoHero -> {
             item(key = "board_reader_fallback") {
                 BoardReaderFallbackCard(
                     item = item,
                     content = bundle.content,
+                    isPromoting = bundle.isPromoting,
                     errorMessage = bundle.errorMessage,
                     callbacks = callbacks,
                 )
@@ -727,11 +711,12 @@ private fun LazyListScope.boardReaderMainBodyItems(
 
 private fun LazyListScope.boardReaderEndCardItem(
     item: BoardItemView?,
+    isPromoting: Boolean,
     callbacks: BoardReaderCallbacks,
 ) {
     if (item != null) {
         item(key = "board_reader_end_card") {
-            BoardReaderEndCard(item = item, callbacks = callbacks)
+            BoardReaderEndCard(item = item, isPromoting = isPromoting, callbacks = callbacks)
         }
     }
 }
@@ -842,30 +827,13 @@ private fun BoardReaderHeaderBadges(item: BoardItemView) {
             borderColor = colors.border,
         )
         if (item.isInFeed) {
-            val feedLabel =
-                item.linkedFeedTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf {
-                    it.isNotEmpty()
-                } ?: "In Feed"
-            RocheMetaPill(
-                textColor = colors.accentBlue,
+            BoardFeedBadgePill(
+                item = item,
                 modifier = Modifier.testTag("board_reader_feed_badge"),
-            ) {
-                SiteFaviconBadge(
-                    faviconCandidates = item.linkedFeedFaviconCandidates,
-                    domain = item.displayDomain,
-                    title = feedLabel,
-                    feedType = item.linkedFeedType,
-                    size = 13.dp,
-                )
-                RocheMetaPillLabel(text = feedLabel, textColor = colors.accentBlue)
-            }
+            )
         }
         if (item.isFinished) {
-            RocheMetaPill(
-                text = "✓ Finished",
-                textColor = colors.accentVerdigris,
-                modifier = Modifier.testTag("board_reader_finished_badge"),
-            )
+            BoardFinishedBadgePill(modifier = Modifier.testTag("board_reader_finished_badge"))
         }
         if (item.isInQueue) {
             RocheMetaPill(
@@ -935,40 +903,29 @@ private fun BoardDiscussionLinkButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button },
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = colors.surfaceElevated,
+        borderColor = colors.controlOutline,
+        shape = RocheShapes.Control,
+        minHeight = 36.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        horizontalSpacing = 6.dp,
+        modifier = modifier,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier =
-                Modifier.heightIn(min = 36.dp)
-                    .clip(shape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.controlOutline, shape)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            CommentBubbleIcon(
-                tint = colors.accentEcru,
-                size = 14.dp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-            Text(
-                text = label,
-                color = colors.textPrimary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        CommentBubbleIcon(
+            tint = colors.accentEcru,
+            size = 14.dp,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1059,6 +1016,7 @@ internal fun resolveBoardFallbackModel(
 private fun BoardReaderVideoHeroCard(
     item: BoardItemView,
     content: BoardReaderContent?,
+    isPromoting: Boolean,
     showPromotionButtons: Boolean,
     callbacks: BoardReaderCallbacks,
 ) {
@@ -1104,7 +1062,11 @@ private fun BoardReaderVideoHeroCard(
             )
             if (showPromotionButtons) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
-                BoardReaderPromotionButtons(item = item, callbacks = callbacks)
+                BoardReaderPromotionButtons(
+                    item = item,
+                    isPromoting = isPromoting,
+                    callbacks = callbacks,
+                )
             }
         }
     }
@@ -1208,6 +1170,7 @@ private fun BoardVideoHeroActionRow(
 private fun BoardReaderFallbackCard(
     item: BoardItemView?,
     content: BoardReaderContent?,
+    isPromoting: Boolean,
     errorMessage: String?,
     callbacks: BoardReaderCallbacks,
 ) {
@@ -1259,7 +1222,11 @@ private fun BoardReaderFallbackCard(
             )
             if (item != null) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
-                BoardReaderPromotionButtons(item = item, callbacks = callbacks)
+                BoardReaderPromotionButtons(
+                    item = item,
+                    isPromoting = isPromoting,
+                    callbacks = callbacks,
+                )
             }
         }
     }
@@ -1392,6 +1359,7 @@ private fun BoardFallbackDiscussionButton(
 @Composable
 private fun BoardReaderEndCard(
     item: BoardItemView,
+    isPromoting: Boolean,
     callbacks: BoardReaderCallbacks,
 ) {
     ReaderEndCardShell(
@@ -1399,7 +1367,11 @@ private fun BoardReaderEndCard(
         isFinished = item.isFinished,
         bottomPadding = 24.dp,
     ) {
-        BoardReaderPromotionButtons(item = item, callbacks = callbacks) {
+        BoardReaderPromotionButtons(
+            item = item,
+            isPromoting = isPromoting,
+            callbacks = callbacks,
+        ) {
             BoardEndCardTrailingLinks(item = item, onOpenExternalUrl = callbacks.onOpenExternalUrl)
         }
     }
@@ -1429,51 +1401,35 @@ private fun BoardEndCardTrailingLinks(
 @Composable
 private fun BoardReaderPromotionButtons(
     item: BoardItemView,
+    isPromoting: Boolean,
     callbacks: BoardReaderCallbacks,
     content: (@Composable () -> Unit)? = null,
 ) {
+    val actionsEnabled = !isPromoting
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!item.isFinished) {
-            HeaderActionButton(
-                label = "✓ Mark Finished",
-                style = RocheButtonStyle.PRIMARY,
-                onClick = callbacks.onMarkFinished,
-                modifier = Modifier.testTag("board_reader_finish_btn"),
-            )
-            HeaderActionButton(
-                label = "Finish & Rank",
-                style = RocheButtonStyle.SECONDARY,
-                onClick = callbacks.onFinishAndRank,
-                modifier = Modifier.testTag("board_reader_finish_rank_btn"),
-            )
-        } else if (item.linkedEntryId != null) {
-            HeaderActionButton(
-                label = "Rank",
-                style = RocheButtonStyle.PRIMARY,
-                onClick = callbacks.onFinishAndRank,
-                modifier = Modifier.testTag("board_reader_rank_btn"),
-            )
-            HeaderActionButton(
-                label = "Undo Finished",
-                onClick = callbacks.onUnfinish,
-                modifier = Modifier.testTag("board_reader_unfinish_btn"),
-            )
-        }
+        BoardReaderFinishButtons(
+            item = item,
+            enabled = actionsEnabled,
+            callbacks = callbacks,
+        )
         HeaderActionButton(
             label = if (item.isInQueue) "✓ In Queue" else "+ Queue",
+            enabled = actionsEnabled,
             onClick = callbacks.onToggleQueue,
             modifier = Modifier.testTag("board_reader_queue_btn"),
         )
         HeaderActionButton(
             label = if (item.isStarred) "★ Starred" else "☆ Star",
+            enabled = actionsEnabled,
             onClick = callbacks.onToggleStar,
             modifier = Modifier.testTag("board_reader_end_star_btn"),
         )
         HeaderActionButton(
             label = if (item.isDismissed) "Restore" else "Dismiss",
+            enabled = actionsEnabled,
             onClick = callbacks.onDismiss,
             modifier = Modifier.testTag("board_reader_end_dismiss_btn"),
         )
@@ -1483,6 +1439,44 @@ private fun BoardReaderPromotionButtons(
             modifier = Modifier.testTag("board_reader_share_btn"),
         )
         content?.invoke()
+    }
+}
+
+@Composable
+private fun BoardReaderFinishButtons(
+    item: BoardItemView,
+    enabled: Boolean,
+    callbacks: BoardReaderCallbacks,
+) {
+    if (!item.isFinished) {
+        HeaderActionButton(
+            label = "✓ Mark Finished",
+            style = RocheButtonStyle.PRIMARY,
+            enabled = enabled,
+            onClick = callbacks.onMarkFinished,
+            modifier = Modifier.testTag("board_reader_finish_btn"),
+        )
+        HeaderActionButton(
+            label = "Finish & Rank",
+            style = RocheButtonStyle.SECONDARY,
+            enabled = enabled,
+            onClick = callbacks.onFinishAndRank,
+            modifier = Modifier.testTag("board_reader_finish_rank_btn"),
+        )
+    } else if (item.linkedEntryId != null) {
+        HeaderActionButton(
+            label = "Rank",
+            style = RocheButtonStyle.PRIMARY,
+            enabled = enabled,
+            onClick = callbacks.onFinishAndRank,
+            modifier = Modifier.testTag("board_reader_rank_btn"),
+        )
+        HeaderActionButton(
+            label = "Undo Finished",
+            enabled = enabled,
+            onClick = callbacks.onUnfinish,
+            modifier = Modifier.testTag("board_reader_unfinish_btn"),
+        )
     }
 }
 

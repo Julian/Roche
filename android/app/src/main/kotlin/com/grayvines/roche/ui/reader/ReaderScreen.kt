@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.reader
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,6 +74,7 @@ import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.shell.MainAction
@@ -1317,34 +1318,22 @@ private fun ReaderDiscussionLinkPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button },
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = colors.surfaceElevated,
+        borderColor = colors.border,
+        minHeight = 0.dp,
+        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 3.dp),
+        modifier = modifier,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier =
-                Modifier.clip(shape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.border, shape)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-        ) {
-            CommentBubbleIcon(tint = colors.accentEcru, size = 12.dp)
-            Text(
-                text = "$label ↗",
-                color = colors.accentEcru,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
+        CommentBubbleIcon(tint = colors.accentEcru, size = 12.dp)
+        Text(
+            text = "$label ↗",
+            color = colors.accentEcru,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

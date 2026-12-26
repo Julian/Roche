@@ -1,18 +1,11 @@
 package com.grayvines.roche.ui.components
 
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
@@ -201,7 +194,6 @@ private fun Modifier.blockPointerInputWhen(blocked: Boolean): Modifier =
         }
     }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PredictiveBackDrawerContainer(
     visible: Boolean,
@@ -228,20 +220,7 @@ internal fun PredictiveBackDrawerContainer(
             throw cancelled
         }
     }
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(
-        visible = visible,
-        enter =
-            expandVertically(
-                animationSpec = motion.fastSpatialSpec(),
-                expandFrom = Alignment.Top,
-            ) + fadeIn(animationSpec = motion.fastEffectsSpec()),
-        exit =
-            shrinkVertically(
-                animationSpec = motion.fastSpatialSpec(),
-                shrinkTowards = Alignment.Top,
-            ) + fadeOut(animationSpec = motion.fastEffectsSpec()),
-    ) {
+    RocheVerticalRevealVisibility(visible = visible) {
         Column(
             modifier =
                 Modifier.fillMaxWidth()

@@ -63,6 +63,8 @@ internal class BoardsFeatureModel(
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<BoardsFeatureState> = _state.asStateFlow()
 
+    private val activePromotionKeysLock = Any()
+    private val activePromotionKeys = HashSet<Pair<String, String>>()
     private var readerLoadJob: Job? = null
 
     fun handleUiAction(action: MainAction.BoardUi) {
@@ -146,14 +148,22 @@ internal class BoardsFeatureModel(
         readerLoadJob?.cancel()
         val resolvedFallback = fallbackItem ?: resolveCurrentItem(boardId, externalId, null)
         val snap = if (openSelection) latestBoards() else null
-        _state.update { current ->
-            val base =
-                if (openSelection) {
-                    applyOpenBoardReaderSelection(current, snap, boardId, externalId)
-                } else {
-                    current
-                }
-            markBoardReaderLoading(base, boardId, externalId, resolvedFallback)
+        synchronized(activePromotionKeysLock) {
+            _state.update { current ->
+                val base =
+                    if (openSelection) {
+                        applyOpenBoardReaderSelection(current, snap, boardId, externalId)
+                    } else {
+                        current
+                    }
+                markBoardReaderLoading(
+                    current = base,
+                    boardId = boardId,
+                    externalId = externalId,
+                    resolvedFallback = resolvedFallback,
+                    isPromoting = boardId to externalId in activePromotionKeys,
+                )
+            }
         }
         readerLoadJob = scope.launch {
             val result =
@@ -190,14 +200,34 @@ internal class BoardsFeatureModel(
         when (action) {
             is MainAction.MarkBoardItemSeen ->
                 boardRepository.markBoardItemSeen(action.boardId, action.externalId)
-            is MainAction.DismissBoardItem -> performDismissItem(action)
+            is MainAction.DismissBoardItem ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performDismissItem(action)
+                }
             is MainAction.UndismissBoardItem ->
-                performUndismissItem(action.boardId, action.externalId, action.itemUrl)
-            is MainAction.ToggleBoardItemStar -> performToggleStar(action)
-            is MainAction.ToggleBoardItemQueue -> performToggleQueue(action)
-            is MainAction.FinishBoardItem -> performFinishItem(action)
-            is MainAction.UnfinishBoardItem -> performUnfinishItem(action)
-            is MainAction.PromoteBoardItemToList -> performPromoteToList(action)
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performUndismissItem(action.boardId, action.externalId, action.itemUrl)
+                }
+            is MainAction.ToggleBoardItemStar ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performToggleStar(action)
+                }
+            is MainAction.ToggleBoardItemQueue ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performToggleQueue(action)
+                }
+            is MainAction.FinishBoardItem ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performFinishItem(action)
+                }
+            is MainAction.UnfinishBoardItem ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performUnfinishItem(action)
+                }
+            is MainAction.PromoteBoardItemToList ->
+                withItemPromotionGuard(action.boardId, action.externalId) {
+                    performPromoteToList(action)
+                }
             is MainAction.RetryLoadBoardReader ->
                 loadBoardReader(
                     boardId = action.boardId,
@@ -206,6 +236,44 @@ internal class BoardsFeatureModel(
                     forceRefresh = true,
                 )
             else -> Unit
+        }
+    }
+
+    private fun syncReaderPromotingLocked(key: Pair<String, String>) {
+        val isPromoting = key in activePromotionKeys
+        _state.update { current ->
+            val reader = current.readerState
+            if (reader != null && reader.boardId == key.first && reader.externalId == key.second) {
+                current.copy(readerState = reader.copy(isPromoting = isPromoting))
+            } else {
+                current
+            }
+        }
+    }
+
+    private suspend fun withItemPromotionGuard(
+        boardId: String,
+        externalId: String,
+        block: suspend () -> Unit,
+    ) {
+        val key = boardId to externalId
+        val acquired =
+            synchronized(activePromotionKeysLock) {
+                if (activePromotionKeys.add(key)) {
+                    syncReaderPromotingLocked(key)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!acquired) return
+        try {
+            block()
+        } finally {
+            synchronized(activePromotionKeysLock) {
+                activePromotionKeys.remove(key)
+                syncReaderPromotingLocked(key)
+            }
         }
     }
 
@@ -610,6 +678,7 @@ internal fun markBoardReaderLoading(
     boardId: String,
     externalId: String,
     resolvedFallback: BoardItemView?,
+    isPromoting: Boolean = false,
 ): BoardsFeatureState {
     val isActive =
         current.selectedReaderBoardId == boardId && current.selectedReaderExternalId == externalId
@@ -626,6 +695,7 @@ internal fun markBoardReaderLoading(
                 content = existingContent,
                 isLoading = true,
                 errorMessage = null,
+                isPromoting = isPromoting || matchingPrev?.isPromoting == true,
             )
     )
 }

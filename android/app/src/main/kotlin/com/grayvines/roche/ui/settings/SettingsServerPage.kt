@@ -56,11 +56,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.grayvines.roche.BuildConfig
 import com.grayvines.roche.core.isLoopbackHost
+import com.grayvines.roche.data.boards.BoardSummary
+import com.grayvines.roche.data.boards.isCrossPeerRescueError
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.SyncPhase
 import com.grayvines.roche.data.sync.SyncProgressState
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.isCrossPeerRescueError
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -494,7 +497,12 @@ internal fun PeerMeshStatusCard(
     val localPeerId = state.settings.peerId
     val activeFeeds = state.activeFeeds
     val onDevicePolledCount = activeFeeds.count { it.lastPolledBy == localPeerId }
-    val rescueReadyCount = activeFeeds.count { it.isCrossPeerRescueError(localPeerId) }
+    val rescueReadyCount =
+        countCrossPeerRescueReady(
+            activeFeeds = activeFeeds,
+            boards = state.boards,
+            localPeerId = localPeerId,
+        )
     val tierLabel =
         if (state.localNetworkTier == NetworkTier.OFFLINE) {
             "Offline"
@@ -625,13 +633,25 @@ internal fun PeerMeshNodeRow(
     }
 }
 
+internal fun countCrossPeerRescueReady(
+    activeFeeds: List<FeedItem>,
+    boards: List<BoardSummary>,
+    localPeerId: String,
+): Int =
+    activeFeeds.count { it.isCrossPeerRescueError(localPeerId) } +
+        boards.count { it.isActive && it.isCrossPeerRescueError(localPeerId) }
+
 internal fun buildPeerMeshHealthSummary(
     totalFeeds: Int,
     onDevicePolledCount: Int,
     rescueReadyCount: Int,
 ): String {
     if (totalFeeds == 0) {
-        return "Equal-peer CRDT sync & dynamic cooperative polling active."
+        return if (rescueReadyCount > 0) {
+            "Equal-peer CRDT sync active · $rescueReadyCount peer error rescue ready"
+        } else {
+            "Equal-peer CRDT sync & dynamic cooperative polling active."
+        }
     }
     val base = "$onDevicePolledCount of $totalFeeds feeds last polled on-device"
     return if (rescueReadyCount > 0) {

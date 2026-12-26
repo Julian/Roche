@@ -68,7 +68,6 @@ data class BoardStoryContextTarget(
 
 internal data class VisibleBoardStream(
     val items: List<BoardItemView>,
-    val totalMatchingCount: Int,
     val activeCount: Int,
     val dismissedCount: Int,
     val hasMoreLocalBuffer: Boolean,
@@ -122,7 +121,6 @@ internal fun computeVisibleBoardStream(
     val canLoadLive = isWindowedActive && !hasMoreLocal && hasLiveCandidates
     return VisibleBoardStream(
         items = visible,
-        totalMatchingCount = filtered.size,
         activeCount = activeAll.size,
         dismissedCount = dismissedAll.size,
         hasMoreLocalBuffer = hasMoreLocal,
