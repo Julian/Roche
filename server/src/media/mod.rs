@@ -123,6 +123,31 @@ impl MediaStore {
             .map_err(|e| anyhow::anyhow!("Media path validation task failed: {e}"))?
     }
 
+    /// Creates a private (`0600`) `.tmp-<tag>-*` staging file inside `base_dir` (`0700`),
+    /// refusing symlinks and keeping large uploads off OS `/tmp` so startup cleanup reaps any
+    /// leftover files after an unclean exit.
+    pub async fn create_private_staging_file(&self, tag: &str) -> Result<tempfile::NamedTempFile> {
+        if tag.is_empty()
+            || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            anyhow::bail!("Invalid staging file tag");
+        }
+        if let Ok(meta) = tokio::fs::symlink_metadata(&self.base_dir).await
+            && meta.file_type().is_symlink()
+        {
+            anyhow::bail!("Symlinks are not permitted for media_dir");
+        }
+        ensure_private_dir(&self.base_dir).await?;
+        let verified_dir = self.validate_path_async(&self.base_dir).await?;
+        if tokio::fs::symlink_metadata(&verified_dir).await?.file_type().is_symlink() {
+            anyhow::bail!("Symlinks are not permitted for media_dir");
+        }
+        let prefix = format!("{MEDIA_TEMP_PREFIX}{tag}-");
+        tokio::task::spawn_blocking(move || create_private_tempfile_in(&verified_dir, &prefix))
+            .await
+            .map_err(|e| anyhow::anyhow!("Media staging file task failed: {e}"))?
+    }
+
     pub async fn open_file(&self, stored_path: &str) -> Result<tokio::fs::File> {
         let safe_path = self.validate_path_async(Path::new(stored_path)).await?;
         Ok(tokio::fs::File::open(&safe_path).await?)
@@ -398,6 +423,11 @@ mod tests {
         let removed = store.cleanup_stale_temp_files(std::time::Duration::ZERO).await.unwrap();
         assert_eq!(removed, 0);
         assert!(outside_tmp.exists());
+
+        // Staging file tag validation rejects empty or path-like tags
+        assert!(store.create_private_staging_file("").await.is_err());
+        assert!(store.create_private_staging_file("../escape").await.is_err());
+        assert!(store.create_private_staging_file("antennapod_import").await.is_ok());
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         let _ = tokio::fs::remove_dir_all(&outside_dir).await;

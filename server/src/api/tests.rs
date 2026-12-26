@@ -5166,7 +5166,11 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
 
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-antennapod", 32).await.unwrap();
-    let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
+    let media_tmp = tempfile::tempdir().unwrap();
+    let mut cfg = crate::config::Config::default();
+    cfg.storage.media_dir = media_tmp.path().to_path_buf();
+    let service = RocheService::new(db.clone(), FakeFeedFetcher, cfg);
+    let app = ApiRoutes::router_with_service(service.clone());
     let auth = format!("Bearer {token}");
 
     // 1. Invalid non-SQLite upload returns 400 Bad Request
@@ -5235,7 +5239,9 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
     }
     let db_bytes = std::fs::read(tmp.path()).unwrap();
 
-    // 2. Dry-run returns preview counts without writing to DB
+    // 2. Dry-run with small 70-byte streamed chunks returns preview counts without writing to DB
+    let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> =
+        db_bytes.chunks(70).map(|slice| Ok(axum::body::Bytes::copy_from_slice(slice))).collect();
     let dry_resp = app
         .clone()
         .oneshot(
@@ -5244,7 +5250,7 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
                 .uri("/api/v1/import/antennapod?dry_run=true")
                 .header(header::AUTHORIZATION, &auth)
                 .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(Body::from(db_bytes.clone()))
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
                 .unwrap(),
         )
         .await
@@ -5258,7 +5264,61 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
     assert_eq!(dry_json["queue_items_restored"], 1);
     assert_eq!(db.feeds().list().await.unwrap().len(), 0);
 
-    // 3. Commit persists feed, episode, and Up Next queue
+    // 3. Single-flight guard rejects concurrent imports with 409 Conflict
+    let held_permit = service.try_acquire_antennapod_import_permit().unwrap();
+    let busy_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/antennapod?dry_run=true")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(db_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(busy_resp.status(), StatusCode::CONFLICT);
+    drop(held_permit);
+
+    // 4. Malicious SQLite DB with recursive-CTE VIEW is rejected with 400 Bad Request
+    let evil_tmp = tempfile::NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(evil_tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE VIEW Feeds AS \
+             WITH RECURSIVE inf(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM inf) \
+             SELECT n AS id, 'Bad' AS title, 'https://bad.example/rss.xml' AS download_url \
+             FROM inf WHERE n = -1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    let evil_bytes = std::fs::read(evil_tmp.path()).unwrap();
+    let evil_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/import/antennapod?dry_run=true")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(evil_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evil_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Commit persists feed, episode, and Up Next queue and leaves zero staging tempfiles behind
     let commit_resp = app
         .oneshot(
             Request::builder()
@@ -5281,6 +5341,11 @@ async fn test_api_import_antennapod_dry_run_commit_and_validation() {
     assert_eq!(commit_json["queue_items_restored"], 1);
     assert_eq!(db.feeds().list().await.unwrap().len(), 1);
     assert_eq!(db.audio_queue().list_audio_queue().await.unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_dir(media_tmp.path()).unwrap().count(),
+        0,
+        "staging tempfiles must be cleaned up inside private media_dir"
+    );
 }
 
 async fn gzip_compress_json_bytes(raw: Vec<u8>) -> Vec<u8> {

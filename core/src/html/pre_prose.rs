@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use super::{
     code_lang::extract_language_hint_from_element,
@@ -1312,26 +1312,28 @@ fn emit_line_group(
     if group.is_empty() {
         return;
     }
-    let mut lines = std::mem::take(group);
+    let mut lines = VecDeque::from(std::mem::take(group));
 
-    // Handle Setext underlined headings (`Title\n=====` or `Section\n-------`) at start of group.
-    if lines.len() >= 2
+    // Handle consecutive Setext underlined headings (`Title\n=====` or `Section\n-------`)
+    // iteratively in O(N) time and O(1) stack space so untrusted inputs cannot overflow the stack.
+    while lines.len() >= 2
         && !lines[1].has_markup
         && let Some(heading_tag) =
             setext_underline_heading_tag(&lines[0].raw_text, &lines[1].raw_text)
     {
-        let title_line = lines.remove(0);
-        let _underline = lines.remove(0);
-        let heading_children = build_paragraph_children(vec![title_line], emitted_wrapper_ids);
-        if !heading_children.is_empty() {
-            out.push(make_el(heading_tag, Vec::new(), heading_children));
+        if let Some(title_line) = lines.pop_front() {
+            let _underline = lines.pop_front();
+            let heading_children = build_paragraph_children(vec![title_line], emitted_wrapper_ids);
+            if !heading_children.is_empty() {
+                out.push(make_el(heading_tag, Vec::new(), heading_children));
+            }
         }
-        if !lines.is_empty() {
-            let mut rest = lines;
-            emit_line_group(&mut rest, emitted_wrapper_ids, out);
-        }
+    }
+
+    if lines.is_empty() {
         return;
     }
+    let lines: Vec<PreLine> = lines.into();
 
     if lines.len() == 1 && !lines[0].has_markup && is_plaintext_hr(&lines[0].raw_text) {
         out.push(make_el("hr", Vec::new(), Vec::new()));
@@ -2178,5 +2180,40 @@ the diagram untouched.
             page_snap.content_html
         );
         assert!(page_snap.content_html.contains("| Client |"));
+    }
+
+    #[test]
+    fn handles_many_consecutive_setext_headings_without_stack_overflow() {
+        const COUNT: usize = 25_000;
+        let mut raw = String::with_capacity(COUNT * 24);
+        for _ in 0..COUNT {
+            raw.push_str("Section heading line.\n---\n");
+        }
+        let mut pre_html = String::with_capacity(raw.len() + 64);
+        pre_html.push_str("<html><body><pre>");
+        for _ in 0..COUNT {
+            pre_html.push_str(
+                "This prose heading line is intentionally long enough to pass the preformatted prose check.\n---\n",
+            );
+        }
+        pre_html.push_str("</pre></body></html>");
+
+        // Run on a constrained 512 KiB stack (matching Android JNI/coroutine stacks) so any
+        // unbounded recursion fails deterministically instead of passing on a large default stack.
+        let handle = std::thread::Builder::new()
+            .name("setext-stack-regression".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let dom = super::raw_plain_text_to_dom(&raw);
+                assert_eq!(dom.len(), COUNT);
+
+                let raw_snap = HtmlSanitizer::extract_snapshot_with_base(&raw, None);
+                assert_eq!(raw_snap.content_html.matches("<h3>").count(), COUNT);
+
+                let pre_snap = HtmlSanitizer::extract_snapshot_with_base(&pre_html, None);
+                assert_eq!(pre_snap.content_html.matches("<h3>").count(), COUNT);
+            })
+            .expect("spawn constrained stack test thread");
+        handle.join().expect("Setext heading reflow overflowed constrained stack");
     }
 }
