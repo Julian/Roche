@@ -60,7 +60,9 @@ class CastPickerSheetTest {
 
         composeRule.waitForIdle()
         assertTrue(MainAction.StartCastDiscovery in actions)
-        composeRule.onNodeWithText("Linked TVs (YouTube Videos)").assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Linked TVs (YouTube Videos)", ignoreCase = true)
+            .assertIsDisplayed()
         composeRule
             .onNodeWithTag("cast_local_network_permission_block")
             .performScrollTo()

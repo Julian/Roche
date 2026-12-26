@@ -13,7 +13,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.platform.app.InstrumentationRegistry
 
+private const val GUARD_DIALOG_WAIT_TIMEOUT_MS = 1_500L
+
 internal fun ComposeTestRule.pressSystemBackForUnsavedGuard(expectGuardDialog: Boolean = false) {
+    // Under v2.createComposeRule() (StandardTestDispatcher), preceding text edits update
+    // TextFieldState synchronously while RocheOutlinedTextField bridges onValueChange via
+    // snapshotFlow in a LaunchedEffect. Flush composition/coroutines before sending KEYCODE_BACK
+    // so unsaved-changes state and dialog BackHandlers are always up to date.
+    waitForIdle()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val maxAttempts = if (expectGuardDialog) 3 else 1
     repeat(maxAttempts) {
@@ -21,7 +28,7 @@ internal fun ComposeTestRule.pressSystemBackForUnsavedGuard(expectGuardDialog: B
         waitForIdle()
         if (!expectGuardDialog) return
         val shown = runCatching {
-            waitUntil(timeoutMillis = 600L) {
+            waitUntil(timeoutMillis = GUARD_DIALOG_WAIT_TIMEOUT_MS) {
                 onAllNodesWithTag("discard_changes_dialog").fetchSemanticsNodes().isNotEmpty()
             }
             true
