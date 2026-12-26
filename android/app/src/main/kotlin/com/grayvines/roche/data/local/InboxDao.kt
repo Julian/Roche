@@ -166,6 +166,9 @@ interface InboxDao {
 
     @Query(COUNT_VISIBLE_UNREAD_INBOX_SQL) suspend fun countVisibleUnreadInboxItems(): Int
 
+    @Query(VISIBLE_UNREAD_INBOX_IDS_IN_SQL)
+    suspend fun getVisibleUnreadInboxIdsIn(ids: List<String>): List<String>
+
     @Query(VISIBLE_UNREAD_INBOX_IDS_SQL)
     suspend fun getVisibleUnreadInboxIds(
         formatMode: String = "all",
@@ -356,12 +359,20 @@ interface InboxDao {
     suspend fun getFullItemsByIds(ids: List<String>): List<InboxItemRow>
 
     @Query(
-        "$INBOX_SELECT_FULL_PREFIX AND (" +
-            "EXISTS (SELECT 1 FROM collection_entries ce_m " +
-            "WHERE ce_m.entryId = e.id AND ce_m.collectionId = :feedId) " +
-            "OR EXISTS (SELECT 1 FROM collection_entries ce_u " +
-            "INNER JOIN feed_sources fs_u ON fs_u.collectionId = ce_u.collectionId " +
-            "WHERE ce_u.entryId = e.id AND LOWER(fs_u.feedUrl) = LOWER(:feedUrl)))"
+        "WITH target_ids(id) AS (" +
+            "SELECT ce_m.entryId FROM collection_entries ce_m " +
+            "WHERE ce_m.collectionId = :feedId " +
+            "UNION " +
+            "SELECT ce_u.entryId FROM feed_sources fs_u " +
+            "INNER JOIN collection_entries ce_u ON ce_u.collectionId = fs_u.collectionId " +
+            "WHERE LOWER(fs_u.feedUrl) = LOWER(:feedUrl)" +
+            ") " +
+            "$INBOX_FULL_COLUMNS" +
+            "FROM target_ids t " +
+            "CROSS JOIN entries e ON e.id = t.id " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+            "WHERE $IS_LIVE_ITEM_WHERE"
     )
     suspend fun getItemsForFeed(feedId: String, feedUrl: String): List<InboxItemRow>
 

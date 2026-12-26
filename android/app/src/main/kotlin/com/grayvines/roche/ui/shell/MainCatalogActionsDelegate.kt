@@ -45,6 +45,50 @@ internal class MainCatalogActionsDelegate(
         }
     }
 
+    internal suspend fun executeMarkFeedEntryFinished(
+        entryId: String,
+        rankImmediately: Boolean,
+        alreadyClosedPrimaryOnFrame1: Boolean = false,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean = catalogActionMutex.withLock {
+        performMarkFeedEntryFinished(
+            entryId = entryId,
+            rankImmediately = rankImmediately,
+            alreadyClosedPrimaryOnFrame1 = alreadyClosedPrimaryOnFrame1,
+            isStillCurrent = isStillCurrent,
+            startedSeq = startedSeq,
+        )
+    }
+
+    internal suspend fun executeUnfinishFeedEntry(
+        entryId: String,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean = catalogActionMutex.withLock {
+        performUnfinishFeedEntry(
+            entryId = entryId,
+            isStillCurrent = isStillCurrent,
+            startedSeq = startedSeq,
+        )
+    }
+
+    internal suspend fun executeCompleteWantEntry(
+        entryId: String,
+        rankImmediately: Boolean,
+        alreadyClosedPrimaryOnFrame1: Boolean = false,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean = catalogActionMutex.withLock {
+        performCompleteWantEntry(
+            entryId = entryId,
+            rankImmediately = rankImmediately,
+            alreadyClosedPrimaryOnFrame1 = alreadyClosedPrimaryOnFrame1,
+            isStillCurrent = isStillCurrent,
+            startedSeq = startedSeq,
+        )
+    }
+
     private suspend fun executeRankOrDraw(action: MainAction.CatalogMutation): Boolean {
         when (action) {
             is MainAction.SetCollectionGeneratorEnabled ->
@@ -141,7 +185,6 @@ internal class MainCatalogActionsDelegate(
         collectionId: String,
         notes: String,
     ) {
-        host.updateTransient { it.copy(activeModal = it.activeModal.clearDrawNote()) }
         runSuspendCatching { host.repository.catalog.finishActiveDraw(collectionId, notes) }
             .onSuccess { step ->
                 val openedInList =
@@ -172,7 +215,6 @@ internal class MainCatalogActionsDelegate(
         collectionId: String,
         notes: String,
     ) {
-        host.updateTransient { it.copy(activeModal = it.activeModal.clearDrawNote()) }
         runSuspendCatching { host.repository.catalog.abandonActiveDraw(collectionId, notes) }
             .onSuccess { step ->
                 val nextPart =
@@ -221,33 +263,23 @@ internal class MainCatalogActionsDelegate(
     private suspend fun performToggleCatalogWant(entryId: String) {
         val existingWantCols = host.repository.catalog.findWantCollectionsForEntry(entryId)
         if (existingWantCols.isNotEmpty()) {
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
         }
         runSuspendCatching { host.repository.catalog.wantExistingEntry(entryId) }
             .onSuccess { pair ->
-                host.updateTransient {
-                    it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-                }
                 val title =
                     pair?.second?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
                         ?: DEFAULT_QUEUE_LABEL
                 host.showStatusMessage("Added to $title")
             }
             .onFailure { err ->
-                host.updateTransient {
-                    it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-                }
                 host.showStatusMessage("Could not queue (${err.message ?: "error"})")
             }
     }
 
     private suspend fun performToggleWantToRead(entryId: String) {
         val existingWantCols = host.repository.catalog.findWantCollectionsForEntry(entryId)
-        host.updateTransient { it.copy(activeModal = it.activeModal.clearEntryContext()) }
         if (existingWantCols.isNotEmpty()) {
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
@@ -341,7 +373,9 @@ internal class MainCatalogActionsDelegate(
     ) {
         runSuspendCatching { host.repository.catalog.updateEntry(entryId, input) }
             .onSuccess { updated ->
-                host.updateTransient { it.copy(activeModal = it.activeModal.closeEditEntry()) }
+                host.updateTransient {
+                    it.copy(activeModal = it.activeModal.clearEditCatalogEntryIfMatching(entryId))
+                }
                 val cleanTitle = stripInlineMathDelimiters(updated.title).take(SNACKBAR_TITLE_LIMIT)
                 host.showStatusMessage("Updated \"$cleanTitle\"")
             }
@@ -353,40 +387,31 @@ internal class MainCatalogActionsDelegate(
     private suspend fun performMarkFeedEntryFinished(
         entryId: String,
         rankImmediately: Boolean,
-    ) {
-        val resolvedId = host.repository.inbox.markFeedItemFinished(entryId)
-        val removedIds = buildSet {
-            add(entryId)
-            addAll(host.repository.simulcast.getLiveLinkedSiblingIds(entryId))
-        }
-        host.cleanupRemovedEntries(removedIds)
-        if (resolvedId == null) {
-            host.showStatusMessage("Entry not found")
-            return
-        }
-        if (rankImmediately) {
-            val pair = host.repository.inbox.prepareFeedItemForRank(entryId)
-            val slug = (pair?.second ?: EntryKind.ARTICLE).systemListSlug
-            val opened = rankSessionFeature.openSession(slug, resolvedId)
-            if (!opened) {
-                host.showStatusMessage(
-                    "Logged to Diary (rank #1 — log at least 2 items to compare)"
-                )
-            }
-        } else {
-            host.showStatusMessage("Marked finished & logged to Diary")
-        }
-    }
+        alreadyClosedPrimaryOnFrame1: Boolean = false,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean =
+        markFeedEntryFinishedWithHost(
+            host = host,
+            rankSessionFeature = rankSessionFeature,
+            entryId = entryId,
+            rankImmediately = rankImmediately,
+            alreadyClosedPrimaryOnFrame1 = alreadyClosedPrimaryOnFrame1,
+            isStillCurrent = isStillCurrent,
+            startedSeq = startedSeq,
+        )
 
-    private suspend fun performUnfinishFeedEntry(entryId: String) {
-        val updated = host.repository.inbox.unfinishFeedItem(entryId)
-        host.updateTransient { it.copy(activeModal = it.activeModal.clearEntryContext()) }
-        if (updated) {
-            host.showStatusMessage("Undid Finished · Marked new")
-        } else {
-            host.showStatusMessage("Entry not found")
-        }
-    }
+    private suspend fun performUnfinishFeedEntry(
+        entryId: String,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean =
+        unfinishFeedEntryWithHost(
+            host = host,
+            entryId = entryId,
+            isStillCurrent = isStillCurrent,
+            startedSeq = startedSeq,
+        )
 
     private suspend fun performSubmitQuickLog(action: MainAction.SubmitQuickLog) {
         val cleanTitle = action.title.trim()
@@ -394,10 +419,11 @@ internal class MainCatalogActionsDelegate(
             host.showStatusMessage("Enter a title")
             return
         }
+        val openedModal = host.currentTransientState().activeModal
         val targetListId = action.targetCollectionId?.trim()?.takeIf { it.isNotEmpty() }
         runSuspendCatching { saveQuickLogEntry(action, cleanTitle, targetListId) }
             .onSuccess { entryId ->
-                handleQuickLogSaved(action, cleanTitle, targetListId, entryId)
+                handleQuickLogSaved(action, cleanTitle, targetListId, entryId, openedModal)
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not save (${err.message ?: "error"})")
@@ -427,18 +453,20 @@ internal class MainCatalogActionsDelegate(
         cleanTitle: String,
         targetListId: String?,
         entryId: String,
+        openedModal: ActiveModalSheet?,
     ) {
         val listLabel =
-            host
-                .currentTransientState()
-                .activeModal
-                .quickLog
-                ?.targetCollectionTitle
-                ?.let(::stripInlineMathDelimiters)
-                ?.takeIf { it.isNotBlank() }
+            openedModal.quickLog?.targetCollectionTitle?.let(::stripInlineMathDelimiters)?.takeIf {
+                it.isNotBlank()
+            }
         host.updateTransient {
             it.copy(
-                activeModal = it.activeModal.clearQuickLog(),
+                activeModal =
+                    if (it.activeModal === openedModal) {
+                        it.activeModal.clearQuickLog()
+                    } else {
+                        it.activeModal
+                    },
                 optimisticFavorites = it.optimisticFavorites - entryId,
             )
         }
@@ -507,32 +535,50 @@ internal class MainCatalogActionsDelegate(
             }
     }
 
-    private suspend fun performCompleteWantEntry(entryId: String, rankImmediately: Boolean) {
+    private suspend fun performCompleteWantEntry(
+        entryId: String,
+        rankImmediately: Boolean,
+        alreadyClosedPrimaryOnFrame1: Boolean = false,
+        isStillCurrent: () -> Boolean = { true },
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ): Boolean {
         val isLiveReaderItem = host.repository.inbox.isLiveReaderEntry(entryId)
         if (isLiveReaderItem) {
-            performMarkFeedEntryFinished(entryId, rankImmediately)
-            return
+            return performMarkFeedEntryFinished(
+                entryId = entryId,
+                rankImmediately = rankImmediately,
+                alreadyClosedPrimaryOnFrame1 = alreadyClosedPrimaryOnFrame1,
+                isStillCurrent = isStillCurrent,
+                startedSeq = startedSeq,
+            )
         }
         runSuspendCatching {
             host.repository.catalog.logExistingEntry(entryId, ConsumptionStatus.CONSUMED, null)
         }
             .onSuccess { resolvedId ->
-                val targetId = resolvedId ?: entryId
-                val listSlug = host.repository.catalog.resolveEntrySystemListSlug(targetId)
-                if (rankImmediately && listSlug != null) {
-                    val opened = rankSessionFeature.openSession(listSlug, targetId)
-                    if (!opened) {
-                        host.showStatusMessage(
-                            "Completed & logged to Diary (rank #1 — log at least 2 items to compare)"
+                if (isStillCurrent()) {
+                    val targetId = resolvedId ?: entryId
+                    val listSlug = host.repository.catalog.resolveEntrySystemListSlug(targetId)
+                    if (rankImmediately && listSlug != null) {
+                        val opened = rankSessionFeature.openSession(listSlug, targetId)
+                        if (!opened) {
+                            host.showCompletionStatusIfNoNewerUndo(
+                                "Completed & logged to Diary (rank #1 — log at least 2 items to compare)",
+                                startedSeq,
+                            )
+                        }
+                    } else {
+                        host.showCompletionStatusIfNoNewerUndo(
+                            "Completed & logged to Diary",
+                            startedSeq,
                         )
                     }
-                } else {
-                    host.showStatusMessage("Completed & logged to Diary")
                 }
             }
             .onFailure { err ->
                 host.showStatusMessage("Could not complete item (${err.message ?: "error"})")
             }
+        return false
     }
 
     private suspend fun performRemoveWantEntry(collectionId: String, entryId: String) {
@@ -554,10 +600,7 @@ internal class MainCatalogActionsDelegate(
         }
             .onSuccess {
                 host.updateTransient { cur ->
-                    cur.copy(
-                        activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
-                        optimisticFavorites = cur.optimisticFavorites - entryId,
-                    )
+                    cur.copy(optimisticFavorites = cur.optimisticFavorites - entryId)
                 }
                 host.showUndoAction(
                     UndoActionEvent(
@@ -567,12 +610,83 @@ internal class MainCatalogActionsDelegate(
                 )
             }
             .onFailure { err ->
-                host.updateTransient { cur ->
-                    cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
-                }
                 host.showStatusMessage("Could not remove (${err.message ?: "error"})")
             }
     }
+}
+
+internal suspend fun markFeedEntryFinishedWithHost(
+    host: MainViewModel,
+    rankSessionFeature: RankSessionFeatureModel,
+    entryId: String,
+    rankImmediately: Boolean,
+    alreadyClosedPrimaryOnFrame1: Boolean,
+    isStillCurrent: () -> Boolean,
+    startedSeq: Long,
+): Boolean {
+    val resolvedId = host.repository.inbox.markFeedItemFinished(entryId)
+    if (resolvedId == null) {
+        if (isStillCurrent()) {
+            host.showCompletionStatusIfNoNewerUndo("Entry not found", startedSeq)
+        }
+        return false
+    }
+    val siblingIds = host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet()
+    if (siblingIds.isNotEmpty()) {
+        patchEntryCachesForIds(host, siblingIds) { sib ->
+            sib.copy(status = com.grayvines.roche.model.ItemStatus.ARCHIVED, isFinished = true)
+        }
+    }
+    if (isStillCurrent()) {
+        val removedIds = siblingIds + entryId
+        val closeUiIds = if (alreadyClosedPrimaryOnFrame1) siblingIds else removedIds
+        host.cleanupRemovedEntries(
+            removedIds = removedIds,
+            evictFromAudioQueue = true,
+            evictFromRecentCache = false,
+            closeUiForIds = closeUiIds,
+        )
+        if (rankImmediately) {
+            val pair = host.repository.inbox.prepareFeedItemForRank(entryId)
+            val slug = (pair?.second ?: EntryKind.ARTICLE).systemListSlug
+            val opened = rankSessionFeature.openSession(slug, resolvedId)
+            if (!opened) {
+                host.showCompletionStatusIfNoNewerUndo(
+                    "Logged to Diary (rank #1 — log at least 2 items to compare)",
+                    startedSeq,
+                )
+            }
+        } else {
+            host.showCompletionStatusIfNoNewerUndo("Marked finished & logged to Diary", startedSeq)
+        }
+    }
+    return true
+}
+
+internal suspend fun unfinishFeedEntryWithHost(
+    host: MainViewModel,
+    entryId: String,
+    isStillCurrent: () -> Boolean,
+    startedSeq: Long,
+): Boolean {
+    val updated = host.repository.inbox.unfinishFeedItem(entryId)
+    if (updated) {
+        val siblingIds = host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet()
+        if (siblingIds.isNotEmpty()) {
+            patchEntryCachesForIds(host, siblingIds) { sib ->
+                sib.copy(
+                    status = com.grayvines.roche.model.ItemStatus.UNREAD,
+                    isFinished = false,
+                    readProgress = 0.0,
+                )
+            }
+        }
+    }
+    if (isStillCurrent()) {
+        val msg = if (updated) "Undid Finished · Marked new" else "Entry not found"
+        host.showCompletionStatusIfNoNewerUndo(msg, startedSeq)
+    }
+    return updated
 }
 
 internal fun buildQuickLogUpsertInput(
@@ -709,10 +823,7 @@ internal suspend fun toggleCatalogStarWithHost(
         runSuspendCatching { host.repository.inbox.toggleStar(itemId = entryId) }
             .onSuccess { starred ->
                 host.updateTransient { cur ->
-                    cur.copy(
-                        activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
-                        optimisticFavorites = cur.optimisticFavorites - entryId,
-                    )
+                    cur.copy(optimisticFavorites = cur.optimisticFavorites - entryId)
                 }
                 if (starred) {
                     host.showStatusMessage("Added to Starred")
@@ -726,9 +837,6 @@ internal suspend fun toggleCatalogStarWithHost(
                 }
             }
             .onFailure { err ->
-                host.updateTransient { cur ->
-                    cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
-                }
                 host.showStatusMessage("Could not update star (${err.message ?: "error"})")
             }
         return
@@ -742,17 +850,11 @@ internal suspend fun toggleCatalogStarWithHost(
     }
         .onSuccess {
             host.updateTransient { cur ->
-                cur.copy(
-                    activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId),
-                    optimisticFavorites = cur.optimisticFavorites - entryId,
-                )
+                cur.copy(optimisticFavorites = cur.optimisticFavorites - entryId)
             }
             host.showStatusMessage("Added to Starred")
         }
         .onFailure { err ->
-            host.updateTransient { cur ->
-                cur.copy(activeModal = cur.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             host.showStatusMessage("Could not star (${err.message ?: "error"})")
         }
 }
@@ -769,16 +871,8 @@ internal suspend fun addCatalogEntryToList(
         )
     val title = meta?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() } ?: "list"
     runSuspendCatching { host.repository.catalog.addCollectionEntry(collectionId, entryId) }
-        .onSuccess {
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
-            host.showStatusMessage("Added to $title")
-        }
+        .onSuccess { host.showStatusMessage("Added to $title") }
         .onFailure { err ->
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             host.showStatusMessage("Could not add to list (${err.message ?: "error"})")
         }
 }
@@ -793,9 +887,6 @@ internal suspend fun moveCatalogEntryToList(
         host.repository.catalog.moveCollectionEntry(fromCollectionId, toCollectionId, entryId)
     }
         .onSuccess { moved ->
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             val cleanToTitle = stripInlineMathDelimiters(moved.toCollectionTitle)
             val cleanFromTitle = stripInlineMathDelimiters(moved.fromCollectionTitle)
             when {
@@ -818,9 +909,6 @@ internal suspend fun moveCatalogEntryToList(
             }
         }
         .onFailure { err ->
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             host.showStatusMessage("Could not move entry (${err.message ?: "error"})")
         }
 }
@@ -840,9 +928,6 @@ internal suspend fun createCustomListWithEntry(
         host.repository.catalog.createCustomList(cleanTitle)
     }
         .getOrElse { err ->
-            host.updateTransient {
-                it.copy(activeModal = it.activeModal.clearCatalogContextIfMatching(entryId))
-            }
             host.showStatusMessage("Could not create list (${err.message ?: "error"})")
             return
         }

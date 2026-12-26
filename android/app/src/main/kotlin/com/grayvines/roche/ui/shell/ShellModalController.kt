@@ -1,6 +1,8 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.EntryContextModalData
+import com.grayvines.roche.data.FeedContextModalData
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
@@ -20,6 +22,9 @@ import com.grayvines.roche.model.LinkCandidate
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
+import com.grayvines.roche.ui.boards.applyOptimisticBoardDismissToItems
+import com.grayvines.roche.ui.boards.applyOptimisticBoardDismissToPagination
+import com.grayvines.roche.ui.boards.applyOptimisticBoardDismissToSummaries
 import com.grayvines.roche.ui.boards.hasEphemeralItems
 import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
@@ -191,14 +196,21 @@ internal class ShellModalController(
 
     private fun buildEntryContextFlow(entryId: String): Flow<ModalDataPayload> =
         combine(
-            env.domainStreams.entryContextModal(entryId),
+            env.domainStreams
+                .entryContextModal(entryId)
+                .onStart { emit(seedEntryContextModalData(entryId)) }
+                .distinctUntilChanged(),
             env.optimisticFavoritesFlow,
-        ) { data, optimistic ->
+            env.optimisticArchivesFlow,
+        ) { data, optimisticFavorites, optimisticArchives ->
             val rawEntry = data.entry
-            val effectiveEntry = rawEntry?.let { entry ->
-                val opt = optimistic[entry.id]
-                if (opt != null && entry.isFavorite != opt) entry.copy(isFavorite = opt) else entry
-            }
+            val archivePatch = optimisticArchives[entryId]
+            val effectiveEntry =
+                if (rawEntry == null || archivePatch?.isDeleted == true) {
+                    null
+                } else {
+                    applySingleEntryOverlays(rawEntry, archivePatch, optimisticFavorites[entryId])
+                }
             ModalDataPayload(
                 tags = data.tags,
                 feeds = data.feeds,
@@ -210,6 +222,29 @@ internal class ShellModalController(
                 entryById = effectiveEntry?.let { mapOf(it.id to it) }.orEmpty(),
             )
         }
+
+    private fun seedEntryContextModalData(entryId: String): EntryContextModalData {
+        val cachedEntry = env.domainStreams.recentEntries.get(entryId)
+        val cachedFeeds = env.domainStreams.latestFeeds
+        val cachedInbox = env.domainStreams.latestInbox?.second
+        val feeds = cachedFeeds?.feeds?.takeIf { it.isNotEmpty() } ?: cachedInbox?.feeds.orEmpty()
+        val tags = cachedFeeds?.tags?.takeIf { it.isNotEmpty() } ?: cachedInbox?.tags.orEmpty()
+        val queueIds =
+            env.domainStreams.latestPlaybackAudio?.audioQueueEntryIds
+                ?: env.domainStreams.latestQueue?.audioQueueEntryIds
+                ?: cachedInbox?.audioQueueEntryIds.orEmpty()
+        val wantIds =
+            env.domainStreams.latestQueue?.catalog?.wantEntryIds
+                ?: env.domainStreams.latestHome?.catalog?.wantEntryIds
+                ?: env.domainStreams.latestCatalogOverview?.wantEntryIds
+        return EntryContextModalData(
+            entry = cachedEntry,
+            feeds = feeds,
+            tags = tags,
+            audioQueueEntryIds = queueIds,
+            isInWantQueue = wantIds?.contains(entryId) == true,
+        )
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun buildLinkEntryFlow(entryId: String, query: String): Flow<ModalDataPayload> =
@@ -246,7 +281,28 @@ internal class ShellModalController(
 
     private fun buildFeedContextFlow(feedId: String): Flow<ModalDataPayload> =
         combine(
-            env.domainStreams.feedContextModal(feedId),
+            env.domainStreams
+                .feedContextModal(feedId)
+                .onStart {
+                    val cachedFeeds = env.domainStreams.latestFeeds
+                    val cachedInbox = env.domainStreams.latestInbox?.second
+                    val feed =
+                        cachedFeeds?.feeds?.firstOrNull { it.id == feedId }
+                            ?: cachedInbox?.feeds?.firstOrNull { it.id == feedId }
+                    if (feed != null) {
+                        val tags =
+                            cachedFeeds?.tags?.takeIf { it.isNotEmpty() }
+                                ?: cachedInbox?.tags.orEmpty()
+                        emit(
+                            FeedContextModalData(
+                                feed = feed,
+                                tags = tags,
+                                batchDismissSummary = null,
+                            )
+                        )
+                    }
+                }
+                .distinctUntilChanged(),
             env.transientState
                 .map { it.backfillingFeedId to it.feedBackfillCursors }
                 .distinctUntilChanged(),
@@ -311,10 +367,21 @@ internal class ShellModalController(
                     } else {
                         boardsState.paginationByBoardId
                     }
+                val optimisticDismiss = boardsState.optimisticDismissByKey
                 ModalDataPayload(
-                    boards = projected.boards,
-                    boardItems = projected.boardItems,
-                    boardPagination = reconciledPag,
+                    boards =
+                        applyOptimisticBoardDismissToSummaries(
+                            boards = projected.boards,
+                            rawBoardItemsByBoardId = projected.boardItems,
+                            patches = optimisticDismiss,
+                        ),
+                    boardItems =
+                        applyOptimisticBoardDismissToItems(
+                            projected.boardItems,
+                            optimisticDismiss,
+                        ),
+                    boardPagination =
+                        applyOptimisticBoardDismissToPagination(reconciledPag, optimisticDismiss),
                     catalog = catalog,
                 )
             }

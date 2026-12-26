@@ -123,7 +123,7 @@ internal suspend fun reconcilePeerSyncResponse(
             onWriteTxEntered = onWriteTxEntered,
             onCursorCommittedInTx = onCursorCommittedInTx,
         )
-    return writeLock.withLock {
+    return writeLock.withBackgroundLock {
         withContext(NonCancellable) {
             val idRemap = dao.executeInTransaction { executeReconcileInWriteTx(dao, args) }
             args.onCursorCommittedInTx?.invoke()

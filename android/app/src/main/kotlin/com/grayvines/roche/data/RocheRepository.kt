@@ -225,6 +225,7 @@ internal constructor(
                     seeder = seeder,
                     mutationNotifier = sync,
                     localPeerIdProvider = inputs.localPeerIdProvider,
+                    dispatchers = inputs.dispatchers,
                 )
             return CoreGraph(offlineCache, boardRegistry, sync, catalog)
         }
@@ -276,10 +277,17 @@ internal constructor(
                     localPeerIdProvider = inputs.localPeerIdProvider,
                     mutationNotifier = core.sync,
                     cacheDir = inputs.cacheDir,
+                    backgroundScope = inputs.backgroundScope,
                     dispatchers = inputs.dispatchers,
                 )
             val (feeds, boards) = createFeedAndBoardRepositories(inputs, core)
-            val audioQueue = AudioQueueStore(core.catalog, inputs.localPeerIdProvider, core.sync)
+            val audioQueue =
+                AudioQueueStore(
+                    catalog = core.catalog,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                    dispatchers = inputs.dispatchers,
+                )
             val simulcast =
                 SimulcastRepository(
                     database = inputs.database,
@@ -288,6 +296,7 @@ internal constructor(
                     serverApi = inputs.serverApi,
                     settings = inputs.settings,
                     syncManager = core.sync,
+                    dispatchers = inputs.dispatchers,
                 )
             return RocheRepository(
                 sync = core.sync,

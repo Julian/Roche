@@ -5,6 +5,108 @@ import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.local.RepositoryStampRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+
+internal data class ArchiveRevisionStamp(
+    val entriesStamp: Long = 0L,
+    val statesStamp: Long = 0L,
+    val logsStamp: Long = 0L,
+    val membersStamp: Long = 0L,
+) {
+    val isZero: Boolean
+        get() = entriesStamp == 0L && statesStamp == 0L && logsStamp == 0L && membersStamp == 0L
+
+    fun isAtLeast(required: ArchiveRevisionStamp): Boolean =
+        entriesStamp >= required.entriesStamp &&
+            statesStamp >= required.statesStamp &&
+            logsStamp >= required.logsStamp &&
+            membersStamp >= required.membersStamp
+
+    fun maxWith(other: ArchiveRevisionStamp): ArchiveRevisionStamp =
+        ArchiveRevisionStamp(
+            entriesStamp = maxOf(entriesStamp, other.entriesStamp),
+            statesStamp = maxOf(statesStamp, other.statesStamp),
+            logsStamp = maxOf(logsStamp, other.logsStamp),
+            membersStamp = maxOf(membersStamp, other.membersStamp),
+        )
+
+    companion object {
+        val ZERO = ArchiveRevisionStamp()
+    }
+}
+
+internal data class BoardRevisionStamp(
+    val boardsStamp: Long = 0L,
+    val boardItemsStamp: Long = 0L,
+    val boardItemStatesStamp: Long = 0L,
+    val entriesStamp: Long = 0L,
+    val statesStamp: Long = 0L,
+) {
+    val isZero: Boolean
+        get() =
+            boardsStamp == 0L &&
+                boardItemsStamp == 0L &&
+                boardItemStatesStamp == 0L &&
+                entriesStamp == 0L &&
+                statesStamp == 0L
+
+    fun isAtLeast(required: BoardRevisionStamp): Boolean =
+        boardsStamp >= required.boardsStamp &&
+            boardItemsStamp >= required.boardItemsStamp &&
+            boardItemStatesStamp >= required.boardItemStatesStamp &&
+            entriesStamp >= required.entriesStamp &&
+            statesStamp >= required.statesStamp
+
+    fun maxWith(other: BoardRevisionStamp): BoardRevisionStamp =
+        BoardRevisionStamp(
+            boardsStamp = maxOf(boardsStamp, other.boardsStamp),
+            boardItemsStamp = maxOf(boardItemsStamp, other.boardItemsStamp),
+            boardItemStatesStamp = maxOf(boardItemStatesStamp, other.boardItemStatesStamp),
+            entriesStamp = maxOf(entriesStamp, other.entriesStamp),
+            statesStamp = maxOf(statesStamp, other.statesStamp),
+        )
+
+    companion object {
+        val ZERO = BoardRevisionStamp()
+    }
+}
+
+internal fun RepositoryStampRow.toArchiveRevisionStamp(): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(
+        entriesStamp = entriesStamp,
+        statesStamp = statesStamp,
+        logsStamp = logsStamp,
+        membersStamp = membersStamp,
+    )
+
+internal fun computeRequiredArchiveStamp(
+    before: RepositoryStampRow,
+    after: RepositoryStampRow,
+): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(
+        entriesStamp = if (after.entriesStamp > before.entriesStamp) after.entriesStamp else 0L,
+        statesStamp = if (after.statesStamp > before.statesStamp) after.statesStamp else 0L,
+        logsStamp = if (after.logsStamp > before.logsStamp) after.logsStamp else 0L,
+        membersStamp = if (after.membersStamp > before.membersStamp) after.membersStamp else 0L,
+    )
+
+internal fun computeRequiredBoardStamp(
+    before: RepositoryStampRow,
+    after: RepositoryStampRow,
+): BoardRevisionStamp =
+    BoardRevisionStamp(
+        boardsStamp = if (after.boardsStamp > before.boardsStamp) after.boardsStamp else 0L,
+        boardItemsStamp =
+            if (after.boardItemsStamp > before.boardItemsStamp) after.boardItemsStamp else 0L,
+        boardItemStatesStamp =
+            if (after.boardItemStatesStamp > before.boardItemStatesStamp) {
+                after.boardItemStatesStamp
+            } else {
+                0L
+            },
+        entriesStamp = if (after.entriesStamp > before.entriesStamp) after.entriesStamp else 0L,
+        statesStamp = if (after.statesStamp > before.statesStamp) after.statesStamp else 0L,
+    )
 
 internal data class InboxInputStamp(
     val entriesStamp: Long,
@@ -74,20 +176,71 @@ internal fun RepositoryStampRow.toBoardsInputStamp(): BoardsInputStamp =
 
 private class PendingEmission<T>(val value: T)
 
-internal fun <T> Flow<Pair<T, Boolean>>.throttleDuringMultiPagePull(): Flow<T> = flow {
+internal data class StampThrottleEvent<T>(
+    val value: T,
+    val multiPagePullActive: Boolean,
+    val forceFlush: Boolean = false,
+)
+
+internal fun <T> Flow<Pair<T, Boolean>>.throttleDuringMultiPagePull(): Flow<T> =
+    map { (value, multiPagePullActive) ->
+        StampThrottleEvent(
+            value = value,
+            multiPagePullActive = multiPagePullActive,
+            forceFlush = false,
+        )
+    }
+    .throttleDuringMultiPagePullEvents()
+
+internal fun <T> Flow<StampThrottleEvent<T>>.throttleDuringMultiPagePullEvents(
+    mergePending: (T, T) -> T = { _, next -> next }
+): Flow<T> = flow {
     var hasEmittedInitial = false
     var pending: PendingEmission<T>? = null
-    collect { (value, multiPagePullActive) ->
-        if (!hasEmittedInitial || !multiPagePullActive) {
+    collect { event ->
+        if (!hasEmittedInitial || !event.multiPagePullActive || event.forceFlush) {
             hasEmittedInitial = true
+            val toEmit = pending?.let { mergePending(it.value, event.value) } ?: event.value
             pending = null
-            emit(value)
+            emit(toEmit)
         } else {
-            pending = PendingEmission(value)
+            pending = PendingEmission(event.value)
         }
     }
     pending?.let { emit(it.value) }
 }
+
+internal fun Flow<RepositoryStampRow>.enforceMonotonicRepositoryStamp(): Flow<RepositoryStampRow> =
+    flow {
+        var latest: RepositoryStampRow? = null
+        collect { next ->
+            val merged = latest?.let { prev -> mergeRepositoryStampsMax(prev, next) } ?: next
+            latest = merged
+            emit(merged)
+        }
+    }
+
+internal fun mergeRepositoryStampsMax(
+    prev: RepositoryStampRow,
+    next: RepositoryStampRow,
+): RepositoryStampRow =
+    RepositoryStampRow(
+        entriesStamp = maxOf(prev.entriesStamp, next.entriesStamp),
+        identsStamp = maxOf(prev.identsStamp, next.identsStamp),
+        specsStamp = maxOf(prev.specsStamp, next.specsStamp),
+        membersStamp = maxOf(prev.membersStamp, next.membersStamp),
+        generatorsStamp = maxOf(prev.generatorsStamp, next.generatorsStamp),
+        logsStamp = maxOf(prev.logsStamp, next.logsStamp),
+        comparisonsStamp = maxOf(prev.comparisonsStamp, next.comparisonsStamp),
+        statesStamp = maxOf(prev.statesStamp, next.statesStamp),
+        contentsStamp = maxOf(prev.contentsStamp, next.contentsStamp),
+        feedsStamp = maxOf(prev.feedsStamp, next.feedsStamp),
+        boardsStamp = maxOf(prev.boardsStamp, next.boardsStamp),
+        boardItemsStamp = maxOf(prev.boardItemsStamp, next.boardItemsStamp),
+        boardItemStatesStamp = maxOf(prev.boardItemStatesStamp, next.boardItemStatesStamp),
+        feedLinksStamp = maxOf(prev.feedLinksStamp, next.feedLinksStamp),
+        entryLinksStamp = maxOf(prev.entryLinksStamp, next.entryLinksStamp),
+    )
 
 internal data class ShellStamp(
     val entriesStamp: Long,

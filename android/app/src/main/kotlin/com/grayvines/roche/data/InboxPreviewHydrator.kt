@@ -42,6 +42,12 @@ internal class RecentEntryCache(private val maxSize: Int = MAX_RECENT_ENTRY_CACH
     @Synchronized fun get(entryId: String): InboxEntry? = map[entryId]
 
     @Synchronized
+    fun patchIfPresent(entryId: String, transform: (InboxEntry) -> InboxEntry) {
+        val current = map[entryId] ?: return
+        map[entryId] = transform(current)
+    }
+
+    @Synchronized
     fun removeAll(entryIds: Set<String>) {
         for (id in entryIds) {
             map.remove(id)
@@ -58,6 +64,51 @@ internal data class FeedsDomainData(
     val feeds: List<FeedItem> = emptyList(),
     val tags: List<TagItem> = emptyList(),
 )
+
+internal data class LightweightFeedsData(
+    val feedRows: List<FeedRow> = emptyList(),
+    val feeds: List<FeedItem> = emptyList(),
+    val tags: List<TagItem> = emptyList(),
+)
+
+/**
+ * Loads all subscribed feeds (without full-history feed stats aggregation) and optionally tag
+ * metadata/unread counts. Use this on hot paths like Inbox window reload, Entry Context sheets, and
+ * Settings that do not render per-feed unread/consumed/total counters.
+ */
+internal suspend fun loadLightweightFeeds(dao: RocheDao): LightweightFeedsData {
+    val feedRows = dao.getAllFeeds()
+    val domainFeeds =
+        feedRows
+            .map { feed -> feed.toDomainFeedItem(unreadCount = 0) }
+            .sortedWith(
+                compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
+            )
+    return LightweightFeedsData(feedRows = feedRows, feeds = domainFeeds)
+}
+
+internal suspend fun loadLightweightFeedsAndTags(
+    dao: RocheDao,
+    includeTagUnreadCounts: Boolean,
+): LightweightFeedsData {
+    val feedsOnly = loadLightweightFeeds(dao)
+    val tags = dao.getAllTags()
+    val tagUnreadById =
+        if (includeTagUnreadCounts && tags.isNotEmpty()) {
+            dao.getTagUnreadCounts().associateTo(HashMap(tags.size)) { it.id to it.unreadCount }
+        } else {
+            emptyMap()
+        }
+    val domainTags =
+        tags
+            .map { tag ->
+                TagItem(id = tag.id, name = tag.name, unreadCount = tagUnreadById[tag.id] ?: 0)
+            }
+            .sortedWith(
+                compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
+            )
+    return feedsOnly.copy(tags = domainTags)
+}
 
 /**
  * Loads all subscribed feeds and tags with exact feed stats and unread counts via indexed SQL

@@ -6,6 +6,7 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COMPARISON
@@ -47,6 +48,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class CatalogStore
 internal constructor(
@@ -55,6 +57,7 @@ internal constructor(
     private val dao: RocheDao = database.dao(),
     private val mutationNotifier: LocalMutationNotifier = LocalMutationNotifier.NO_OP,
     private val localPeerIdProvider: suspend () -> String = { DEFAULT_LOCAL_HLC_NODE },
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) : CatalogSyncPort {
     override val writeLock: DbWriteLock
         get() = database.writeLock
@@ -124,7 +127,8 @@ internal constructor(
         localPeerIdProvider = localPeerIdProvider,
     )
 
-    suspend fun getSnapshot(): CatalogSnapshot = getOrBuildCatalogSnapshot()
+    suspend fun getSnapshot(): CatalogSnapshot =
+        withContext(dispatchers.default) { getOrBuildCatalogSnapshot() }
 
     suspend fun loadDiaryPage(
         status: ConsumptionStatus? = null,
@@ -133,13 +137,39 @@ internal constructor(
         limit: Int = DEFAULT_DIARY_PAGE_SIZE,
         offset: Int = 0,
         globalTiers: GlobalTierIndex? = null,
-    ): DiaryPageResult {
-        ensureSystemSeeded()
-        val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        val safeLimit = limit.coerceAtLeast(1)
-        val safeOffset = offset.coerceAtLeast(0)
-        return dao.executeInReadTransaction {
-            loadDiaryPageFromDao(
+    ): DiaryPageResult =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
+            val safeLimit = limit.coerceAtLeast(1)
+            val safeOffset = offset.coerceAtLeast(0)
+            dao.executeInReadTransaction {
+                loadDiaryPageFromDao(
+                    dao = dao,
+                    status = status,
+                    year = year,
+                    kindFilter = kindFilter,
+                    limit = safeLimit,
+                    offset = safeOffset,
+                    tiers = tiers,
+                )
+            }
+        }
+
+    suspend fun loadDiaryLogSlice(
+        status: ConsumptionStatus? = null,
+        year: String? = null,
+        kindFilter: DiaryKindFilter = DiaryKindFilter.DefaultNonSong,
+        limit: Int = DEFAULT_DIARY_PAGE_SIZE,
+        offset: Int = 0,
+        globalTiers: GlobalTierIndex? = null,
+    ): List<DiaryEntryItem> =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
+            val safeLimit = limit.coerceAtLeast(1)
+            val safeOffset = offset.coerceAtLeast(0)
+            loadDiaryLogSliceFromDao(
                 dao = dao,
                 status = status,
                 year = year,
@@ -149,54 +179,34 @@ internal constructor(
                 tiers = tiers,
             )
         }
-    }
-
-    suspend fun loadDiaryLogSlice(
-        status: ConsumptionStatus? = null,
-        year: String? = null,
-        kindFilter: DiaryKindFilter = DiaryKindFilter.DefaultNonSong,
-        limit: Int = DEFAULT_DIARY_PAGE_SIZE,
-        offset: Int = 0,
-        globalTiers: GlobalTierIndex? = null,
-    ): List<DiaryEntryItem> {
-        ensureSystemSeeded()
-        val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        val safeLimit = limit.coerceAtLeast(1)
-        val safeOffset = offset.coerceAtLeast(0)
-        return loadDiaryLogSliceFromDao(
-            dao = dao,
-            status = status,
-            year = year,
-            kindFilter = kindFilter,
-            limit = safeLimit,
-            offset = safeOffset,
-            tiers = tiers,
-        )
-    }
 
     suspend fun loadEntryDiaryLogs(
         entryId: String,
         limit: Int = DEFAULT_ENTRY_DETAIL_LOGS_LIMIT,
         offset: Int = 0,
         globalTiers: GlobalTierIndex? = null,
-    ): EntryDiaryLogsResult {
-        ensureSystemSeeded()
-        val resolvedId = followMergedId(entryId) ?: entryId.trim()
-        if (resolvedId.isEmpty()) return EntryDiaryLogsResult(entryId = resolvedId)
-        val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        val safeLimit = limit.coerceAtLeast(1)
-        val safeOffset = offset.coerceAtLeast(0)
-        return dao.executeInReadTransaction {
-            val totalCount = dao.countDiaryLogsForEntry(resolvedId)
-            val rows = dao.getDiaryLogsForEntry(resolvedId, safeLimit, safeOffset)
-            EntryDiaryLogsResult(
-                entryId = resolvedId,
-                logs = rows.map { toDiaryEntryItem(it, tiers) },
-                totalCount = totalCount,
-                hasMore = safeOffset + rows.size < totalCount,
-            )
+    ): EntryDiaryLogsResult =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolvedId = followMergedId(entryId) ?: entryId.trim()
+            if (resolvedId.isEmpty()) {
+                EntryDiaryLogsResult(entryId = resolvedId)
+            } else {
+                val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
+                val safeLimit = limit.coerceAtLeast(1)
+                val safeOffset = offset.coerceAtLeast(0)
+                dao.executeInReadTransaction {
+                    val totalCount = dao.countDiaryLogsForEntry(resolvedId)
+                    val rows = dao.getDiaryLogsForEntry(resolvedId, safeLimit, safeOffset)
+                    EntryDiaryLogsResult(
+                        entryId = resolvedId,
+                        logs = rows.map { toDiaryEntryItem(it, tiers) },
+                        totalCount = totalCount,
+                        hasMore = safeOffset + rows.size < totalCount,
+                    )
+                }
+            }
         }
-    }
 
     suspend fun loadCollectionPage(
         collectionIdOrSlug: String,
@@ -206,102 +216,115 @@ internal constructor(
         kindFilters: Set<EntryKind> = emptySet(),
         limit: Int = DEFAULT_COLLECTION_PAGE_SIZE,
         offset: Int = 0,
-    ): CatalogCollectionPageResult {
-        ensureSystemSeeded()
-        val spec =
-            resolveCollectionSpec(collectionIdOrSlug)
-                ?: return CatalogCollectionPageResult(collectionId = collectionIdOrSlug)
-        return loadCollectionPageFromDao(
-            dao = dao,
-            spec = spec,
-            epScoreCache = epScoreCache,
-            statusFilter = statusFilter,
-            tierFilter = tierFilter,
-            kindFilter = kindFilter,
-            kindFilters = kindFilters,
-            limit = limit,
-            offset = offset,
-        )
-    }
+    ): CatalogCollectionPageResult =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val spec = resolveCollectionSpec(collectionIdOrSlug)
+            if (spec == null) {
+                CatalogCollectionPageResult(collectionId = collectionIdOrSlug)
+            } else {
+                loadCollectionPageFromDao(
+                    dao = dao,
+                    spec = spec,
+                    epScoreCache = epScoreCache,
+                    statusFilter = statusFilter,
+                    tierFilter = tierFilter,
+                    kindFilter = kindFilter,
+                    kindFilters = kindFilters,
+                    limit = limit,
+                    offset = offset,
+                )
+            }
+        }
 
     suspend fun loadEntryDetail(
         entryId: String,
         previousEntryId: String? = null,
         globalTiers: GlobalTierIndex? = null,
-    ): CatalogEntryDetailResult? {
-        ensureSystemSeeded()
-        val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        return loadEntryDetailFromDao(
-            dao = dao,
-            entryId = entryId,
-            previousEntryId = previousEntryId,
-            globalTiers = tiers,
-            epScoreCache = epScoreCache,
-        )
-    }
+    ): CatalogEntryDetailResult? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
+            loadEntryDetailFromDao(
+                dao = dao,
+                entryId = entryId,
+                previousEntryId = previousEntryId,
+                globalTiers = tiers,
+                epScoreCache = epScoreCache,
+            )
+        }
 
-    suspend fun loadCatalogEntry(entryId: String): CatalogEntryItem? {
-        ensureSystemSeeded()
-        return loadCatalogEntryFromDao(dao, entryId)
-    }
+    suspend fun loadCatalogEntry(entryId: String): CatalogEntryItem? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            loadCatalogEntryFromDao(dao, entryId)
+        }
 
     suspend fun searchCatalogEntries(
         rawQuery: String,
         includeWhenBlank: Boolean = false,
         limit: Int = DEFAULT_COLLECTION_PAGE_SIZE,
         globalTiers: GlobalTierIndex? = null,
-    ): CatalogSearchPageResult {
-        ensureSystemSeeded()
-        val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
-        return searchCatalogEntriesFromDao(
-            dao = dao,
-            rawQuery = rawQuery,
-            includeWhenBlank = includeWhenBlank,
-            limit = limit,
-            globalTiers = tiers,
-        )
-    }
+    ): CatalogSearchPageResult =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val tiers = globalTiers ?: getOrBuildCatalogSnapshot().globalTiers
+            searchCatalogEntriesFromDao(
+                dao = dao,
+                rawQuery = rawQuery,
+                includeWhenBlank = includeWhenBlank,
+                limit = limit,
+                globalTiers = tiers,
+            )
+        }
 
-    suspend fun isEntryStarred(entryId: String): Boolean {
-        ensureSystemSeeded()
-        val resolved = followMergedId(entryId) ?: entryId.trim()
-        return resolved.isNotEmpty() &&
-            dao.hasCollectionMembership(STARRED_COLLECTION_ID, resolved) > 0
-    }
+    suspend fun isEntryStarred(entryId: String): Boolean =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolved = followMergedId(entryId) ?: entryId.trim()
+            resolved.isNotEmpty() &&
+                dao.hasCollectionMembership(STARRED_COLLECTION_ID, resolved) > 0
+        }
 
-    suspend fun findWantCollectionsForEntry(entryId: String): List<String> {
-        ensureSystemSeeded()
-        val resolved = followMergedId(entryId) ?: entryId.trim()
-        val memberCols =
-            if (resolved.isEmpty()) {
+    suspend fun findWantCollectionsForEntry(entryId: String): List<String> =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolved = followMergedId(entryId) ?: entryId.trim()
+            val memberCols =
+                if (resolved.isEmpty()) {
+                    emptyList()
+                } else {
+                    dao.getCollectionEntriesForEntry(resolved).map { it.collectionId }.distinct()
+                }
+            if (memberCols.isEmpty()) {
                 emptyList()
             } else {
-                dao.getCollectionEntriesForEntry(resolved).map { it.collectionId }.distinct()
+                val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
+                memberCols.filter { colId ->
+                    colId == WANT_TO_READ_COLLECTION_ID ||
+                        CollectionRole.fromWireValue(specsById[colId]?.role) == CollectionRole.WANT
+                }
             }
-        if (memberCols.isEmpty()) return emptyList()
-        val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
-        return memberCols.filter { colId ->
-            colId == WANT_TO_READ_COLLECTION_ID ||
-                CollectionRole.fromWireValue(specsById[colId]?.role) == CollectionRole.WANT
         }
-    }
 
     suspend fun resolveProvisionalFocusRank(
         collectionIdOrSlug: String,
         focusEntryId: String,
-    ): ProvisionalFocusRank? {
-        val settlement =
+    ): ProvisionalFocusRank? =
+        withContext(dispatchers.default) {
             resolveEntrySettlement(
-                entryId = focusEntryId,
-                preferredCollectionIdOrSlug = collectionIdOrSlug,
-                includeNeighbors = false,
-            ) ?: return null
-        return ProvisionalFocusRank(
-            rank = settlement.rank,
-            totalCount = settlement.totalCount,
-            tier = settlement.tier,
-        )
-    }
+                    entryId = focusEntryId,
+                    preferredCollectionIdOrSlug = collectionIdOrSlug,
+                    includeNeighbors = false,
+                )
+                ?.let { settlement ->
+                    ProvisionalFocusRank(
+                        rank = settlement.rank,
+                        totalCount = settlement.totalCount,
+                        tier = settlement.tier,
+                    )
+                }
+        }
 
     internal suspend fun resolveLocalPeerId(): String =
         localPeerIdProvider().ifBlank { DEFAULT_LOCAL_HLC_NODE }
@@ -311,16 +334,17 @@ internal constructor(
     private suspend fun <T> runCatalogWrite(
         shouldNotify: (T) -> Boolean = { true },
         block: suspend () -> T,
-    ): T {
-        val result = mutationMutex.withLock {
-            ensureSystemSeeded()
-            block()
+    ): T =
+        withContext(dispatchers.default) {
+            val result = mutationMutex.withLock {
+                ensureSystemSeeded()
+                block()
+            }
+            if (shouldNotify(result)) {
+                notifyLocalMutation()
+            }
+            result
         }
-        if (shouldNotify(result)) {
-            notifyLocalMutation()
-        }
-        return result
-    }
 
     private suspend fun <T> executeWriteTxLocked(block: suspend (CatalogWriteTxContext) -> T): T {
         val now = Instant.now()
@@ -946,12 +970,16 @@ internal constructor(
         return memberSpecs.map { it.collectionId }
     }
 
-    suspend fun findMemberCollectionIds(entryId: String): Set<String> {
-        ensureSystemSeeded()
-        val resolved = followMergedId(entryId) ?: entryId.trim()
-        if (resolved.isEmpty()) return emptySet()
-        return dao.getCollectionEntriesForEntry(resolved).mapTo(HashSet()) { it.collectionId }
-    }
+    suspend fun findMemberCollectionIds(entryId: String): Set<String> =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolved = followMergedId(entryId) ?: entryId.trim()
+            if (resolved.isEmpty()) {
+                emptySet()
+            } else {
+                dao.getCollectionEntriesForEntry(resolved).mapTo(HashSet()) { it.collectionId }
+            }
+        }
 
     suspend fun moveCollectionEntry(
         fromCollectionIdOrSlug: String,
@@ -1114,76 +1142,88 @@ internal constructor(
         excludedOpponentIds: Set<String> = emptySet(),
         minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
         unrestrictedRandomSeed: Boolean = false,
-    ): List<RankClusterCandidate> {
-        ensureSystemSeeded()
-        val spec = resolveCollectionSpec(collectionIdOrSlug) ?: return emptyList()
-        return selectNextRankClusterFromDao(
-            dao = dao,
-            spec = spec,
-            epScoreCache = epScoreCache,
-            focusEntryId = focusEntryId,
-            roundIndex = roundIndex,
-            forceRandomNext = forceRandomNext,
-            maxK = maxK,
-            excludedOpponentIds = excludedOpponentIds,
-            random = seeder.random,
-            minConfusability = minConfusability,
-            unrestrictedRandomSeed = unrestrictedRandomSeed,
-        )
-    }
+    ): List<RankClusterCandidate> =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val spec = resolveCollectionSpec(collectionIdOrSlug)
+            if (spec == null) {
+                emptyList()
+            } else {
+                selectNextRankClusterFromDao(
+                    dao = dao,
+                    spec = spec,
+                    epScoreCache = epScoreCache,
+                    focusEntryId = focusEntryId,
+                    roundIndex = roundIndex,
+                    forceRandomNext = forceRandomNext,
+                    maxK = maxK,
+                    excludedOpponentIds = excludedOpponentIds,
+                    random = seeder.random,
+                    minConfusability = minConfusability,
+                    unrestrictedRandomSeed = unrestrictedRandomSeed,
+                )
+            }
+        }
 
     suspend fun resolveCollectionRankMeta(
         collectionIdOrSlug: String,
         includeMemberCount: Boolean = true,
-    ): CollectionRankMeta? {
-        ensureSystemSeeded()
-        return resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
-            val role = CollectionRole.fromWireValue(spec.role)
-            val isPriorityScoped =
-                role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
-            val memberCount =
-                if (includeMemberCount) resolveCollectionMemberCount(dao, spec, epScoreCache) else 0
-            CollectionRankMeta(
-                collectionId = spec.collectionId,
-                slug = spec.slug ?: spec.collectionId,
-                title = lookupSpecTitle(spec),
-                scopeCollectionId = spec.collectionId.takeIf { isPriorityScoped },
-                memberCount = memberCount,
-            )
+    ): CollectionRankMeta? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
+                val role = CollectionRole.fromWireValue(spec.role)
+                val isPriorityScoped =
+                    role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
+                val memberCount =
+                    if (includeMemberCount) {
+                        resolveCollectionMemberCount(dao, spec, epScoreCache)
+                    } else {
+                        0
+                    }
+                CollectionRankMeta(
+                    collectionId = spec.collectionId,
+                    slug = spec.slug ?: spec.collectionId,
+                    title = lookupSpecTitle(spec),
+                    scopeCollectionId = spec.collectionId.takeIf { isPriorityScoped },
+                    memberCount = memberCount,
+                )
+            }
         }
-    }
 
-    suspend fun resolveEntrySystemListSlug(entryId: String): String? {
-        ensureSystemSeeded()
-        val resolved = followMergedId(entryId) ?: entryId.trim()
-        return dao.getEntryById(resolved)?.let { EntryKind.fromWireValue(it.kind).systemListSlug }
-    }
+    suspend fun resolveEntrySystemListSlug(entryId: String): String? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolved = followMergedId(entryId) ?: entryId.trim()
+            dao.getEntryById(resolved)?.let { EntryKind.fromWireValue(it.kind).systemListSlug }
+        }
 
     suspend fun resolveEntrySettlement(
         entryId: String,
         preferredCollectionIdOrSlug: String? = null,
         includeNeighbors: Boolean = true,
-    ): RankSettlementSummary? {
-        ensureSystemSeeded()
-        val resolved = followMergedId(entryId) ?: entryId
-        val preferredSpec = preferredCollectionIdOrSlug?.let { resolveCollectionSpec(it) }
-        val rawEntry = dao.getEntryById(resolved)
-        val fallbackSpec = rawEntry?.let {
-            dao.getCollectionSpecBySlug(EntryKind.fromWireValue(it.kind).systemListSlug)
+    ): RankSettlementSummary? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val resolved = followMergedId(entryId) ?: entryId
+            val preferredSpec = preferredCollectionIdOrSlug?.let { resolveCollectionSpec(it) }
+            val rawEntry = dao.getEntryById(resolved)
+            val fallbackSpec = rawEntry?.let {
+                dao.getCollectionSpecBySlug(EntryKind.fromWireValue(it.kind).systemListSlug)
+            }
+            val targetSpec = preferredSpec ?: fallbackSpec
+            targetSpec?.let { spec ->
+                val specTitle = lookupSpecTitle(spec)
+                resolveEntrySettlementFromDao(
+                    dao = dao,
+                    entryId = resolved,
+                    targetSpec = spec,
+                    specTitle = specTitle,
+                    epScoreCache = epScoreCache,
+                    includeNeighbors = includeNeighbors,
+                )
+            }
         }
-        val targetSpec = preferredSpec ?: fallbackSpec
-        return targetSpec?.let { spec ->
-            val specTitle = lookupSpecTitle(spec)
-            resolveEntrySettlementFromDao(
-                dao = dao,
-                entryId = resolved,
-                targetSpec = spec,
-                specTitle = specTitle,
-                epScoreCache = epScoreCache,
-                includeNeighbors = includeNeighbors,
-            )
-        }
-    }
 
     internal suspend fun logFeedItemCompletionInTx(
         itemId: String,
@@ -1219,9 +1259,11 @@ internal constructor(
     }
 
     internal suspend fun <T> withLockedDao(block: suspend (RocheDao) -> T): T =
-        mutationMutex.withLock {
-            ensureSystemSeeded()
-            block(dao)
+        withContext(dispatchers.default) {
+            mutationMutex.withLock {
+                ensureSystemSeeded()
+                block(dao)
+            }
         }
 
     private suspend fun lookupSpecTitle(spec: CollectionSpecEntity): String =

@@ -91,7 +91,7 @@ internal class BoardPruneThrottle(
         val pruned =
             if (dao.hasAnyBoardItemStates()) {
                 synchronized(lock) { executions += 1 }
-                writeLock.withWriteTx(dao) {
+                writeLock.withBackgroundWriteTx(dao) {
                     pruneExpiredBoardStatesInDao(dao, Instant.ofEpochMilli(nowMs))
                 }
             } else {
@@ -1875,7 +1875,7 @@ private suspend fun persistMeasuredThroughputWeight(
     writeLock: DbWriteLock,
     finalWeight: Double,
 ) {
-    writeLock.withLock {
+    writeLock.withBackgroundLock {
         dao.upsertLocalSyncFlag(
             LocalSyncFlagEntity(
                 flagKey = FLAG_LOCAL_THROUGHPUT_WEIGHT,

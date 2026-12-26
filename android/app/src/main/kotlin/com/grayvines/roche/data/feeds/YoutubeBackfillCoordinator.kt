@@ -481,7 +481,7 @@ internal class YoutubeBackfillCoordinator(
             )
         }
         val nowIso = formatUtcMillisIso(clock())
-        return database.inWriteTx {
+        return database.inBackgroundWriteTx {
             persistPageVideosInTx(
                 feedId = feedId,
                 expectedCanonUrl = expectedCanonUrl,

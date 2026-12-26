@@ -96,90 +96,105 @@ internal constructor(
     internal val hasBackgroundScope: Boolean
         get() = backgroundScope != null
 
-    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) {
-        updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
-            it.copy(autoDownloadEpisodes = enabled)
+    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) =
+        withContext(dispatchers.default) {
+            updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
+                it.copy(autoDownloadEpisodes = enabled)
+            }
+            if (enabled) {
+                triggerAutoDownloadNewEpisodes()
+            }
         }
-        if (enabled) {
-            offlineCacheManager.autoDownloadNewEpisodes()
-        }
-    }
 
-    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) {
-        val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
-        updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
-            it.copy(customPlaybackSpeed = clamped)
+    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) =
+        withContext(dispatchers.default) {
+            val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
+            updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
+                it.copy(customPlaybackSpeed = clamped)
+            }
         }
-    }
 
     suspend fun updatePodcastFeedSettings(
         feedId: String,
         settings: PodcastFeedSettings,
-    ): Result<PodcastFeedSettings> = runSuspendCatching {
-        val normalized = settings.normalized()
-        val nodeId = syncManager.currentLocalPeerId()
-        val (changed, autoDownloadEnabled) =
-            database.inWriteTx {
-                val existing = dao.getFeedSourceById(feedId) ?: missingFeedError(feedId)
-                val wasAutoDownload = existing.autoDownloadEpisodes
-                val didChange =
-                    dao.updateFeedPodcastSettingsGraph(
-                        feedId = feedId,
-                        settings = normalized,
-                        markDirty = isSyncablePublicUrl(existing.feedUrl),
-                        nodeId = nodeId,
-                    )
-                didChange to (normalized.autoDownloadEpisodes && !wasAutoDownload)
+    ): Result<PodcastFeedSettings> =
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                val normalized = settings.normalized()
+                val nodeId = syncManager.currentLocalPeerId()
+                val (changed, autoDownloadEnabled) =
+                    database.inWriteTx {
+                        val existing = dao.getFeedSourceById(feedId) ?: missingFeedError(feedId)
+                        val wasAutoDownload = existing.autoDownloadEpisodes
+                        val didChange =
+                            dao.updateFeedPodcastSettingsGraph(
+                                feedId = feedId,
+                                settings = normalized,
+                                markDirty = isSyncablePublicUrl(existing.feedUrl),
+                                nodeId = nodeId,
+                            )
+                        didChange to (normalized.autoDownloadEpisodes && !wasAutoDownload)
+                    }
+                if (changed) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                if (autoDownloadEnabled) {
+                    triggerAutoDownloadNewEpisodes()
+                }
+                normalized
             }
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
         }
-        if (autoDownloadEnabled) {
-            offlineCacheManager.autoDownloadNewEpisodes()
-        }
-        normalized
-    }
 
     suspend fun setFeedIncludeShorts(feedId: String, includeShorts: Boolean): Result<Boolean> =
-        updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, includeShorts) {
-            dao,
-            markDirty,
-            nodeId ->
-            dao.updateFeedIncludeShortsGraph(feedId, includeShorts, markDirty, nodeId)
+        withContext(dispatchers.default) {
+            updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, includeShorts) {
+                dao,
+                markDirty,
+                nodeId ->
+                dao.updateFeedIncludeShortsGraph(feedId, includeShorts, markDirty, nodeId)
+            }
         }
 
     suspend fun setFeedFetchFullContent(
         feedId: String,
         fetchFullContent: Boolean,
     ): Result<Boolean> =
-        updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, fetchFullContent) {
-            dao,
-            markDirty,
-            nodeId ->
-            dao.updateFeedFullContentGraph(feedId, fetchFullContent, markDirty, nodeId)
+        withContext(dispatchers.default) {
+            updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, fetchFullContent) {
+                dao,
+                markDirty,
+                nodeId ->
+                dao.updateFeedFullContentGraph(feedId, fetchFullContent, markDirty, nodeId)
+            }
         }
 
     suspend fun setFeedShowInInbox(feedId: String, showInInbox: Boolean): Result<Boolean> =
-        updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, showInInbox) {
-            dao,
-            markDirty,
-            nodeId ->
-            dao.updateFeedShowInInboxGraph(feedId, showInInbox, markDirty, nodeId)
+        withContext(dispatchers.default) {
+            updateFeedFlagPref(database, syncManager, mutationNotifier, feedId, showInInbox) {
+                dao,
+                markDirty,
+                nodeId ->
+                dao.updateFeedShowInInboxGraph(feedId, showInInbox, markDirty, nodeId)
+            }
         }
 
     internal suspend fun loadFeedBackfillIdentity(feedId: String): Pair<String, Boolean>? =
-        dao.getFeedById(feedId)?.let { feed -> feed.url to feed.includeShorts }
+        withContext(dispatchers.default) {
+            dao.getFeedById(feedId)?.let { feed -> feed.url to feed.includeShorts }
+        }
 
     internal suspend fun loadFeedPlaybackTarget(feedId: String): FeedPlaybackTarget? =
-        dao.getFeedById(feedId)?.let { feed ->
-            FeedPlaybackTarget(
-                feedId = feed.id,
-                customPlaybackSpeed = feed.customPlaybackSpeed,
-                skipSilence = feed.skipSilence,
-                volumeBoost = VolumeBoost.fromWireValueOrNull(feed.volumeBoost),
-                skipIntroSecs = feed.skipIntroSecs,
-                skipEndingSecs = feed.skipEndingSecs,
-            )
+        withContext(dispatchers.default) {
+            dao.getFeedById(feedId)?.let { feed ->
+                FeedPlaybackTarget(
+                    feedId = feed.id,
+                    customPlaybackSpeed = feed.customPlaybackSpeed,
+                    skipSilence = feed.skipSilence,
+                    volumeBoost = VolumeBoost.fromWireValueOrNull(feed.volumeBoost),
+                    skipIntroSecs = feed.skipIntroSecs,
+                    skipEndingSecs = feed.skipEndingSecs,
+                )
+            }
         }
 
     internal suspend fun importOpml(opmlXml: String): Result<Int> =
@@ -232,127 +247,109 @@ internal constructor(
             }
         }
 
-    internal suspend fun renameFeed(feedId: String, newTitle: String): String? {
-        val cleanTitle = newTitle.trim()
-        if (cleanTitle.isBlank()) return null
-        val nodeId = syncManager.currentLocalPeerId()
-        val changed =
-            database.inWriteTx {
-                dao.getFeedById(feedId)?.let { existing ->
-                    if (existing.title != cleanTitle) {
-                        dao.updateFeedTitleGraph(
-                            feedId = feedId,
-                            cleanTitle = cleanTitle,
-                            markDirty = isSyncablePublicUrl(existing.url),
-                            nodeId = nodeId,
-                        )
-                        true
-                    } else {
-                        false
+    internal suspend fun renameFeed(feedId: String, newTitle: String): String? =
+        withContext(dispatchers.default) {
+            val cleanTitle = newTitle.trim()
+            if (cleanTitle.isBlank()) {
+                null
+            } else {
+                val nodeId = syncManager.currentLocalPeerId()
+                database
+                    .inWriteTx { renameFeedInTx(dao, feedId, cleanTitle, nodeId) }
+                    ?.let { changed ->
+                        if (changed) {
+                            mutationNotifier.notifyLocalMutation()
+                        }
+                        cleanTitle
                     }
-                }
-            } ?: return null
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
+            }
         }
-        return cleanTitle
-    }
 
     internal suspend fun updateFeedUrl(
         feedId: String,
         rawNewUrl: String,
-    ): Result<Pair<String, Boolean>> = runSuspendCatching {
-        applyEditedFeedUrl(
-            database = database,
-            publicWebFetcher = publicWebFetcher,
-            syncManager = syncManager,
-            mutationNotifier = mutationNotifier,
-            feedId = feedId,
-            rawNewUrl = rawNewUrl,
-        )
-    }
+    ): Result<Pair<String, Boolean>> =
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                applyEditedFeedUrl(
+                    database = database,
+                    publicWebFetcher = publicWebFetcher,
+                    syncManager = syncManager,
+                    mutationNotifier = mutationNotifier,
+                    feedId = feedId,
+                    rawNewUrl = rawNewUrl,
+                )
+            }
+        }
 
     internal suspend fun setFeedType(feedId: String, targetType: FeedType): Result<FeedType> =
-        runSuspendCatching {
-            require(targetType == FeedType.RSS || targetType == FeedType.PODCAST) {
-                "Feeds can only be switched between RSS and Podcast"
-            }
-            val nodeId = syncManager.currentLocalPeerId()
-            val changed = database.inWriteTx {
-                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val currentType = FeedType.fromWireValue(existing.feedType)
-                require(currentType == FeedType.RSS || currentType == FeedType.PODCAST) {
-                    "Only RSS and Podcast feeds can switch type"
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                require(targetType == FeedType.RSS || targetType == FeedType.PODCAST) {
+                    "Feeds can only be switched between RSS and Podcast"
                 }
-                if (currentType == targetType) {
-                    false
-                } else {
-                    dao.updateFeedTypeGraph(
-                        feedId = feedId,
-                        targetFeedType = targetType.wireValue,
-                        markDirty = isSyncablePublicUrl(existing.url),
-                        nodeId = nodeId,
-                    )
-                    true
+                val nodeId = syncManager.currentLocalPeerId()
+                val changed = database.inWriteTx {
+                    val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                    val currentType = FeedType.fromWireValue(existing.feedType)
+                    require(currentType == FeedType.RSS || currentType == FeedType.PODCAST) {
+                        "Only RSS and Podcast feeds can switch type"
+                    }
+                    if (currentType == targetType) {
+                        false
+                    } else {
+                        dao.updateFeedTypeGraph(
+                            feedId = feedId,
+                            targetFeedType = targetType.wireValue,
+                            markDirty = isSyncablePublicUrl(existing.url),
+                            nodeId = nodeId,
+                        )
+                        true
+                    }
                 }
+                if (changed) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                targetType
             }
-            if (changed) {
-                mutationNotifier.notifyLocalMutation()
-            }
-            targetType
         }
 
     suspend fun toggleFeedArchive(feedId: String): Result<Pair<String, Boolean>> =
-        runSuspendCatching {
-            val nodeId = syncManager.currentLocalPeerId()
-            val outcome = database.inWriteTx {
-                val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val nextIsActive = !existing.isActive
-                dao.updateFeedActiveGraph(
-                    feedId = feedId,
-                    isActive = nextIsActive,
-                    markDirty = isSyncablePublicUrl(existing.url),
-                    nodeId = nodeId,
-                )
-                existing.title.ifBlank { feedId } to !nextIsActive
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                val nodeId = syncManager.currentLocalPeerId()
+                val outcome = database.inWriteTx {
+                    val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+                    val nextIsActive = !existing.isActive
+                    dao.updateFeedActiveGraph(
+                        feedId = feedId,
+                        isActive = nextIsActive,
+                        markDirty = isSyncablePublicUrl(existing.url),
+                        nodeId = nodeId,
+                    )
+                    existing.title.ifBlank { feedId } to !nextIsActive
+                }
+                mutationNotifier.notifyLocalMutation()
+                outcome
             }
-            mutationNotifier.notifyLocalMutation()
-            outcome
         }
 
-    internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int {
-        val normalized = normalizeTagName(tagName)
-        if (normalized.isBlank()) return 0
-        val nodeId = syncManager.currentLocalPeerId()
-        val taggedCount = database.inWriteTx {
-            val itemIds = dao.getUnarchivedItemIdsForFeed(feedId)
-            if (itemIds.isEmpty()) {
+    internal suspend fun applyTagToFeedItems(feedId: String, tagName: String): Int =
+        withContext(dispatchers.default) {
+            val normalized = normalizeTagName(tagName)
+            if (normalized.isBlank()) {
                 0
             } else {
-                val existingTag =
-                    dao.getTagByName(normalized)
-                        ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
-                            dao.upsertTag(it, markDirty = true, nodeId = nodeId)
-                        }
-                var count = 0
-                for (itemId in itemIds) {
-                    if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
-                        dao.insertItemTag(
-                            ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                            markDirty = true,
-                            nodeId = nodeId,
-                        )
-                        count++
-                    }
+                val nodeId = syncManager.currentLocalPeerId()
+                val taggedCount = database.inWriteTx {
+                    applyTagToFeedItemsInTx(dao, feedId, normalized, nodeId)
                 }
-                count
+                if (taggedCount > 0) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                taggedCount
             }
         }
-        if (taggedCount > 0) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return taggedCount
-    }
 
     suspend fun refreshFeed(feedId: String): Result<String> = syncManager.withSyncIndicator {
         withContext(dispatchers.default) {
@@ -379,7 +376,7 @@ internal constructor(
                 } else {
                     localPoll.exceptionOrNull()?.let { throw it }
                 }
-                offlineCacheManager.autoDownloadNewEpisodes()
+                triggerAutoDownloadNewEpisodes()
                 dao.getFeedById(localFeed.id)?.title?.ifBlank { existingTitle.ifBlank { feedId } }
                     ?: existingTitle.ifBlank { feedId }
             }
@@ -548,4 +545,59 @@ internal constructor(
             hasUserTitleOverride = hasUserTitleOverride,
             pdfInputStream = pdfInputStream,
         )
+
+    private suspend fun triggerAutoDownloadNewEpisodes() {
+        if (backgroundScope != null) {
+            syncManager.scheduleAutoDownloadEpisodes()
+        } else {
+            offlineCacheManager.autoDownloadNewEpisodes()
+        }
+    }
+}
+
+internal suspend fun renameFeedInTx(
+    dao: com.grayvines.roche.data.local.RocheDao,
+    feedId: String,
+    cleanTitle: String,
+    nodeId: String,
+): Boolean? =
+    dao.getFeedById(feedId)?.let { existing ->
+        if (existing.title != cleanTitle) {
+            dao.updateFeedTitleGraph(
+                feedId = feedId,
+                cleanTitle = cleanTitle,
+                markDirty = isSyncablePublicUrl(existing.url),
+                nodeId = nodeId,
+            )
+            true
+        } else {
+            false
+        }
+    }
+
+internal suspend fun applyTagToFeedItemsInTx(
+    dao: com.grayvines.roche.data.local.RocheDao,
+    feedId: String,
+    normalizedTag: String,
+    nodeId: String,
+): Int {
+    val itemIds = dao.getUnarchivedItemIdsForFeed(feedId)
+    if (itemIds.isEmpty()) return 0
+    val existingTag =
+        dao.getTagByName(normalizedTag)
+            ?: TagRow(id = deterministicTagId(normalizedTag), name = normalizedTag).also {
+                dao.upsertTag(it, markDirty = true, nodeId = nodeId)
+            }
+    var count = 0
+    for (itemId in itemIds) {
+        if (dao.hasCollectionMembership(existingTag.id, itemId) == 0) {
+            dao.insertItemTag(
+                ItemTagRow(itemId = itemId, tagId = existingTag.id),
+                markDirty = true,
+                nodeId = nodeId,
+            )
+            count++
+        }
+    }
+    return count
 }

@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -147,6 +148,9 @@ internal constructor(
             runBackgroundCooperativePollPass()
             true
         }
+
+    private val _localMutationRevision = MutableStateFlow(0L)
+    internal val localMutationRevision: StateFlow<Long> = _localMutationRevision.asStateFlow()
 
     val isSyncActive: StateFlow<Boolean> = indicator.isSyncActive
     internal val isMultiPagePullActive: StateFlow<Boolean> = indicator.isMultiPagePullActive
@@ -427,7 +431,16 @@ internal constructor(
     }
 
     override fun notifyLocalMutation() {
+        _localMutationRevision.update { it + 1L }
+        scheduleBackgroundSyncPush()
+    }
+
+    internal fun scheduleBackgroundSyncPush() {
         backgroundScope?.let(backgroundSyncJob::schedule)
+    }
+
+    internal fun scheduleAutoDownloadEpisodes() {
+        backgroundScope?.let(autoDownloadJob::schedule)
     }
 
     internal fun resolveAuthorizedServer(currentSettings: Settings): AuthorizedServerEndpoint? =
@@ -603,7 +616,7 @@ internal constructor(
         runToken: Long,
     ): Boolean =
         if (backgroundScope != null) {
-            notifyLocalMutation()
+            scheduleBackgroundSyncPush()
             false
         } else {
             runPostPollServerPush(
@@ -1400,7 +1413,7 @@ internal suspend fun persistSyncStatusFlags(
 ) {
     val dao = database.syncDao()
     runSuspendCatching {
-        database.inWriteTx {
+        database.inBackgroundWriteTx {
             if (status.lastSyncedAtIso != null) {
                 dao.upsertLocalSyncFlag(
                     LocalSyncFlagEntity(FLAG_LAST_SYNCED_AT_ISO, status.lastSyncedAtIso)

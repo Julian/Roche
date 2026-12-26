@@ -65,7 +65,10 @@ abstract class RocheDatabase : RoomDatabase() {
     abstract fun simulcastDao(): SimulcastDao
 
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
-        writeLock.withWriteTx(syncDao(), block)
+        writeLock.withWriteTx(syncDao(), block = block)
+
+    internal suspend fun <T> inBackgroundWriteTx(block: suspend () -> T): T =
+        writeLock.withBackgroundWriteTx(syncDao(), block)
 
     internal suspend fun <T> inReadTx(block: suspend () -> T): T =
         if (writeLock.isHeldByCurrentCoroutine()) {

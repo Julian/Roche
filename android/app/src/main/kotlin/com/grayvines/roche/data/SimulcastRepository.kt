@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.local.EntryLinkEntity
@@ -29,6 +30,7 @@ import com.grayvines.roche.model.LinkStatus
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.SimulcastScanOutcome
 import com.grayvines.roche.model.isSimulcastLinkable
+import kotlinx.coroutines.withContext
 import uniffi.roche_core_ffi.simulcastCanonicalLinkPair
 import uniffi.roche_core_ffi.simulcastMaxGroupSize
 
@@ -45,6 +47,7 @@ internal constructor(
     private val serverApi: RocheServerApi? = null,
     private val settings: SettingsRepository? = null,
     private val syncManager: SyncManager? = null,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val dao: RocheDao = database.dao()
 
@@ -53,40 +56,44 @@ internal constructor(
         entryBId: String,
         origin: EntryLinkOrigin = EntryLinkOrigin.MANUAL,
         confidence: Double? = null,
-    ): EntryLinkEntity {
-        val nodeId = localPeerIdProvider()
-        val link = database.inWriteTx {
-            linkEntriesInTx(entryAId, entryBId, origin, confidence, nodeId)
-        }
-        mutationNotifier.notifyLocalMutation()
-        return link
-    }
-
-    suspend fun unlinkEntryPair(entryAId: String, entryBId: String): Boolean {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx { unlinkEntryPairInTx(entryAId, entryBId, nodeId) }
-        if (updated) {
+    ): EntryLinkEntity =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val link = database.inWriteTx {
+                linkEntriesInTx(entryAId, entryBId, origin, confidence, nodeId)
+            }
             mutationNotifier.notifyLocalMutation()
+            link
         }
-        return updated
-    }
 
-    suspend fun splitEntryFromGroup(entryId: String): Int {
-        val nodeId = localPeerIdProvider()
-        val splitCount = database.inWriteTx { splitEntryFromGroupInTx(entryId, nodeId) }
-        if (splitCount > 0) {
-            mutationNotifier.notifyLocalMutation()
+    suspend fun unlinkEntryPair(entryAId: String, entryBId: String): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx { unlinkEntryPairInTx(entryAId, entryBId, nodeId) }
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            updated
         }
-        return splitCount
-    }
+
+    suspend fun splitEntryFromGroup(entryId: String): Int =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val splitCount = database.inWriteTx { splitEntryFromGroupInTx(entryId, nodeId) }
+            if (splitCount > 0) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            splitCount
+        }
 
     suspend fun searchLinkCandidates(
         entryId: String,
         query: String? = null,
         limit: Int = DEFAULT_CANDIDATE_LIMIT,
-    ): List<LinkCandidate> = database.inReadTx {
-        searchLinkCandidatesInTx(entryId, query, limit)
-    }
+    ): List<LinkCandidate> =
+        withContext(dispatchers.default) {
+            database.inReadTx { searchLinkCandidatesInTx(entryId, query, limit) }
+        }
 
     private suspend fun searchLinkCandidatesInTx(
         entryId: String,
@@ -113,30 +120,32 @@ internal constructor(
         feedBId: String,
         origin: FeedLinkOrigin = FeedLinkOrigin.MANUAL,
         staticVideoFeedId: String? = null,
-    ): FeedLinkView {
-        val nodeId = localPeerIdProvider()
-        val (view, didWrite) =
-            database.inWriteTx {
-                linkFeedsInTx(feedAId, feedBId, origin, staticVideoFeedId, nodeId)
+    ): FeedLinkView =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val (view, didWrite) =
+                database.inWriteTx {
+                    linkFeedsInTx(feedAId, feedBId, origin, staticVideoFeedId, nodeId)
+                }
+            if (didWrite) {
+                mutationNotifier.notifyLocalMutation()
             }
-        if (didWrite) {
-            mutationNotifier.notifyLocalMutation()
+            view
         }
-        return view
-    }
 
     suspend fun updateFeedLink(
         feedAId: String,
         feedBId: String,
         staticVideoFeedId: String?,
-    ): FeedLinkView {
-        val nodeId = localPeerIdProvider()
-        val view = database.inWriteTx {
-            updateFeedLinkInTx(feedAId, feedBId, staticVideoFeedId, nodeId)
+    ): FeedLinkView =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val view = database.inWriteTx {
+                updateFeedLinkInTx(feedAId, feedBId, staticVideoFeedId, nodeId)
+            }
+            mutationNotifier.notifyLocalMutation()
+            view
         }
-        mutationNotifier.notifyLocalMutation()
-        return view
-    }
 
     suspend fun updateFeedLinkStaticVideo(
         feedAId: String,
@@ -144,26 +153,30 @@ internal constructor(
         staticVideoFeedId: String?,
     ): FeedLinkView = updateFeedLink(feedAId, feedBId, staticVideoFeedId)
 
-    suspend fun unlinkFeeds(feedAId: String, feedBId: String): Boolean {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx { unlinkFeedsInTx(feedAId, feedBId, nodeId) }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
+    suspend fun unlinkFeeds(feedAId: String, feedBId: String): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx { unlinkFeedsInTx(feedAId, feedBId, nodeId) }
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            updated
         }
-        return updated
-    }
 
-    suspend fun listFeedLinks(): List<FeedLinkView> = database.inReadTx {
-        dao.listActiveFeedLinkViews().map(::toFeedLinkViewFromRow)
-    }
+    suspend fun listFeedLinks(): List<FeedLinkView> =
+        withContext(dispatchers.default) {
+            database.inReadTx { dao.listActiveFeedLinkViews().map(::toFeedLinkViewFromRow) }
+        }
 
     suspend fun loadFeedLinksOverview(feeds: List<FeedItem>): FeedLinksOverviewState =
-        database.inReadTx {
-            loadFeedLinksOverviewFromDao(dao, feeds)
+        withContext(dispatchers.default) {
+            database.inReadTx { loadFeedLinksOverviewFromDao(dao, feeds) }
         }
 
     suspend fun applyDiscoveredAutoFeedLinks(feeds: List<FeedItem>): Int =
-        applyDiscoveredAutoFeedLinksDetailed(feeds).createdCount
+        withContext(dispatchers.default) {
+            applyDiscoveredAutoFeedLinksDetailed(feeds).createdCount
+        }
 
     private suspend fun applyDiscoveredAutoFeedLinksDetailed(
         feeds: List<FeedItem>
@@ -178,36 +191,43 @@ internal constructor(
         return result
     }
 
-    suspend fun scanSimulcasts(feeds: List<FeedItem>? = null): SimulcastScanOutcome {
-        val resolvedFeeds =
-            feeds
-                ?: database.inReadTx {
-                    dao.getAllFeeds().map { it.toDomainFeedItem(unreadCount = 0) }
+    suspend fun scanSimulcasts(feeds: List<FeedItem>? = null): SimulcastScanOutcome =
+        withContext(dispatchers.default) {
+            val resolvedFeeds =
+                feeds
+                    ?: database.inReadTx {
+                        dao.getAllFeeds().map { it.toDomainFeedItem(unreadCount = 0) }
+                    }
+            val bridge =
+                if (serverApi != null && settings != null && syncManager != null) {
+                    createSimulcastScanServerBridge(serverApi, settings, syncManager)
+                } else {
+                    null
                 }
-        val bridge =
-            if (serverApi != null && settings != null && syncManager != null) {
-                createSimulcastScanServerBridge(serverApi, settings, syncManager)
-            } else {
-                null
-            }
-        return runSimulcastScanWithFallback(
-            feeds = resolvedFeeds,
-            serverBridge = bridge,
-            applyLocalAutoLinks = ::applyDiscoveredAutoFeedLinksDetailed,
-        )
-    }
+            runSimulcastScanWithFallback(
+                feeds = resolvedFeeds,
+                serverBridge = bridge,
+                applyLocalAutoLinks = ::applyDiscoveredAutoFeedLinksDetailed,
+            )
+        }
 
     suspend fun loadReaderSimulcastBundle(
         entryId: String,
         openedEntryOverride: InboxEntry? = null,
-    ): ReaderSimulcastBundle? = database.inReadTx {
-        loadReaderSimulcastBundleFromDao(dao, entryId, openedEntryOverride)
-    }
+    ): ReaderSimulcastBundle? =
+        withContext(dispatchers.default) {
+            database.inReadTx {
+                loadReaderSimulcastBundleFromDao(dao, entryId, openedEntryOverride)
+            }
+        }
 
-    suspend fun getLiveLinkedSiblingIds(entryId: String): List<String> = database.inReadTx {
-        val canon = followMergedIdInDao(dao, entryId.trim()) ?: entryId.trim()
-        dao.getLiveLinkedComponentSiblingIds(canon)
-    }
+    suspend fun getLiveLinkedSiblingIds(entryId: String): List<String> =
+        withContext(dispatchers.default) {
+            database.inReadTx {
+                val canon = followMergedIdInDao(dao, entryId.trim()) ?: entryId.trim()
+                dao.getLiveLinkedComponentSiblingIds(canon)
+            }
+        }
 
     /**
      * Returns the **1-hop** live (non-merged, non-soft-deleted) `'linked'` simulcast siblings for
@@ -215,14 +235,18 @@ internal constructor(
      * `IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR` semantics (never traversing 2-hop edges across
      * explicitly `'rejected'` pairs).
      */
-    suspend fun getDirectLiveLinkedSiblingIdsForEntries(entryIds: Collection<String>): Set<String> {
-        val cleanInput =
-            entryIds.mapNotNullTo(LinkedHashSet()) { raw ->
-                raw.trim().takeIf { it.isNotEmpty() }
+    suspend fun getDirectLiveLinkedSiblingIdsForEntries(entryIds: Collection<String>): Set<String> =
+        withContext(dispatchers.default) {
+            val cleanInput =
+                entryIds.mapNotNullTo(LinkedHashSet()) { raw ->
+                    raw.trim().takeIf { it.isNotEmpty() }
+                }
+            if (cleanInput.isEmpty()) {
+                emptySet()
+            } else {
+                database.inReadTx { collectDirectLiveLinkedSiblingsBatchInTx(dao, cleanInput) }
             }
-        if (cleanInput.isEmpty()) return emptySet()
-        return database.inReadTx { collectDirectLiveLinkedSiblingsBatchInTx(dao, cleanInput) }
-    }
+        }
 
     private suspend fun linkEntriesInTx(
         rawA: String,

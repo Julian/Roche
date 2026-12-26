@@ -76,7 +76,7 @@ internal suspend fun persistPendingResetMode(
     cursorFlagValue: String? = null,
 ): String {
     val mode = resolveResetModeForReason(resetReason)
-    writeLock.withWriteTx(dao) {
+    writeLock.withBackgroundWriteTx(dao) {
         dao.upsertLocalSyncFlag(LocalSyncFlagEntity(FLAG_PENDING_RESET_MODE, mode))
         if (cursorFlagValue != null) {
             dao.upsertLocalSyncFlag(
@@ -89,7 +89,7 @@ internal suspend fun persistPendingResetMode(
 
 internal suspend fun clearPendingResetModeIfSet(dao: RocheDao, writeLock: DbWriteLock) {
     if (dao.getLocalSyncFlag(FLAG_PENDING_RESET_MODE) != null) {
-        writeLock.withWriteTx(dao) { dao.deleteLocalSyncFlag(FLAG_PENDING_RESET_MODE) }
+        writeLock.withBackgroundWriteTx(dao) { dao.deleteLocalSyncFlag(FLAG_PENDING_RESET_MODE) }
     }
 }
 

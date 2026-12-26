@@ -6,6 +6,7 @@ import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.isServerUnreachableFailure
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.DbWritePriority
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.upsertItem
@@ -68,39 +69,58 @@ internal class OfflineCacheManager(
             evictItemFiles = ::evictCachedItemFilesLocked,
         )
     private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
+    private val itemEpochs = ConcurrentHashMap<String, AtomicLong>()
     private val itemLocks = KeyedMutexMap()
     private val quotaMutex = Mutex()
     private val _inFlightEntryIds = MutableStateFlow<Set<String>>(emptySet())
     internal val inFlightEntryIds: StateFlow<Set<String>> = _inFlightEntryIds.asStateFlow()
 
-    private class DownloadFlight(val cancelJob: CompletableJob) {
+    private class DownloadFlight(
+        val cancelJob: CompletableJob,
+        val writePriority: DbWritePriority,
+    ) {
         val result = CompletableDeferred<Boolean>()
     }
+
+    private fun nextItemEpoch(itemId: String): Long =
+        itemEpochs.computeIfAbsent(itemId) { AtomicLong(0L) }.incrementAndGet()
+
+    private fun currentItemEpoch(itemId: String): Long = itemEpochs[itemId]?.get() ?: 0L
 
     private fun publishInFlightIds() {
         _inFlightEntryIds.value = activeFlights.keys.toSet()
     }
 
-    internal suspend fun setOfflineCacheState(itemId: String, enabled: Boolean): Boolean {
+    internal suspend fun setOfflineCacheState(
+        itemId: String,
+        enabled: Boolean,
+        writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
+    ): Boolean {
         autoDownloadBackoff.clear(itemId)
         return if (!enabled) {
-            disableOfflineCache(itemId)
+            disableOfflineCache(itemId, writePriority)
         } else {
-            enableOfflineCacheInternal(itemId = itemId, enforceQuotaAfter = true)
+            enableOfflineCacheInternal(
+                itemId = itemId,
+                enforceQuotaAfter = true,
+                writePriority = writePriority,
+            )
         }
     }
 
     private suspend fun enableOfflineCacheInternal(
         itemId: String,
         enforceQuotaAfter: Boolean,
+        writePriority: DbWritePriority,
     ): Boolean {
         val cancelJob = Job(currentCoroutineContext()[Job])
-        val candidate = DownloadFlight(cancelJob)
+        val candidate = DownloadFlight(cancelJob, writePriority)
         val existing = activeFlights.putIfAbsent(itemId, candidate)
         if (existing != null) {
             cancelJob.cancel()
             return existing.result.await()
         }
+        nextItemEpoch(itemId)
         publishInFlightIds()
         return executeDownloadFlight(
             itemId = itemId,
@@ -109,14 +129,18 @@ internal class OfflineCacheManager(
         )
     }
 
-    private suspend fun disableOfflineCache(itemId: String): Boolean {
+    private suspend fun disableOfflineCache(
+        itemId: String,
+        writePriority: DbWritePriority,
+    ): Boolean {
+        nextItemEpoch(itemId)
         val removed = activeFlights.remove(itemId)
         removed?.cancelJob?.cancel()
         publishInFlightIds()
         itemLocks.withKeyLock(itemId) {
             if (activeFlights[itemId] == null) {
-                writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
-                evictCachedItemFilesLocked(itemId)
+                writeLock.withLock(writePriority) { dao.updateItemCachedOffline(itemId, false) }
+                withContext(NonCancellable) { evictCachedItemFilesLocked(itemId) }
             }
         }
         return false
@@ -202,7 +226,7 @@ internal class OfflineCacheManager(
         if (canUseServer(serverUrl, token)) {
             runSuspendCatching {
                 val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-                writeLock.withWriteTx(dao) {
+                writeLock.withWriteTx(dao, DbWritePriority.INTERACTIVE) {
                     val latest = dao.getItemById(itemId)
                     if (latest != null) {
                         dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
@@ -224,6 +248,7 @@ internal class OfflineCacheManager(
                 writeLock = writeLock,
                 publicWebFetcher = publicWebFetcher,
                 item = afterServer,
+                writePriority = DbWritePriority.INTERACTIVE,
             )
         }
     }
@@ -245,6 +270,7 @@ internal class OfflineCacheManager(
             nodeId = nodeId,
             throwOnFetchFailure = true,
             afterPersistInTx = afterPersistInTx,
+            writePriority = DbWritePriority.INTERACTIVE,
         )
     }
 
@@ -340,6 +366,7 @@ internal class OfflineCacheManager(
                     publicWebFetcher = publicWebFetcher,
                     item = latestAfterServer,
                     shouldPersist = { isFlightActive(itemId, flight) },
+                    writePriority = flight.writePriority,
                 )
             } else {
                 null
@@ -354,7 +381,7 @@ internal class OfflineCacheManager(
     ): Boolean {
         val committed =
             if (mediaReady && isFlightActive(itemId, flight)) {
-                writeLock.withLock {
+                writeLock.withLock(flight.writePriority) {
                     if (isFlightActive(itemId, flight) && dao.getItemById(itemId) != null) {
                         dao.updateItemCachedOffline(itemId, true)
                         true
@@ -374,7 +401,7 @@ internal class OfflineCacheManager(
     private suspend fun abortOfflineCacheAttempt(itemId: String, flight: DownloadFlight) {
         val current = activeFlights[itemId]
         if (current == null || current === flight) {
-            writeLock.withLock { dao.updateItemCachedOffline(itemId, false) }
+            writeLock.withLock(flight.writePriority) { dao.updateItemCachedOffline(itemId, false) }
             evictCachedItemFilesLocked(itemId)
         }
     }
@@ -461,7 +488,11 @@ internal class OfflineCacheManager(
     private suspend fun downloadSingleAutoEpisode(itemId: String): Boolean {
         if (networkTierProvider.currentNetworkTier() != NetworkTier.WIFI) return false
         val succeeded = runSuspendCatching {
-            enableOfflineCacheInternal(itemId = itemId, enforceQuotaAfter = false)
+            enableOfflineCacheInternal(
+                itemId = itemId,
+                enforceQuotaAfter = false,
+                writePriority = DbWritePriority.BACKGROUND,
+            )
         }
             .getOrDefault(false)
         if (succeeded) {
@@ -506,7 +537,7 @@ internal class OfflineCacheManager(
         if (!isFlightActive(itemId, flight)) return null
         val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
         if (!isFlightActive(itemId, flight)) return null
-        applyHydratedDetail(itemId, detail)
+        applyHydratedDetail(itemId, detail, flight.writePriority)
     }
         .onFailure { err ->
             if (isServerUnreachableFailure(err)) {
@@ -518,8 +549,9 @@ internal class OfflineCacheManager(
     private suspend fun applyHydratedDetail(
         itemId: String,
         detail: RemoteItemDto,
+        writePriority: DbWritePriority,
     ): InboxItemRow? =
-        writeLock.withWriteTx(dao) {
+        writeLock.withWriteTx(dao, writePriority) {
             dao.getItemById(itemId)?.let { current ->
                 val hydrated = mergeHydratedItemDetail(current, detail)
                 dao.upsertItem(hydrated, markDirty = false)
@@ -528,7 +560,56 @@ internal class OfflineCacheManager(
             }
         }
 
+    internal fun isInFlight(itemId: String): Boolean = activeFlights.containsKey(itemId)
+
+    /**
+     * Serializes an external offline file write (such as saving a shared local PDF) with
+     * [evictFilesIfEpochUnchanged] and quota eviction under [itemLocks], advancing the item's cache
+     * epoch so any previously scheduled deferred eviction skips the newly written files.
+     */
+    internal suspend fun withItemFileWrite(
+        itemId: String,
+        block: suspend () -> Boolean,
+    ): Boolean {
+        nextItemEpoch(itemId)
+        return itemLocks.withKeyLock(itemId) {
+            nextItemEpoch(itemId)
+            val written = block()
+            if (written) {
+                diskUsageTracker.refreshItem(itemId)
+            }
+            written
+        }
+    }
+
+    /**
+     * Synchronously invalidates any pre-existing in-flight download and returns an epoch token so a
+     * deferred background file eviction can skip deleting files if the user re-downloads or
+     * re-caches [itemId] before the background coroutine runs.
+     */
+    internal fun prepareDeferredEviction(itemId: String): Long {
+        val epoch = nextItemEpoch(itemId)
+        val removed = activeFlights.remove(itemId)
+        removed?.cancelJob?.cancel()
+        publishInFlightIds()
+        return epoch
+    }
+
+    internal suspend fun evictFilesIfEpochUnchanged(itemId: String, expectedEpoch: Long) {
+        itemLocks.withKeyLock(itemId) {
+            val epochMatches = currentItemEpoch(itemId) == expectedEpoch
+            if (
+                epochMatches &&
+                    activeFlights[itemId] == null &&
+                    dao.getItemStateById(itemId)?.isCachedOffline != true
+            ) {
+                evictCachedItemFilesLocked(itemId)
+            }
+        }
+    }
+
     internal suspend fun evictCachedItemFiles(itemId: String) {
+        nextItemEpoch(itemId)
         val removed = activeFlights.remove(itemId)
         removed?.cancelJob?.cancel()
         publishInFlightIds()
@@ -589,24 +670,23 @@ internal class OfflineCacheManager(
 
     private suspend fun evictSingleQuotaCandidate(candidate: CachedItemDirInfo): Boolean =
         itemLocks.withKeyLock(candidate.itemId) {
-            val deleted = writeLock.withLock {
-                if (activeFlights.containsKey(candidate.itemId)) {
-                    false
-                } else {
+            if (activeFlights.containsKey(candidate.itemId)) {
+                false
+            } else {
+                withContext(NonCancellable) {
                     val removed =
                         withContext(Dispatchers.IO) {
                             runCatching { candidate.dir.deleteRecursively() }.getOrDefault(false)
                         }
                     if (removed) {
-                        dao.updateItemCachedOffline(candidate.itemId, false)
+                        diskUsageTracker.recordEvicted(candidate.itemId)
+                        writeLock.withBackgroundLock {
+                            dao.updateItemCachedOffline(candidate.itemId, false)
+                        }
                     }
                     removed
                 }
             }
-            if (deleted) {
-                diskUsageTracker.recordEvicted(candidate.itemId)
-            }
-            deleted
         }
 }
 

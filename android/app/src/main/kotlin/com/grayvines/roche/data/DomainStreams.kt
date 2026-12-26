@@ -16,28 +16,54 @@ import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private const val SLICE_KEY_HOME = "home"
-private const val SLICE_KEY_INBOX = "inbox"
-private const val SLICE_KEY_QUEUE = "queue"
-private const val SLICE_KEY_STARRED = "starred"
-private const val SLICE_KEY_OFFLINE = "offline"
-private const val SLICE_KEY_SEARCH = "search"
+internal const val SLICE_KEY_SHELL = "shell"
+internal const val SLICE_KEY_HOME = "home"
+internal const val SLICE_KEY_INBOX = "inbox"
+internal const val SLICE_KEY_QUEUE = "queue"
+internal const val SLICE_KEY_STARRED = "starred"
+internal const val SLICE_KEY_OFFLINE = "offline"
+internal const val SLICE_KEY_SEARCH = "search"
+internal const val SLICE_KEY_READER = "reader"
+internal const val SLICE_KEY_BOARDS = "boards"
+private const val SHELL_UNREAD_ID_CHUNK_SIZE = 450
+
+private val ARCHIVE_TRACKED_SLICE_KEYS =
+    listOf(
+        SLICE_KEY_SHELL,
+        SLICE_KEY_HOME,
+        SLICE_KEY_INBOX,
+        SLICE_KEY_QUEUE,
+        SLICE_KEY_STARRED,
+        SLICE_KEY_OFFLINE,
+        SLICE_KEY_SEARCH,
+        SLICE_KEY_READER,
+    )
+
+internal data class ShellUnreadSnapshot(
+    val count: Int,
+    val queriedIds: Set<String> = emptySet(),
+    val countedVisibleUnreadIds: Set<String> = emptySet(),
+    val archiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
+)
 
 internal data class StarredDomainData(
     val starredEntries: List<InboxEntry> = emptyList(),
@@ -90,13 +116,13 @@ internal data class EntryContextModalData(
 internal data class FeedContextModalData(
     val feed: FeedItem? = null,
     val tags: List<TagItem> = emptyList(),
-    val batchDismissSummary: InboxBatchDismissSummary = InboxBatchDismissSummary(),
+    val batchDismissSummary: InboxBatchDismissSummary? = null,
 ) {
     val dismissibleUnreadCount: Int
-        get() = batchDismissSummary.dismissibleCount
+        get() = batchDismissSummary?.dismissibleCount ?: 0
 
     val protectedUnreadCount: Int
-        get() = batchDismissSummary.protectedCount
+        get() = batchDismissSummary?.protectedCount ?: 0
 }
 
 /**
@@ -119,11 +145,17 @@ internal constructor(
     private var cachedBoardTables: CachedBoardTablesState? = null
     private var cachedBoardsProjection: CachedBoardsBase? = null
     private val activeSliceCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val sliceArchiveStamps = ConcurrentHashMap<String, ArchiveRevisionStamp>()
+    private val latestBoardsStamp = AtomicReference<BoardRevisionStamp?>(null)
     private val _hydrationRevision = MutableStateFlow(0L)
     internal val hydrationRevision: StateFlow<Long> = _hydrationRevision
 
     @Volatile
-    internal var latestShellUnreadCount: Int? = null
+    internal var latestShellUnreadSnapshot: ShellUnreadSnapshot? = null
+        private set
+
+    @Volatile
+    internal var latestInboxArchiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO
         private set
 
     @Volatile
@@ -180,30 +212,55 @@ internal constructor(
     internal val boardsProjectionLoadCount = AtomicInteger(0)
     internal val catalogOverviewLoadCount = AtomicInteger(0)
 
-    private val throttledStampFlow: Flow<RepositoryStampRow> =
+    private val normalStampEvents: Flow<StampThrottleEvent<RepositoryStampRow>> =
         combine(
-                dao.observeRepositoryStamp()
-                    .onStart { catalog.ensureSystemSeeded() }
-                    .distinctUntilChanged(),
-                syncManager.isMultiPagePullActive,
-            ) { stamp, multiPagePullActive ->
-                stamp to multiPagePullActive
-            }
-            .throttleDuringMultiPagePull()
-            .distinctUntilChanged()
+            dao.observeRepositoryStamp().distinctUntilChanged(),
+            syncManager.isMultiPagePullActive,
+        ) { stamp, multiPagePullActive ->
+            StampThrottleEvent(
+                value = stamp,
+                multiPagePullActive = multiPagePullActive,
+                forceFlush = false,
+            )
+        }
 
-    internal val shellUnreadCount: Flow<Int> =
-        throttledStampFlow
-            .map { it.toShellStamp() }
-            .distinctUntilChanged()
+    private val localMutationFlushEvents: Flow<StampThrottleEvent<RepositoryStampRow>> =
+        syncManager.localMutationRevision
+            .drop(1)
+            .filter { syncManager.isMultiPagePullActive.value }
             .conflate()
             .map {
-                beforeDomainLoad?.invoke()
-                dao.countVisibleUnreadInboxItems().also { latestShellUnreadCount = it }
+                StampThrottleEvent(
+                    value = dao.getRepositoryStamp(),
+                    multiPagePullActive = syncManager.isMultiPagePullActive.value,
+                    forceFlush = true,
+                )
             }
-            .flowOn(dispatchers.default)
 
-    internal val home: Flow<HomeDomainData> = flow {
+    private val multiPagePullStartFlushEvents: Flow<StampThrottleEvent<RepositoryStampRow>> =
+        syncManager.isMultiPagePullActive
+            .drop(1)
+            .filter { active -> active }
+            .conflate()
+            .map {
+                StampThrottleEvent(
+                    value = dao.getRepositoryStamp(),
+                    multiPagePullActive = syncManager.isMultiPagePullActive.value,
+                    forceFlush = true,
+                )
+            }
+
+    private val throttledStampFlow: Flow<RepositoryStampRow> = flow {
+        catalog.ensureSystemSeeded()
+        emitAll(
+            merge(normalStampEvents, localMutationFlushEvents, multiPagePullStartFlushEvents)
+                .throttleDuringMultiPagePullEvents(::mergeRepositoryStampsMax)
+                .enforceMonotonicRepositoryStamp()
+                .distinctUntilChanged()
+        )
+    }
+
+    internal val homeStamped: Flow<Pair<HomeDomainData, ArchiveRevisionStamp>> = flow {
         var prevCompStamp: Long? = null
         combine(
                 throttledStampFlow.map { it.toHomeStamp() }.distinctUntilChanged(),
@@ -224,12 +281,19 @@ internal constructor(
                 homeLoadCount.incrementAndGet()
                 val loaded = loadHomeWithWarmEpAlignment(dao, catalog, recentEntries)
                 latestHome = loaded
-                notifySliceHydrated()
-                emit(loaded)
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                emit(loaded to archiveStamp)
             }
     }
-        .trackActiveSlice(SLICE_KEY_HOME)
         .flowOn(dispatchers.default)
+
+    internal val home: Flow<HomeDomainData> = homeStamped.map { it.first }
 
     internal val feeds: Flow<FeedsDomainData> =
         throttledStampFlow
@@ -254,16 +318,27 @@ internal constructor(
             }
             .flowOn(dispatchers.default)
 
-    internal val boards: Flow<ProjectedBoardsSnapshot> =
+    internal val boardsStamped: Flow<Pair<ProjectedBoardsSnapshot, BoardRevisionStamp>> =
         throttledStampFlow
             .map { it.toBoardsInputStamp() }
             .distinctUntilChanged()
             .conflate()
             .map { boardsStamp ->
                 beforeDomainLoad?.invoke()
-                loadBoardsProjected(boardsStamp).also { latestBoards = it }
+                val projected = loadBoardsProjected(boardsStamp).also { latestBoards = it }
+                val boardStamp =
+                    BoardRevisionStamp(
+                        boardsStamp = boardsStamp.boardsStamp,
+                        boardItemsStamp = boardsStamp.boardItemsStamp,
+                        boardItemStatesStamp = boardsStamp.boardItemStatesStamp,
+                        entriesStamp = boardsStamp.entriesStamp,
+                        statesStamp = boardsStamp.statesStamp,
+                    )
+                projected to boardStamp
             }
             .flowOn(dispatchers.default)
+
+    internal val boards: Flow<ProjectedBoardsSnapshot> = boardsStamped.map { it.first }
 
     internal val catalogOverview: Flow<CatalogSnapshot> =
         throttledStampFlow
@@ -277,7 +352,7 @@ internal constructor(
             }
             .flowOn(dispatchers.default)
 
-    internal val queue: Flow<QueueDomainData> = flow {
+    internal val queueStamped: Flow<Pair<QueueDomainData, ArchiveRevisionStamp>> = flow {
         var prevCompStamp: Long? = null
         combine(
                 throttledStampFlow.map { it.toQueueStamp() }.distinctUntilChanged(),
@@ -297,42 +372,58 @@ internal constructor(
                 prevCompStamp = stamp.comparisonsStamp
                 val loaded = loadQueueWithWarmEpAlignment(dao, catalog, recentEntries)
                 latestQueue = loaded
-                notifySliceHydrated()
-                emit(loaded)
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                emit(loaded to archiveStamp)
             }
     }
-        .trackActiveSlice(SLICE_KEY_QUEUE)
         .flowOn(dispatchers.default)
 
-    internal val starred: Flow<StarredDomainData> =
+    internal val queue: Flow<QueueDomainData> = queueStamped.map { it.first }
+
+    internal val starredStamped: Flow<Pair<StarredDomainData, ArchiveRevisionStamp>> =
         throttledStampFlow
             .map { it.toStarredStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map {
+            .map { stamp ->
                 beforeDomainLoad?.invoke()
-                loadStarredDomainDataFromDao(dao, recentEntries).also {
-                    latestStarred = it
-                    notifySliceHydrated()
-                }
+                val loaded =
+                    loadStarredDomainDataFromDao(dao, recentEntries).also { latestStarred = it }
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                loaded to archiveStamp
             }
-            .trackActiveSlice(SLICE_KEY_STARRED)
             .flowOn(dispatchers.default)
 
-    internal val search: Flow<SearchDomainData> =
+    internal val starred: Flow<StarredDomainData> = starredStamped.map { it.first }
+
+    internal val searchStamped: Flow<Pair<SearchDomainData, ArchiveRevisionStamp>> =
         throttledStampFlow
             .map { it.toSearchStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map {
+            .map { stamp ->
                 beforeDomainLoad?.invoke()
-                loadSearchDomainDataFromDao(dao, catalog, recentEntries).also {
-                    latestSearch = it
-                    notifySliceHydrated()
-                }
+                val loaded =
+                    loadSearchDomainDataFromDao(dao, catalog, recentEntries).also {
+                        latestSearch = it
+                    }
+                loaded to stamp.toArchiveRevisionStamp()
             }
-            .trackActiveSlice(SLICE_KEY_SEARCH)
             .flowOn(dispatchers.default)
+
+    internal val search: Flow<SearchDomainData> = searchStamped.map { it.first }
 
     internal val settings: Flow<SettingsDomainData> =
         combine(
@@ -368,15 +459,34 @@ internal constructor(
     internal val modalTargetEntryStamp: Flow<ModalTargetEntryStamp> =
         throttledStampFlow.map { it.toModalTargetEntryStamp() }.distinctUntilChanged()
 
-    internal val starSettlementStamp: Flow<Pair<Long, Long>> =
-        throttledStampFlow.map { it.membersStamp to it.entriesStamp }.distinctUntilChanged()
-
     internal val liveEntryExistenceStamp: Flow<Pair<Long, Long>> =
         throttledStampFlow.map { it.entriesStamp to it.statesStamp }.distinctUntilChanged()
 
-    internal fun inbox(
+    internal fun shellUnreadSnapshot(
+        optimisticIdsProvider: () -> Set<String>
+    ): Flow<ShellUnreadSnapshot> =
+        throttledStampFlow
+            .map { it.toShellStamp() }
+            .distinctUntilChanged()
+            .conflate()
+            .map { stamp ->
+                beforeDomainLoad?.invoke()
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                loadShellUnreadSnapshot(dao, optimisticIdsProvider, archiveStamp).also { snap ->
+                    latestShellUnreadSnapshot = snap
+                }
+            }
+            .flowOn(dispatchers.default)
+
+    internal fun inboxStamped(
         queryFlow: Flow<InboxWindowQuery>
-    ): Flow<Pair<InboxWindowQuery, InboxWindowData>> =
+    ): Flow<Triple<InboxWindowQuery, InboxWindowData, ArchiveRevisionStamp>> =
         combine(
                 throttledStampFlow.map { it.toInboxInputStamp() }.distinctUntilChanged(),
                 queryFlow.distinctUntilChanged(),
@@ -385,19 +495,31 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map { (_, query) ->
+            .map { (stamp, query) ->
                 beforeDomainLoad?.invoke()
                 inboxLoadCount.incrementAndGet()
                 val data = loadInboxWindowData(dao, query, recentEntries)
-                (query to data).also {
-                    latestInbox = it
-                    notifySliceHydrated()
-                }
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                latestInbox = query to data
+                latestInboxArchiveStamp = latestInboxArchiveStamp.maxWith(archiveStamp)
+                Triple(query, data, archiveStamp)
             }
-            .trackActiveSlice(SLICE_KEY_INBOX)
             .flowOn(dispatchers.default)
 
-    internal fun offline(inFlightIdsFlow: Flow<Set<String>>): Flow<OfflineDomainData> =
+    internal fun inbox(
+        queryFlow: Flow<InboxWindowQuery>
+    ): Flow<Pair<InboxWindowQuery, InboxWindowData>> =
+        inboxStamped(queryFlow).map { (query, data, _) -> query to data }
+
+    internal fun offlineStamped(
+        inFlightIdsFlow: Flow<Set<String>>
+    ): Flow<Pair<OfflineDomainData, ArchiveRevisionStamp>> =
         combine(
                 throttledStampFlow.map { it.toOfflineStamp() }.distinctUntilChanged(),
                 inFlightIdsFlow.distinctUntilChanged(),
@@ -406,20 +528,30 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map { (_, inFlightIds) ->
+            .map { (stamp, inFlightIds) ->
                 beforeDomainLoad?.invoke()
-                loadOfflineDomainDataFromDao(dao, recentEntries, inFlightIds).also {
-                    latestOffline = it
-                    notifySliceHydrated()
-                }
+                val loaded =
+                    loadOfflineDomainDataFromDao(dao, recentEntries, inFlightIds).also {
+                        latestOffline = it
+                    }
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                loaded to archiveStamp
             }
-            .trackActiveSlice(SLICE_KEY_OFFLINE)
             .flowOn(dispatchers.default)
 
-    internal fun reader(
+    internal fun offline(inFlightIdsFlow: Flow<Set<String>>): Flow<OfflineDomainData> =
+        offlineStamped(inFlightIdsFlow).map { it.first }
+
+    internal fun readerStamped(
         targetEntryIdsFlow: Flow<Set<String>>,
         selectedFeedIdFlow: Flow<String?>,
-    ): Flow<ReaderDomainData> =
+    ): Flow<Pair<ReaderDomainData, ArchiveRevisionStamp>> =
         combine(
                 throttledStampFlow.map { it.toReaderStamp() }.distinctUntilChanged(),
                 targetEntryIdsFlow.distinctUntilChanged(),
@@ -429,11 +561,26 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map { (_, targetIds, selectedFeedId) ->
+            .map { (stamp, targetIds, selectedFeedId) ->
                 beforeDomainLoad?.invoke()
-                loadReaderDomainDataFromDao(dao, recentEntries, targetIds, selectedFeedId)
+                val loaded =
+                    loadReaderDomainDataFromDao(dao, recentEntries, targetIds, selectedFeedId)
+                val archiveStamp =
+                    ArchiveRevisionStamp(
+                        entriesStamp = stamp.entriesStamp,
+                        statesStamp = stamp.statesStamp,
+                        logsStamp = stamp.logsStamp,
+                        membersStamp = stamp.membersStamp,
+                    )
+                loaded to archiveStamp
             }
             .flowOn(dispatchers.default)
+
+    internal fun reader(
+        targetEntryIdsFlow: Flow<Set<String>>,
+        selectedFeedIdFlow: Flow<String?>,
+    ): Flow<ReaderDomainData> =
+        readerStamped(targetEntryIdsFlow, selectedFeedIdFlow).map { it.first }
 
     internal fun playbackAudio(
         currentEntryIdFlow: Flow<String?> = flowOf(null)
@@ -469,39 +616,18 @@ internal constructor(
             .map { loadFeedContextModalDataFromDao(dao, feedId) }
             .flowOn(dispatchers.default)
 
-    internal fun isStarSettledInActiveSlices(entryId: String, persistedFavorite: Boolean): Boolean {
-        val mismatches =
-            hasActiveMismatch(
-                SLICE_KEY_HOME,
-                latestHome?.entries?.firstOrNull { it.id == entryId },
-                persistedFavorite,
-            ) ||
-                hasActiveMismatch(
-                    SLICE_KEY_INBOX,
-                    latestInbox?.second?.entryById?.get(entryId),
-                    persistedFavorite,
-                ) ||
-                hasActiveMismatch(
-                    SLICE_KEY_QUEUE,
-                    latestQueue?.entryById?.get(entryId),
-                    persistedFavorite,
-                ) ||
-                hasActiveMismatch(
-                    SLICE_KEY_STARRED,
-                    latestStarred?.entryById?.get(entryId),
-                    persistedFavorite,
-                ) ||
-                hasActiveMismatch(
-                    SLICE_KEY_OFFLINE,
-                    latestOffline?.entryById?.get(entryId),
-                    persistedFavorite,
-                ) ||
-                hasActiveMismatch(
-                    SLICE_KEY_SEARCH,
-                    latestSearch?.entryById?.get(entryId),
-                    persistedFavorite,
-                )
-        return !mismatches
+    internal fun areActiveArchiveSlicesHydratedAt(required: ArchiveRevisionStamp): Boolean {
+        if (required.isZero) return true
+        return ARCHIVE_TRACKED_SLICE_KEYS.all { sliceKey ->
+            val activeCount = activeSliceCounts[sliceKey]?.get() ?: 0
+            activeCount <= 0 || sliceArchiveStamps[sliceKey]?.isAtLeast(required) == true
+        }
+    }
+
+    internal fun areActiveBoardSlicesHydratedAt(required: BoardRevisionStamp): Boolean {
+        if (required.isZero) return true
+        val activeCount = activeSliceCounts[SLICE_KEY_BOARDS]?.get() ?: 0
+        return activeCount <= 0 || latestBoardsStamp.get()?.isAtLeast(required) == true
     }
 
     internal suspend fun prewarmColdStart() {
@@ -509,7 +635,7 @@ internal constructor(
         catalog.ensureSystemSeeded()
         val homeData = loadHomeDomainData(dao, catalog, recentEntries)
         latestHome = homeData
-        latestShellUnreadCount = homeData.inboxUnreadCount
+        latestShellUnreadSnapshot = ShellUnreadSnapshot(count = homeData.inboxUnreadCount)
     }
 
     internal suspend fun loadBoardsProjected(
@@ -559,21 +685,54 @@ internal constructor(
         return CachedBoardTablesState(currentStamp, RawBoardTables(boards, items, states))
     }
 
-    private fun <T> Flow<T>.trackActiveSlice(sliceKey: String): Flow<T> = onStart {
-        activeSliceCounts.computeIfAbsent(sliceKey) { AtomicInteger(0) }.incrementAndGet()
+    internal fun onTrackedSliceActiveChanged(sliceKey: String, active: Boolean) {
+        val counter = activeSliceCounts.computeIfAbsent(sliceKey) { AtomicInteger(0) }
+        if (active) {
+            counter.incrementAndGet()
+        } else {
+            counter.updateAndGet { prev -> (prev - 1).coerceAtLeast(0) }
+            notifySliceHydrated()
+        }
     }
-        .onCompletion { activeSliceCounts[sliceKey]?.decrementAndGet() }
 
-    private fun hasActiveMismatch(
-        sliceKey: String,
-        entry: InboxEntry?,
-        persistedFavorite: Boolean,
-    ): Boolean {
-        val activeCount = activeSliceCounts[sliceKey]?.get() ?: 0
-        return activeCount > 0 && entry != null && entry.isFavorite != persistedFavorite
+    internal fun recordArchiveSliceCommitted(sliceKey: String, stamp: ArchiveRevisionStamp) {
+        if (!stamp.isZero) {
+            sliceArchiveStamps.merge(sliceKey, stamp) { prev, next -> prev.maxWith(next) }
+        }
+        notifySliceHydrated()
+    }
+
+    internal fun recordBoardsCommitted(stamp: BoardRevisionStamp) {
+        if (!stamp.isZero) {
+            latestBoardsStamp.updateAndGet { prev -> prev?.maxWith(stamp) ?: stamp }
+        }
+        notifySliceHydrated()
     }
 
     private fun notifySliceHydrated() {
         _hydrationRevision.update { it + 1L }
+    }
+}
+
+internal suspend fun loadShellUnreadSnapshot(
+    dao: RocheDao,
+    optimisticIdsProvider: () -> Set<String>,
+    archiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
+): ShellUnreadSnapshot = dao.executeInReadTransaction {
+    val count = dao.countVisibleUnreadInboxItems()
+    val liveIds = optimisticIdsProvider()
+    if (liveIds.isEmpty()) {
+        ShellUnreadSnapshot(count = count, archiveStamp = archiveStamp)
+    } else {
+        val unreadIds =
+            liveIds.toList().chunked(SHELL_UNREAD_ID_CHUNK_SIZE).flatMapTo(HashSet()) { chunk ->
+                dao.getVisibleUnreadInboxIdsIn(chunk)
+            }
+        ShellUnreadSnapshot(
+            count = count,
+            queriedIds = liveIds,
+            countedVisibleUnreadIds = unreadIds,
+            archiveStamp = archiveStamp,
+        )
     }
 }

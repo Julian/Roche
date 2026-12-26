@@ -61,9 +61,12 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+
+private const val SWIPE_DISMISS_SAFETY_RESET_MS = 250L
 
 @Composable
 internal fun RocheSwipeToDismissRow(
@@ -90,9 +93,17 @@ internal fun RocheSwipeToDismissRow(
                 }
             }
     }
-    LaunchedEffect(dismissState.currentValue, resetKey) {
+    LaunchedEffect(resetKey) {
         if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+    }
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+            delay(SWIPE_DISMISS_SAFETY_RESET_MS)
+            if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+            }
         }
     }
     val isSwiping by

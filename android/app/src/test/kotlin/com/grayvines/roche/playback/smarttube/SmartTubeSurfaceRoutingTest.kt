@@ -292,7 +292,6 @@ class SmartTubeSurfaceRoutingTest {
                         castSessionManager = null,
                         smartTubeController = stController,
                         showStatusMessage = messages::add,
-                        onCloseContextSheet = {},
                         onPauseLocalAudio = { paused = true },
                         hydrateVideoRequest = { req ->
                             req.copy(entryId = null, channel = "Hydrated")

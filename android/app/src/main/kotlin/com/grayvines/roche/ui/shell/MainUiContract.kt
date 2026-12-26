@@ -865,6 +865,7 @@ internal data class TransientUiState(
     val scopedFeedFilter: InboxFilter? = null,
     val scopedFeedFormatFilter: InboxFormatFilter? = null,
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
+    val optimisticArchives: Map<String, OptimisticEntryTriagePatch> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
@@ -929,24 +930,6 @@ internal fun resolveEffectiveInboxFormatFilter(
     } else {
         activeFormatFilter
     }
-
-internal fun applyOptimisticFavorites(
-    entries: List<InboxEntry>,
-    optimisticFavorites: Map<String, Boolean>,
-): List<InboxEntry> {
-    if (optimisticFavorites.isEmpty()) return entries
-    var anyChanged = false
-    val mapped = entries.map { entry ->
-        val optimisticFav = optimisticFavorites[entry.id]
-        if (optimisticFav != null && optimisticFav != entry.isFavorite) {
-            anyChanged = true
-            entry.copy(isFavorite = optimisticFav)
-        } else {
-            entry
-        }
-    }
-    return if (anyChanged) mapped else entries
-}
 
 internal fun computeQueueEntries(
     allEntries: List<InboxEntry>,

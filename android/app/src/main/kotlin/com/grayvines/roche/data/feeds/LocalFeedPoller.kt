@@ -31,6 +31,7 @@ import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.core.truncatePlainTextByCodePoints
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.DbWritePriority
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -307,6 +308,7 @@ internal object LocalFeedPoller {
                 onlyIfRicher = true,
                 markDirty = syncableFeed,
                 nodeId = nodeId,
+                writePriority = DbWritePriority.BACKGROUND,
             )
         }
     }
@@ -329,7 +331,7 @@ internal object LocalFeedPoller {
             val html = publicWebFetcher.fetchHtml(item.url).getOrNull()
             val duration = html?.let(::extractVideoDurationFromHtml)
             if (duration != null) {
-                writeLock.withLock {
+                writeLock.withBackgroundLock {
                     dao.applyDocumentEnrichment(
                         DocumentEnrichmentPatch(
                             entryId = item.id,
@@ -352,7 +354,7 @@ internal object LocalFeedPoller {
         syncableFeed: Boolean,
         nodeId: String,
     ): PolledUpsertResult =
-        writeLock.withWriteTx(dao) {
+        writeLock.withBackgroundWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
             if (freshFeed == null) {
                 PolledUpsertResult(newCount = 0, insertedVideoItems = emptyList())
@@ -411,7 +413,7 @@ internal object LocalFeedPoller {
         nodeId: String,
         writeLock: DbWriteLock,
     ) {
-        writeLock.withWriteTx(dao) {
+        writeLock.withBackgroundWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
             if (freshFeed != null) {
                 val previousFailures =

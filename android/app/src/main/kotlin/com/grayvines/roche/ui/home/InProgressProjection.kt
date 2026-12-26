@@ -4,6 +4,18 @@ import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.shell.InProgressItem
+import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
+
+internal fun filterOptimisticStartedEntries(
+    activeStartedEntries: List<DiaryEntryItem>,
+    optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+): List<DiaryEntryItem> {
+    if (activeStartedEntries.isEmpty() || optimisticArchives.isEmpty()) return activeStartedEntries
+    return activeStartedEntries.filter { started ->
+        val patch = optimisticArchives[started.entryId]
+        patch == null || !patch.isDeleted && !patch.isFinished && !patch.isDismissed
+    }
+}
 
 internal fun computeInProgressItems(
     allEntries: List<InboxEntry>,

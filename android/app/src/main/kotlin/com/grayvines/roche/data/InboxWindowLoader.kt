@@ -87,9 +87,9 @@ internal suspend fun loadInboxWindowData(
     val hasAnyInScope =
         pageIds.isNotEmpty() || hasAnyInInboxScope(dao, query.selectedFeedId, query.selectedTag)
     val batchDismissSummary = queryBatchDismissSummaryForScope(dao, query, nowInstant)
-    val feedsAndTags = loadFeedsAndTagsDomainData(dao)
+    val feedsAndTags = loadLightweightFeedsAndTags(dao, includeTagUnreadCounts = true)
     val audioQueueIds = dao.getAudioQueueEntryIds()
-    val feedsById = dao.getAllFeeds().associateBy { it.id }
+    val feedsById = feedsAndTags.feedRows.associateBy { it.id }
     val allIdsToHydrate = (pageIds + audioQueueIds).distinct()
     val hydrated =
         hydratePreviewEntriesByIds(

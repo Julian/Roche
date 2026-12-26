@@ -1,14 +1,18 @@
 package com.grayvines.roche.ui.search
 
+import com.grayvines.roche.data.ArchiveRevisionStamp
+import com.grayvines.roche.data.SLICE_KEY_SEARCH
 import com.grayvines.roche.data.SearchDomainData
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.shell.DestinationUiEnv
-import com.grayvines.roche.ui.shell.applyOptimisticFavorites
+import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
 import com.grayvines.roche.ui.shell.isSearchOpen
-import com.grayvines.roche.ui.shell.stateInDestination
+import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -46,12 +50,18 @@ internal class SearchDestinationController(
 
     private val searchDomainAndOptFlow =
         combine(
-                env.domainStreams.search
-                    .map<SearchDomainData, SearchDomainData?> { it }
-                    .onStart { emit(env.domainStreams.latestSearch) }
+                env.domainStreams.searchStamped
+                    .map<
+                        Pair<SearchDomainData, ArchiveRevisionStamp>,
+                        Pair<SearchDomainData?, ArchiveRevisionStamp>,
+                    > {
+                        it.first to it.second
+                    }
+                    .onStart { emit(env.domainStreams.latestSearch to ArchiveRevisionStamp.ZERO) }
                     .distinctUntilChanged(),
                 env.optimisticFavoritesFlow,
-                ::Pair,
+                env.optimisticArchivesFlow,
+                ::Triple,
             )
             .distinctUntilChanged()
 
@@ -62,37 +72,64 @@ internal class SearchDestinationController(
                 searchWithOpenFlow,
                 catalogBrowseFlow,
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
-                ::assembleState,
-            )
-            .distinctUntilChanged()
-            .stateInDestination(env) {
-                assembleState(
-                    domainAndOpt =
-                        env.domainStreams.latestSearch to
-                            env.transientState.value.optimisticFavorites,
-                    settings = env.currentRedactedSettings(),
-                    search =
-                        searchFeature.state.value.copy(
-                            isSearchOpen = env.navBackStack.value.isSearchOpen
-                        ),
-                    catalogBrowse = catalogCollectionFeature.catalogBrowseState.value,
-                    inFlightOfflineEntryIds = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                )
+            ) { domainAndOpt, settings, search, catalogBrowse, inFlightOffline ->
+                assembleState(domainAndOpt, settings, search, catalogBrowse, inFlightOffline) to
+                    domainAndOpt.first.second
             }
+            .distinctUntilChanged()
+            .stateInTrackedDestination(
+                env = env,
+                sliceKey = SLICE_KEY_SEARCH,
+                snapshotNow = {
+                    assembleState(
+                        domainAndOpt =
+                            Triple(
+                                env.domainStreams.latestSearch to ArchiveRevisionStamp.ZERO,
+                                env.transientState.value.optimisticFavorites,
+                                env.transientState.value.optimisticArchives,
+                            ),
+                        settings = env.currentRedactedSettings(),
+                        search =
+                            searchFeature.state.value.copy(
+                                isSearchOpen = env.navBackStack.value.isSearchOpen
+                            ),
+                        catalogBrowse = catalogCollectionFeature.catalogBrowseState.value,
+                        inFlightOfflineEntryIds =
+                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                    )
+                },
+                onCommitted = { stamp ->
+                    env.domainStreams.recordArchiveSliceCommitted(SLICE_KEY_SEARCH, stamp)
+                },
+            )
 
     private fun assembleState(
-        domainAndOpt: Pair<SearchDomainData?, Map<String, Boolean>>,
+        domainAndOpt:
+            Triple<
+                Pair<SearchDomainData?, ArchiveRevisionStamp>,
+                Map<String, Boolean>,
+                Map<String, OptimisticEntryTriagePatch>,
+            >,
         settings: Settings,
         search: SearchFeatureState,
         catalogBrowse: CatalogSearchPageResult,
         inFlightOfflineEntryIds: Set<String>,
     ): SearchUiState {
-        val (domain, optimisticFavorites) = domainAndOpt
+        val (stampedDomain, optimisticFavorites, optimisticArchives) = domainAndOpt
+        val domain = stampedDomain.first
         val recentEntries =
-            applyOptimisticFavorites(domain?.recentEntries.orEmpty(), optimisticFavorites)
+            applyOptimisticEntryOverlays(
+                domain?.recentEntries.orEmpty(),
+                optimisticFavorites,
+                optimisticArchives,
+            )
         val normQuery = search.searchQuery.trim().lowercase()
         val deepMatches =
-            applyOptimisticFavorites(search.workspaceSearch.entries, optimisticFavorites)
+            applyOptimisticEntryOverlays(
+                search.workspaceSearch.entries,
+                optimisticFavorites,
+                optimisticArchives,
+            )
         val mergedBaseEntries = mergeRecentAndDeepEntries(recentEntries, deepMatches)
         val projection =
             buildSearchProjection(
@@ -101,12 +138,13 @@ internal class SearchDestinationController(
                 deepSearchQuery = search.deepSearchQuery,
                 workspaceSearch = search.workspaceSearch.copy(entries = deepMatches),
             )
-        val entryById = HashMap<String, InboxEntry>(mergedBaseEntries.size)
-        domain?.entryById?.forEach { (id, entry) ->
-            val opt = optimisticFavorites[id]
-            entryById[id] =
-                if (opt != null && entry.isFavorite != opt) entry.copy(isFavorite = opt) else entry
-        }
+        val overlaidDomainById =
+            domain?.entryById?.let {
+                applyOptimisticEntryOverlaysById(it, optimisticFavorites, optimisticArchives)
+            } ?: emptyMap()
+        val entryById =
+            HashMap<String, InboxEntry>(overlaidDomainById.size + mergedBaseEntries.size)
+        entryById.putAll(overlaidDomainById)
         for (entry in mergedBaseEntries) {
             entryById[entry.id] = entry
         }

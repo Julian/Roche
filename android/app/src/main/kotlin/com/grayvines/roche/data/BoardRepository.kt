@@ -67,9 +67,11 @@ internal constructor(
     private val dao = database.dao()
     private val boardReaderCache = BoardReaderHtmlCache()
 
-    internal suspend fun hasActiveBoards(): Boolean = dao.hasActiveBoards()
+    internal suspend fun hasActiveBoards(): Boolean =
+        withContext(dispatchers.default) { dao.hasActiveBoards() }
 
-    internal suspend fun boardExists(boardId: String): Boolean = dao.boardExists(boardId)
+    internal suspend fun boardExists(boardId: String): Boolean =
+        withContext(dispatchers.default) { dao.boardExists(boardId) }
 
     suspend fun createBoard(
         adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS,
@@ -190,7 +192,7 @@ internal constructor(
                     OFFLINE_BOARD_REFRESH_ERROR
                 }
                 val currentSettings = settings.settings.first()
-                database.inWriteTx { pruneExpiredBoardStatesInDao(dao) }
+                database.inBackgroundWriteTx { pruneExpiredBoardStatesInDao(dao) }
                 val activeBoards = dao.getActiveBoards()
                 var polledCount = 0
                 for (board in activeBoards) {
@@ -270,62 +272,65 @@ internal constructor(
             }
         }
 
-    suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean {
-        val nodeId = syncManager.currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.markBoardItemSeenInTx(
-                boardId = boardId,
-                externalId = externalId,
-                nodeId = nodeId,
-            )
+    suspend fun markBoardItemSeen(boardId: String, externalId: String): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = syncManager.currentLocalPeerId()
+            val changed = database.inWriteTx {
+                dao.markBoardItemSeenInTx(
+                    boardId = boardId,
+                    externalId = externalId,
+                    nodeId = nodeId,
+                )
+            }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            changed
         }
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return changed
-    }
 
     suspend fun dismissBoardItem(
         boardId: String,
         externalId: String,
         itemUrl: String? = null,
-    ): Boolean {
-        val nodeId = syncManager.currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.setBoardItemDismissedInTx(
-                boardId = boardId,
-                externalId = externalId,
-                dismissed = true,
-                fallbackUrl = itemUrl,
-                nodeId = nodeId,
-            )
+    ): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = syncManager.currentLocalPeerId()
+            val changed = database.inWriteTx {
+                dao.setBoardItemDismissedInTx(
+                    boardId = boardId,
+                    externalId = externalId,
+                    dismissed = true,
+                    fallbackUrl = itemUrl,
+                    nodeId = nodeId,
+                )
+            }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            changed
         }
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return changed
-    }
 
     suspend fun undismissBoardItem(
         boardId: String,
         externalId: String,
         itemUrl: String? = null,
-    ): Boolean {
-        val nodeId = syncManager.currentLocalPeerId()
-        val changed = database.inWriteTx {
-            dao.setBoardItemDismissedInTx(
-                boardId = boardId,
-                externalId = externalId,
-                dismissed = false,
-                fallbackUrl = itemUrl,
-                nodeId = nodeId,
-            )
+    ): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = syncManager.currentLocalPeerId()
+            val changed = database.inWriteTx {
+                dao.setBoardItemDismissedInTx(
+                    boardId = boardId,
+                    externalId = externalId,
+                    dismissed = false,
+                    fallbackUrl = itemUrl,
+                    nodeId = nodeId,
+                )
+            }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            changed
         }
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return changed
-    }
 
     suspend fun loadBoardItemReader(
         boardId: String,

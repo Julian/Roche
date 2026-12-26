@@ -1,7 +1,10 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.SLICE_KEY_SHELL
+import com.grayvines.roche.data.ShellUnreadSnapshot
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.redactedForUi
@@ -61,6 +64,36 @@ internal class DestinationUiEnv(
     val optimisticFavoritesFlow: Flow<Map<String, Boolean>> =
         transientState.map { it.optimisticFavorites }.distinctUntilChanged()
 
+    val optimisticArchivesFlow: Flow<Map<String, OptimisticEntryTriagePatch>> =
+        transientState.map { it.optimisticArchives }.distinctUntilChanged()
+
+    val effectiveShellUnreadCountFlow: StateFlow<Int?> =
+        combine(
+                domainStreams
+                    .shellUnreadSnapshot { transientState.value.optimisticArchives.keys }
+                    .map<ShellUnreadSnapshot, ShellUnreadSnapshot?> { it }
+                    .onStart { emit(domainStreams.latestShellUnreadSnapshot) }
+                    .distinctUntilChanged(),
+                optimisticArchivesFlow,
+            ) { snapshot, optimisticArchives ->
+                computeEffectiveShellUnreadCount(snapshot, optimisticArchives) to
+                    (snapshot?.archiveStamp ?: ArchiveRevisionStamp.ZERO)
+            }
+            .distinctUntilChanged()
+            .stateInTrackedDestination(
+                env = this,
+                sliceKey = SLICE_KEY_SHELL,
+                snapshotNow = {
+                    computeEffectiveShellUnreadCount(
+                        domainStreams.latestShellUnreadSnapshot,
+                        transientState.value.optimisticArchives,
+                    )
+                },
+                onCommitted = { stamp ->
+                    domainStreams.recordArchiveSliceCommitted(SLICE_KEY_SHELL, stamp)
+                },
+            )
+
     fun currentRawSettings(): Settings = settingsRepository.latestSettings ?: Settings()
 
     fun currentRedactedSettings(): Settings = currentRawSettings().redactedForUi()
@@ -71,22 +104,43 @@ internal fun <T> Flow<T>.stateInDestination(
     snapshotNow: () -> T,
 ): StateFlow<T> =
     DestinationStateFlow(
-        upstream = this.flowOn(env.computationDispatcher),
+        upstream = this.map { it to Unit }.flowOn(env.computationDispatcher),
         scope = env.scope,
         stopTimeoutMillis = env.stopTimeoutMillis,
         snapshotNow = snapshotNow,
     )
 
+internal fun <T, S> Flow<Pair<T, S>>.stateInTrackedDestination(
+    env: DestinationUiEnv,
+    sliceKey: String,
+    snapshotNow: () -> T,
+    onCommitted: (S) -> Unit,
+): StateFlow<T> =
+    DestinationStateFlow(
+        upstream = this.flowOn(env.computationDispatcher),
+        scope = env.scope,
+        stopTimeoutMillis = env.stopTimeoutMillis,
+        snapshotNow = snapshotNow,
+        onActiveChanged = { active ->
+            env.domainStreams.onTrackedSliceActiveChanged(sliceKey, active)
+        },
+        onCommitted = onCommitted,
+    )
+
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalForInheritanceCoroutinesApi::class)
-private class DestinationStateFlow<T>(
-    private val upstream: Flow<T>,
+private class DestinationStateFlow<T, S>(
+    private val upstream: Flow<Pair<T, S>>,
     scope: CoroutineScope,
     stopTimeoutMillis: Long,
     private val snapshotNow: () -> T,
+    private val onActiveChanged: ((Boolean) -> Unit)? = null,
+    private val onCommitted: ((S) -> Unit)? = null,
 ) : StateFlow<T> {
     private val state = MutableStateFlow(snapshotNow())
     private val stateLock = Any()
     private var writeGeneration = 0L
+    private var isUpstreamActive = false
+    private var activeCollectorCount = 0
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -94,11 +148,17 @@ private class DestinationStateFlow<T>(
                 .command(state.subscriptionCount)
                 .collectLatest { command ->
                     if (command == SharingCommand.START) {
-                        upstream.collect { next ->
-                            synchronized(stateLock) {
-                                writeGeneration++
+                        synchronized(stateLock) { isUpstreamActive = true }
+                        onActiveChanged?.invoke(true)
+                        try {
+                            upstream.collect { (next, stamp) ->
                                 state.value = next
+                                synchronized(stateLock) { writeGeneration++ }
+                                onCommitted?.invoke(stamp)
                             }
+                        } finally {
+                            synchronized(stateLock) { isUpstreamActive = false }
+                            onActiveChanged?.invoke(false)
                         }
                     }
                 }
@@ -113,15 +173,25 @@ private class DestinationStateFlow<T>(
 
     override suspend fun collect(collector: FlowCollector<T>): Nothing {
         refreshIfIdle()
-        state.collect(collector)
+        synchronized(stateLock) { activeCollectorCount += 1 }
+        try {
+            state.collect(collector)
+        } finally {
+            synchronized(stateLock) { activeCollectorCount -= 1 }
+        }
     }
 
     private fun refreshIfIdle(): T {
-        if (state.subscriptionCount.value > 0) return state.value
-        val genBefore = synchronized(stateLock) { writeGeneration }
+        val genBefore =
+            synchronized(stateLock) {
+                if (isUpstreamActive || activeCollectorCount > 0) {
+                    return state.value
+                }
+                writeGeneration
+            }
         val fresh = snapshotNow()
         return synchronized(stateLock) {
-            if (state.subscriptionCount.value == 0 && writeGeneration == genBefore) {
+            if (!isUpstreamActive && activeCollectorCount == 0 && writeGeneration == genBefore) {
                 writeGeneration++
                 state.value = fresh
             }
@@ -206,10 +276,8 @@ internal fun buildNarrowShellStateFlow(
     rankSessionFeature: RankSessionFeatureModel,
 ): StateFlow<ShellUiState> {
     val unreadHeaderFlow =
-        env.domainStreams.shellUnreadCount
-            .map<Int, Int?> { it }
-            .onStart { emit(env.domainStreams.latestShellUnreadCount) }
-            .map { count -> (count == null) to (count ?: 0) }
+        env.effectiveShellUnreadCountFlow
+            .map { effective -> (effective == null) to (effective ?: 0) }
             .distinctUntilChanged()
     val flagsFlow =
         combine(
@@ -229,9 +297,9 @@ internal fun buildNarrowShellStateFlow(
         )
         .distinctUntilChanged()
         .stateInDestination(env) {
-            val latestCount = env.domainStreams.latestShellUnreadCount
+            val effectiveCount = env.effectiveShellUnreadCountFlow.value
             assembleShellUiState(
-                header = (latestCount == null) to (latestCount ?: 0),
+                header = (effectiveCount == null) to (effectiveCount ?: 0),
                 settingsKey = env.currentRedactedSettings().toShellSettingsKey(),
                 nav = env.navBackStack.value.toShellNavKey(),
                 local = env.transientState.value.toShellKey(),

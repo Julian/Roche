@@ -734,7 +734,7 @@ private suspend fun applyPruneInTx(
     localSnap: ReconcileLocalSnapshot,
 ): PruneApplyResult {
     val outcome =
-        ctx.writeLock.withWriteTx(ctx.dao) {
+        ctx.writeLock.withBackgroundWriteTx(ctx.dao) {
             val canReuse = canReuseLocalSnapshot(localSnap, ctx.dao.getAntiEntropyDigestStamp())
             val freshRows =
                 if (canReuse) localSnap.syncableRows else loadSyncableDigestRows(ctx.dao)
@@ -973,7 +973,7 @@ private suspend fun hasDirtyTombstones(dao: RocheDao): Boolean =
 
 private suspend fun setAntiEntropyCooldown(ctx: ReconcileContext) {
     val untilMs = ctx.clockMs() + ANTI_ENTROPY_COOLDOWN_MS
-    ctx.writeLock.withWriteTx(ctx.dao) {
+    ctx.writeLock.withBackgroundWriteTx(ctx.dao) {
         ctx.dao.upsertLocalSyncFlag(
             LocalSyncFlagEntity(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL, untilMs.toString())
         )
@@ -984,7 +984,7 @@ private suspend fun clearReconciledFlagsIfSet(ctx: ReconcileContext) {
     val hasPair = ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR) != null
     val hasCooldown = ctx.dao.getLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL) != null
     if (hasPair || hasCooldown) {
-        ctx.writeLock.withWriteTx(ctx.dao) {
+        ctx.writeLock.withBackgroundWriteTx(ctx.dao) {
             if (hasPair) ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_PAIR)
             if (hasCooldown) ctx.dao.deleteLocalSyncFlag(FLAG_RECONCILED_MEMBER_COOLDOWN_UNTIL)
         }

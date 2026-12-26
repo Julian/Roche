@@ -220,18 +220,26 @@ private fun EntryContextSheetBody(
 }
 
 private fun closesEntryContextSheet(action: MainAction): Boolean =
+    closesEntryContextForNavigation(action) || closesEntryContextForMutation(action)
+
+private fun closesEntryContextForNavigation(action: MainAction): Boolean =
     action is MainAction.OpenEditEntrySheet ||
         action is MainAction.OpenFeedContextSheet ||
         action is MainAction.OpenLinkEntrySheet ||
         action is MainAction.FilterByFeed ||
         action is MainAction.OpenReader ||
         action is MainAction.PlayAudioEntry ||
-        action is MainAction.ToggleArchive ||
+        action is MainAction.CloseContextSheet
+
+private fun closesEntryContextForMutation(action: MainAction): Boolean =
+    action is MainAction.ToggleArchive ||
+        action is MainAction.SplitEntryFromGroup ||
+        action is MainAction.AddToQueue ||
+        action is MainAction.ToggleQueueMembership ||
         action is MainAction.ToggleWantToRead ||
         action is MainAction.MarkFeedEntryFinished ||
         action is MainAction.UnfinishFeedEntry ||
-        action is MainAction.QueueVideoOnSmartTube ||
-        action is MainAction.CloseContextSheet
+        action is MainAction.QueueVideoOnSmartTube
 
 @Composable
 private fun ContextSheetHeaderAndTags(

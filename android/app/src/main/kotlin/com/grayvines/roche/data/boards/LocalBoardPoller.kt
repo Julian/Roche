@@ -134,7 +134,7 @@ internal object LocalBoardPoller {
         syncableBoard: Boolean,
         nodeId: String,
     ): Int =
-        writeLock.withWriteTx(dao) {
+        writeLock.withBackgroundWriteTx(dao) {
             val fresh = dao.getBoardById(boardId)
             if (fresh == null) {
                 0
@@ -188,7 +188,7 @@ internal object LocalBoardPoller {
         syncableBoard: Boolean,
         writeLock: DbWriteLock,
     ) {
-        writeLock.withWriteTx(dao) {
+        writeLock.withBackgroundWriteTx(dao) {
             val fresh = dao.getBoardById(boardId)
             if (fresh != null) {
                 val prevFailures =

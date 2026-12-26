@@ -1,16 +1,21 @@
 package com.grayvines.roche.ui.queue
 
+import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.QueueDomainData
+import com.grayvines.roche.data.SLICE_KEY_QUEUE
 import com.grayvines.roche.data.resolveSearchableFeedTitle
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.home.computeInProgressItems
+import com.grayvines.roche.ui.home.filterOptimisticStartedEntries
 import com.grayvines.roche.ui.shell.DestinationUiEnv
+import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.QueueUiState
-import com.grayvines.roche.ui.shell.applyOptimisticFavorites
-import com.grayvines.roche.ui.shell.stateInDestination
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -32,11 +37,18 @@ internal class QueueDestinationController(
     private val env: DestinationUiEnv,
     private val catalogCollectionFeature: CatalogCollectionFeatureModel,
 ) {
-    private val queueDomainFlow =
-        env.domainStreams.queue
-            .map<QueueDomainData, QueueDomainData?> { it }
-            .onStart { emit(env.domainStreams.latestQueue) }
+    private val queueStampedFlow =
+        env.domainStreams.queueStamped
+            .map<
+                Pair<QueueDomainData, ArchiveRevisionStamp>,
+                Pair<QueueDomainData?, ArchiveRevisionStamp>,
+            > {
+                it.first to it.second
+            }
+            .onStart { emit(env.domainStreams.latestQueue to ArchiveRevisionStamp.ZERO) }
             .distinctUntilChanged()
+
+    private val queueDomainFlow = queueStampedFlow.map { it.first }.distinctUntilChanged()
 
     private val startedEntryIdsFlow =
         queueDomainFlow
@@ -88,7 +100,13 @@ internal class QueueDestinationController(
             .distinctUntilChanged()
 
     private val queueAndOptFlow =
-        combine(queueDomainFlow, env.optimisticFavoritesFlow, ::Pair).distinctUntilChanged()
+        combine(
+                queueStampedFlow,
+                env.optimisticFavoritesFlow,
+                env.optimisticArchivesFlow,
+                ::Triple,
+            )
+            .distinctUntilChanged()
 
     val state: StateFlow<QueueUiState> =
         combine(
@@ -97,32 +115,57 @@ internal class QueueDestinationController(
                 env.transientState.map { it.selectedWantCollectionId }.distinctUntilChanged(),
                 activeWantQueueMetaFlow,
                 env.inboxFeedsFeature.isManualRefreshing,
-                ::assembleState,
-            )
-            .distinctUntilChanged()
-            .stateInDestination(env) {
+            ) { queueAndOpt, settings, selectedWantCollectionId, wantQueueMeta, isManualRefreshing
+                ->
                 assembleState(
-                    queueAndOpt =
-                        env.domainStreams.latestQueue to
-                            env.transientState.value.optimisticFavorites,
-                    settings = env.currentRedactedSettings(),
-                    selectedWantCollectionId = env.transientState.value.selectedWantCollectionId,
-                    wantQueueMeta =
-                        ActiveWantQueueMeta(
-                            wantQueue = catalogCollectionFeature.activeWantQueueState.value
-                        ),
-                    isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
-                )
+                    queueAndOpt = queueAndOpt,
+                    settings = settings,
+                    selectedWantCollectionId = selectedWantCollectionId,
+                    wantQueueMeta = wantQueueMeta,
+                    isManualRefreshing = isManualRefreshing,
+                ) to queueAndOpt.first.second
             }
+            .distinctUntilChanged()
+            .stateInTrackedDestination(
+                env = env,
+                sliceKey = SLICE_KEY_QUEUE,
+                snapshotNow = {
+                    assembleState(
+                        queueAndOpt =
+                            Triple(
+                                env.domainStreams.latestQueue to ArchiveRevisionStamp.ZERO,
+                                env.transientState.value.optimisticFavorites,
+                                env.transientState.value.optimisticArchives,
+                            ),
+                        settings = env.currentRedactedSettings(),
+                        selectedWantCollectionId =
+                            env.transientState.value.selectedWantCollectionId,
+                        wantQueueMeta =
+                            ActiveWantQueueMeta(
+                                wantQueue = catalogCollectionFeature.activeWantQueueState.value
+                            ),
+                        isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                    )
+                },
+                onCommitted = { stamp ->
+                    env.domainStreams.recordArchiveSliceCommitted(SLICE_KEY_QUEUE, stamp)
+                },
+            )
 
     private fun assembleState(
-        queueAndOpt: Pair<QueueDomainData?, Map<String, Boolean>>,
+        queueAndOpt:
+            Triple<
+                Pair<QueueDomainData?, ArchiveRevisionStamp>,
+                Map<String, Boolean>,
+                Map<String, OptimisticEntryTriagePatch>,
+            >,
         settings: Settings,
         selectedWantCollectionId: String?,
         wantQueueMeta: ActiveWantQueueMeta,
         isManualRefreshing: Boolean,
     ): QueueUiState {
-        val (data, optimisticFavorites) = queueAndOpt
+        val (stampedData, optimisticFavorites, optimisticArchives) = queueAndOpt
+        val data = stampedData.first
         val activeWantQueue = wantQueueMeta.wantQueue
         if (data == null) {
             return QueueUiState(
@@ -134,10 +177,24 @@ internal class QueueDestinationController(
                 settings = settings,
             )
         }
-        val effectiveQueue = applyOptimisticFavorites(data.queueEntries, optimisticFavorites)
+        val effectiveQueue =
+            applyOptimisticEntryOverlays(data.queueEntries, optimisticFavorites, optimisticArchives)
+                .filter { !it.isArchived && !it.isFinished && it.isPlayableAudio }
         val effectiveInProgressReader =
-            applyOptimisticFavorites(data.inProgressReaderEntries, optimisticFavorites)
-        val effectiveById = applyOptimisticFavoritesById(data.entryById, optimisticFavorites)
+            applyOptimisticEntryOverlays(
+                    data.inProgressReaderEntries,
+                    optimisticFavorites,
+                    optimisticArchives,
+                )
+                .filter { it.isInProgress }
+        val effectiveById =
+            applyOptimisticEntryOverlaysById(
+                data.entryById,
+                optimisticFavorites,
+                optimisticArchives,
+            )
+        val effectiveStarted =
+            filterOptimisticStartedEntries(data.catalog.activeStartedEntries, optimisticArchives)
         val readableIds =
             if (wantQueueMeta.readableIds.isEmpty()) {
                 effectiveById.keys
@@ -150,11 +207,7 @@ internal class QueueDestinationController(
             audioQueueEntryIds = data.audioQueueEntryIds,
             queueEntries = effectiveQueue,
             catalog = data.catalog,
-            inProgressItems =
-                computeInProgressItems(
-                    effectiveInProgressReader,
-                    data.catalog.activeStartedEntries,
-                ),
+            inProgressItems = computeInProgressItems(effectiveInProgressReader, effectiveStarted),
             selectedWantCollectionId = selectedWantCollectionId,
             activeWantQueue = activeWantQueue,
             readableEntryIds = readableIds,
@@ -166,19 +219,6 @@ internal class QueueDestinationController(
         )
     }
 }
-
-internal fun applyOptimisticFavoritesById(
-    entryById: Map<String, InboxEntry>,
-    optimisticFavorites: Map<String, Boolean>,
-): Map<String, InboxEntry> =
-    if (optimisticFavorites.isEmpty()) {
-        entryById
-    } else {
-        entryById.mapValues { (id, entry) ->
-            val opt = optimisticFavorites[id]
-            if (opt != null && entry.isFavorite != opt) entry.copy(isFavorite = opt) else entry
-        }
-    }
 
 internal fun mergeQueueFeedTitles(
     primaryTitles: Map<String, String>,

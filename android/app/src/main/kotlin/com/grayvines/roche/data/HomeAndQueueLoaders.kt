@@ -244,7 +244,7 @@ internal suspend fun loadSettingsDomainData(
     dao: RocheDao,
     activePeers: List<PeerNodeDto>,
 ): SettingsDomainData = dao.executeInReadTransaction {
-    val feedsData = loadFeedsAndTagsDomainData(dao)
+    val feedsData = loadLightweightFeeds(dao)
     val boardSummaries = loadLightweightBoardSummaries(dao)
     val enabledGenerators = loadEnabledGeneratorStates(dao)
     val consumedCount =

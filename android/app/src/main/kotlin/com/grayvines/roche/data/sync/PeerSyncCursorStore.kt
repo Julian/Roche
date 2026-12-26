@@ -106,7 +106,7 @@ internal suspend fun clearPersistedSyncCursorFlag(
     writeLock: DbWriteLock,
     expectedOrigin: String? = null,
 ) {
-    writeLock.withWriteTx(dao) {
+    writeLock.withBackgroundWriteTx(dao) {
         if (expectedOrigin == null) {
             dao.deleteLocalSyncFlag(FLAG_LAST_PEER_SYNC_CURSOR)
         } else {

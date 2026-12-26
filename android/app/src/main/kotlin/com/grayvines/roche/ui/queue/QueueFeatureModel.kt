@@ -17,7 +17,6 @@ internal class QueueFeatureModel(
     private val audioQueue: AudioQueueStore,
     private val playerController: PodcastPlayerController,
     private val playbackOrchestrator: PodcastPlaybackOrchestrator,
-    private val onCloseContextSheet: () -> Unit,
     private val onShowStatusMessage: (String) -> Unit,
     private val onShowUndoAction: (UndoActionEvent) -> Unit,
     private val onRefreshOfflineSizes: () -> Unit,
@@ -39,7 +38,6 @@ internal class QueueFeatureModel(
                 targetEntry.isArchived ||
                 targetEntry.isFinished
         if (ineligible) {
-            onCloseContextSheet()
             return
         }
         val activeAudioId = playerController.state.value.currentEntryId
@@ -49,14 +47,12 @@ internal class QueueFeatureModel(
             activeEntryId = activeAudioId,
         )
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
-        onCloseContextSheet()
         onShowStatusMessage(if (playNext) "Queued to play next" else "Added to Audio Up Next")
     }
 
     suspend fun removeFromQueue(entryId: String, showBanner: Boolean) {
         val (previousIndex, _) = audioQueue.remove(entryId)
         playbackOrchestrator.syncActivePlayerQueueState(playerController)
-        onCloseContextSheet()
         if (showBanner && previousIndex >= 0) {
             val titlePart =
                 inbox

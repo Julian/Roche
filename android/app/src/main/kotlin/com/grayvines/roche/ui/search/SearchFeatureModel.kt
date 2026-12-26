@@ -20,6 +20,7 @@ import com.grayvines.roche.data.sortFeedsForSearchBrowse
 import com.grayvines.roche.data.tokenizeSearchQuery
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,6 +67,7 @@ internal class SearchFeatureModel(
 
     private var deepSearchJob: Job? = null
     private var catalogSearchLimit: Int = DEFAULT_CATALOG_SEARCH_PAGE_SIZE
+    private val mutationGeneration = AtomicLong(0L)
 
     fun openSearch() {
         _state.update { it.copy(isSearchOpen = true) }
@@ -141,12 +143,18 @@ internal class SearchFeatureModel(
     }
 
     private suspend fun executeSearch(rawQuery: String, normalized: String, catalogLimit: Int) {
-        val workspace =
-            inbox.searchWorkspace(
-                rawQuery,
-                catalogLimit = catalogLimit,
-                includeFeeds = !isFeedsLoaded(),
-            )
+        var workspace: WorkspaceSearchResult
+        var attempts = 0
+        do {
+            val startedGen = mutationGeneration.get()
+            workspace =
+                inbox.searchWorkspace(
+                    rawQuery,
+                    catalogLimit = catalogLimit,
+                    includeFeeds = !isFeedsLoaded(),
+                )
+            attempts += 1
+        } while (mutationGeneration.get() != startedGen && attempts < MAX_SEARCH_MUTATION_RETRIES)
         _state.update { current ->
             if (current.searchQuery.trim().lowercase() == normalized) {
                 current.copy(
@@ -155,6 +163,48 @@ internal class SearchFeatureModel(
                 )
             } else {
                 current
+            }
+        }
+    }
+
+    fun patchWorkspaceSearchEntry(
+        entryId: String,
+        transform: (InboxEntry) -> InboxEntry,
+    ) {
+        patchWorkspaceSearchEntries(setOf(entryId), transform)
+    }
+
+    fun patchWorkspaceSearchEntries(
+        entryIds: Set<String>,
+        transform: (InboxEntry) -> InboxEntry,
+    ) {
+        if (entryIds.isEmpty()) return
+        mutationGeneration.incrementAndGet()
+        _state.update { current ->
+            val entries = current.workspaceSearch.entries
+            if (entries.none { it.id in entryIds }) {
+                current
+            } else {
+                val updated = entries.map { if (it.id in entryIds) transform(it) else it }
+                current.copy(workspaceSearch = current.workspaceSearch.copy(entries = updated))
+            }
+        }
+    }
+
+    fun removeWorkspaceSearchEntry(entryId: String) {
+        removeWorkspaceSearchEntries(setOf(entryId))
+    }
+
+    fun removeWorkspaceSearchEntries(entryIds: Set<String>) {
+        if (entryIds.isEmpty()) return
+        mutationGeneration.incrementAndGet()
+        _state.update { current ->
+            val entries = current.workspaceSearch.entries
+            if (entries.none { it.id in entryIds }) {
+                current
+            } else {
+                val updated = entries.filterNot { it.id in entryIds }
+                current.copy(workspaceSearch = current.workspaceSearch.copy(entries = updated))
             }
         }
     }
@@ -172,6 +222,7 @@ internal class SearchFeatureModel(
     companion object {
         private const val DEEP_SEARCH_DEBOUNCE_MS = 140L
         private const val DEFAULT_CATALOG_SEARCH_PAGE_SIZE = 24
+        private const val MAX_SEARCH_MUTATION_RETRIES = 2
     }
 }
 

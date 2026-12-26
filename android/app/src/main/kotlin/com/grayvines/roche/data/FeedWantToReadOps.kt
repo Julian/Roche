@@ -241,8 +241,8 @@ private suspend fun copySharedPdfToOfflineCache(
     itemId: String,
     stream: InputStream,
     allowOverwriteExisting: Boolean = false,
-): Boolean {
-    val copied =
+): Boolean =
+    context.offlineCacheManager.withItemFileWrite(itemId) {
         context.sharedPdfCacheStore.copyStreamToCache(
             dao = context.database.dao(),
             writeLock = context.database.writeLock,
@@ -250,11 +250,7 @@ private suspend fun copySharedPdfToOfflineCache(
             stream = stream,
             allowOverwriteExisting = allowOverwriteExisting,
         )
-    if (copied) {
-        context.offlineCacheManager.notifyItemFilesChanged(itemId)
     }
-    return copied
-}
 
 private suspend fun persistWantToReadItemLocally(
     context: WantToReadEnrichmentContext,

@@ -13,7 +13,7 @@ internal class BoardItemPromoteEnv(
     val boardRepository: BoardRepository,
     val catalog: CatalogStore,
     val resolveCurrentItem: (String, String, BoardItemView?) -> BoardItemView?,
-    val patchTrackedBoardItem: (String, String, Boolean, (BoardItemView) -> BoardItemView) -> Unit,
+    val patchTrackedBoardItem: (String, String, (BoardItemView) -> BoardItemView) -> Unit,
     val onShowStatusMessage: (String) -> Unit,
     val onOpenRankSession: suspend (String, String) -> Boolean,
 )
@@ -27,7 +27,7 @@ internal suspend fun performToggleBoardItemStar(
     if (item?.isStarred == true && linkedId != null) {
         runSuspendCatching { env.catalog.removeCollectionEntry(STARRED_COLLECTION_ID, linkedId) }
             .onSuccess {
-                env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+                env.patchTrackedBoardItem(action.boardId, action.externalId) {
                     it.copy(isStarred = false)
                 }
                 env.onShowStatusMessage("Removed star")
@@ -46,7 +46,7 @@ internal suspend fun performToggleBoardItemStar(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+            env.patchTrackedBoardItem(action.boardId, action.externalId) {
                 it.copy(linkedEntryId = res.entryId, isStarred = true)
             }
             env.onShowStatusMessage("Starred")
@@ -65,7 +65,7 @@ internal suspend fun performToggleBoardItemQueue(
     if (item?.isInQueue == true && linkedId != null) {
         runSuspendCatching { removeBoardEntryFromWants(env.catalog, linkedId) }
             .onSuccess {
-                env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+                env.patchTrackedBoardItem(action.boardId, action.externalId) {
                     it.copy(isInQueue = false)
                 }
                 env.onShowStatusMessage("Removed from Queue")
@@ -84,7 +84,7 @@ internal suspend fun performToggleBoardItemQueue(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+            env.patchTrackedBoardItem(action.boardId, action.externalId) {
                 it.copy(linkedEntryId = res.entryId, isInQueue = true)
             }
             env.onShowStatusMessage("Added to ${res.queueTitle ?: "Queue"}")
@@ -122,7 +122,7 @@ internal suspend fun performFinishBoardItem(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+            env.patchTrackedBoardItem(action.boardId, action.externalId) {
                 it.copy(linkedEntryId = res.entryId, isFinished = true, isInQueue = false)
             }
             if (action.rankImmediately) {
@@ -151,7 +151,7 @@ internal suspend fun performUnfinishBoardItem(
     env.boardRepository
         .unfinishBoardItem(action.boardId, action.externalId, action.entryId)
         .onSuccess {
-            env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+            env.patchTrackedBoardItem(action.boardId, action.externalId) {
                 it.copy(isFinished = false)
             }
             env.onShowStatusMessage("Undid Finished")
@@ -176,7 +176,7 @@ internal suspend fun performPromoteBoardItemToList(
             listId = action.listId,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId, true) {
+            env.patchTrackedBoardItem(action.boardId, action.externalId) {
                 it.copy(linkedEntryId = res.entryId)
             }
             env.onShowStatusMessage("Added to \"${action.listTitle.take(SNACKBAR_TITLE_LIMIT)}\"")

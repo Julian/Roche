@@ -275,28 +275,32 @@ internal class MainSyncFeedDelegate(
         }
     }
 
-    private suspend fun performArchiveFeedUnread(action: MainAction.ArchiveFeedUnread) {
-        val outcome =
-            host.repository.inbox.archiveBatchWithOutcome(
-                entryIds = emptyList(),
-                feedId = action.feedId,
-                allUnread = false,
-                olderThanDays = action.olderThanDays,
-                cutoffIso = action.cutoffIso,
-                expectedMaxCount = action.expectedMaxCount,
-            )
-        if (outcome.abortedNewItemsArrived) {
-            host.updateTransient {
-                it.copy(
-                    activeModal = it.activeModal.clearFeedContext(),
-                    undoEvent = null,
-                    statusBanner = BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE,
-                    messageSequence = it.messageSequence + 1,
+    internal suspend fun performArchiveFeedUnread(
+        action: MainAction.ArchiveFeedUnread,
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ) {
+        runSuspendCatching {
+            host.awaitPendingArchiveWrites()
+            val outcome =
+                host.repository.inbox.archiveBatchWithOutcome(
+                    entryIds = emptyList(),
+                    feedId = action.feedId,
+                    allUnread = false,
+                    olderThanDays = action.olderThanDays,
+                    cutoffIso = action.cutoffIso,
+                    expectedMaxCount = action.expectedMaxCount,
                 )
+            if (outcome.abortedNewItemsArrived) {
+                host.showStatusMessage(BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE)
+            } else if (outcome.snapshots.isNotEmpty()) {
+                finishArchiveFeedUnread(outcome.snapshots, action.olderThanDays)
+            } else {
+                host.clearStatusBannerIfMatching(STATUS_DISMISSING, startedSeq)
             }
-        } else if (outcome.snapshots.isNotEmpty()) {
-            finishArchiveFeedUnread(outcome.snapshots, action.olderThanDays)
         }
+            .onFailure { err ->
+                host.showStatusMessage("Could not dismiss (${formatErrorDetail(err, "error")})")
+            }
     }
 
     private suspend fun finishArchiveFeedUnread(
@@ -306,25 +310,28 @@ internal class MainSyncFeedDelegate(
         val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
         val linkedSiblingIds =
             host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+        val allDismissed = dismissedItemIds + linkedSiblingIds
+        patchEntryCachesForIds(host, allDismissed) { entry ->
+            if (entry.isNew) {
+                entry.copy(status = com.grayvines.roche.model.ItemStatus.ARCHIVED)
+            } else {
+                entry
+            }
+        }
         host.cleanupRemovedEntries(
-            removedIds = dismissedItemIds + linkedSiblingIds,
+            removedIds = allDismissed,
             evictFromAudioQueue = false,
+            evictFromRecentCache = false,
         )
         val count = snapshots.size
         val noun = entryCountNoun(count)
         val suffix = olderThanDays?.let { " older than $it days" }.orEmpty()
-        host.updateTransient {
-            it.copy(
-                activeModal = it.activeModal.clearFeedContext(),
-                statusBanner = null,
-                messageSequence = it.messageSequence + 1,
-                undoEvent =
-                    UndoActionEvent(
-                        message = "Dismissed ${formatIntegerCount(count)} $noun$suffix in feed",
-                        kind = UndoActionKind.RestoreBatchArchive(snapshots),
-                    ),
+        host.showUndoAction(
+            UndoActionEvent(
+                message = "Dismissed ${formatIntegerCount(count)} $noun$suffix in feed",
+                kind = UndoActionKind.RestoreBatchArchive(snapshots),
             )
-        }
+        )
     }
 
     private suspend fun performToggleFeedArchive(feedId: String) {
@@ -332,14 +339,7 @@ internal class MainSyncFeedDelegate(
             .toggleFeedArchive(feedId)
             .onSuccess { (title, isArchived) ->
                 val verb = if (isArchived) "Paused feed" else "Resumed feed"
-                host.updateTransient { current ->
-                    current.copy(
-                        activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
-                        undoEvent = null,
-                        statusBanner = "$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
-                        messageSequence = current.messageSequence + 1,
-                    )
-                }
+                host.showStatusMessage("$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"")
             }
             .onFailure { error ->
                 host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
@@ -372,7 +372,6 @@ internal class MainSyncFeedDelegate(
         title: String,
     ): TransientUiState =
         current.copy(
-            activeModal = current.activeModal.clearFeedContextIfMatching(feedId),
             feedBackfillCursors = current.feedBackfillCursors - feedId,
             undoEvent = null,
             statusBanner = "Unsubscribed from \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",

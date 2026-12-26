@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
+import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.data.local.RocheDatabase
@@ -12,6 +13,7 @@ import com.grayvines.roche.data.local.removeAudioQueueEntryInTx
 import com.grayvines.roche.data.local.reorderAudioQueueInTx
 import com.grayvines.roche.data.local.restoreAudioQueueInTx
 import com.grayvines.roche.data.local.restoreAudioQueueItemInTx
+import kotlinx.coroutines.withContext
 
 /**
  * Synced audio queue persistence backed by `UP_NEXT_COLLECTION_ID` in Room `collection_entries`.
@@ -23,11 +25,13 @@ internal constructor(
     private val catalog: CatalogStore,
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
+    private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val database: RocheDatabase = catalog.database
     private val dao = database.dao()
 
-    suspend fun getQueueEntryIds(): List<String> = database.collectionDao().getAudioQueueEntryIds()
+    suspend fun getQueueEntryIds(): List<String> =
+        withContext(dispatchers.default) { database.collectionDao().getAudioQueueEntryIds() }
 
     suspend fun enqueue(
         entryId: String,
@@ -81,15 +85,16 @@ internal constructor(
             .queueEntryIds
 
     private suspend inline fun <T> mutateQueue(
-        didChange: (T) -> Boolean,
+        crossinline didChange: (T) -> Boolean,
         crossinline block: suspend (nodeId: String) -> T,
-    ): T {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val result = database.inWriteTx { block(nodeId) }
-        if (didChange(result)) {
-            mutationNotifier.notifyLocalMutation()
+    ): T =
+        withContext(dispatchers.default) {
+            catalog.ensureSystemSeeded()
+            val nodeId = localPeerIdProvider()
+            val result = database.inWriteTx { block(nodeId) }
+            if (didChange(result)) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            result
         }
-        return result
-    }
 }

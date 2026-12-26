@@ -1,5 +1,7 @@
 package com.grayvines.roche.ui.queue
 
+import com.grayvines.roche.data.ArchiveRevisionStamp
+import com.grayvines.roche.data.SLICE_KEY_STARRED
 import com.grayvines.roche.data.StarredDomainData
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.settings.Settings
@@ -7,9 +9,11 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.shell.DestinationUiEnv
+import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.StarredUiState
-import com.grayvines.roche.ui.shell.applyOptimisticFavorites
-import com.grayvines.roche.ui.shell.stateInDestination
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,12 +30,18 @@ internal class StarredDestinationController(
 ) {
     private val starredAndOptFlow =
         combine(
-                env.domainStreams.starred
-                    .map<StarredDomainData, StarredDomainData?> { it }
-                    .onStart { emit(env.domainStreams.latestStarred) }
+                env.domainStreams.starredStamped
+                    .map<
+                        Pair<StarredDomainData, ArchiveRevisionStamp>,
+                        Pair<StarredDomainData?, ArchiveRevisionStamp>,
+                    > {
+                        it.first to it.second
+                    }
+                    .onStart { emit(env.domainStreams.latestStarred to ArchiveRevisionStamp.ZERO) }
                     .distinctUntilChanged(),
                 env.optimisticFavoritesFlow,
-                ::Pair,
+                env.optimisticArchivesFlow,
+                ::Triple,
             )
             .distinctUntilChanged()
 
@@ -48,29 +58,53 @@ internal class StarredDestinationController(
                 starredCollectionFlow,
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
                 env.inboxFeedsFeature.isManualRefreshing,
-                ::assembleState,
-            )
-            .distinctUntilChanged()
-            .stateInDestination(env) {
+            ) { starredAndOpt, settings, starredCollection, inFlightOffline, isManualRefreshing ->
                 assembleState(
-                    starredAndOpt =
-                        env.domainStreams.latestStarred to
-                            env.transientState.value.optimisticFavorites,
-                    settings = env.currentRedactedSettings(),
-                    starredCollection = catalogCollectionFeature.starredCollectionState.value,
-                    inFlightOfflineEntryIds = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                    isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
-                )
+                    starredAndOpt = starredAndOpt,
+                    settings = settings,
+                    starredCollection = starredCollection,
+                    inFlightOfflineEntryIds = inFlightOffline,
+                    isManualRefreshing = isManualRefreshing,
+                ) to starredAndOpt.first.second
             }
+            .distinctUntilChanged()
+            .stateInTrackedDestination(
+                env = env,
+                sliceKey = SLICE_KEY_STARRED,
+                snapshotNow = {
+                    assembleState(
+                        starredAndOpt =
+                            Triple(
+                                env.domainStreams.latestStarred to ArchiveRevisionStamp.ZERO,
+                                env.transientState.value.optimisticFavorites,
+                                env.transientState.value.optimisticArchives,
+                            ),
+                        settings = env.currentRedactedSettings(),
+                        starredCollection = catalogCollectionFeature.starredCollectionState.value,
+                        inFlightOfflineEntryIds =
+                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                        isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                    )
+                },
+                onCommitted = { stamp ->
+                    env.domainStreams.recordArchiveSliceCommitted(SLICE_KEY_STARRED, stamp)
+                },
+            )
 
     private fun assembleState(
-        starredAndOpt: Pair<StarredDomainData?, Map<String, Boolean>>,
+        starredAndOpt:
+            Triple<
+                Pair<StarredDomainData?, ArchiveRevisionStamp>,
+                Map<String, Boolean>,
+                Map<String, OptimisticEntryTriagePatch>,
+            >,
         settings: Settings,
         starredCollection: CatalogCollectionUiState,
         inFlightOfflineEntryIds: Set<String>,
         isManualRefreshing: Boolean,
     ): StarredUiState {
-        val (data, optimisticFavorites) = starredAndOpt
+        val (stampedData, optimisticFavorites, optimisticArchives) = starredAndOpt
+        val data = stampedData.first
         if (data == null) {
             return StarredUiState(
                 isInitialLoading = true,
@@ -80,17 +114,25 @@ internal class StarredDestinationController(
                 settings = settings,
             )
         }
-        val effectiveStarred = resolveEffectiveStarred(data.starredEntries, optimisticFavorites)
-        val byId = HashMap<String, InboxEntry>(data.entryById.size + effectiveStarred.size)
-        for ((id, entry) in data.entryById) {
-            val opt = optimisticFavorites[id]
-            byId[id] =
-                if (opt != null && entry.isFavorite != opt) entry.copy(isFavorite = opt) else entry
-        }
+        val effectiveStarred =
+            resolveEffectiveStarred(data.starredEntries, optimisticFavorites, optimisticArchives)
+        val overlaidById =
+            applyOptimisticEntryOverlaysById(
+                data.entryById,
+                optimisticFavorites,
+                optimisticArchives,
+            )
+        val byId = HashMap<String, InboxEntry>(overlaidById.size + effectiveStarred.size)
+        byId.putAll(overlaidById)
         for (entry in effectiveStarred) {
             byId[entry.id] = entry
         }
-        val starredIds = computeEffectiveStarredIds(data.allStarredEntryIds, optimisticFavorites)
+        val starredIds =
+            computeEffectiveStarredIds(
+                data.allStarredEntryIds,
+                optimisticFavorites,
+                optimisticArchives,
+            )
         return StarredUiState(
             isInitialLoading = false,
             starredEntries = effectiveStarred,
@@ -109,12 +151,16 @@ internal class StarredDestinationController(
     private fun computeEffectiveStarredIds(
         persistedIds: Set<String>,
         optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
     ): Set<String> {
-        if (optimisticFavorites.isEmpty()) return persistedIds
+        if (optimisticFavorites.isEmpty() && optimisticArchives.isEmpty()) return persistedIds
         val result = HashSet<String>(persistedIds.size + optimisticFavorites.size)
         result.addAll(persistedIds)
         for ((id, fav) in optimisticFavorites) {
             if (fav) result.add(id) else result.remove(id)
+        }
+        for ((id, patch) in optimisticArchives) {
+            if (patch.isDeleted) result.remove(id)
         }
         return result
     }
@@ -122,16 +168,24 @@ internal class StarredDestinationController(
     private fun resolveEffectiveStarred(
         loaded: List<InboxEntry>,
         optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
     ): List<InboxEntry> {
-        if (optimisticFavorites.isEmpty()) return loaded
+        if (optimisticFavorites.isEmpty() && optimisticArchives.isEmpty()) return loaded
         val retained =
-            applyOptimisticFavorites(loaded, optimisticFavorites)
+            applyOptimisticEntryOverlays(loaded, optimisticFavorites, optimisticArchives)
                 .filter { it.isFavorite }
                 .toMutableList()
         val presentIds = retained.mapTo(HashSet(retained.size)) { it.id }
         for ((id, fav) in optimisticFavorites) {
-            if (!fav || id in presentIds) continue
-            env.domainStreams.recentEntries.get(id)?.copy(isFavorite = true)?.let { candidate ->
+            val archivePatch = optimisticArchives[id]
+            val cached =
+                if (fav && id !in presentIds && archivePatch?.isDeleted != true) {
+                    env.domainStreams.recentEntries.get(id)
+                } else {
+                    null
+                }
+            if (cached != null) {
+                val candidate = (archivePatch?.applyTo(cached) ?: cached).copy(isFavorite = true)
                 retained.add(0, candidate)
                 presentIds.add(id)
             }

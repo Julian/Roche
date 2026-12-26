@@ -14,7 +14,6 @@ internal data class PlaybackHostCallbacks(
     val onOpenFullscreenPlayer: (entryId: String, closeReader: Boolean) -> Unit,
     val onCloseFullscreenPlayer: () -> Unit,
     val onClearAllModals: () -> Unit,
-    val onClearEntryContextModal: () -> Unit,
     val onClearPlayerModals: () -> Unit,
     val onCloseReaderForPlayback: (entryId: String) -> Unit,
     val onShowStatusMessage: (String) -> Unit,
@@ -52,20 +51,18 @@ internal class PlaybackFeatureController(
     }
 
     suspend fun playAudioEntry(entryId: String, openFullscreen: Boolean = true) {
-        val played =
-            playbackOrchestrator.playAudioEntry(
-                playerController = playerController,
-                entryId = entryId,
-                toggleIfCurrent = !openFullscreen,
-            )
-        if (!played) return
-        if (openFullscreen) {
-            callbacks.onCloseReaderForPlayback(entryId)
-            callbacks.onOpenFullscreenPlayer(entryId, true)
-            callbacks.onClearAllModals()
-        } else {
-            callbacks.onClearEntryContextModal()
-        }
+        playbackOrchestrator.playAudioEntry(
+            playerController = playerController,
+            entryId = entryId,
+            toggleIfCurrent = !openFullscreen,
+            onPlaybackStarted = {
+                if (openFullscreen) {
+                    callbacks.onCloseReaderForPlayback(entryId)
+                    callbacks.onOpenFullscreenPlayer(entryId, true)
+                    callbacks.onClearAllModals()
+                }
+            },
+        )
     }
 
     private suspend fun performTogglePlayPause() {
@@ -82,13 +79,17 @@ internal class PlaybackFeatureController(
 
     private suspend fun performSkipToNextQueuedAudio() {
         val wasIdle = !playerController.state.value.hasActiveEpisode
-        val started = playbackOrchestrator.performSkipToNextQueuedAudio(playerController)
-        if (started && wasIdle) {
-            playerController.state.value.currentEntryId?.let { activeId ->
-                callbacks.onOpenFullscreenPlayer(activeId, false)
-            }
-            callbacks.onClearPlayerModals()
-        }
+        playbackOrchestrator.performSkipToNextQueuedAudio(
+            playerController = playerController,
+            onPlaybackStarted = {
+                if (wasIdle) {
+                    playerController.state.value.currentEntryId?.let { activeId ->
+                        callbacks.onOpenFullscreenPlayer(activeId, false)
+                    }
+                    callbacks.onClearPlayerModals()
+                }
+            },
+        )
     }
 
     private suspend fun performSetSkipSilence(enabled: Boolean) {

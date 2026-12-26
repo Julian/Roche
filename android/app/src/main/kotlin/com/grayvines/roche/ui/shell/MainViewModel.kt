@@ -26,6 +26,7 @@ import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.BoardsDestinationController
 import com.grayvines.roche.ui.boards.BoardsUiState
+import com.grayvines.roche.ui.boards.observeSettledBoardDismissNarrow
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
@@ -222,7 +223,7 @@ internal constructor(
         )
 
     private val homeController = HomeDestinationController(destinationEnv, drawLauncherFeature)
-    private val inboxController = InboxDestinationController(destinationEnv)
+    internal val inboxController = InboxDestinationController(destinationEnv)
     private val boardsController = BoardsDestinationController(destinationEnv, boardsFeature)
     private val listsController =
         ListsDestinationController(destinationEnv, catalogCollectionFeature, drawLauncherFeature)
@@ -264,7 +265,7 @@ internal constructor(
     val settingsState: StateFlow<SettingsUiState> = settingsController.state
     val modalState: StateFlow<ModalUiState> = modalController.state
 
-    private val inboxReaderDelegate =
+    internal val inboxReaderDelegate =
         MainInboxReaderDelegate(
             host = this,
             queueFeature = queueFeature,
@@ -272,13 +273,13 @@ internal constructor(
             searchFeature = searchFeature,
             boardsFeature = boardsFeature,
         )
-    private val syncFeedDelegate =
+    internal val syncFeedDelegate =
         MainSyncFeedDelegate(
             host = this,
             settingsFeature = settingsFeature,
             antennaPodImport = antennaPodImport,
         )
-    private val catalogActionsDelegate =
+    internal val catalogActionsDelegate =
         MainCatalogActionsDelegate(
             host = this,
             rankSessionFeature = rankSessionFeature,
@@ -305,6 +306,8 @@ internal constructor(
         observeActiveEpisodeNotes()
         observeActiveCollectionDraws()
         observeSettledStars()
+        observeSettledArchives()
+        observeSettledBoards()
         observeRemovedActiveReader()
         restoredNavState?.let(::restoreNavigationSideEffects)
     }
@@ -345,7 +348,30 @@ internal constructor(
             observeSettledStarEntriesNarrow(
                 transientState = transientState,
                 domainStreams = repository.domainStreams,
-                onSettled = inboxReaderDelegate::reconcileOptimisticStars,
+                finishTick = inboxReaderDelegate.starSettlementTick,
+                onCheckSettlement = inboxReaderDelegate::reconcileOptimisticStars,
+            )
+        }
+    }
+
+    private fun observeSettledArchives() {
+        viewModelScope.launch {
+            observeSettledArchiveEntriesNarrow(
+                transientState = transientState,
+                domainStreams = repository.domainStreams,
+                finishTick = inboxReaderDelegate.archiveSettlementTick,
+                onCheckSettlement = inboxReaderDelegate::reconcileOptimisticArchives,
+            )
+        }
+    }
+
+    private fun observeSettledBoards() {
+        viewModelScope.launch {
+            observeSettledBoardDismissNarrow(
+                boardsState = boardsFeature.state,
+                domainStreams = repository.domainStreams,
+                finishTick = boardsFeature.dismissSettlementTick,
+                onCheckSettlement = boardsFeature::reconcileOptimisticDismiss,
             )
         }
     }
@@ -547,17 +573,10 @@ internal constructor(
     }
 
     private fun handleMutationAction(action: MainAction.Mutation) {
-        val optimisticStarOp =
-            when (action) {
-                is MainAction.ToggleStar ->
-                    resolveCurrentFavoriteState(action.entryId)?.let { currentFav ->
-                        inboxReaderDelegate.prepareOptimisticToggleStar(action.entryId, currentFav)
-                    }
-                is MainAction.UndoLastArchive -> inboxReaderDelegate.prepareOptimisticStarUndo()
-                else -> null
-            }
-        if (optimisticStarOp != null) {
-            viewModelScope.launch { optimisticStarOp() }
+        dismissSheetImmediatelyForMutation(this, action)
+        val optimisticOp = prepareOptimisticMutationForHost(this, action)
+        if (optimisticOp != null) {
+            viewModelScope.launch { optimisticOp() }
             return
         }
         viewModelScope.launch { executeMutation(action) }
@@ -577,18 +596,33 @@ internal constructor(
         }
     }
 
-    private fun resolveCurrentFavoriteState(entryId: String): Boolean? =
+    internal fun resolveCurrentFavoriteState(entryId: String): Boolean? =
         transientState.value.optimisticFavorites[entryId] ?: peekCachedEntry(entryId)?.isFavorite
 
     internal fun peekCachedEntry(entryId: String): InboxEntry? =
         repository.domainStreams.recentEntries.get(entryId)
 
+    internal suspend fun awaitPendingArchiveWrites() {
+        inboxReaderDelegate.awaitPendingArchiveWrites()
+    }
+
     internal suspend fun cleanupRemovedEntries(
         removedIds: Set<String>,
         evictFromAudioQueue: Boolean = true,
+        evictFromRecentCache: Boolean = true,
+        closeUiForIds: Set<String> = removedIds,
     ) {
-        repository.domainStreams.recentEntries.removeAll(removedIds)
-        cleanupRemovedEntriesForHost(this, removedIds, evictFromAudioQueue = evictFromAudioQueue)
+        if (evictFromRecentCache) {
+            repository.domainStreams.recentEntries.removeAll(removedIds)
+            searchFeature.removeWorkspaceSearchEntries(removedIds)
+            inboxController.removeRetainedEntries(removedIds)
+        }
+        cleanupRemovedEntriesForHost(
+            host = this,
+            removedIds = removedIds,
+            evictFromAudioQueue = evictFromAudioQueue,
+            closeUiForIds = closeUiForIds,
+        )
     }
 
     internal suspend fun exportOpmlXml(): Result<String> = repository.feeds.exportOpml()

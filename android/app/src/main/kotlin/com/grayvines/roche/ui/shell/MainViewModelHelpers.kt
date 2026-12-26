@@ -43,6 +43,55 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal fun MainViewModel.showStatusMessageReturningSeq(message: String): Long {
+    var seq = 0L
+    updateTransient { current ->
+        val nextSeq = current.messageSequence + 1
+        seq = nextSeq
+        current.copy(
+            undoEvent = null,
+            statusBanner = message,
+            messageSequence = nextSeq,
+        )
+    }
+    return seq
+}
+
+internal fun MainViewModel.showCompletionStatusIfNoNewerUndo(message: String, startedSeq: Long) {
+    updateTransient { current ->
+        if (current.messageSequence != startedSeq && current.undoEvent != null) {
+            current
+        } else {
+            current.copy(
+                undoEvent = null,
+                statusBanner = message,
+                messageSequence = current.messageSequence + 1,
+            )
+        }
+    }
+}
+
+internal fun MainViewModel.clearStatusBannerIfMatching(expected: String, expectedSeq: Long) {
+    updateTransient { current ->
+        if (current.statusBanner == expected && current.messageSequence == expectedSeq) {
+            current.copy(statusBanner = null)
+        } else {
+            current
+        }
+    }
+}
+
+internal fun MainViewModel.clearUndoEventIfMatching(predicate: (UndoActionKind) -> Boolean) {
+    updateTransient { current ->
+        val kind = current.undoEvent?.kind
+        if (kind != null && predicate(kind)) {
+            current.copy(undoEvent = null)
+        } else {
+            current
+        }
+    }
+}
+
 internal fun restoreSavedNavigationState(
     savedStateHandle: SavedStateHandle
 ): SavedNavigationUiState? {
@@ -186,35 +235,22 @@ private fun closeActiveReaders(
 internal suspend fun observeSettledStarEntriesNarrow(
     transientState: StateFlow<TransientUiState>,
     domainStreams: DomainStreams,
-    onSettled: (Map<String, Boolean>) -> Unit,
+    finishTick: StateFlow<Long>,
+    onCheckSettlement: () -> Unit,
 ) {
     transientState
-        .map { it.optimisticFavorites.keys }
+        .map { it.optimisticFavorites.isNotEmpty() }
         .distinctUntilChanged()
-        .flatMapLatest { keys ->
-            if (keys.isEmpty()) {
+        .flatMapLatest { hasOptimistic ->
+            if (!hasOptimistic) {
                 emptyFlow()
             } else {
-                val idList = keys.toList()
-                combine(domainStreams.starSettlementStamp, domainStreams.hydrationRevision) { s, h
-                        ->
-                        s to h
-                    }
-                    .conflate()
-                    .map {
-                        val starred = domainStreams.dao.getStarredEntryIdsIn(idList).toHashSet()
-                        buildMap {
-                            for (id in idList) {
-                                val persistedFav = id in starred
-                                if (domainStreams.isStarSettledInActiveSlices(id, persistedFav)) {
-                                    put(id, persistedFav)
-                                }
-                            }
-                        }
-                    }
+                combine(domainStreams.hydrationRevision, finishTick) { hydration, tick ->
+                    hydration to tick
+                }
             }
         }
-        .collect(onSettled)
+        .collect { onCheckSettlement() }
 }
 
 internal suspend fun findMissingRestoredSelectionNarrow(
@@ -251,6 +287,7 @@ internal fun createBoardsFeatureForHost(
         boardRepository = host.repository.boards,
         catalog = host.repository.catalog,
         latestBoards = { host.repository.domainStreams.latestBoards },
+        domainStreams = host.repository.domainStreams,
         onCloseBoardContext = { bId, extId ->
             host.updateActiveModal { it.clearBoardContextIfMatching(bId, extId) }
         },
@@ -264,6 +301,15 @@ internal fun createBoardsFeatureForHost(
         onCloseBoardReader = host.navController::closeBoardReader,
         onCloseBoardReaderIfBoardMatches = host.navController::closeBoardReaderIfMatches,
         onShowStatusMessage = host::showStatusMessage,
+        onShowCompletionMessage = host::showCompletionStatusIfNoNewerUndo,
+        onClearStaleBoardUndo = { bId, extId ->
+            host.clearUndoEventIfMatching { kind ->
+                kind is UndoActionKind.RestoreBoardDismiss &&
+                    kind.boardId == bId &&
+                    kind.externalId == extId
+            }
+        },
+        currentMessageSequence = { host.currentTransientState().messageSequence },
         onShowUndoAction = host::showUndoAction,
         onOpenRankSession = onOpenRankSession,
         initialState =
@@ -300,7 +346,6 @@ internal fun createPlaybackControllerForHost(host: MainViewModel): PlaybackFeatu
                 onOpenFullscreenPlayer = host.navController::openFullscreenPlayer,
                 onCloseFullscreenPlayer = host.navController::closeFullscreenPlayer,
                 onClearAllModals = { host.updateActiveModal { null } },
-                onClearEntryContextModal = { host.updateActiveModal { it.clearEntryContext() } },
                 onClearPlayerModals = { host.updateActiveModal { it.clearIfPlayerSheet() } },
                 onCloseReaderForPlayback = { entryId ->
                     host.readerFeature.closeReaderKeepingNotesFor(entryId)
@@ -317,7 +362,6 @@ internal fun createQueueFeatureForHost(host: MainViewModel): QueueFeatureModel =
         audioQueue = host.repository.audioQueue,
         playerController = host.playerController,
         playbackOrchestrator = host.playbackOrchestrator,
-        onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
         onShowStatusMessage = host::showStatusMessage,
         onShowUndoAction = host::showUndoAction,
         onRefreshOfflineSizes = host::refreshOfflineSizes,
@@ -332,7 +376,6 @@ internal fun createCastControllerForHost(
         castSessionManager = castSessionManager,
         smartTubeController = smartTubeController,
         showStatusMessage = host::showStatusMessage,
-        onCloseContextSheet = { host.updateActiveModal { it.clearEntryContext() } },
         onPauseLocalAudio = {
             if (host.playerController.state.value.isPlaying) {
                 host.playerController.togglePlayPause(smartRewindEnabled = false)
@@ -425,19 +468,21 @@ internal suspend fun cleanupRemovedEntriesForHost(
     host: MainViewModel,
     removedIds: Set<String>,
     evictFromAudioQueue: Boolean = true,
+    closeUiForIds: Set<String> = removedIds,
 ) {
     if (removedIds.isEmpty()) return
     if (evictFromAudioQueue) {
         evictRemovedEntriesFromAudioQueue(host, removedIds)
     }
-    val clearingActivePlayer = host.playerController.state.value.currentEntryId in removedIds
+    if (closeUiForIds.isEmpty()) return
+    val clearingActivePlayer = host.playerController.state.value.currentEntryId in closeUiForIds
     if (clearingActivePlayer) {
         host.playerController.stopAndClear()
     }
-    host.readerFeature.clearRemovedEntries(removedIds)
-    host.navController.clearRemovedEntries(removedIds, clearingActivePlayer)
+    host.readerFeature.clearRemovedEntries(closeUiForIds)
+    host.navController.clearRemovedEntries(closeUiForIds, clearingActivePlayer)
     host.updateActiveModal { modal ->
-        modal.clearForRemovedEntries(removedIds, clearingActivePlayer)
+        modal.clearForRemovedEntries(closeUiForIds, clearingActivePlayer)
     }
 }
 

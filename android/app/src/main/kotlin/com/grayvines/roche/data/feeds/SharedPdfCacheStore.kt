@@ -49,7 +49,7 @@ internal class SharedPdfCacheStore(
                     )
                 }
             if (copied) {
-                writeLock.withLock { dao.updateItemCachedOffline(itemId, true) }
+                writeLock.withBackgroundLock { dao.updateItemCachedOffline(itemId, true) }
             }
             copied
         }

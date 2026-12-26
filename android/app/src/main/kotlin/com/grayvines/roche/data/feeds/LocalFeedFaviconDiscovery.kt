@@ -166,7 +166,7 @@ internal suspend fun discoverFeedFaviconIfMissing(
     }
     cooldown.clear(feed.id, feed.url)
     val persisted =
-        writeLock.withWriteTx(dao) {
+        writeLock.withBackgroundWriteTx(dao) {
             dao.updateFeedThumbnailIfMissingInTx(
                 feedId = feed.id,
                 thumbnailUrl = discovered,

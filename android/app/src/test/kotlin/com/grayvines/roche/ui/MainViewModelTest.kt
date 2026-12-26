@@ -996,6 +996,7 @@ class MainViewModelTest {
             viewModel.playerState.first { it.currentEntryId == null }
             viewModel.queueState.first { it.queueEntries.map { e -> e.id } == listOf("ep-3") }
             viewModel.inboxState.first { it.visibleEntries.none { e -> e.id == "ep-1" } }
+            viewModel.transientState.first { it.optimisticArchives.isEmpty() }
             assertTrue(requireNotNull(repository.inbox.loadInboxEntry("ep-1")).isArchived)
 
             inboxJob.cancel()

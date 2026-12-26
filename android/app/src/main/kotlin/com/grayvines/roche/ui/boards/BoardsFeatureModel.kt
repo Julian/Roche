@@ -1,10 +1,11 @@
 package com.grayvines.roche.ui.boards
 
+import com.grayvines.roche.core.KeyedMutexMap
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.deterministicBoardId
-import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.BoardRepository
+import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.boards.BOARD_DEFAULT_PAGE_SIZE
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardPageResult
@@ -38,6 +39,7 @@ internal data class BoardsFeatureState(
     val selectedReaderExternalId: String? = null,
     val readerState: BoardReaderUiState? = null,
     val retainedBoardReader: RetainedBoardReaderEntry? = null,
+    val optimisticDismissByKey: Map<Pair<String, String>, OptimisticBoardDismissPatch> = emptyMap(),
 )
 
 internal class BoardsFeatureModel(
@@ -45,6 +47,7 @@ internal class BoardsFeatureModel(
     private val boardRepository: BoardRepository,
     private val catalog: CatalogStore,
     private val latestBoards: () -> ProjectedBoardsSnapshot? = { null },
+    private val domainStreams: DomainStreams? = null,
     private val onCloseBoardContext: (boardId: String, externalId: String) -> Unit = { _, _ -> },
     private val onCloseDeletedBoardModals: (boardId: String) -> Unit = {},
     private val onCloseAddBoardSheet: () -> Unit = {},
@@ -52,6 +55,11 @@ internal class BoardsFeatureModel(
     private val onCloseBoardReader: () -> Unit = {},
     private val onCloseBoardReaderIfBoardMatches: (boardId: String) -> Unit = {},
     private val onShowStatusMessage: (String) -> Unit = {},
+    private val onShowCompletionMessage: (String, Long) -> Unit = { msg, _ ->
+        onShowStatusMessage(msg)
+    },
+    private val onClearStaleBoardUndo: (boardId: String, externalId: String) -> Unit = { _, _ -> },
+    private val currentMessageSequence: () -> Long = { 0L },
     private val onShowUndoAction: (UndoActionEvent) -> Unit = {},
     private val onOpenRankSession:
         suspend (collectionIdOrSlug: String, focusEntryId: String) -> Boolean =
@@ -65,7 +73,55 @@ internal class BoardsFeatureModel(
 
     private val activePromotionKeysLock = Any()
     private val activePromotionKeys = HashSet<Pair<String, String>>()
+    private val itemLocks = KeyedMutexMap<Pair<String, String>>()
+    private val dismissCoordinator = OptimisticBoardDismissCoordinator(itemLocks, domainStreams)
     private var readerLoadJob: Job? = null
+
+    val dismissSettlementTick: StateFlow<Long>
+        get() = dismissCoordinator.finishTick
+
+    fun prepareOptimisticDismiss(action: MainAction.DismissBoardItem): suspend () -> Unit =
+        prepareOptimisticBoardDismissOp(optimisticDismissEnv(), action)
+
+    fun prepareOptimisticUndismiss(action: MainAction.UndismissBoardItem): suspend () -> Unit =
+        prepareOptimisticBoardUndismissOp(
+            env = optimisticDismissEnv(),
+            boardId = action.boardId,
+            externalId = action.externalId,
+            itemUrl = action.itemUrl,
+        )
+
+    fun prepareOptimisticUndoDismiss(kind: UndoActionKind.RestoreBoardDismiss): suspend () -> Unit =
+        prepareOptimisticBoardUndismissOp(
+            env = optimisticDismissEnv(),
+            boardId = kind.boardId,
+            externalId = kind.externalId,
+            itemUrl = kind.itemUrl,
+        )
+
+    fun reconcileOptimisticDismiss() {
+        dismissCoordinator.reconcile(_state)
+    }
+
+    private fun optimisticDismissEnv(): OptimisticBoardDismissEnv =
+        OptimisticBoardDismissEnv(
+            state = _state,
+            coordinator = dismissCoordinator,
+            boardRepository = boardRepository,
+            domainStreams = domainStreams,
+            latestBoards = latestBoards,
+            resolveItemUrl = { boardId, externalId, explicitUrl ->
+                explicitUrl ?: resolveCurrentItem(boardId, externalId, null)?.url
+            },
+            cancelBoardReaderLoad = ::cancelBoardReaderLoad,
+            onCloseBoardReader = onCloseBoardReader,
+            onCloseBoardContext = onCloseBoardContext,
+            onShowStatusMessage = onShowStatusMessage,
+            onShowCompletionMessage = onShowCompletionMessage,
+            onClearStaleBoardUndo = onClearStaleBoardUndo,
+            currentMessageSequence = currentMessageSequence,
+            onShowUndoAction = onShowUndoAction,
+        )
 
     fun handleUiAction(action: MainAction.BoardUi) {
         when (action) {
@@ -127,14 +183,6 @@ internal class BoardsFeatureModel(
         }
         _state.update { current ->
             applyPrunedBoardSelection(current, missingBoardId, missingBoardReaderId)
-        }
-    }
-
-    fun restoreDismissedBoardItem(boardId: String, externalId: String) {
-        _state.update { current ->
-            patchBoardItemInState(current, boardId, externalId) {
-                it.copy(dismissedAt = null, isDismissedInFeed = false)
-            }
         }
     }
 
@@ -200,14 +248,9 @@ internal class BoardsFeatureModel(
         when (action) {
             is MainAction.MarkBoardItemSeen ->
                 boardRepository.markBoardItemSeen(action.boardId, action.externalId)
-            is MainAction.DismissBoardItem ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performDismissItem(action)
-                }
+            is MainAction.DismissBoardItem -> performDismissItem(action)
             is MainAction.UndismissBoardItem ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performUndismissItem(action.boardId, action.externalId, action.itemUrl)
-                }
+                performUndismissItem(action.boardId, action.externalId, action.itemUrl)
             is MainAction.ToggleBoardItemStar ->
                 withItemPromotionGuard(action.boardId, action.externalId) {
                     performToggleStar(action)
@@ -268,7 +311,7 @@ internal class BoardsFeatureModel(
             }
         if (!acquired) return
         try {
-            block()
+            itemLocks.withKeyLock(key) { block() }
         } finally {
             synchronized(activePromotionKeysLock) {
                 activePromotionKeys.remove(key)
@@ -497,52 +540,7 @@ internal class BoardsFeatureModel(
     }
 
     private suspend fun performDismissItem(action: MainAction.DismissBoardItem) {
-        val effectiveUrl =
-            action.itemUrl ?: resolveCurrentItem(action.boardId, action.externalId, null)?.url
-        boardRepository.dismissBoardItem(action.boardId, action.externalId, effectiveUrl)
-        val dismissedIso = nowUtcIso()
-        val closingReader =
-            action.closeReaderIfOpen &&
-                _state.value.selectedReaderBoardId == action.boardId &&
-                _state.value.selectedReaderExternalId == action.externalId
-        if (closingReader) {
-            cancelBoardReaderLoad()
-        }
-        val snap = latestBoards()
-        _state.update { current ->
-            val patched =
-                patchBoardItemInState(current, action.boardId, action.externalId) {
-                    it.copy(dismissedAt = dismissedIso)
-                }
-            if (closingReader) {
-                val retained =
-                    snapshotRetainedBoardReader(patched, snap) ?: patched.retainedBoardReader
-                patched.copy(
-                    selectedReaderBoardId = null,
-                    selectedReaderExternalId = null,
-                    readerState = null,
-                    retainedBoardReader = retained,
-                )
-            } else {
-                patched
-            }
-        }
-        if (closingReader) {
-            onCloseBoardReader()
-        }
-        onCloseBoardContext(action.boardId, action.externalId)
-        onShowUndoAction(
-            UndoActionEvent(
-                message =
-                    "Dismissed \"${stripInlineMathDelimiters(action.title).take(SNACKBAR_TITLE_LIMIT)}\"",
-                kind =
-                    UndoActionKind.RestoreBoardDismiss(
-                        boardId = action.boardId,
-                        externalId = action.externalId,
-                        itemUrl = effectiveUrl,
-                    ),
-            )
-        )
+        prepareOptimisticDismiss(action).invoke()
     }
 
     private suspend fun performUndismissItem(
@@ -550,11 +548,13 @@ internal class BoardsFeatureModel(
         externalId: String,
         itemUrl: String? = null,
     ) {
-        val effectiveUrl = itemUrl ?: resolveCurrentItem(boardId, externalId, null)?.url
-        boardRepository.undismissBoardItem(boardId, externalId, effectiveUrl)
-        restoreDismissedBoardItem(boardId, externalId)
-        onCloseBoardContext(boardId, externalId)
-        onShowStatusMessage("Restored story")
+        prepareOptimisticBoardUndismissOp(
+                env = optimisticDismissEnv(),
+                boardId = boardId,
+                externalId = externalId,
+                itemUrl = itemUrl,
+            )
+            .invoke()
     }
 
     private fun promoteEnv(): BoardItemPromoteEnv =
@@ -603,13 +603,9 @@ internal class BoardsFeatureModel(
     private fun patchTrackedBoardItem(
         boardId: String,
         externalId: String,
-        closeContext: Boolean = false,
         transform: (BoardItemView) -> BoardItemView,
     ) {
         _state.update { current -> patchBoardItemInState(current, boardId, externalId, transform) }
-        if (closeContext) {
-            onCloseBoardContext(boardId, externalId)
-        }
     }
 }
 

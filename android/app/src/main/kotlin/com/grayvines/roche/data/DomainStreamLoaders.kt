@@ -196,7 +196,7 @@ internal suspend fun loadEntryContextModalDataFromDao(
             base
         }
     }
-    val feedsAndTags = loadFeedsAndTagsDomainData(dao)
+    val feedsAndTags = loadLightweightFeedsAndTags(dao, includeTagUnreadCounts = false)
     val audioQueueIds = dao.getAudioQueueEntryIds()
     val isInWant = dao.getWantEntryIdsIn(listOf(entryId)).isNotEmpty()
     EntryContextModalData(

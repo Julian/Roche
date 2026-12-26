@@ -20,6 +20,7 @@ import com.grayvines.roche.core.splitHierarchicalUrl
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.DbWritePriority
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
@@ -53,6 +54,7 @@ internal suspend fun hydrateArticleHtmlOnDevice(
     publicWebFetcher: PublicWebFetcher,
     item: InboxItemRow,
     shouldPersist: () -> Boolean = { true },
+    writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
 ): InboxItemRow? {
     if (!item.contentHtml.isNullOrBlank()) return null
     return fetchFullArticleOnDevice(
@@ -65,6 +67,7 @@ internal suspend fun hydrateArticleHtmlOnDevice(
         markDirty = false,
         nodeId = DEFAULT_LOCAL_HLC_NODE,
         shouldPersist = shouldPersist,
+        writePriority = writePriority,
     )
 }
 
@@ -80,6 +83,7 @@ internal suspend fun fetchFullArticleOnDevice(
     throwOnFetchFailure: Boolean = false,
     shouldPersist: () -> Boolean = { true },
     afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)? = null,
+    writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
 ): InboxItemRow? {
     if (!isExtractableArticleForReader(item)) return null
     val url = item.url.trim()
@@ -95,6 +99,7 @@ internal suspend fun fetchFullArticleOnDevice(
                 nodeId = nodeId,
                 throwOnFetchFailure = throwOnFetchFailure,
                 shouldPersist = shouldPersist,
+                writePriority = writePriority,
             )
             return null
         }
@@ -109,6 +114,7 @@ internal suspend fun fetchFullArticleOnDevice(
             error = createUnextractableFetchError(),
             markDirty = markDirty,
             nodeId = nodeId,
+            writePriority = writePriority,
         )
     }
     val existingPlainLen =
@@ -131,6 +137,7 @@ internal suspend fun fetchFullArticleOnDevice(
             nodeId = nodeId,
             shouldPersist = shouldPersist,
             afterPersistInTx = afterPersistInTx,
+            writePriority = writePriority,
         )
     } else {
         null
@@ -147,6 +154,7 @@ private suspend fun handleDirectArticleFetchFailure(
     nodeId: String,
     throwOnFetchFailure: Boolean,
     shouldPersist: () -> Boolean,
+    writePriority: DbWritePriority,
 ) {
     if ((onlyIfBlank || item.contentHtml.isNullOrBlank()) && shouldPersist()) {
         recordDirectArticleFetchError(
@@ -156,6 +164,7 @@ private suspend fun handleDirectArticleFetchFailure(
             error = classifyArticleFetchError(failure),
             markDirty = markDirty,
             nodeId = nodeId,
+            writePriority = writePriority,
         )
     }
     if (throwOnFetchFailure) {
@@ -170,10 +179,11 @@ private suspend fun recordDirectArticleFetchError(
     error: CoreArticleFetchError?,
     markDirty: Boolean,
     nodeId: String,
+    writePriority: DbWritePriority,
 ) {
     if (error == null) return
     runSuspendCatching {
-        writeLock.withLock {
+        writeLock.withLock(writePriority) {
             dao.recordEntryFetchError(
                 entryId = itemId,
                 error = error,
@@ -312,8 +322,9 @@ private suspend fun persistOnDeviceHydratedArticle(
     nodeId: String,
     shouldPersist: () -> Boolean,
     afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)?,
+    writePriority: DbWritePriority,
 ): InboxItemRow? =
-    writeLock.withWriteTx(dao) {
+    writeLock.withWriteTx(dao, writePriority) {
         val snapshot = extracted.first
         val bodyHtml = snapshot.contentHtml?.takeIf { it.isNotBlank() }
         val latest = if (shouldPersist() && bodyHtml != null) dao.getItemById(itemId) else null

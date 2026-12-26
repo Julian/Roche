@@ -3,8 +3,6 @@ package com.grayvines.roche.media
 import com.grayvines.roche.core.resolveSafeChildFile
 import com.grayvines.roche.core.sanitizeCacheFileName
 import java.io.File
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 internal const val ITEMS_SUBDIR = "items"
 internal const val ITEM_IMAGES_SUBDIR = "images"
@@ -117,32 +115,5 @@ internal fun cleanupLegacyThumbnailCacheDir(offlineCacheRoot: File?): Boolean {
     return runCatching { legacyDir.deleteRecursively() }.getOrDefault(false)
 }
 
-/** Reference-counted per-key coroutine mutex map that evicts idle entries automatically. */
-internal class KeyedMutexMap {
-    private val guard = Any()
-    private val locks = HashMap<String, Entry>()
-
-    private class Entry {
-        val mutex = Mutex()
-        var waiters: Int = 0
-    }
-
-    internal suspend fun <T> withKeyLock(key: String, block: suspend () -> T): T {
-        val entry =
-            synchronized(guard) {
-                val existing = locks.getOrPut(key) { Entry() }
-                existing.waiters++
-                existing
-            }
-        return try {
-            entry.mutex.withLock { block() }
-        } finally {
-            synchronized(guard) {
-                entry.waiters--
-                if (entry.waiters == 0) {
-                    locks.remove(key, entry)
-                }
-            }
-        }
-    }
-}
+/** Reference-counted per-key coroutine mutex map for media item/image keys. */
+internal typealias KeyedMutexMap = com.grayvines.roche.core.KeyedMutexMap<String>

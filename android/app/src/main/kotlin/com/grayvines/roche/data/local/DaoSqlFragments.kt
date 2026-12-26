@@ -651,8 +651,8 @@ private const val LIVE_INBOX_RAW_PREVIEW_COLUMNS =
 internal const val LIVE_RAW_PREVIEW_BY_IDS_SQL =
     "$LIVE_INBOX_RAW_PREVIEW_COLUMNS$INBOX_FROM_WHERE AND e.id IN (:ids)"
 
-internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
-    "SELECT COUNT(*) FROM entry_state es " +
+private const val COUNT_VISIBLE_UNREAD_INBOX_BODY =
+    "FROM entry_state es " +
         "INNER JOIN entries e ON e.id = es.entryId " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
@@ -663,6 +663,12 @@ internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
         "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
+
+internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
+    "SELECT COUNT(*) $COUNT_VISIBLE_UNREAD_INBOX_BODY"
+
+internal const val VISIBLE_UNREAD_INBOX_IDS_IN_SQL =
+    "SELECT e.id $COUNT_VISIBLE_UNREAD_INBOX_BODY AND e.id IN (:ids)"
 
 internal const val VISIBLE_UNREAD_INBOX_IDS_SQL =
     "SELECT e.id FROM entry_state es " +

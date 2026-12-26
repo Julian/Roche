@@ -1,19 +1,25 @@
 package com.grayvines.roche.ui.reader
 
+import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ReaderDomainData
+import com.grayvines.roche.data.SLICE_KEY_READER
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.ui.shell.DestinationUiEnv
+import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.activeTab
-import com.grayvines.roche.ui.shell.applyOptimisticFavorites
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
+import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.applySingleEntryOverlays
 import com.grayvines.roche.ui.shell.isSearchOpen
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedReaderEntryId
 import com.grayvines.roche.ui.shell.selectedTag
-import com.grayvines.roche.ui.shell.stateInDestination
+import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -50,15 +56,16 @@ internal class ReaderDestinationController(
     private val readerDataWithOptFlow =
         combine(
                 env.domainStreams
-                    .reader(
+                    .readerStamped(
                         targetEntryIdsFlow = targetEntryIdsFlow,
                         selectedFeedIdFlow =
                             env.navBackStack.map { it.selectedFeedId }.distinctUntilChanged(),
                     )
-                    .onStart { emit(buildFallbackReaderData()) }
+                    .onStart { emit(buildFallbackReaderData() to ArchiveRevisionStamp.ZERO) }
                     .distinctUntilChanged(),
                 env.optimisticFavoritesFlow,
-                ::Pair,
+                env.optimisticArchivesFlow,
+                ::Triple,
             )
             .distinctUntilChanged()
 
@@ -69,19 +76,33 @@ internal class ReaderDestinationController(
                 readerFeature.state,
                 env.navBackStack.map { it.toReaderNavContext() }.distinctUntilChanged(),
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
-                ::assembleState,
-            )
-            .distinctUntilChanged()
-            .stateInDestination(env) {
-                assembleState(
-                    dataAndOpt =
-                        buildFallbackReaderData() to env.transientState.value.optimisticFavorites,
-                    settings = env.currentRedactedSettings(),
-                    reader = readerFeature.state.value,
-                    nav = env.navBackStack.value.toReaderNavContext(),
-                    inFlightOfflineEntryIds = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                )
+            ) { dataAndOpt, settings, reader, nav, inFlightOffline ->
+                assembleState(dataAndOpt, settings, reader, nav, inFlightOffline) to
+                    dataAndOpt.first.second
             }
+            .distinctUntilChanged()
+            .stateInTrackedDestination(
+                env = env,
+                sliceKey = SLICE_KEY_READER,
+                snapshotNow = {
+                    assembleState(
+                        dataAndOpt =
+                            Triple(
+                                buildFallbackReaderData() to ArchiveRevisionStamp.ZERO,
+                                env.transientState.value.optimisticFavorites,
+                                env.transientState.value.optimisticArchives,
+                            ),
+                        settings = env.currentRedactedSettings(),
+                        reader = readerFeature.state.value,
+                        nav = env.navBackStack.value.toReaderNavContext(),
+                        inFlightOfflineEntryIds =
+                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                    )
+                },
+                onCommitted = { stamp ->
+                    env.domainStreams.recordArchiveSliceCommitted(SLICE_KEY_READER, stamp)
+                },
+            )
 
     private fun buildFallbackReaderData(): ReaderDomainData {
         val targetIds =
@@ -126,43 +147,49 @@ internal class ReaderDestinationController(
     }
 
     private fun assembleState(
-        dataAndOpt: Pair<ReaderDomainData, Map<String, Boolean>>,
+        dataAndOpt:
+            Triple<
+                Pair<ReaderDomainData, ArchiveRevisionStamp>,
+                Map<String, Boolean>,
+                Map<String, OptimisticEntryTriagePatch>,
+            >,
         settings: Settings,
         reader: ReaderFeatureState,
         nav: ReaderNavContext,
         inFlightOfflineEntryIds: Set<String>,
     ): ReaderUiState {
-        val (data, optimisticFavorites) = dataAndOpt
+        val (stampedData, optimisticFavorites, optimisticArchives) = dataAndOpt
+        val data = stampedData.first
         val effectiveById =
-            if (optimisticFavorites.isEmpty()) {
-                data.entryById
-            } else {
-                data.entryById.mapValues { (id, entry) ->
-                    val opt = optimisticFavorites[id]
-                    if (opt != null && entry.isFavorite != opt) {
-                        entry.copy(isFavorite = opt)
-                    } else {
-                        entry
-                    }
-                }
-            }
-        val effectiveQueue = applyOptimisticFavorites(data.queueEntries, optimisticFavorites)
+            applyOptimisticEntryOverlaysById(
+                data.entryById,
+                optimisticFavorites,
+                optimisticArchives,
+            )
+        val effectiveQueue =
+            applyOptimisticEntryOverlays(data.queueEntries, optimisticFavorites, optimisticArchives)
+                .filter { !it.isArchived && !it.isFinished && it.isPlayableAudio }
         val selectedId = nav.selectedReaderEntryId
-        val activeEntry = selectedId?.let { id ->
-            val base = effectiveById[id] ?: env.domainStreams.recentEntries.get(id)
-            base?.let { entry ->
-                val full =
-                    reader.readerContent?.takeIf { it.itemId == entry.id }
-                        ?: reader.activePlayerNotesContent?.takeIf { it.itemId == entry.id }
-                entry.mergeReaderContent(full)
-            }
-        }
+        val activeEntry =
+            resolveActiveReaderEntry(
+                selectedId = selectedId,
+                effectiveById = effectiveById,
+                reader = reader,
+                optimisticFavorites = optimisticFavorites,
+                optimisticArchives = optimisticArchives,
+            )
         val entryMapWithActive =
             if (activeEntry != null && activeEntry.id !in effectiveById) {
                 effectiveById + (activeEntry.id to activeEntry)
             } else {
                 effectiveById
             }
+        val effectiveBundles =
+            overlaySimulcastBundles(
+                data.simulcastBundlesByEntryId,
+                optimisticFavorites,
+                optimisticArchives,
+            )
         return ReaderUiState(
             selectedReaderEntryId = selectedId,
             activeReaderEntry = activeEntry,
@@ -183,9 +210,70 @@ internal class ReaderDestinationController(
                 data.selectedFeedTitle
                     ?: data.feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
             selectedTag = nav.selectedTag,
-            simulcastBundlesByEntryId = data.simulcastBundlesByEntryId,
+            simulcastBundlesByEntryId = effectiveBundles,
             settings = settings,
         )
+    }
+
+    private fun resolveActiveReaderEntry(
+        selectedId: String?,
+        effectiveById: Map<String, InboxEntry>,
+        reader: ReaderFeatureState,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+    ): InboxEntry? {
+        val id = selectedId ?: return null
+        val archivePatch = optimisticArchives[id]
+        val base =
+            if (archivePatch?.isDeleted == true) {
+                null
+            } else {
+                effectiveById[id]
+                    ?: env.domainStreams.recentEntries.get(id)?.let { cached ->
+                        applySingleEntryOverlays(cached, archivePatch, optimisticFavorites[id])
+                    }
+            }
+        return base?.let { entry ->
+            val full =
+                reader.readerContent?.takeIf { it.itemId == entry.id }
+                    ?: reader.activePlayerNotesContent?.takeIf { it.itemId == entry.id }
+            entry.mergeReaderContent(full)
+        }
+    }
+
+    private fun overlaySimulcastBundles(
+        bundles: Map<String, ReaderSimulcastBundle>,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+    ): Map<String, ReaderSimulcastBundle> {
+        if (bundles.isEmpty() || optimisticFavorites.isEmpty() && optimisticArchives.isEmpty()) {
+            return bundles
+        }
+        return bundles.mapValues { (_, bundle) ->
+            bundle.copy(
+                audioEntry =
+                    bundle.audioEntry?.let { entry ->
+                        overlayNullableEntry(entry, optimisticFavorites, optimisticArchives)
+                    },
+                videoEntry =
+                    bundle.videoEntry?.let { entry ->
+                        overlayNullableEntry(entry, optimisticFavorites, optimisticArchives)
+                    },
+            )
+        }
+    }
+
+    private fun overlayNullableEntry(
+        entry: InboxEntry,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+    ): InboxEntry? {
+        val patch = optimisticArchives[entry.id]
+        return if (patch?.isDeleted == true) {
+            null
+        } else {
+            applySingleEntryOverlays(entry, patch, optimisticFavorites[entry.id])
+        }
     }
 
     private fun List<RocheNavKey>.toReaderNavContext(): ReaderNavContext =

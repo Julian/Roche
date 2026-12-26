@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheDispatchers
+import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.cleanSearchSnippetText
@@ -62,7 +63,9 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.isPlayablePodcastMedia
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class InboxRepository
@@ -72,6 +75,7 @@ internal constructor(
     private val localPeerIdProvider: suspend () -> String,
     private val mutationNotifier: LocalMutationNotifier,
     private val cacheDir: File? = null,
+    private val backgroundScope: CoroutineScope? = null,
     private val dispatchers: RocheDispatchers = RocheDispatchers.Default,
 ) {
     private val database: RocheDatabase = catalog.database
@@ -79,57 +83,78 @@ internal constructor(
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = offlineCacheManager.inFlightEntryIds
 
-    internal suspend fun loadInboxEntry(entryId: String): InboxEntry? {
-        val cleanId = entryId.trim()
-        if (cleanId.isEmpty()) return null
-        val row = dao.getItemById(cleanId) ?: return null
-        val entry = toInboxEntry(row, dao.getTagNamesForItem(row.id))
-        val liveDiscussions = findLiveBoardDiscussions(dao, row.id, row.url)
-        return if (liveDiscussions.isEmpty()) {
-            entry
-        } else {
-            entry.copy(discussions = mergeDiscussionLinkLists(liveDiscussions, entry.discussions))
+    internal suspend fun loadInboxEntry(entryId: String): InboxEntry? =
+        withContext(dispatchers.default) {
+            val cleanId = entryId.trim()
+            val row = if (cleanId.isEmpty()) null else dao.getItemById(cleanId)
+            row?.let { found ->
+                val entry = toInboxEntry(found, dao.getTagNamesForItem(found.id))
+                val liveDiscussions = findLiveBoardDiscussions(dao, found.id, found.url)
+                if (liveDiscussions.isEmpty()) {
+                    entry
+                } else {
+                    entry.copy(
+                        discussions = mergeDiscussionLinkLists(liveDiscussions, entry.discussions)
+                    )
+                }
+            }
         }
-    }
 
-    internal suspend fun loadInboxEntriesByIds(entryIds: List<String>): List<InboxEntry> {
-        val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (uniqueIds.isEmpty()) return emptyList()
-        val rows =
-            uniqueIds.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMap { dao.getPreviewItemsByIds(it) }
-        if (rows.isEmpty()) return emptyList()
-        val tagNamesByItemId =
-            rows
-                .map { it.id }
-                .distinct()
-                .chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
-                .flatMap { dao.getTagNamesForItems(it) }
-                .groupBy({ it.itemId }, { it.name })
-        return rows.map { row -> toInboxEntry(row, tagNamesByItemId[row.id].orEmpty()) }
-    }
-
-    internal suspend fun isLiveReaderEntry(entryId: String): Boolean {
-        val cleanId = entryId.trim()
-        return cleanId.isNotEmpty() && dao.isLiveInboxEntry(cleanId)
-    }
-
-    internal suspend fun loadLiveEntryIdsIn(entryIds: Collection<String>): Set<String> {
-        val clean = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty()) return emptySet()
-        return clean.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMapTo(HashSet()) {
-            dao.getLiveInboxEntryIdsIn(it)
+    internal suspend fun loadInboxEntriesByIds(entryIds: List<String>): List<InboxEntry> =
+        withContext(dispatchers.default) {
+            val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val rows =
+                if (uniqueIds.isEmpty()) {
+                    emptyList()
+                } else {
+                    uniqueIds.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMap {
+                        dao.getPreviewItemsByIds(it)
+                    }
+                }
+            if (rows.isEmpty()) {
+                emptyList()
+            } else {
+                val tagNamesByItemId =
+                    rows
+                        .map { it.id }
+                        .distinct()
+                        .chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)
+                        .flatMap { dao.getTagNamesForItems(it) }
+                        .groupBy({ it.itemId }, { it.name })
+                rows.map { row -> toInboxEntry(row, tagNamesByItemId[row.id].orEmpty()) }
+            }
         }
-    }
+
+    internal suspend fun isLiveReaderEntry(entryId: String): Boolean =
+        withContext(dispatchers.default) {
+            val cleanId = entryId.trim()
+            cleanId.isNotEmpty() && dao.isLiveInboxEntry(cleanId)
+        }
+
+    internal suspend fun loadLiveEntryIdsIn(entryIds: Collection<String>): Set<String> =
+        withContext(dispatchers.default) {
+            val clean = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (clean.isEmpty()) {
+                emptySet()
+            } else {
+                clean.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE).flatMapTo(HashSet()) {
+                    dao.getLiveInboxEntryIdsIn(it)
+                }
+            }
+        }
 
     internal suspend fun loadFeedTitlesByEntryIds(
         entryIds: Collection<String>
-    ): Map<String, String> = loadFeedTitlesByEntryIdsInDao(dao, entryIds)
+    ): Map<String, String> =
+        withContext(dispatchers.default) { loadFeedTitlesByEntryIdsInDao(dao, entryIds) }
 
     internal suspend fun loadLiveEntryIdsForFeed(feedId: String): List<String> =
-        dao.getLiveEntryIdsForFeed(feedId)
+        withContext(dispatchers.default) { dao.getLiveEntryIdsForFeed(feedId) }
 
     internal suspend fun loadOfflineCachedEntries(): List<InboxEntry> =
-        hydratePreviewEntriesByIds(dao, dao.getOfflineCachedEntryIds())
+        withContext(dispatchers.default) {
+            hydratePreviewEntriesByIds(dao, dao.getOfflineCachedEntryIds())
+        }
 
     internal suspend fun findMatchingUnreadIds(
         filter: com.grayvines.roche.model.InboxFilter,
@@ -141,17 +166,19 @@ internal constructor(
         olderThanDays: Int? = null,
         cutoffIso: String? = null,
     ): List<String> =
-        findMatchingUnreadIdsInDao(
-            dao = dao,
-            filter = filter,
-            formatFilter = formatFilter,
-            selectedFeedId = selectedFeedId,
-            selectedTag = selectedTag,
-            searchQuery = searchQuery,
-            optimisticFavorites = optimisticFavorites,
-            olderThanDays = olderThanDays,
-            cutoffIso = cutoffIso,
-        )
+        withContext(dispatchers.default) {
+            findMatchingUnreadIdsInDao(
+                dao = dao,
+                filter = filter,
+                formatFilter = formatFilter,
+                selectedFeedId = selectedFeedId,
+                selectedTag = selectedTag,
+                searchQuery = searchQuery,
+                optimisticFavorites = optimisticFavorites,
+                olderThanDays = olderThanDays,
+                cutoffIso = cutoffIso,
+            )
+        }
 
     internal suspend fun searchWorkspace(
         rawQuery: String,
@@ -165,17 +192,42 @@ internal constructor(
     internal suspend fun setArchiveStateWithSnapshot(
         itemId: String,
         archived: Boolean,
-    ): ArchiveStateSnapshot? {
-        val nodeId = localPeerIdProvider()
-        val (snapshot, evictAudioCache) =
-            database.inWriteTx { archiveWithSnapshotInTx(itemId, archived, nodeId) }
-        if (snapshot == null) return null
-        if (evictAudioCache) {
-            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
+    ): ArchiveStateSnapshot? =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val deferCacheEviction = backgroundScope != null
+            var deferredEpoch: Long? = null
+            val (snapshot, evictAudioCache) =
+                database.inWriteTx {
+                    archiveWithSnapshotInTx(
+                            dao = dao,
+                            itemId = itemId,
+                            archived = archived,
+                            nodeId = nodeId,
+                            clearCachedAudioFlag = deferCacheEviction,
+                            isAudioDownloadInFlight = offlineCacheManager.isInFlight(itemId),
+                        )
+                        .also { (snap, shouldEvict) ->
+                            if (snap != null && deferCacheEviction && shouldEvict) {
+                                deferredEpoch = offlineCacheManager.prepareDeferredEviction(itemId)
+                            }
+                        }
+                }
+            snapshot?.also {
+                if (!deferCacheEviction && evictAudioCache) {
+                    offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
+                }
+                mutationNotifier.notifyLocalMutation()
+                deferredEpoch?.let { epoch ->
+                    launchDeferredFileEviction(
+                        scope = checkNotNull(backgroundScope),
+                        dispatcher = dispatchers.io,
+                        offlineCacheManager = offlineCacheManager,
+                        evictions = listOf(itemId to epoch),
+                    )
+                }
+            }
         }
-        mutationNotifier.notifyLocalMutation()
-        return snapshot
-    }
 
     internal suspend fun restoreStatus(
         itemId: String,
@@ -183,149 +235,180 @@ internal constructor(
         readAt: String? = null,
         wasFinished: Boolean = false,
         previousProgress: Double = 0.0,
-    ) {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx {
-            restoreStatusInTx(
-                dao = dao,
-                itemId = itemId,
-                status = status,
-                readAt = readAt,
-                wasFinished = wasFinished,
-                previousProgress = previousProgress,
-                nodeId = nodeId,
-            )
+    ): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx {
+                restoreStatusInTx(
+                    dao = dao,
+                    itemId = itemId,
+                    status = status,
+                    readAt = readAt,
+                    wasFinished = wasFinished,
+                    previousProgress = previousProgress,
+                    nodeId = nodeId,
+                )
+            }
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            updated
         }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
-        }
-    }
 
-    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>): Int {
-        if (snapshots.isEmpty()) return 0
-        val nodeId = localPeerIdProvider()
-        val restoredCount = database.inWriteTx {
-            restoreBatchSnapshotsInTx(dao = dao, snapshots = snapshots, nodeId = nodeId)
-        }
-        if (restoredCount > 0) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return restoredCount
-    }
-
-    suspend fun setReadState(itemId: String, isRead: Boolean) {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx {
-            val current = dao.getItemStateById(itemId)
-            val currentlyRead = current != null && !current.readAt.isNullOrBlank()
-            if (current == null || currentlyRead == isRead) {
-                false
+    internal suspend fun restoreArchiveSnapshots(snapshots: List<ArchiveStateSnapshot>): Int =
+        withContext(dispatchers.default) {
+            if (snapshots.isEmpty()) {
+                0
             } else {
-                val nextReadAt = if (isRead) nowUtcIso() else null
-                dao.setItemReadAt(itemId, nextReadAt, nodeId)
-                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                true
+                val nodeId = localPeerIdProvider()
+                val restoredCount = database.inWriteTx {
+                    restoreBatchSnapshotsInTx(dao = dao, snapshots = snapshots, nodeId = nodeId)
+                }
+                if (restoredCount > 0) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                restoredCount
             }
         }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
-        }
-    }
 
-    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean {
-        val nodeId = localPeerIdProvider()
-        val (updated, changed) =
-            database.inWriteTx {
+    suspend fun setReadState(itemId: String, isRead: Boolean) =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx {
                 val current = dao.getItemStateById(itemId)
-                if (current == null) {
-                    false to false
+                val currentlyRead = current != null && !current.readAt.isNullOrBlank()
+                if (current == null || currentlyRead == isRead) {
+                    false
                 } else {
-                    val nextFavorite = targetFavorite ?: !current.isFavorite
-                    val didChange = current.isFavorite != nextFavorite
-                    if (didChange) {
-                        dao.setItemFavorite(itemId, nextFavorite, nodeId)
-                        clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                    }
-                    nextFavorite to didChange
+                    val nextReadAt = if (isRead) nowUtcIso() else null
+                    dao.setItemReadAt(itemId, nextReadAt, nodeId)
+                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+                    true
                 }
             }
-        if (changed) {
-            mutationNotifier.notifyLocalMutation()
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
+            }
         }
-        return updated
-    }
 
-    suspend fun toggleOfflineCache(itemId: String): Boolean {
-        val current = dao.getItemStateById(itemId) ?: return false
-        val updated = !current.isCachedOffline
-        return offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = updated)
-    }
+    suspend fun toggleStar(itemId: String, targetFavorite: Boolean? = null): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val (updated, changed) =
+                database.inWriteTx {
+                    val current = dao.getItemStateById(itemId)
+                    if (current == null) {
+                        false to false
+                    } else {
+                        val nextFavorite = targetFavorite ?: !current.isFavorite
+                        val didChange = current.isFavorite != nextFavorite
+                        if (didChange) {
+                            dao.setItemFavorite(itemId, nextFavorite, nodeId)
+                            clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+                        }
+                        nextFavorite to didChange
+                    }
+                }
+            if (changed) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            updated
+        }
+
+    suspend fun toggleOfflineCache(itemId: String): Boolean =
+        withContext(dispatchers.default) {
+            val current = dao.getItemStateById(itemId)
+            if (current == null) {
+                false
+            } else {
+                val cached =
+                    offlineCacheManager.setOfflineCacheState(
+                        itemId = itemId,
+                        enabled = !current.isCachedOffline,
+                    )
+                mutationNotifier.notifyLocalMutation()
+                cached
+            }
+        }
 
     suspend fun cacheEntryOffline(itemId: String): Boolean =
-        offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = true)
+        withContext(dispatchers.default) {
+            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = true).also {
+                mutationNotifier.notifyLocalMutation()
+            }
+        }
 
     suspend fun removeOfflineCache(itemId: String): Boolean =
-        offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
+        withContext(dispatchers.default) {
+            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false).also {
+                mutationNotifier.notifyLocalMutation()
+            }
+        }
 
     internal suspend fun cachedItemBytesByEntryId(): Map<String, Long> =
-        offlineCacheManager.cachedBytesByEntryId()
+        withContext(dispatchers.default) { offlineCacheManager.cachedBytesByEntryId() }
 
     internal suspend fun hydrateItemContentIfNeeded(
         itemId: String,
         onLocalLoaded: (ReaderItemContent) -> Unit = {},
-    ): ReaderItemContent? {
-        val localBefore = dao.getItemById(itemId)
-        localBefore?.let { local ->
-            onLocalLoaded(
-                ReaderItemContent(
-                    itemId = local.id,
-                    contentHtml = local.contentHtml,
-                    contentText = local.contentText,
-                    summary = local.summary,
+    ): ReaderItemContent? =
+        withContext(dispatchers.default) {
+            val localBefore = dao.getItemById(itemId)
+            localBefore?.let { local ->
+                onLocalLoaded(
+                    ReaderItemContent(
+                        itemId = local.id,
+                        contentHtml = local.contentHtml,
+                        contentText = local.contentText,
+                        summary = local.summary,
+                    )
                 )
-            )
+            }
+            offlineCacheManager.hydrateItemForReader(itemId)
+            dao.getItemById(itemId)?.let { entity ->
+                ReaderItemContent(
+                    itemId = entity.id,
+                    contentHtml = entity.contentHtml,
+                    contentText = entity.contentText,
+                    summary = entity.summary,
+                )
+            }
         }
-        offlineCacheManager.hydrateItemForReader(itemId)
-        val entity = dao.getItemById(itemId) ?: return null
-        return ReaderItemContent(
-            itemId = entity.id,
-            contentHtml = entity.contentHtml,
-            contentText = entity.contentText,
-            summary = entity.summary,
-        )
-    }
 
     internal suspend fun fetchFullArticleContent(
         itemId: String,
         shouldUndoAutoFinish: () -> Boolean = { false },
-    ): Result<Pair<ReaderItemContent, Boolean>> = runSuspendCatching {
-        val nodeId = localPeerIdProvider()
-        var didUndoAutoFinish = false
-        val updated =
-            try {
-                offlineCacheManager.fetchFullArticleForReader(
-                    itemId = itemId,
-                    nodeId = nodeId,
-                    afterPersistInTx = { txDao, persisted ->
-                        didUndoAutoFinish =
-                            resetTeaserProgressInTx(
-                                dao = txDao,
-                                itemId = persisted.id,
-                                undoAutoFinish = shouldUndoAutoFinish(),
-                                nodeId = nodeId,
-                            )
-                    },
-                )
-            } finally {
-                mutationNotifier.notifyLocalMutation()
-            } ?: error("Could not extract readable article content from the original page")
-        ReaderItemContent(
-            itemId = updated.id,
-            contentHtml = updated.contentHtml,
-            contentText = updated.contentText,
-            summary = updated.summary,
-        ) to didUndoAutoFinish
-    }
+    ): Result<Pair<ReaderItemContent, Boolean>> =
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                val nodeId = localPeerIdProvider()
+                var didUndoAutoFinish = false
+                val updated =
+                    try {
+                        offlineCacheManager.fetchFullArticleForReader(
+                            itemId = itemId,
+                            nodeId = nodeId,
+                            afterPersistInTx = { txDao, persisted ->
+                                didUndoAutoFinish =
+                                    resetTeaserProgressInTx(
+                                        dao = txDao,
+                                        itemId = persisted.id,
+                                        undoAutoFinish = shouldUndoAutoFinish(),
+                                        nodeId = nodeId,
+                                    )
+                            },
+                        )
+                    } finally {
+                        mutationNotifier.notifyLocalMutation()
+                    } ?: error("Could not extract readable article content from the original page")
+                ReaderItemContent(
+                    itemId = updated.id,
+                    contentHtml = updated.contentHtml,
+                    contentText = updated.contentText,
+                    summary = updated.summary,
+                ) to didUndoAutoFinish
+            }
+        }
 
     internal suspend fun archiveBatchWithSnapshots(
         entryIds: List<String>,
@@ -353,28 +436,61 @@ internal constructor(
     ): BatchDismissOutcome =
         withContext(dispatchers.default) {
             val nodeId = localPeerIdProvider()
+            val deferCacheEviction = backgroundScope != null
             val audioIdsToEvict = ArrayList<String>()
+            var deferredEvictions: List<Pair<String, Long>> = emptyList()
             val outcome = database.inWriteTx {
                 executeBatchDismissInTx(
-                    dao = dao,
-                    entryIds = entryIds,
-                    feedId = feedId,
-                    allUnread = allUnread,
-                    olderThanDays = olderThanDays,
-                    cutoffIso = cutoffIso,
-                    expectedMaxCount = expectedMaxCount,
-                    audioIdsToEvict = audioIdsToEvict,
-                    nodeId = nodeId,
-                )
+                        dao = dao,
+                        entryIds = entryIds,
+                        feedId = feedId,
+                        allUnread = allUnread,
+                        olderThanDays = olderThanDays,
+                        cutoffIso = cutoffIso,
+                        expectedMaxCount = expectedMaxCount,
+                        audioIdsToEvict = audioIdsToEvict,
+                        nodeId = nodeId,
+                        clearCachedAudioFlags = deferCacheEviction,
+                        isAudioDownloadInFlight = offlineCacheManager::isInFlight,
+                    )
+                    .also { batchOutcome ->
+                        if (batchOutcome.snapshots.isNotEmpty() && deferCacheEviction) {
+                            deferredEvictions = audioIdsToEvict.map { id ->
+                                id to offlineCacheManager.prepareDeferredEviction(id)
+                            }
+                        }
+                    }
             }
             if (outcome.snapshots.isNotEmpty()) {
-                for (audioItemId in audioIdsToEvict) {
-                    offlineCacheManager.setOfflineCacheState(itemId = audioItemId, enabled = false)
-                }
-                mutationNotifier.notifyLocalMutation()
+                finalizeBatchDismissEvictions(
+                    deferCacheEviction = deferCacheEviction,
+                    audioIdsToEvict = audioIdsToEvict,
+                    deferredEvictions = deferredEvictions,
+                )
             }
             outcome
         }
+
+    private suspend fun finalizeBatchDismissEvictions(
+        deferCacheEviction: Boolean,
+        audioIdsToEvict: List<String>,
+        deferredEvictions: List<Pair<String, Long>>,
+    ) {
+        if (!deferCacheEviction) {
+            for (audioItemId in audioIdsToEvict) {
+                offlineCacheManager.setOfflineCacheState(itemId = audioItemId, enabled = false)
+            }
+        }
+        mutationNotifier.notifyLocalMutation()
+        if (deferredEvictions.isNotEmpty()) {
+            launchDeferredFileEviction(
+                scope = checkNotNull(backgroundScope),
+                dispatcher = dispatchers.io,
+                offlineCacheManager = offlineCacheManager,
+                evictions = deferredEvictions,
+            )
+        }
+    }
 
     fun resolveAudioPlaybackSource(entry: InboxEntry): String =
         resolveCachedAudioFile(cacheDir = cacheDir, itemId = entry.id)?.absolutePath
@@ -396,262 +512,374 @@ internal constructor(
         recordPlayedTimestamp: Boolean = false,
         syncRemote: Boolean = true,
         fromAudioPlayback: Boolean? = null,
-    ): Boolean {
-        if (!progress.isFinite()) return false
-        val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
-        if (clamped >= AUTO_FINISH_PROGRESS_THRESHOLD) {
-            catalog.ensureSystemSeeded()
-        }
-        val nodeId = localPeerIdProvider()
-        val (updated, didAutoFinishLog) =
-            database.inWriteTx {
-                if (dao.getItemStateById(itemId) == null) {
-                    false to false
-                } else {
-                    val explicitReadAt = if (recordPlayedTimestamp) nowUtcIso() else null
-                    dao.setItemReadProgress(itemId, clamped, explicitReadAt, nodeId)
-                    val autoLogged =
-                        maybeAutoFinishInTx(
+    ): Boolean =
+        withContext(dispatchers.default) {
+            if (!progress.isFinite()) {
+                false
+            } else {
+                val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
+                if (clamped >= AUTO_FINISH_PROGRESS_THRESHOLD) {
+                    catalog.ensureSystemSeeded()
+                }
+                val nodeId = localPeerIdProvider()
+                val (updated, didAutoFinishLog) =
+                    database.inWriteTx {
+                        updateReadProgressInTx(
+                            dao = dao,
+                            catalog = catalog,
                             itemId = itemId,
-                            progress = clamped,
+                            clampedProgress = clamped,
+                            recordPlayedTimestamp = recordPlayedTimestamp,
                             fromAudioPlayback = fromAudioPlayback,
                             nodeId = nodeId,
                         )
-                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                    true to autoLogged
+                    }
+                if (updated && (syncRemote || didAutoFinishLog)) {
+                    mutationNotifier.notifyLocalMutation()
                 }
-            }
-        if (updated && (syncRemote || didAutoFinishLog)) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return didAutoFinishLog
-    }
-
-    internal suspend fun recordEpisodePlaybackStarted(itemId: String) {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                dao.setItemReadAt(itemId, nowUtcIso(), nodeId)
-                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                true
+                didAutoFinishLog
             }
         }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
-        }
-    }
 
-    internal suspend fun toggleTagOnItem(itemId: String, tagName: String) {
-        val normalized = normalizeTagName(tagName)
-        if (normalized.isBlank()) return
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                val isSyncable = dao.getEntryById(itemId)?.url?.let(::isLocalPdfUrl) != true
-                val existingTag =
-                    dao.getTagByName(normalized)
-                        ?: TagRow(id = deterministicTagId(normalized), name = normalized).also {
-                            dao.upsertTag(it, markDirty = true, nodeId = nodeId)
-                        }
-                val alreadyAssigned = dao.hasCollectionMembership(existingTag.id, itemId) > 0
-                if (alreadyAssigned) {
-                    dao.removeItemTag(
-                        itemId = itemId,
-                        tagId = existingTag.id,
-                        markDirty = isSyncable,
-                        nodeId = nodeId,
-                    )
+    internal suspend fun recordEpisodePlaybackStarted(itemId: String) =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx {
+                if (dao.getItemStateById(itemId) == null) {
+                    false
                 } else {
-                    dao.insertItemTag(
-                        ItemTagRow(itemId = itemId, tagId = existingTag.id),
-                        markDirty = isSyncable,
-                        nodeId = nodeId,
-                    )
+                    dao.setItemReadAt(itemId, nowUtcIso(), nodeId)
+                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+                    true
                 }
-                true
+            }
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
             }
         }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
+
+    internal suspend fun toggleTagOnItem(itemId: String, tagName: String) =
+        withContext(dispatchers.default) {
+            val normalized = normalizeTagName(tagName)
+            if (normalized.isNotBlank()) {
+                val nodeId = localPeerIdProvider()
+                val updated = database.inWriteTx {
+                    toggleTagOnItemInTx(dao, itemId, normalized, nodeId)
+                }
+                if (updated) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+            }
         }
-    }
 
     suspend fun deleteItem(itemId: String): Result<String> =
         withContext(dispatchers.default) {
             runSuspendCatching {
                 val nodeId = localPeerIdProvider()
-                val title = database.inWriteTx {
-                    val existing = dao.getItemById(itemId)
-                    val omitsUrlIdentity =
-                        existing != null && dao.hasOmittedUrlIdentityIdentifiers(itemId)
-                    if (existing != null && existing.url.isNotBlank() && !omitsUrlIdentity) {
-                        val feedUrl =
-                            existing.feedUrl
-                                ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
-                        val natKey = itemNaturalKey(feedUrl, existing.url)
-                        val nowIso = nowUtcIso()
-                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                        dao.upsertTombstone(
-                            TombstoneEntity(
-                                entityType = TOMBSTONE_ENTITY_ITEM,
-                                naturalKey = natKey,
-                                deletedAt = nowIso,
-                                hlc = hlc,
-                                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ITEM, natKey),
-                            )
-                        )
+                val bgScope = backgroundScope
+                var deferredEpoch: Long? = null
+                val (title, contentRemoved) =
+                    database.inWriteTx {
+                        deleteItemWithTombstonesInTx(dao, itemId, nodeId).also { (_, removed) ->
+                            if (bgScope != null && removed) {
+                                deferredEpoch = offlineCacheManager.prepareDeferredEviction(itemId)
+                            }
+                        }
                     }
-                    dao.deleteItemPreservingHistory(
-                        itemId = itemId,
-                        recordTombstones = true,
-                        nodeId = nodeId,
-                    )
-                    if (omitsUrlIdentity && dao.getEntryById(itemId) == null) {
-                        val nowIso = nowUtcIso()
-                        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                        dao.upsertTombstone(
-                            TombstoneEntity(
-                                entityType = TOMBSTONE_ENTITY_ENTRY,
-                                naturalKey = itemId,
-                                deletedAt = nowIso,
-                                hlc = hlc,
-                                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ENTRY, itemId),
-                            )
-                        )
-                    }
-                    existing?.title ?: itemId
-                }
-                offlineCacheManager.evictCachedItemFiles(itemId)
-                mutationNotifier.notifyLocalMutation()
+                evictDeletedContentAndNotify(itemId, contentRemoved, bgScope, deferredEpoch)
                 title
             }
         }
 
-    internal suspend fun markFeedItemFinished(itemId: String): String? {
-        catalog.ensureSystemSeeded()
-        val nodeId = localPeerIdProvider()
-        val (result, evictAudioCache) =
-            database.inWriteTx {
-                val state = dao.getItemStateById(itemId)
-                if (state == null) {
-                    null to false
-                } else {
-                    val nowIso = nowUtcIso()
-                    val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowIso
-                    dao.setItemStatusAndReadAt(
-                        itemId,
-                        ItemStatus.ARCHIVED.wireValue,
-                        finishTs,
-                        nodeId,
-                    )
-                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                    val completedId =
-                        logGroupAwareCompletionInTx(
+    private suspend fun evictDeletedContentAndNotify(
+        itemId: String,
+        contentRemoved: Boolean,
+        bgScope: CoroutineScope?,
+        deferredEpoch: Long?,
+    ) {
+        if (bgScope == null) {
+            if (contentRemoved) {
+                offlineCacheManager.evictCachedItemFiles(itemId)
+            }
+            mutationNotifier.notifyLocalMutation()
+            return
+        }
+        mutationNotifier.notifyLocalMutation()
+        if (deferredEpoch != null) {
+            launchDeferredFileEviction(
+                scope = bgScope,
+                dispatcher = dispatchers.io,
+                offlineCacheManager = offlineCacheManager,
+                evictions = listOf(itemId to deferredEpoch),
+            )
+        }
+    }
+
+    internal suspend fun markFeedItemFinished(itemId: String): String? =
+        withContext(dispatchers.default) {
+            catalog.ensureSystemSeeded()
+            val nodeId = localPeerIdProvider()
+            val deferCacheEviction = backgroundScope != null
+            var deferredEpoch: Long? = null
+            val (result, evictAudioCache) =
+                database.inWriteTx {
+                    markFeedItemFinishedInTx(
                             dao = dao,
                             catalog = catalog,
                             itemId = itemId,
-                            nowIso = nowIso,
                             nodeId = nodeId,
+                            clearCachedAudioFlag = deferCacheEviction,
+                            isAudioDownloadInFlight = offlineCacheManager.isInFlight(itemId),
                         )
-                    completedId to (state.isCachedOffline && isAudioItemState(state))
+                        .also { (res, shouldEvict) ->
+                            if (res != null && deferCacheEviction && shouldEvict) {
+                                deferredEpoch = offlineCacheManager.prepareDeferredEviction(itemId)
+                            }
+                        }
+                }
+            result?.also {
+                if (!deferCacheEviction && evictAudioCache) {
+                    offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
+                }
+                mutationNotifier.notifyLocalMutation()
+                deferredEpoch?.let { epoch ->
+                    launchDeferredFileEviction(
+                        scope = checkNotNull(backgroundScope),
+                        dispatcher = dispatchers.io,
+                        offlineCacheManager = offlineCacheManager,
+                        evictions = listOf(itemId to epoch),
+                    )
                 }
             }
-        if (result == null) return null
-        if (evictAudioCache) {
-            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = false)
         }
-        mutationNotifier.notifyLocalMutation()
-        return result
-    }
 
-    internal suspend fun unfinishFeedItem(itemId: String): Boolean {
-        val nodeId = localPeerIdProvider()
-        val updated = database.inWriteTx {
-            if (dao.getItemStateById(itemId) == null) {
-                false
-            } else {
-                val nowIso = nowUtcIso()
-                val (_, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
-                dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
-                dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-                restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
-                clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-                true
+    internal suspend fun unfinishFeedItem(itemId: String): Boolean =
+        withContext(dispatchers.default) {
+            val nodeId = localPeerIdProvider()
+            val updated = database.inWriteTx {
+                if (dao.getItemStateById(itemId) == null) {
+                    false
+                } else {
+                    val nowIso = nowUtcIso()
+                    val (_, clearedSiblings) =
+                        clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
+                    dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
+                    dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                    restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
+                    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+                    true
+                }
+            }
+            if (updated) {
+                mutationNotifier.notifyLocalMutation()
+            }
+            updated
+        }
+
+    internal suspend fun prepareFeedItemForRank(itemId: String): Pair<String, EntryKind>? =
+        withContext(dispatchers.default) {
+            dao.getItemById(itemId)?.let {
+                val resolvedId = catalog.followMergedId(itemId) ?: itemId
+                val kind =
+                    dao.getEntryById(resolvedId)?.let { entry ->
+                        EntryKind.fromWireValue(entry.kind)
+                    } ?: EntryKind.ARTICLE
+                resolvedId to kind
             }
         }
-        if (updated) {
-            mutationNotifier.notifyLocalMutation()
-        }
-        return updated
-    }
+}
 
-    internal suspend fun prepareFeedItemForRank(itemId: String): Pair<String, EntryKind>? {
-        if (dao.getItemById(itemId) == null) return null
-        val resolvedId = catalog.followMergedId(itemId) ?: itemId
-        val kind =
-            dao.getEntryById(resolvedId)?.let { EntryKind.fromWireValue(it.kind) }
-                ?: EntryKind.ARTICLE
-        return resolvedId to kind
-    }
-
-    private suspend fun archiveWithSnapshotInTx(
-        itemId: String,
-        archived: Boolean,
-        nodeId: String,
-    ): Pair<ArchiveStateSnapshot?, Boolean> {
-        val current = dao.getItemStateById(itemId) ?: return null to false
-        val nowIso = nowUtcIso()
-        val (deletedLogs, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
-        val wasFinished = current.isFinished || deletedLogs > 0
-        val transition = buildArchiveTransition(current, archived, wasFinished)
-        dao.setItemStatusAndReadAt(
-            itemId,
-            transition.newStatus.wireValue,
-            transition.newReadAt,
-            nodeId,
+internal suspend fun updateReadProgressInTx(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    itemId: String,
+    clampedProgress: Double,
+    recordPlayedTimestamp: Boolean,
+    fromAudioPlayback: Boolean?,
+    nodeId: String,
+): Pair<Boolean, Boolean> {
+    if (dao.getItemStateById(itemId) == null) return false to false
+    val explicitReadAt = if (recordPlayedTimestamp) nowUtcIso() else null
+    dao.setItemReadProgress(itemId, clampedProgress, explicitReadAt, nodeId)
+    val autoLogged =
+        maybeAutoFinishInTx(
+            dao = dao,
+            catalog = catalog,
+            itemId = itemId,
+            progress = clampedProgress,
+            fromAudioPlayback = fromAudioPlayback,
+            nodeId = nodeId,
         )
-        if (wasFinished) {
-            dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
-        }
-        if (!archived) {
-            restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
-        }
-        clearDirtyStateIfLocalOnlyInTx(dao, itemId)
-        return transition.snapshot to transition.shouldEvictAudio
-    }
+    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+    return true to autoLogged
+}
 
-    private suspend fun maybeAutoFinishInTx(
-        itemId: String,
-        progress: Double,
-        fromAudioPlayback: Boolean?,
-        nodeId: String,
-    ): Boolean {
-        if (progress < AUTO_FINISH_PROGRESS_THRESHOLD) return false
-        val state = dao.getItemStateById(itemId) ?: return false
-        if (!shouldAutoFinishState(state, fromAudioPlayback)) return false
-        val nowIso = nowUtcIso()
-        val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowIso
-        dao.setItemStatusAndReadAt(
-            itemId,
-            ItemStatus.ARCHIVED.wireValue,
-            finishTs,
-            nodeId,
+internal suspend fun toggleTagOnItemInTx(
+    dao: RocheDao,
+    itemId: String,
+    normalizedTag: String,
+    nodeId: String,
+): Boolean {
+    if (dao.getItemStateById(itemId) == null) return false
+    val isSyncable = dao.getEntryById(itemId)?.url?.let(::isLocalPdfUrl) != true
+    val existingTag =
+        dao.getTagByName(normalizedTag)
+            ?: TagRow(id = deterministicTagId(normalizedTag), name = normalizedTag).also {
+                dao.upsertTag(it, markDirty = true, nodeId = nodeId)
+            }
+    val alreadyAssigned = dao.hasCollectionMembership(existingTag.id, itemId) > 0
+    if (alreadyAssigned) {
+        dao.removeItemTag(
+            itemId = itemId,
+            tagId = existingTag.id,
+            markDirty = isSyncable,
+            nodeId = nodeId,
         )
-        return logGroupAwareCompletionInTx(
+    } else {
+        dao.insertItemTag(
+            ItemTagRow(itemId = itemId, tagId = existingTag.id),
+            markDirty = isSyncable,
+            nodeId = nodeId,
+        )
+    }
+    return true
+}
+
+internal suspend fun deleteItemWithTombstonesInTx(
+    dao: RocheDao,
+    itemId: String,
+    nodeId: String,
+): Pair<String, Boolean> {
+    val existing = dao.getItemById(itemId)
+    val omitsUrlIdentity = existing != null && dao.hasOmittedUrlIdentityIdentifiers(itemId)
+    if (existing != null && existing.url.isNotBlank() && !omitsUrlIdentity) {
+        val feedUrl = existing.feedUrl ?: existing.feedId?.let { fid -> dao.getFeedById(fid)?.url }
+        val natKey = itemNaturalKey(feedUrl, existing.url)
+        val nowIso = nowUtcIso()
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+        dao.upsertTombstone(
+            TombstoneEntity(
+                entityType = TOMBSTONE_ENTITY_ITEM,
+                naturalKey = natKey,
+                deletedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ITEM, natKey),
+            )
+        )
+    }
+    dao.deleteItemPreservingHistory(
+        itemId = itemId,
+        recordTombstones = true,
+        nodeId = nodeId,
+    )
+    if (omitsUrlIdentity && dao.getEntryById(itemId) == null) {
+        val nowIso = nowUtcIso()
+        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+        dao.upsertTombstone(
+            TombstoneEntity(
+                entityType = TOMBSTONE_ENTITY_ENTRY,
+                naturalKey = itemId,
+                deletedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = isSyncableTombstone(TOMBSTONE_ENTITY_ENTRY, itemId),
+            )
+        )
+    }
+    val contentRemoved = dao.getEntryContentById(itemId) == null
+    return (existing?.title ?: itemId) to contentRemoved
+}
+
+internal suspend fun markFeedItemFinishedInTx(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    itemId: String,
+    nodeId: String,
+    clearCachedAudioFlag: Boolean,
+    isAudioDownloadInFlight: Boolean = false,
+): Pair<String?, Boolean> {
+    val state = dao.getItemStateById(itemId) ?: return null to false
+    val nowIso = nowUtcIso()
+    val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowIso
+    dao.setItemStatusAndReadAt(itemId, ItemStatus.ARCHIVED.wireValue, finishTs, nodeId)
+    val shouldEvict = (state.isCachedOffline || isAudioDownloadInFlight) && isAudioItemState(state)
+    if (clearCachedAudioFlag && shouldEvict) {
+        dao.updateItemCachedOffline(itemId, false)
+    }
+    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+    val completedId =
+        logGroupAwareCompletionInTx(
             dao = dao,
             catalog = catalog,
             itemId = itemId,
             nowIso = nowIso,
             nodeId = nodeId,
-            skipIfDirectTerminalLog = true,
-        ) != null
-    }
+        )
+    return completedId to shouldEvict
 }
 
+internal suspend fun archiveWithSnapshotInTx(
+    dao: RocheDao,
+    itemId: String,
+    archived: Boolean,
+    nodeId: String,
+    clearCachedAudioFlag: Boolean,
+    isAudioDownloadInFlight: Boolean = false,
+): Pair<ArchiveStateSnapshot?, Boolean> {
+    val current = dao.getItemStateById(itemId) ?: return null to false
+    val nowIso = nowUtcIso()
+    val (deletedLogs, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
+    val wasFinished = current.isFinished || deletedLogs > 0
+    val transition =
+        buildArchiveTransition(
+            current = current,
+            archived = archived,
+            wasFinished = wasFinished,
+            isAudioDownloadInFlight = isAudioDownloadInFlight,
+        )
+    dao.setItemStatusAndReadAt(
+        itemId,
+        transition.newStatus.wireValue,
+        transition.newReadAt,
+        nodeId,
+    )
+    if (clearCachedAudioFlag && transition.shouldEvictAudio) {
+        dao.updateItemCachedOffline(itemId, false)
+    }
+    if (wasFinished) {
+        dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+    }
+    if (!archived) {
+        restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
+    }
+    clearDirtyStateIfLocalOnlyInTx(dao, itemId)
+    return transition.snapshot to transition.shouldEvictAudio
+}
+
+private suspend fun maybeAutoFinishInTx(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    itemId: String,
+    progress: Double,
+    fromAudioPlayback: Boolean?,
+    nodeId: String,
+): Boolean {
+    if (progress < AUTO_FINISH_PROGRESS_THRESHOLD) return false
+    val state = dao.getItemStateById(itemId) ?: return false
+    if (!shouldAutoFinishState(state, fromAudioPlayback)) return false
+    val nowIso = nowUtcIso()
+    val finishTs = state.readAt?.takeIf { it.isNotBlank() } ?: nowIso
+    dao.setItemStatusAndReadAt(itemId, ItemStatus.ARCHIVED.wireValue, finishTs, nodeId)
+    return logGroupAwareCompletionInTx(
+        dao = dao,
+        catalog = catalog,
+        itemId = itemId,
+        nowIso = nowIso,
+        nodeId = nodeId,
+        skipIfDirectTerminalLog = true,
+    ) != null
+}
+
+private const val INBOX_LOG_TAG = "InboxRepository"
 internal const val DEFAULT_CATALOG_WORKSPACE_SEARCH_LIMIT = 24
 internal const val BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE =
     "New items arrived while confirming — please review and try again"
@@ -687,6 +915,7 @@ internal fun buildArchiveTransition(
     current: ItemStateRow,
     archived: Boolean,
     wasFinished: Boolean,
+    isAudioDownloadInFlight: Boolean = false,
 ): ArchiveTransition {
     val snapshot =
         ArchiveStateSnapshot(
@@ -708,7 +937,10 @@ internal fun buildArchiveTransition(
         snapshot = snapshot,
         newStatus = newStatus,
         newReadAt = newReadAt,
-        shouldEvictAudio = archived && current.isCachedOffline && isAudioItemState(current),
+        shouldEvictAudio =
+            archived &&
+                (current.isCachedOffline || isAudioDownloadInFlight) &&
+                isAudioItemState(current),
     )
 }
 
@@ -752,8 +984,9 @@ internal suspend fun restoreStatusInTx(
 internal fun collectBatchDismissSnapshots(
     items: List<ItemStateRow>,
     audioIdsToEvict: MutableList<String>,
+    isAudioDownloadInFlight: (String) -> Boolean = { false },
 ): List<ArchiveStateSnapshot> = items.map { item ->
-    if (item.isCachedOffline && isAudioItemState(item)) {
+    if ((item.isCachedOffline || isAudioDownloadInFlight(item.id)) && isAudioItemState(item)) {
         audioIdsToEvict.add(item.id)
     }
     ArchiveStateSnapshot(
@@ -775,6 +1008,8 @@ internal suspend fun executeBatchDismissInTx(
     expectedMaxCount: Int?,
     audioIdsToEvict: MutableList<String>,
     nodeId: String,
+    clearCachedAudioFlags: Boolean = false,
+    isAudioDownloadInFlight: (String) -> Boolean = { false },
 ): BatchDismissOutcome {
     val targetIds =
         resolveArchiveBatchTargetIds(
@@ -794,8 +1029,15 @@ internal suspend fun executeBatchDismissInTx(
     if (expectedMaxCount != null && unarchivedItems.size > expectedMaxCount) {
         return BatchDismissOutcome(abortedNewItemsArrived = true)
     }
-    val snapshots = collectBatchDismissSnapshots(unarchivedItems, audioIdsToEvict)
-    commitBatchDismissInDao(dao, unarchivedItems, nowUtcIso(), nodeId)
+    val snapshots =
+        collectBatchDismissSnapshots(unarchivedItems, audioIdsToEvict, isAudioDownloadInFlight)
+    commitBatchDismissInDao(
+        dao = dao,
+        items = unarchivedItems,
+        nowIso = nowUtcIso(),
+        nodeId = nodeId,
+        clearCachedAudioFlags = clearCachedAudioFlags,
+    )
     return BatchDismissOutcome(snapshots = snapshots)
 }
 
@@ -804,6 +1046,7 @@ internal suspend fun commitBatchDismissInDao(
     items: List<ItemStateRow>,
     nowIso: String,
     nodeId: String,
+    clearCachedAudioFlags: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val ids = items.map { it.id }
@@ -818,17 +1061,43 @@ internal suspend fun commitBatchDismissInDao(
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val updatedStates = items.mapNotNull { item ->
         val isSyncable = entriesById[item.id]?.let { isEntryUrlSyncable(it.url) } == true
-        existingStatesById[item.id]?.copy(
-            inboxState = INBOX_STATE_DISMISSED,
-            readAt = null,
-            interactionUpdatedAt = nowIso,
-            updatedAt = nowIso,
-            hlc = hlc,
-            isLocalDirty = isSyncable,
-        )
+        val clearOffline = clearCachedAudioFlags && item.isCachedOffline && isAudioItemState(item)
+        existingStatesById[item.id]?.let { existing ->
+            existing.copy(
+                inboxState = INBOX_STATE_DISMISSED,
+                readAt = null,
+                isCachedOffline = if (clearOffline) false else existing.isCachedOffline,
+                interactionUpdatedAt = nowIso,
+                updatedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = isSyncable,
+            )
+        }
     }
     for (chunk in updatedStates.chunked(INBOX_ID_LOOKUP_CHUNK_SIZE)) {
         dao.updateEntryStates(chunk)
+    }
+}
+
+internal fun launchDeferredFileEviction(
+    scope: CoroutineScope,
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    offlineCacheManager: OfflineCacheManager,
+    evictions: List<Pair<String, Long>>,
+) {
+    scope.launch(dispatcher) {
+        for ((itemId, expectedEpoch) in evictions) {
+            runSuspendCatching {
+                offlineCacheManager.evictFilesIfEpochUnchanged(itemId, expectedEpoch)
+            }
+                .onFailure { err ->
+                    RocheLog.warn(
+                        INBOX_LOG_TAG,
+                        "Deferred offline file eviction failed for $itemId",
+                        err,
+                    )
+                }
+        }
     }
 }
 

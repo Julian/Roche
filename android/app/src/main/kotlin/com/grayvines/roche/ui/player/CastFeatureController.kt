@@ -19,7 +19,6 @@ internal class CastFeatureController(
     private val castSessionManager: CastSessionManager?,
     private val smartTubeController: SmartTubeController?,
     private val showStatusMessage: (String) -> Unit,
-    private val onCloseContextSheet: () -> Unit,
     private val onPauseLocalAudio: () -> Unit = {},
     private val hydrateVideoRequest: suspend (SmartTubeVideoRequest) -> SmartTubeVideoRequest = {
         it
@@ -149,7 +148,6 @@ internal class CastFeatureController(
     }
 
     private suspend fun performQueueVideo(action: MainAction.QueueVideoOnSmartTube) {
-        onCloseContextSheet()
         val controller = smartTubeController
         if (controller == null || !controller.isConnected) {
             showStatusMessage("Connect a linked TV first")

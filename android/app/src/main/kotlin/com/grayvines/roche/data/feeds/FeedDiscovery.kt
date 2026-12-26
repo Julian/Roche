@@ -497,7 +497,7 @@ private suspend fun enrichDocumentFromStoredIdents(
             else -> ExtractedDocumentMetadata()
         }
     if (discovered.isEmpty()) return false
-    return writeLock.withLock {
+    return writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = entryId,
@@ -545,7 +545,7 @@ private suspend fun enrichPdfItemOnDevice(
             publicWebFetcher = publicWebFetcher,
         )
     if (discovered.isEmpty()) return false
-    return writeLock.withLock {
+    return writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,
@@ -589,7 +589,7 @@ private suspend fun enrichHtmlItemOnDevice(
         }
     val snapshot = withContext(Dispatchers.Default) { extractWebPageSnapshot(html, url) }
     val docMeta = resolveEnrichedHtmlDocMeta(snapshot, url, publicWebFetcher)
-    val enriched = writeLock.withLock {
+    val enriched = writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,
@@ -654,7 +654,7 @@ private suspend fun recordHtmlEnrichmentFetchError(
     nodeId: String,
 ) {
     if (error == null) return
-    writeLock.withLock {
+    writeLock.withBackgroundLock {
         dao.recordEntryFetchError(
             entryId = itemId,
             error = error,
@@ -685,7 +685,7 @@ private suspend fun enrichVideoMetadataOnDevice(
                 preserveChannelAuthors = true,
             )
         }
-    return writeLock.withLock {
+    return writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,
@@ -730,7 +730,7 @@ private suspend fun enrichArxivItemOnDevice(
             it.isNotEmpty()
         }
     val authors = candidate.authors.ifEmpty { candidate.author?.let(::splitAuthorNames).orEmpty() }
-    return writeLock.withLock {
+    return writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,

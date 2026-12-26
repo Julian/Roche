@@ -244,11 +244,23 @@ internal fun ActiveModalSheet?.clearFeedContextIfMatching(feedId: String): Activ
 internal fun ActiveModalSheet?.clearEntryContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.EntryContext) null else this
 
+internal fun ActiveModalSheet?.clearEntryContextIfMatching(entryId: String): ActiveModalSheet? =
+    if (this is ActiveModalSheet.EntryContext && this.entryId == entryId) null else this
+
 internal fun ActiveModalSheet?.clearLinkEntry(): ActiveModalSheet? =
     if (this is ActiveModalSheet.LinkEntry) null else this
 
+internal fun ActiveModalSheet?.clearLinkEntryIfMatching(entryId: String): ActiveModalSheet? =
+    if (this is ActiveModalSheet.LinkEntry && this.entryId == entryId) null else this
+
 internal fun ActiveModalSheet?.clearFeedContext(): ActiveModalSheet? =
     if (this is ActiveModalSheet.FeedContext) null else this
+
+internal fun ActiveModalSheet?.clearEditCatalogEntryIfMatching(entryId: String): ActiveModalSheet? =
+    if (this.editingCatalogEntryId == entryId) closeEditEntry() else this
+
+internal fun ActiveModalSheet?.clearDrawNoteIfMatching(collectionId: String): ActiveModalSheet? =
+    if (this is ActiveModalSheet.DrawNote && dialog.collectionId == collectionId) null else this
 
 internal fun ActiveModalSheet?.clearFeedLinks(): ActiveModalSheet? =
     if (this is ActiveModalSheet.FeedLinks) null else this

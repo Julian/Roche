@@ -1,25 +1,30 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.KeyedMutexMap
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ArchiveStateSnapshot
 import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
 import com.grayvines.roche.data.BatchDismissOutcome
 import com.grayvines.roche.data.SaveUrlResult
+import com.grayvines.roche.data.computeRequiredArchiveStamp
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 internal class MainInboxReaderDelegate(
     private val host: MainViewModel,
@@ -29,13 +34,52 @@ internal class MainInboxReaderDelegate(
     private val boardsFeature: BoardsFeatureModel,
 ) {
     private val starCoordinator = OptimisticStarCoordinator(host)
+    private val archiveCoordinator = OptimisticArchiveCoordinator(host)
+
+    internal val archiveSettlementTick: StateFlow<Long>
+        get() = archiveCoordinator.finishTick
+
+    internal val starSettlementTick: StateFlow<Long>
+        get() = starCoordinator.finishTick
+
+    internal fun prepareOptimisticToggleArchive(entry: InboxEntry): suspend () -> Unit =
+        prepareOptimisticToggleArchiveOp(host, archiveCoordinator, entry)
+
+    internal fun prepareOptimisticArchiveUndo(): (suspend () -> Unit)? =
+        prepareOptimisticArchiveUndoOp(host, archiveCoordinator)
+
+    internal fun prepareOptimisticDeleteEntry(entryId: String): suspend () -> Unit =
+        prepareOptimisticDeleteEntryOp(host, archiveCoordinator, entryId)
+
+    internal fun prepareOptimisticMarkFeedFinished(
+        entryId: String,
+        executePersisted: suspend (isStillCurrent: () -> Boolean, startedSeq: Long) -> Boolean,
+    ): suspend () -> Unit =
+        prepareOptimisticFinishOp(host, archiveCoordinator, entryId, executePersisted)
+
+    internal fun prepareOptimisticUnfinishFeed(
+        entryId: String,
+        executePersisted: suspend (isStillCurrent: () -> Boolean, startedSeq: Long) -> Boolean,
+    ): suspend () -> Unit =
+        prepareOptimisticUnfinishOp(host, archiveCoordinator, entryId, executePersisted)
+
+    internal suspend fun <T> withArchiveEntryLock(entryId: String, block: suspend () -> T): T =
+        archiveCoordinator.withEntryLock(entryId, block)
+
+    internal suspend fun awaitPendingArchiveWrites() {
+        archiveCoordinator.awaitInFlightSettled()
+    }
+
+    internal fun reconcileOptimisticArchives() {
+        archiveCoordinator.reconcile()
+    }
 
     internal fun prepareOptimisticToggleStar(
         entryId: String,
         currentFavorite: Boolean,
     ): suspend () -> Unit {
         val targetFav = !currentFavorite
-        starCoordinator.begin(entryId, targetFav)
+        val opId = starCoordinator.begin(entryId, targetFav)
         host.updateTransient { current ->
             val undo =
                 if (!targetFav) {
@@ -58,35 +102,36 @@ internal class MainInboxReaderDelegate(
                 entryId = entryId,
                 targetFavorite = targetFav,
                 bannerAlreadyShown = true,
+                opId = opId,
             )
         }
     }
 
     internal fun prepareOptimisticStarUndo(): (suspend () -> Unit)? {
-        val pending =
-            host.currentTransientState().undoEvent?.kind as? UndoActionKind.RestoreEntryStar
-                ?: return null
-        starCoordinator.begin(pending.entryId, targetFavorite = true)
-        var claimed = false
+        var claimed: UndoActionKind.RestoreEntryStar? = null
         host.updateTransient { current ->
-            if (current.undoEvent?.kind == pending) {
-                claimed = true
-                current.copy(
-                    undoEvent = null,
-                    optimisticFavorites = current.optimisticFavorites + (pending.entryId to true),
-                )
+            val pending = current.undoEvent?.kind as? UndoActionKind.RestoreEntryStar
+            if (pending != null) {
+                claimed = pending
+                current.copy(undoEvent = null)
             } else {
+                claimed = null
                 current
             }
         }
-        if (!claimed) {
-            starCoordinator.finish(pending.entryId)
-            return null
+        val pending = claimed ?: return null
+        val startedSeq = host.currentTransientState().messageSequence
+        val opId = starCoordinator.begin(pending.entryId, targetFavorite = true)
+        host.updateTransient { current ->
+            current.copy(
+                optimisticFavorites = current.optimisticFavorites + (pending.entryId to true)
+            )
         }
         return {
             performRestoreEntryStar(
                 entryId = pending.entryId,
-                alreadyBegun = true,
+                opId = opId,
+                startedSeq = startedSeq,
                 reportFailureBanner = true,
             )
         }
@@ -105,7 +150,6 @@ internal class MainInboxReaderDelegate(
 
     private suspend fun executeCoreEntryMutation(action: MainAction.EntryMutation) {
         when (action) {
-            is MainAction.ToggleArchive -> performToggleArchive(action.entry)
             MainAction.UndoLastArchive -> performUndoArchive()
             is MainAction.ToggleStar -> performToggleStar(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
@@ -128,7 +172,8 @@ internal class MainInboxReaderDelegate(
                     feedType = action.feedType,
                     showInInbox = action.showInInbox,
                 )
-            is MainAction.DeleteEntry -> performDeleteEntry(action.entryId)
+            is MainAction.ToggleArchive,
+            is MainAction.DeleteEntry,
             is MainAction.ArchiveVisibleEntries,
             is MainAction.LinkEntries,
             is MainAction.UnlinkEntryPair,
@@ -154,78 +199,144 @@ internal class MainInboxReaderDelegate(
         entryId: String,
         targetFavorite: Boolean? = null,
         bannerAlreadyShown: Boolean = false,
+        opId: Long? = null,
     ) {
-        var failed = false
-        try {
-            runSuspendCatching {
-                starCoordinator.withEntryLock(entryId) { latestTarget ->
-                    val desired =
-                        if (bannerAlreadyShown) latestTarget ?: targetFavorite else targetFavorite
+        if (bannerAlreadyShown && opId != null) {
+            runOptimisticStarOp(entryId, opId, targetFavorite ?: true) { latestTarget ->
+                val desired = latestTarget ?: targetFavorite
+                val starred =
                     host.repository.inbox.toggleStar(itemId = entryId, targetFavorite = desired)
-                }
+                patchEntryCachesAfterCommit(host, entryId) { it.copy(isFavorite = starred) }
+                true
             }
-                .onSuccess { starred ->
-                    if (!bannerAlreadyShown) {
-                        if (starred) {
-                            host.showStatusMessage("Added to Starred")
-                        } else {
-                            host.showUndoAction(
-                                UndoActionEvent(
-                                    message = "Removed from Starred",
-                                    kind = UndoActionKind.RestoreEntryStar(entryId),
-                                )
-                            )
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    failed = true
-                    host.showStatusMessage("Could not update star (${err.message ?: "error"})")
-                }
-        } finally {
-            if (bannerAlreadyShown) {
-                starCoordinator.finish(entryId, forceClear = failed)
+            return
+        }
+        runSuspendCatching {
+            starCoordinator.withEntryLock(entryId) {
+                val starred =
+                    host.repository.inbox.toggleStar(
+                        itemId = entryId,
+                        targetFavorite = targetFavorite,
+                    )
+                patchEntryCachesAfterCommit(host, entryId) { it.copy(isFavorite = starred) }
+                starred
             }
         }
+            .onSuccess { starred ->
+                if (starred) {
+                    host.showStatusMessage("Added to Starred")
+                } else {
+                    host.showUndoAction(
+                        UndoActionEvent(
+                            message = "Removed from Starred",
+                            kind = UndoActionKind.RestoreEntryStar(entryId),
+                        )
+                    )
+                }
+            }
+            .onFailure { err ->
+                host.showStatusMessage("Could not update star (${err.message ?: "error"})")
+            }
     }
 
     internal suspend fun performRestoreEntryStar(
         entryId: String,
-        alreadyBegun: Boolean = false,
+        opId: Long? = null,
+        startedSeq: Long = host.currentTransientState().messageSequence,
         reportFailureBanner: Boolean = false,
     ) {
-        if (!alreadyBegun) {
-            starCoordinator.begin(entryId, targetFavorite = true)
-            host.updateTransient { current ->
-                current.copy(optimisticFavorites = current.optimisticFavorites + (entryId to true))
-            }
-        }
-        var failed = false
-        try {
-            runSuspendCatching {
-                starCoordinator.withEntryLock(entryId) { latestTarget ->
+        val activeOpId =
+            opId
+                ?: starCoordinator.begin(entryId, targetFavorite = true).also {
+                    host.updateTransient { current ->
+                        current.copy(
+                            optimisticFavorites = current.optimisticFavorites + (entryId to true)
+                        )
+                    }
+                }
+        var failure: Throwable? = null
+        runOptimisticStarOp(entryId, activeOpId, expectedFavorite = true) { latestTarget ->
+            val result = runSuspendCatching {
+                val starred =
                     host.repository.inbox.toggleStar(
                         itemId = entryId,
                         targetFavorite = latestTarget ?: true,
                     )
+                patchEntryCachesAfterCommit(host, entryId) { it.copy(isFavorite = starred) }
+                if (starCoordinator.isCurrentTarget(entryId, activeOpId)) {
+                    host.showCompletionStatusIfNoNewerUndo("Restored to Starred", startedSeq)
                 }
             }
-                .onSuccess { host.showStatusMessage("Restored to Starred") }
-                .onFailure { err ->
-                    failed = true
-                    if (reportFailureBanner) {
-                        host.showStatusMessage("Could not undo (${err.message ?: "error"})")
-                    } else {
-                        throw err
-                    }
+            result.onFailure { err ->
+                failure = err
+                if (reportFailureBanner) {
+                    host.showStatusMessage("Could not undo (${err.message ?: "error"})")
                 }
-        } finally {
-            starCoordinator.finish(entryId, forceClear = failed)
+            }
+            result.isSuccess
+        }
+        if (!reportFailureBanner) {
+            failure?.let { throw it }
         }
     }
 
-    internal fun reconcileOptimisticStars(persistedById: Map<String, Boolean>) {
-        starCoordinator.reconcile(persistedById)
+    private suspend fun runOptimisticStarOp(
+        entryId: String,
+        opId: Long,
+        expectedFavorite: Boolean,
+        body: suspend (Boolean?) -> Boolean,
+    ) {
+        var finished = false
+        try {
+            starCoordinator.withEntryLock(entryId) { latestTarget ->
+                var forceClear = true
+                var requiredStamp = ArchiveRevisionStamp.ZERO
+                try {
+                    val dao = host.repository.domainStreams.dao
+                    val stampBefore = dao.getRepositoryStamp()
+                    runSuspendCatching { body(latestTarget) }
+                        .onSuccess { ok ->
+                            forceClear = !ok
+                            if (ok) {
+                                requiredStamp =
+                                    computeRequiredArchiveStamp(
+                                        stampBefore,
+                                        dao.getRepositoryStamp(),
+                                    )
+                            }
+                        }
+                        .onFailure { err ->
+                            forceClear = true
+                            host.showStatusMessage(
+                                "Could not update star (${err.message ?: "error"})"
+                            )
+                        }
+                } finally {
+                    finished = true
+                    starCoordinator.finish(
+                        entryId = entryId,
+                        opId = opId,
+                        expectedFavorite = expectedFavorite,
+                        forceClear = forceClear,
+                        requiredStamp = requiredStamp,
+                    )
+                }
+            }
+        } finally {
+            if (!finished) {
+                starCoordinator.finish(
+                    entryId = entryId,
+                    opId = opId,
+                    expectedFavorite = expectedFavorite,
+                    forceClear = true,
+                    requiredStamp = ArchiveRevisionStamp.ZERO,
+                )
+            }
+        }
+    }
+
+    internal fun reconcileOptimisticStars() {
+        starCoordinator.reconcile()
     }
 
     private suspend fun performToggleOffline(entryId: String) {
@@ -291,62 +402,6 @@ internal class MainInboxReaderDelegate(
         host.showStatusMessage(msg)
     }
 
-    private suspend fun performToggleArchive(entry: InboxEntry) {
-        val targetDismiss = !entry.isDismissed
-        val snapshot =
-            host.repository.inbox.setArchiveStateWithSnapshot(
-                itemId = entry.id,
-                archived = targetDismiss,
-            )
-        if (targetDismiss) {
-            val removedIds = buildSet {
-                add(entry.id)
-                addAll(host.repository.simulcast.getLiveLinkedSiblingIds(entry.id))
-            }
-            host.cleanupRemovedEntries(removedIds)
-        }
-        val previousStatus = snapshot?.previousStatus ?: entry.status
-        val previousReadAt = snapshot?.previousReadAt ?: entry.readAt
-        val wasFinished = snapshot?.wasFinished ?: entry.isFinished
-        val previousProgress = snapshot?.previousProgress ?: entry.readProgress
-        val label = resolveDismissSnackbarLabel(entry, targetDismiss, wasFinished)
-        readerFeature.clearIfEntryMatches(entry.id)
-        host.navController.closeReaderIfMatches(entry.id)
-        host.updateTransient { current ->
-            current.copy(
-                activeModal = current.activeModal.clearEntryContext(),
-                statusBanner = null,
-                messageSequence = current.messageSequence + 1,
-                undoEvent =
-                    UndoActionEvent(
-                        message =
-                            "$label · ${stripInlineMathDelimiters(entry.title).take(SNACKBAR_TITLE_LIMIT)}",
-                        kind =
-                            UndoActionKind.RestoreEntryArchive(
-                                itemId = entry.id,
-                                previousStatus = previousStatus,
-                                previousReadAt = previousReadAt,
-                                wasFinished = wasFinished,
-                                previousProgress = previousProgress,
-                            ),
-                    ),
-            )
-        }
-    }
-
-    private fun resolveDismissSnackbarLabel(
-        entry: InboxEntry,
-        targetDismiss: Boolean,
-        wasFinished: Boolean,
-    ): String =
-        when {
-            !entry.inFeedInbox && targetDismiss -> "Dismissed from Queue"
-            !entry.inFeedInbox -> "Restored to Queue"
-            targetDismiss && wasFinished -> "Dismissed · Removed from Diary"
-            targetDismiss -> "Dismissed"
-            else -> "Marked new"
-        }
-
     private suspend fun performUndoArchive() {
         var pending: UndoActionEvent? = null
         host.updateTransient { current ->
@@ -368,39 +423,50 @@ internal class MainInboxReaderDelegate(
             }
     }
 
-    private suspend fun performArchiveVisibleEntries(action: MainAction.ArchiveVisibleEntries) {
-        val local = host.currentTransientState()
-        val nav = host.navController.current()
-        val selectedFeedId = nav.selectedFeedId
-        val searchState = searchFeature.state.value
-        val activeSearchQuery = if (searchState.isSearchOpen) searchState.searchQuery else ""
-        val newIds =
-            host.repository.inbox.findMatchingUnreadIds(
-                filter = local.effectiveInboxFilter(selectedFeedId),
-                formatFilter = local.effectiveInboxFormatFilter(selectedFeedId),
-                selectedFeedId = selectedFeedId,
-                selectedTag = nav.selectedTag,
-                searchQuery = activeSearchQuery,
-                optimisticFavorites = local.optimisticFavorites,
-                olderThanDays = action.olderThanDays,
-                cutoffIso = action.cutoffIso,
-            )
-        val outcome =
-            when {
-                newIds.isEmpty() -> BatchDismissOutcome()
-                action.expectedMaxCount != null && newIds.size > action.expectedMaxCount ->
-                    BatchDismissOutcome(abortedNewItemsArrived = true)
-                else ->
-                    host.repository.inbox.archiveBatchWithOutcome(
-                        entryIds = newIds,
-                        expectedMaxCount = action.expectedMaxCount,
-                    )
+    internal suspend fun performArchiveVisibleEntries(
+        action: MainAction.ArchiveVisibleEntries,
+        startedSeq: Long = host.currentTransientState().messageSequence,
+    ) {
+        runSuspendCatching {
+            archiveCoordinator.awaitInFlightSettled()
+            val local = host.currentTransientState()
+            val nav = host.navController.current()
+            val selectedFeedId = nav.selectedFeedId
+            val searchState = searchFeature.state.value
+            val activeSearchQuery = if (searchState.isSearchOpen) searchState.searchQuery else ""
+            val newIds =
+                host.repository.inbox.findMatchingUnreadIds(
+                    filter = local.effectiveInboxFilter(selectedFeedId),
+                    formatFilter = local.effectiveInboxFormatFilter(selectedFeedId),
+                    selectedFeedId = selectedFeedId,
+                    selectedTag = nav.selectedTag,
+                    searchQuery = activeSearchQuery,
+                    optimisticFavorites = local.optimisticFavorites,
+                    olderThanDays = action.olderThanDays,
+                    cutoffIso = action.cutoffIso,
+                )
+            val outcome =
+                when {
+                    newIds.isEmpty() -> BatchDismissOutcome()
+                    action.expectedMaxCount != null && newIds.size > action.expectedMaxCount ->
+                        BatchDismissOutcome(abortedNewItemsArrived = true)
+                    else ->
+                        host.repository.inbox.archiveBatchWithOutcome(
+                            entryIds = newIds,
+                            expectedMaxCount = action.expectedMaxCount,
+                        )
+                }
+            if (outcome.abortedNewItemsArrived) {
+                host.showStatusMessage(BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE)
+            } else if (outcome.snapshots.isNotEmpty()) {
+                finishArchiveVisibleEntries(host, outcome.snapshots, action.olderThanDays)
+            } else {
+                host.clearStatusBannerIfMatching(STATUS_DISMISSING, startedSeq)
             }
-        if (outcome.abortedNewItemsArrived) {
-            host.showStatusMessage(BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE)
-        } else if (outcome.snapshots.isNotEmpty()) {
-            finishArchiveVisibleEntries(host, outcome.snapshots, action.olderThanDays)
         }
+            .onFailure { err ->
+                host.showStatusMessage("Could not dismiss (${err.message ?: "error"})")
+            }
     }
 
     private suspend fun performSaveUrl(
@@ -496,25 +562,9 @@ internal class MainInboxReaderDelegate(
             }
     }
 
-    private suspend fun performDeleteEntry(entryId: String) {
-        host.repository.inbox
-            .deleteItem(entryId)
-            .onSuccess { title ->
-                host.cleanupRemovedEntries(setOf(entryId))
-                val cleanTitle = stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT)
-                host.showStatusMessage("Deleted \"$cleanTitle\"")
-            }
-            .onFailure { error ->
-                host.showStatusMessage("Delete failed (${error.message ?: "error"})")
-            }
-    }
-
     private suspend fun performLinkEntries(entryId: String, targetEntryId: String) {
         runSuspendCatching { host.repository.simulcast.linkEntries(entryId, targetEntryId) }
-            .onSuccess {
-                host.updateTransient { it.copy(activeModal = it.activeModal.clearLinkEntry()) }
-                host.showStatusMessage("Linked counterparts")
-            }
+            .onSuccess { host.showStatusMessage("Linked counterparts") }
             .onFailure { error ->
                 host.showStatusMessage("Could not link (${error.message ?: "error"})")
             }
@@ -531,7 +581,6 @@ internal class MainInboxReaderDelegate(
     private suspend fun performSplitEntryFromGroup(entryId: String) {
         runSuspendCatching { host.repository.simulcast.splitEntryFromGroup(entryId) }
             .onSuccess { count ->
-                host.updateTransient { it.copy(activeModal = it.activeModal.clearEntryContext()) }
                 if (count > 0) {
                     host.showStatusMessage("Split from linked group")
                 }
@@ -571,9 +620,14 @@ internal suspend fun finishArchiveVisibleEntries(
     val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
     val linkedSiblingIds =
         host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+    val allDismissed = dismissedItemIds + linkedSiblingIds
+    patchEntryCachesForIds(host, allDismissed) { entry ->
+        if (entry.isNew) entry.copy(status = ItemStatus.ARCHIVED) else entry
+    }
     host.cleanupRemovedEntries(
-        removedIds = dismissedItemIds + linkedSiblingIds,
+        removedIds = allDismissed,
         evictFromAudioQueue = false,
+        evictFromRecentCache = false,
     )
     val dismissedCount = snapshots.size
     val noun = entryCountNoun(dismissedCount)
@@ -587,63 +641,140 @@ internal suspend fun finishArchiveVisibleEntries(
 }
 
 internal class OptimisticStarCoordinator(private val host: MainViewModel) {
-    private val inFlightCounts = mutableMapOf<String, Int>()
-    private val latestTargets = mutableMapOf<String, Boolean>()
-    private val entryMutexes = mutableMapOf<String, Mutex>()
+    private val stateLock = Any()
+    private var nextOpId = 0L
+    private val inFlightCounts = HashMap<String, Int>()
+    private val latestTargets = HashMap<String, Boolean>()
+    private val latestOpIds = HashMap<String, Long>()
+    private val requiredStamps = HashMap<String, ArchiveRevisionStamp>()
+    private val entryLocks = KeyedMutexMap<String>()
+    private val _finishTick = MutableStateFlow(0L)
+    val finishTick: StateFlow<Long> = _finishTick
 
-    fun begin(entryId: String, targetFavorite: Boolean) {
-        synchronized(inFlightCounts) {
+    fun begin(entryId: String, targetFavorite: Boolean): Long =
+        synchronized(stateLock) {
+            nextOpId += 1L
+            val id = nextOpId
             inFlightCounts[entryId] = (inFlightCounts[entryId] ?: 0) + 1
             latestTargets[entryId] = targetFavorite
+            latestOpIds[entryId] = id
+            requiredStamps.remove(entryId)
+            id
         }
-    }
 
-    suspend fun <T> withEntryLock(entryId: String, block: suspend (Boolean?) -> T): T {
-        val mutex = synchronized(entryMutexes) { entryMutexes.getOrPut(entryId) { Mutex() } }
-        return mutex.withLock {
-            val latest = synchronized(inFlightCounts) { latestTargets[entryId] }
+    suspend fun <T> withEntryLock(entryId: String, block: suspend (Boolean?) -> T): T =
+        entryLocks.withKeyLock(entryId) {
+            val latest = synchronized(stateLock) { latestTargets[entryId] }
             block(latest)
         }
-    }
 
-    fun finish(entryId: String, forceClear: Boolean = false) {
-        val remaining =
-            synchronized(inFlightCounts) {
-                val next = ((inFlightCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
-                if (next == 0) {
-                    inFlightCounts.remove(entryId)
-                    latestTargets.remove(entryId)
-                } else {
-                    inFlightCounts[entryId] = next
-                }
-                next
+    fun isCurrentTarget(entryId: String, opId: Long): Boolean =
+        synchronized(stateLock) { latestOpIds[entryId] == opId }
+
+    fun finish(
+        entryId: String,
+        opId: Long,
+        expectedFavorite: Boolean,
+        forceClear: Boolean = false,
+        requiredStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
+    ) {
+        val (remaining, wasLatestOp) =
+            synchronized(stateLock) {
+                recordFinishStateLocked(entryId, opId, forceClear, requiredStamp)
             }
         if (remaining == 0) {
-            val persistedFav = host.peekCachedEntry(entryId)?.isFavorite
-            val settled =
-                persistedFav != null &&
-                    host.currentTransientState().optimisticFavorites[entryId] == persistedFav &&
-                    host.repository.domainStreams.isStarSettledInActiveSlices(entryId, persistedFav)
-            if (forceClear || settled) {
-                host.updateTransient { current ->
-                    current.copy(optimisticFavorites = current.optimisticFavorites - entryId)
+            if (forceClear && wasLatestOp) {
+                clearFavoriteIfIdle(entryId, expectedFavorite)
+            } else {
+                _finishTick.update { it + 1L }
+                reconcile()
+            }
+        }
+    }
+
+    private fun recordFinishStateLocked(
+        entryId: String,
+        opId: Long,
+        forceClear: Boolean,
+        requiredStamp: ArchiveRevisionStamp,
+    ): Pair<Int, Boolean> {
+        val wasLatestOp = latestOpIds[entryId] == opId
+        val next = ((inFlightCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
+        if (!forceClear && !requiredStamp.isZero) {
+            val prev = requiredStamps[entryId]
+            requiredStamps[entryId] = prev?.maxWith(requiredStamp) ?: requiredStamp
+        }
+        if (next == 0) {
+            inFlightCounts.remove(entryId)
+            latestTargets.remove(entryId)
+            latestOpIds.remove(entryId)
+            if (forceClear && wasLatestOp) {
+                requiredStamps.remove(entryId)
+            } else if (entryId !in requiredStamps) {
+                requiredStamps[entryId] = ArchiveRevisionStamp.ZERO
+            }
+        } else {
+            inFlightCounts[entryId] = next
+        }
+        return next to wasLatestOp
+    }
+
+    fun reconcile() {
+        val removedStamps = HashMap<String, ArchiveRevisionStamp>()
+        host.updateTransient { current ->
+            removedStamps.clear()
+            val currentOpt = current.optimisticFavorites
+            if (currentOpt.isEmpty()) {
+                current
+            } else {
+                collectSettledStamps(currentOpt.keys, removedStamps)
+                if (removedStamps.isEmpty()) {
+                    current
+                } else {
+                    current.copy(optimisticFavorites = currentOpt - removedStamps.keys)
+                }
+            }
+        }
+        if (removedStamps.isNotEmpty()) {
+            synchronized(stateLock) {
+                for ((id, stamp) in removedStamps) {
+                    requiredStamps.remove(id, stamp)
                 }
             }
         }
     }
 
-    fun reconcile(persistedById: Map<String, Boolean>) {
-        val currentOpt = host.currentTransientState().optimisticFavorites
-        if (currentOpt.isEmpty()) return
-        val settledIds =
-            synchronized(inFlightCounts) {
-                currentOpt.keys.filter { id ->
-                    inFlightCounts[id] ?: 0 == 0 && persistedById[id] == currentOpt[id]
+    private fun collectSettledStamps(
+        keys: Set<String>,
+        out: MutableMap<String, ArchiveRevisionStamp>,
+    ) {
+        val streams = host.repository.domainStreams
+        synchronized(stateLock) {
+            for (id in keys) {
+                val required = requiredStamps[id]
+                val settled =
+                    inFlightCounts[id] ?: 0 == 0 &&
+                        required != null &&
+                        streams.areActiveArchiveSlicesHydratedAt(required)
+                if (settled) {
+                    out[id] = checkNotNull(required)
                 }
             }
-        if (settledIds.isNotEmpty()) {
-            host.updateTransient { current ->
-                current.copy(optimisticFavorites = current.optimisticFavorites - settledIds.toSet())
+        }
+    }
+
+    private fun clearFavoriteIfIdle(entryId: String, expectedFavorite: Boolean) {
+        host.updateTransient { current ->
+            val canClear =
+                synchronized(stateLock) {
+                    inFlightCounts[entryId] ?: 0 == 0 &&
+                        requiredStamps[entryId] == null &&
+                        current.optimisticFavorites[entryId] == expectedFavorite
+                }
+            if (canClear) {
+                current.copy(optimisticFavorites = current.optimisticFavorites - entryId)
+            } else {
+                current
             }
         }
     }
@@ -695,7 +826,7 @@ internal suspend fun executeUndoKind(
             restoreOfflineCache(host, kind.entryId)
         }
         is UndoActionKind.RestoreBoardDismiss -> {
-            restoreBoardDismiss(host, boardsFeature, kind)
+            boardsFeature.prepareOptimisticUndoDismiss(kind).invoke()
         }
         is UndoActionKind.RestoreEntryStar -> {
             onRestoreEntryStar(kind.entryId)
@@ -756,20 +887,6 @@ private suspend fun restoreOfflineCache(host: MainViewModel, entryId: String) {
     host.refreshOfflineSizes()
     val msg = if (restored) "Restored local offline copy" else "Could not restore copy"
     host.showStatusMessage(msg)
-}
-
-private suspend fun restoreBoardDismiss(
-    host: MainViewModel,
-    boardsFeature: BoardsFeatureModel,
-    kind: UndoActionKind.RestoreBoardDismiss,
-) {
-    host.repository.boards.undismissBoardItem(
-        boardId = kind.boardId,
-        externalId = kind.externalId,
-        itemUrl = kind.itemUrl,
-    )
-    boardsFeature.restoreDismissedBoardItem(kind.boardId, kind.externalId)
-    host.showStatusMessage("Restored story")
 }
 
 internal suspend fun executeUndoMoveCollectionEntry(
