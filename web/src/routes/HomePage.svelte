@@ -327,23 +327,13 @@
       tagId: nextTag || null,
     });
     const scopeChanged = nextScopeKey !== viewMode.scopeKey;
-    const nextView =
-      overrides.view !== undefined
-        ? overrides.view
-        : !scopeChanged
-          ? viewMode.emittedViewParam
-          : undefined;
-    const preserveGridParams =
-      !scopeChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       status: nextStatus && nextStatus !== 'new' ? nextStatus : undefined,
       kind: nextKind || undefined,
       feed: nextFeed || undefined,
       tag: nextTag || undefined,
       q: nextQ || undefined,
-      view: nextView || undefined,
-      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
-      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
+      ...viewMode.emittedQueryParams({ scopeChanged, view: overrides.view }),
     });
     return `/${qs}`;
   }

@@ -234,7 +234,7 @@ export function createYouTubeEmbedIframe(
   return iframe;
 }
 
-export function postYouTubeIframeCommand(
+function postYouTubeIframeCommand(
   iframe: HTMLIFrameElement | null | undefined,
   func: string,
   args: unknown[] = [],

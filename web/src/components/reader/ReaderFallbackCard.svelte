@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
+  import FallbackImg from '../FallbackImg.svelte';
 
   interface Props {
     ariaLabel: string;
@@ -50,41 +51,22 @@
     aria-label={ariaLabel}
   >
     {#if previewImg.hasImage && previewImg.activeSrc}
-      {#key previewImg.activeSrc}
-        {@const expectedSrc = previewImg.activeSrc}
-        <figure class="reader-fallback-preview">
-          {#if previewHref}
-            <a
-              class="reader-fallback-preview-link"
-              href={previewHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              tabindex="-1"
-              aria-hidden="true"
-            >
-              <img
-                class="reader-fallback-preview-img"
-                src={expectedSrc}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                onerror={() => previewImg.handleError(expectedSrc)}
-              />
-            </a>
-          {:else}
-            <img
-              class="reader-fallback-preview-img"
-              src={expectedSrc}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              referrerpolicy="no-referrer"
-              onerror={() => previewImg.handleError(expectedSrc)}
-            />
-          {/if}
-        </figure>
-      {/key}
+      <figure class="reader-fallback-preview">
+        {#if previewHref}
+          <a
+            class="reader-fallback-preview-link"
+            href={previewHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            tabindex="-1"
+            aria-hidden="true"
+          >
+            <FallbackImg state={previewImg} class="reader-fallback-preview-img" />
+          </a>
+        {:else}
+          <FallbackImg state={previewImg} class="reader-fallback-preview-img" />
+        {/if}
+      </figure>
     {/if}
 
     {#if kicker}
@@ -154,7 +136,7 @@
     text-decoration: none;
   }
 
-  .reader-fallback-preview-img {
+  .reader-fallback-preview :global(.reader-fallback-preview-img) {
     display: block;
     width: 100%;
     max-height: 18rem;

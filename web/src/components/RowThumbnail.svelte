@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { faviconInitial } from '../lib/utils/format';
+  import FallbackImg from './FallbackImg.svelte';
 
   type BaseProps = {
     src?: string | null;
@@ -44,25 +45,13 @@
 </script>
 
 {#snippet inner()}
-  {#if img.hasImage && img.activeSrc}
-    {#key img.activeSrc}
-      {@const expectedSrc = img.activeSrc}
-      <img
-        class="row-thumb-img"
-        src={expectedSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        draggable="false"
-        referrerpolicy="no-referrer"
-        onerror={() => img.handleError(expectedSrc)}
-      />
-    {/key}
-  {:else}
-    <span class="row-thumb-placeholder" class:is-surface-paper={surface === 'paper'}>
-      <span class="row-thumb-monogram">{initial}</span>
-    </span>
-  {/if}
+  <FallbackImg state={img} class="row-thumb-img" draggable={false}>
+    {#snippet fallback()}
+      <span class="row-thumb-placeholder" class:is-surface-paper={surface === 'paper'}>
+        <span class="row-thumb-monogram">{initial}</span>
+      </span>
+    {/snippet}
+  </FallbackImg>
 {/snippet}
 
 {#if href}
@@ -100,7 +89,7 @@
     text-decoration: none;
   }
 
-  .row-thumb-img {
+  .row-thumb :global(.row-thumb-img) {
     position: absolute;
     inset: 0;
     width: 100%;

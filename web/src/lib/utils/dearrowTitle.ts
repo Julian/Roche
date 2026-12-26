@@ -5,7 +5,7 @@ import type {
   DeArrowTitleSource,
 } from '../api/types';
 
-export const DEARROW_THUMBNAIL_API_BASE = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail';
+const DEARROW_THUMBNAIL_API_BASE = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail';
 const DEARROW_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const MAX_VIDEO_DURATION_SECS = 7 * 86_400;
 
@@ -393,7 +393,7 @@ function splitCoreSubsegments(core: string): Array<[string, string | null]> {
   return parts;
 }
 
-export function collapseWhitespaceAndBom(input: string): string {
+function collapseWhitespaceAndBom(input: string): string {
   return input.replace(/\uFEFF/g, ' ').trim().replace(/\s+/g, ' ');
 }
 

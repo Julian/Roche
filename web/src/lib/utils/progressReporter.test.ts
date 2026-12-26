@@ -67,7 +67,7 @@ describe('ProgressReporter', () => {
       now: () => clock,
     });
 
-    // Even when initial progress equals flush progress, first flush sends (lastPostTimestamp === 0)
+    // Even when initial progress equals flush progress, first flush sends before any prior post
     reporter.reset(0.1);
     expect(reporter.flush('vid-1', 0.1, false)).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
@@ -142,11 +142,14 @@ describe('ProgressReporter', () => {
     expect(reporter.reportPeriodic('vid-2', 0.0, false)).toBe(true);
     expect(send).toHaveBeenCalledTimes(2);
 
-    // force() always sends immediately (e.g. completion at 1.0)
+    // force() always sends immediately (e.g. completion at 1.0) and resets the throttle window
     reporter.force('vid-2', 1.2, true);
     expect(send).toHaveBeenCalledTimes(3);
     expect(send).toHaveBeenLastCalledWith('vid-2', 1, 'video', true);
     expect(reporter.lastPostedProgress).toBe(1);
-    expect(reporter.lastPostTimestamp).toBe(clock);
+    clock += 4_999;
+    expect(reporter.reportPeriodic('vid-2', 1, false)).toBe(false);
+    clock += 1;
+    expect(reporter.reportPeriodic('vid-2', 1, false)).toBe(true);
   });
 });

@@ -31,6 +31,24 @@ export interface ScopedViewModeOptions {
   getAspect?: () => ArtworkAspect;
   variant?: WebGridVariant;
   onSyncUrl?: (nextMode: ViewMode) => void;
+  /** When returning true, preserves the existing `?view=` param (e.g. BoardsPage `?view=dismissed`). */
+  preserveViewParam?: (query: URLSearchParams) => boolean;
+}
+
+export interface EmittedViewQueryParams {
+  view: ViewMode | undefined;
+  labels: string | undefined;
+  cols: string | undefined;
+}
+
+export interface ScopedQueryParamsForOptions {
+  scopeKey: string | null;
+  defaultConfig: ViewModeConfig;
+  explicitView?: ViewMode | null;
+  reset?: boolean;
+  fallbackMode?: ViewMode;
+  dropLabelsParam?: boolean;
+  dropColsParam?: boolean;
 }
 
 export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
@@ -68,21 +86,21 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
     tileDensity = $derived<WebTileDensity>(
       this.tileDensityFor(this.scopeKey, this.effectiveColumns, this.showLabels),
     );
-    emittedViewParam = $derived(
+    #emittedViewParam = $derived(
       resolveEmittedViewParam({
         mode: this.mode,
         defaultMode: this.defaultConfig.mode,
         savedMode: this.savedOverride?.mode ?? null,
       }),
     );
-    emittedLabelsParam = $derived<string | undefined>(
+    #emittedLabelsParam = $derived<string | undefined>(
       this.mode === 'grid' && this.urlOverride?.showLabels !== undefined
         ? this.urlOverride.showLabels
           ? '1'
           : '0'
         : undefined,
     );
-    emittedColsParam = $derived<string | undefined>(
+    #emittedColsParam = $derived<string | undefined>(
       this.mode === 'grid' && this.urlOverride?.columns !== undefined
         ? String(this.urlOverride.columns)
         : undefined,
@@ -265,13 +283,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       this.#persistOverride(scopeKey, next);
     }
 
-    emittedParamFor(params: {
-      scopeKey: string | null;
-      defaultConfig: ViewModeConfig;
-      explicitView?: ViewMode | null;
-      reset?: boolean;
-      fallbackMode?: ViewMode;
-    }): ViewMode | undefined {
+    #emittedParamFor(params: ScopedQueryParamsForOptions): ViewMode | undefined {
       const saved = this.readSavedFor(params.scopeKey);
       const savedMode = saved?.mode ?? null;
       const resolved = params.explicitView
@@ -289,12 +301,85 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       });
     }
 
+    emittedQueryParams(params?: {
+      scopeChanged?: boolean;
+      view?: ViewMode | null;
+    }): EmittedViewQueryParams {
+      const scopeChanged = Boolean(params?.scopeChanged);
+      const view =
+        params?.view !== undefined
+          ? params.view || undefined
+          : scopeChanged
+            ? undefined
+            : this.#emittedViewParam;
+      const preserveGridParams =
+        !scopeChanged && (params?.view === undefined || params.view === 'grid');
+      return {
+        view,
+        labels: preserveGridParams ? this.#emittedLabelsParam : undefined,
+        cols: preserveGridParams ? this.#emittedColsParam : undefined,
+      };
+    }
+
+    #emittedQueryParamsFor(params: ScopedQueryParamsForOptions): EmittedViewQueryParams {
+      const view = this.#emittedParamFor(params);
+      const resolvedMode =
+        params.explicitView ??
+        params.fallbackMode ??
+        this.resolveFor(params.scopeKey, params.defaultConfig).mode;
+      const preserveGridParams = !params.reset && resolvedMode === 'grid';
+      return {
+        view,
+        labels:
+          preserveGridParams &&
+          !params.dropLabelsParam &&
+          this.urlOverride?.showLabels !== undefined
+            ? this.urlOverride.showLabels
+              ? '1'
+              : '0'
+            : undefined,
+        cols:
+          preserveGridParams &&
+          !params.dropColsParam &&
+          this.urlOverride?.columns !== undefined
+            ? String(this.urlOverride.columns)
+            : undefined,
+      };
+    }
+
+    applyQueryParamsFor(sp: URLSearchParams, params: ScopedQueryParamsForOptions): void {
+      const emitted = this.#emittedQueryParamsFor(params);
+      if (emitted.view) {
+        sp.set('view', emitted.view);
+      } else {
+        sp.delete('view');
+      }
+      if (emitted.labels) {
+        sp.set('labels', emitted.labels);
+      } else {
+        sp.delete('labels');
+      }
+      if (emitted.cols) {
+        sp.set('cols', emitted.cols);
+      } else {
+        sp.delete('cols');
+      }
+    }
+
     #syncUrlForMode(nextMode: ViewMode): void {
       if (opts.onSyncUrl) {
         opts.onSyncUrl(nextMode);
         return;
       }
       const sp = new URLSearchParams(router.route.query);
+      if (opts.preserveViewParam?.(sp)) {
+        if (nextMode === 'list' && (sp.has('labels') || sp.has('cols'))) {
+          sp.delete('labels');
+          sp.delete('cols');
+          router.replaceSearch(sp);
+        }
+        return;
+      }
       if (nextMode === 'list') {
         sp.delete('labels');
         sp.delete('cols');

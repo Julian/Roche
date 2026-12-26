@@ -6,7 +6,7 @@ export function safeDecodeSegment(raw: string): string {
   }
 }
 
-export const KNOWN_LIST_SLUG_LABELS: Readonly<Record<string, string>> = {
+const KNOWN_LIST_SLUG_LABELS: Readonly<Record<string, string>> = {
   movies: 'Movies',
   tv: 'TV',
   books: 'Books',

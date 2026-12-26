@@ -250,7 +250,7 @@
       >
         {#snippet overlay()}
           {#if ctrl.durationText}
-            <span class="art-overlay-pill stream-duration-pill" aria-hidden="true">
+            <span class="art-overlay-pill art-overlay-duration stream-duration-pill" aria-hidden="true">
               {ctrl.durationText}
             </span>
           {/if}
@@ -339,7 +339,7 @@
       >
         {#snippet overlay()}
           {#if ctrl.durationText}
-            <span class="art-overlay-pill stream-gallery-duration" aria-hidden="true">
+            <span class="art-overlay-pill art-overlay-duration stream-gallery-duration" aria-hidden="true">
               {ctrl.durationText}
             </span>
           {/if}
@@ -407,15 +407,6 @@
   .stream-tile.is-grid.is-selected :global(.art-mode-grid) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-  }
-
-  .stream-duration-pill,
-  .stream-gallery-duration {
-    position: absolute;
-    right: 0.35rem;
-    bottom: 0.4rem;
-    z-index: 2;
-    pointer-events: none;
   }
 
   .stream-caption {

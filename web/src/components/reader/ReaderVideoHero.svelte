@@ -1,83 +1,36 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { smartTube } from '../../lib/cast/smarttube.svelte';
-  import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { player } from '../../lib/stores/player.svelte';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import { formatClockDuration } from '../../lib/utils/format';
   import { safeHttpHref } from '../../lib/utils/urlSecurity';
   import { computeVideoResumeSeconds } from '../../lib/utils/video';
+  import type { VideoHeroController } from '../../lib/utils/videoHero.svelte';
   import { isValidYouTubeVideoId } from '../../lib/utils/youtubeEmbed';
   import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
+  import FallbackImg from '../FallbackImg.svelte';
   import Icons from '../Icons.svelte';
   import YouTubeEmbedPlayer from '../YouTubeEmbedPlayer.svelte';
 
   interface Props {
-    thumbnailUrl: string | null;
-    fallbackThumbnailUrl?: string | null;
-    itemHref: string | null;
-    channelName: string | null;
-    durationDisplay: string | null;
-    isYouTubeVideo: boolean;
-    youtubeVideoId?: string | null;
-    titlePlain?: string;
-    itemId?: string | null;
-    readProgress?: number;
-    durationSeconds?: number | null;
-    resetKey?: number;
+    hero: VideoHeroController;
     currentTime?: number;
     playing?: boolean;
-    embedActive?: boolean;
-    isStaticVideo?: boolean;
-    canCastYouTube: boolean;
-    activeTvDeviceName: string | null;
-    dearrowCanToggleOriginal?: boolean;
-    dearrowShowingOriginal?: boolean;
-    dearrowOverrideScope?: DeArrowOverrideScope;
-    dearrowOverrideSummary?: string | null;
-    onPrimaryThumbnailFailed?: (failedSrc: string | null) => void;
-    onToggleDeArrowOriginal?: () => void;
-    onVideoLinkClick?: (e: MouseEvent) => void;
-    onCastVideo: (startSeconds?: number) => void;
-    onQueueVideoOnTv: () => void;
-    onPlayStart?: () => void;
   }
 
   let {
-    thumbnailUrl,
-    fallbackThumbnailUrl = null,
-    itemHref,
-    channelName,
-    durationDisplay,
-    isYouTubeVideo,
-    youtubeVideoId = null,
-    titlePlain = '',
-    itemId = null,
-    readProgress = 0,
-    durationSeconds = null,
-    resetKey = 0,
+    hero,
     currentTime = $bindable(-1),
     playing = $bindable(false),
-    embedActive = $bindable(false),
-    isStaticVideo = false,
-    canCastYouTube,
-    activeTvDeviceName,
-    dearrowCanToggleOriginal = false,
-    dearrowShowingOriginal = false,
-    dearrowOverrideScope = 'both',
-    dearrowOverrideSummary = null,
-    onPrimaryThumbnailFailed,
-    onToggleDeArrowOriginal,
-    onVideoLinkClick,
-    onCastVideo,
-    onQueueVideoOnTv,
-    onPlayStart,
   }: Props = $props();
 
-  let validYoutubeVideoId = $derived(isValidYouTubeVideoId(youtubeVideoId) ? youtubeVideoId : null);
-  let safeItemHref = $derived(safeHttpHref(itemHref));
+  let validYoutubeVideoId = $derived(
+    isValidYouTubeVideoId(hero.youtubeVideoId) ? hero.youtubeVideoId : null,
+  );
+  let safeItemHref = $derived(safeHttpHref(hero.itemHref));
   let canEmbedYouTube = $derived(Boolean(validYoutubeVideoId));
-  let embedKey = $derived(`${validYoutubeVideoId ?? ''}\0${resetKey}`);
+  let embedKey = $derived(`${validYoutubeVideoId ?? ''}\0${hero.resetKey}`);
   let embedLaunch = $state<{ key: string; startSeconds: number | null } | null>(null);
   let isEmbedMounted = $derived(Boolean(validYoutubeVideoId) && embedLaunch?.key === embedKey);
   let explicitStartSeconds = $derived(
@@ -89,14 +42,16 @@
   );
   let lastEmbedKey: string | null = null;
 
-  let resumeSeconds = $derived(computeVideoResumeSeconds(readProgress, durationSeconds));
+  let resumeSeconds = $derived(
+    computeVideoResumeSeconds(hero.readProgress, hero.durationSeconds),
+  );
   let resumeDisplay = $derived(
     resumeSeconds !== undefined ? formatClockDuration(resumeSeconds) : null,
   );
-  let tvLabel = $derived(activeTvDeviceName?.trim() || 'TV');
+  let tvLabel = $derived(hero.activeTvDeviceName?.trim() || 'TV');
   let playButtonAriaLabel = $derived.by(() => {
-    const cleanTitle = titlePlain.trim();
-    if (canCastYouTube) {
+    const cleanTitle = hero.heroTitlePlain.trim();
+    if (hero.canCastYouTube) {
       if (resumeDisplay) {
         return cleanTitle
           ? `Resume ${resumeDisplay} on ${tvLabel}: ${cleanTitle}`
@@ -114,16 +69,22 @@
     return cleanTitle ? `Play video: ${cleanTitle}` : 'Play YouTube video';
   });
   let showEmbedFooterBar = $derived(
-    Boolean(channelName || durationDisplay || safeItemHref || canCastYouTube || dearrowCanToggleOriginal),
+    Boolean(
+      hero.heroChannelName ||
+        hero.durationDisplay ||
+        safeItemHref ||
+        hero.canCastYouTube ||
+        hero.dearrowToggle.canToggle,
+    ),
   );
 
   const thumb = createFallbackImageState({
-    getSrc: () => thumbnailUrl,
-    getFallbackSrc: () => fallbackThumbnailUrl,
-    onPrimaryFailed: (failedSrc) => onPrimaryThumbnailFailed?.(failedSrc),
+    getSrc: () => hero.thumbnailUrl,
+    getFallbackSrc: () => hero.fallbackThumbnailUrl,
+    onPrimaryFailed: (failedSrc) => hero.setFailedPrimaryThumb(failedSrc),
   });
 
-  // Synchronously keep bound `embedActive` and playback state aligned when navigating between videos.
+  // Synchronously keep controller embed/playback state aligned when navigating between videos.
   $effect.pre(() => {
     const currentKey = embedKey;
     if (lastEmbedKey !== null && lastEmbedKey !== currentKey) {
@@ -132,15 +93,16 @@
       currentTime = -1;
     }
     lastEmbedKey = currentKey;
-    embedActive = isEmbedMounted;
+    hero.embedActive = isEmbedMounted;
+    hero.playing = playing;
   });
 
-  export function pause(): void {
+  function pause(): void {
     embedRef?.pause();
     playing = false;
   }
 
-  export function teardownForCast(): number | undefined {
+  function teardownForCast(): number | undefined {
     const handoffSec =
       isEmbedMounted && Number.isFinite(currentTime) && currentTime > 0
         ? Math.floor(currentTime)
@@ -153,13 +115,13 @@
     return handoffSec;
   }
 
-  export function seekAndPlay(startSec: number): void {
+  function seekAndPlay(startSec: number): void {
     if (!canEmbedYouTube || !Number.isFinite(startSec)) return;
     const clamped = Math.max(0, startSec);
     if (player.isPlaying) {
       player.pause();
     }
-    onPlayStart?.();
+    hero.notifyPlayStart();
     if (isEmbedMounted && embedRef) {
       embedRef.seekAndPlay(clamped);
     } else {
@@ -167,6 +129,14 @@
       embedLaunch = { key: embedKey, startSeconds: clamped };
     }
   }
+
+  $effect(() =>
+    hero.bindActions({
+      pause,
+      teardownForCast,
+      seekAndPlay,
+    }),
+  );
 
   async function startEmbed(): Promise<void> {
     if (!canEmbedYouTube) return;
@@ -183,7 +153,7 @@
         void smartTube.control('pause');
       }
     }
-    onPlayStart?.();
+    hero.notifyPlayStart();
     embedLaunch = { key: embedKey, startSeconds: tvHandoffSec };
     await tick();
     embedRef?.focus();
@@ -200,7 +170,7 @@
   }
 
   function handleFacadeClick(): void {
-    if (canCastYouTube) {
+    if (hero.canCastYouTube) {
       handleCastClick();
       return;
     }
@@ -208,7 +178,7 @@
   }
 
   function handleCastClick(): void {
-    onCastVideo(teardownForCast());
+    hero.castVideo();
   }
 
   function handleExternalWatchClick(): void {
@@ -222,25 +192,25 @@
     bind:currentTime
     bind:playing
     {videoId}
-    title={titlePlain || 'YouTube video'}
-    {itemId}
-    {readProgress}
-    {durationSeconds}
+    title={hero.heroTitlePlain || 'YouTube video'}
+    itemId={hero.itemId}
+    readProgress={hero.readProgress}
+    durationSeconds={hero.durationSeconds}
     startSeconds={explicitStartSeconds}
     externalHref={safeItemHref}
-    {resetKey}
-    {onPlayStart}
+    resetKey={hero.resetKey}
+    onPlayStart={hero.notifyPlayStart}
   />
 {/snippet}
 
 {#snippet dearrowToggle(size: 'small' | 'default')}
-  {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+  {#if hero.dearrowToggle.canToggle}
     <DeArrowOriginalToggle
-      showingOriginal={dearrowShowingOriginal}
+      showingOriginal={Boolean(hero.dearrowState?.isShowingOriginal)}
       {size}
-      scope={dearrowOverrideScope}
-      overrideSummary={dearrowOverrideSummary}
-      onclick={onToggleDeArrowOriginal}
+      scope={hero.dearrowToggle.scope}
+      overrideSummary={hero.dearrowToggle.summary}
+      onclick={hero.toggleDeArrowOriginal}
     />
   {/if}
 {/snippet}
@@ -254,7 +224,7 @@
       rel="noopener noreferrer"
       onclick={variant === 'card' ? undefined : handleExternalWatchClick}
     >
-      {variant === 'embed' || isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
+      {variant === 'embed' || hero.isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
       <span class="sr-only"> (opens in new tab)</span>
     </a>
   {/if}
@@ -265,7 +235,7 @@
     {@render externalWatchLink('card')}
     {@render dearrowToggle('default')}
   {:else}
-    {#if canCastYouTube}
+    {#if hero.canCastYouTube}
       <button
         type="button"
         class="btn btn-small btn-primary"
@@ -277,7 +247,7 @@
       <button
         type="button"
         class="btn btn-small btn-ghost"
-        onclick={onQueueVideoOnTv}
+        onclick={hero.queueVideoOnTv}
       >
         + TV Queue
       </button>
@@ -293,10 +263,10 @@
         {#if isEmbedMounted}
           Hide video
         {:else}
-          <span aria-hidden="true">▶</span> {canCastYouTube ? 'Play here' : 'Play video'}
+          <span aria-hidden="true">▶</span> {hero.canCastYouTube ? 'Play here' : 'Play video'}
         {/if}
       </button>
-    {:else if variant === 'embed' && canCastYouTube && !isEmbedMounted}
+    {:else if variant === 'embed' && hero.canCastYouTube && !isEmbedMounted}
       <button
         type="button"
         class="btn btn-small btn-ghost"
@@ -310,24 +280,24 @@
   {/if}
 {/snippet}
 
-{#if isStaticVideo}
+{#if hero.isStaticVideo}
   <div class="reader-media-box video-static-wrap" role="region" aria-label="Secondary video upload">
     <div class="video-static-strip">
       <div class="video-static-info">
         <span class="video-static-label">
-          {isYouTubeVideo ? 'YouTube upload (static image)' : 'Video upload (static image)'}
+          {hero.isYouTubeVideo ? 'YouTube upload (static image)' : 'Video upload (static image)'}
         </span>
-        {#if channelName}
+        {#if hero.heroChannelName}
           <span aria-hidden="true">·</span>
-          <span class="video-static-channel">{channelName}</span>
+          <span class="video-static-channel">{hero.heroChannelName}</span>
         {/if}
-        {#if durationDisplay}
+        {#if hero.durationDisplay}
           <span aria-hidden="true">·</span>
-          <span class="video-hero-duration">{durationDisplay}</span>
+          <span class="video-hero-duration">{hero.durationDisplay}</span>
         {/if}
       </div>
 
-      {#if canEmbedYouTube || safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
+      {#if canEmbedYouTube || safeItemHref || hero.canCastYouTube || hero.dearrowToggle.canToggle}
         <div class="video-static-actions">
           {@render videoActions('static')}
         </div>
@@ -352,29 +322,18 @@
           aria-label={playButtonAriaLabel}
           onclick={handleFacadeClick}
         >
-          {#if thumb.hasImage && thumb.activeSrc}
-            {#key thumb.activeSrc}
-              {@const expectedSrc = thumb.activeSrc}
-              <img
-                class="video-facade-thumb"
-                src={expectedSrc}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                onerror={() => thumb.handleError(expectedSrc)}
-              />
-            {/key}
-          {:else}
-            <span class="video-facade-placeholder" aria-hidden="true">
-              <Icons name="film" size={32} />
-            </span>
-          {/if}
+          <FallbackImg state={thumb} class="video-facade-thumb">
+            {#snippet fallback()}
+              <span class="video-facade-placeholder" aria-hidden="true">
+                <Icons name="film" size={32} />
+              </span>
+            {/snippet}
+          </FallbackImg>
           <span class="video-facade-play" aria-hidden="true">
             <span class="video-facade-play-triangle"></span>
           </span>
         </button>
-        {#if canCastYouTube}
+        {#if hero.canCastYouTube}
           <span class="video-facade-badge video-facade-cast" aria-hidden="true">
             <Icons name="tv" size={13} />
             <span class="video-facade-cast-label">Cast to {tvLabel}</span>
@@ -385,9 +344,9 @@
             Resume {resumeDisplay}
           </span>
         {/if}
-        {#if durationDisplay}
+        {#if hero.durationDisplay}
           <span class="video-facade-badge video-facade-duration" aria-hidden="true">
-            {durationDisplay}
+            {hero.durationDisplay}
           </span>
         {/if}
       {/if}
@@ -395,21 +354,21 @@
 
     {#if showEmbedFooterBar}
       <div class="video-embed-bar">
-        {#if channelName || durationDisplay}
+        {#if hero.heroChannelName || hero.durationDisplay}
           <div class="video-hero-meta">
-            {#if channelName}
-              <span class="video-hero-channel">{channelName}</span>
+            {#if hero.heroChannelName}
+              <span class="video-hero-channel">{hero.heroChannelName}</span>
             {/if}
-            {#if channelName && durationDisplay}
+            {#if hero.heroChannelName && hero.durationDisplay}
               <span aria-hidden="true">·</span>
             {/if}
-            {#if durationDisplay}
-              <span class="video-hero-duration">{durationDisplay}</span>
+            {#if hero.durationDisplay}
+              <span class="video-hero-duration">{hero.durationDisplay}</span>
             {/if}
           </div>
         {/if}
 
-        {#if safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
+        {#if safeItemHref || hero.canCastYouTube || hero.dearrowToggle.canToggle}
           <div class="video-hero-actions">
             {@render videoActions('embed')}
           </div>
@@ -421,23 +380,13 @@
   <div class="reader-media-box video-hero-card">
     {#if thumb.hasAnyCandidate}
       {#snippet thumbContent()}
-        {#if thumb.hasImage && thumb.activeSrc}
-          {#key thumb.activeSrc}
-            {@const expectedSrc = thumb.activeSrc}
-            <img
-              class="video-hero-thumb"
-              src={expectedSrc}
-              alt=""
-              loading="lazy"
-              referrerpolicy="no-referrer"
-              onerror={() => thumb.handleError(expectedSrc)}
-            />
-          {/key}
-        {:else}
-          <div class="video-hero-thumb video-hero-thumb-placeholder" aria-hidden="true">
-            <Icons name="film" size={24} />
-          </div>
-        {/if}
+        <FallbackImg state={thumb} class="video-hero-thumb" decoding={null}>
+          {#snippet fallback()}
+            <div class="video-hero-thumb video-hero-thumb-placeholder" aria-hidden="true">
+              <Icons name="film" size={24} />
+            </div>
+          {/snippet}
+        </FallbackImg>
       {/snippet}
       {#if safeItemHref}
         <a
@@ -447,7 +396,7 @@
           rel="noopener noreferrer"
           tabindex="-1"
           aria-hidden="true"
-          onclick={onVideoLinkClick}
+          onclick={hero.handleVideoLinkClick}
         >
           {@render thumbContent()}
         </a>
@@ -458,20 +407,20 @@
       {/if}
     {/if}
     <div class="video-hero-body">
-      {#if channelName || durationDisplay}
+      {#if hero.heroChannelName || hero.durationDisplay}
         <div class="video-hero-meta">
-          {#if channelName}
-            <span class="video-hero-channel">{channelName}</span>
+          {#if hero.heroChannelName}
+            <span class="video-hero-channel">{hero.heroChannelName}</span>
           {/if}
-          {#if channelName && durationDisplay}
+          {#if hero.heroChannelName && hero.durationDisplay}
             <span aria-hidden="true">·</span>
           {/if}
-          {#if durationDisplay}
-            <span class="video-hero-duration">{durationDisplay}</span>
+          {#if hero.durationDisplay}
+            <span class="video-hero-duration">{hero.durationDisplay}</span>
           {/if}
         </div>
       {/if}
-      {#if safeItemHref || dearrowCanToggleOriginal}
+      {#if safeItemHref || hero.dearrowToggle.canToggle}
         <div class="video-hero-actions">
           {@render videoActions('card')}
         </div>
@@ -521,7 +470,7 @@
     box-shadow: inset 0 0 0 2px #fbf7ed;
   }
 
-  .video-facade-thumb {
+  .video-facade-btn :global(.video-facade-thumb) {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -529,8 +478,8 @@
     transition: transform 180ms ease, filter 180ms ease;
   }
 
-  .video-facade-btn:hover .video-facade-thumb,
-  .video-facade-btn:focus-visible .video-facade-thumb {
+  .video-facade-btn:hover :global(.video-facade-thumb),
+  .video-facade-btn:focus-visible :global(.video-facade-thumb) {
     filter: brightness(0.9);
   }
 
@@ -690,7 +639,7 @@
     text-decoration: none;
   }
 
-  .video-hero-thumb {
+  .video-hero-thumb-link :global(.video-hero-thumb) {
     width: 100%;
     aspect-ratio: 16 / 9;
     object-fit: cover;
@@ -699,7 +648,7 @@
     display: block;
   }
 
-  .video-hero-thumb-placeholder {
+  .video-hero-thumb-link .video-hero-thumb-placeholder {
     display: flex;
     align-items: center;
     justify-content: center;

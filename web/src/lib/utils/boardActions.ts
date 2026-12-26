@@ -1,9 +1,93 @@
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
-import type { BoardItemView, BoardPromoteViewResponse } from '../api/types';
+import {
+  IN_PROGRESS_MIN_PROGRESS,
+  READER_AUTO_READ_THRESHOLD,
+  type BoardItemView,
+  type BoardPromoteViewResponse,
+} from '../api/types';
+import type { CastableVideoTarget } from '../cast/smarttube.svelte';
 import { toast } from '../stores/toast.svelte';
-import { clampExcerpt } from './format';
+import {
+  clampExcerpt,
+  formatCommentsLabel,
+  formatRelativeAge,
+  safeHttpHref,
+} from './format';
 import { isVideoItem, removeItemFromQueue, type VideoLikeItem } from './video';
+
+export interface BoardStoryMeta {
+  linkedFeedLabel: string;
+  cleanAuthor: string;
+  discHref: string | null;
+  isInFeed: boolean;
+  showProgress: boolean;
+  progressPct: number;
+  ageText: string;
+  sourceLabel: string;
+  sleeveSubtitle: string;
+  tvCastTarget: CastableVideoTarget;
+}
+
+export function deriveBoardStoryMeta(
+  story: Pick<
+    BoardItemView,
+    | 'url'
+    | 'discussion_url'
+    | 'author'
+    | 'domain'
+    | 'published_at'
+    | 'score'
+    | 'comment_count'
+    | 'is_finished'
+    | 'linked_entry_id'
+    | 'linked_feed_id'
+    | 'linked_feed_title'
+    | 'linked_read_progress'
+  >,
+  plainTitle: string,
+  now?: number,
+): BoardStoryMeta {
+  const linkedFeedLabel = story.linked_feed_title?.trim() ?? '';
+  const cleanAuthor = story.author?.trim() ?? '';
+  const discHref = safeHttpHref(story.discussion_url);
+  const isInFeed = Boolean(story.linked_feed_id);
+  const storyProgress = story.linked_read_progress ?? 0;
+  const showProgress =
+    !story.is_finished &&
+    storyProgress >= IN_PROGRESS_MIN_PROGRESS &&
+    storyProgress < READER_AUTO_READ_THRESHOLD;
+  const progressPct = showProgress ? Math.round(storyProgress * 100) : 0;
+  const ageText = story.published_at ? formatRelativeAge(story.published_at, now) : '';
+  const sourceLabel = linkedFeedLabel || story.domain || 'Hacker News';
+  const metaParts = [
+    story.score !== null ? `${story.score} pts` : null,
+    story.comment_count !== null ? formatCommentsLabel(story.comment_count) : null,
+    ageText || null,
+  ].filter(Boolean);
+  const sleeveSubtitle = metaParts.join(' · ');
+  const tvCastTarget: CastableVideoTarget = {
+    url: story.url,
+    itemId: story.linked_entry_id ?? null,
+    title: plainTitle,
+    channel: linkedFeedLabel || cleanAuthor || story.domain || null,
+    readProgress: story.linked_read_progress ?? undefined,
+    preferServerResume: Boolean(story.linked_entry_id),
+  };
+
+  return {
+    linkedFeedLabel,
+    cleanAuthor,
+    discHref,
+    isInFeed,
+    showProgress,
+    progressPct,
+    ageText,
+    sourceLabel,
+    sleeveSubtitle,
+    tvCastTarget,
+  };
+}
 
 export interface ToggleBoardStoryStarOptions {
   linkedEntryId?: string | null;

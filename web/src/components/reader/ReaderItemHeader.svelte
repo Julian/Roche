@@ -12,7 +12,7 @@
   import ReaderLinkedSources from './ReaderLinkedSources.svelte';
   import ReaderTopBar from './ReaderTopBar.svelte';
 
-  export interface ReaderHeaderDeArrow {
+  interface ReaderHeaderDeArrow {
     titlePlain?: string;
     titleHtml?: string;
     canToggleOriginal?: boolean;
@@ -22,13 +22,13 @@
     onToggleOriginal?: () => void;
   }
 
-  export interface ReaderHeaderAudio {
+  interface ReaderHeaderAudio {
     isPlaying: boolean;
     inQueue: boolean;
     onPlay: (triggerEl: HTMLElement) => void;
   }
 
-  export interface ReaderHeaderCast {
+  interface ReaderHeaderCast {
     canCastYouTube: boolean;
     activeTvDeviceName: string | null;
     onVideoLinkClick: (e: MouseEvent) => void;

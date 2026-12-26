@@ -16,6 +16,7 @@
     safeHttpHref,
     safeUsableArtworkUrl,
   } from '../../lib/utils/urlSecurity';
+  import FallbackImg from '../FallbackImg.svelte';
 
   interface Props {
     entry: CatalogEntry;
@@ -225,18 +226,7 @@
       {#if editThumbnailUrl.trim()}
         <div class="thumb-preview-row">
           {#if previewImg.hasImage && previewImg.activeSrc}
-            {#key previewImg.activeSrc}
-              {@const expectedSrc = previewImg.activeSrc}
-              <img
-                class="thumb-preview-img"
-                src={expectedSrc}
-                alt="Cover preview"
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                onerror={() => previewImg.handleError(expectedSrc)}
-              />
-            {/key}
+            <FallbackImg state={previewImg} class="thumb-preview-img" alt="Cover preview" />
           {:else if previewImg.primaryFailed}
             <span class="thumb-preview-note">Preview could not load from that URL.</span>
           {:else if isCleartextPublicHttpUrl}
@@ -313,7 +303,7 @@
     margin-top: 0.35rem;
   }
 
-  .thumb-preview-img {
+  .thumb-preview-row :global(.thumb-preview-img) {
     width: 4.5rem;
     height: 4.5rem;
     object-fit: cover;

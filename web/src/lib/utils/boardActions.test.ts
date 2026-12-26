@@ -9,7 +9,11 @@ import {
   type Item,
 } from '../api/types';
 import { toast } from '../stores/toast.svelte';
-import { toggleBoardStoryQueue, toggleBoardStoryStar } from './boardActions';
+import {
+  deriveBoardStoryMeta,
+  toggleBoardStoryQueue,
+  toggleBoardStoryStar,
+} from './boardActions';
 
 const SAMPLE_ITEM: Item = {
   id: 'entry-1',
@@ -96,6 +100,75 @@ function promoteResponse(overrides: Partial<Item> = {}): BoardPromoteViewRespons
 describe('boardActions helpers', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  describe('deriveBoardStoryMeta', () => {
+    it('derives labels, progress thresholds, sleeve subtitle, and SmartTube cast target', () => {
+      const now = Date.parse('2026-10-01T02:00:00Z');
+      const linkedMeta = deriveBoardStoryMeta(
+        {
+          ...SAMPLE_STORY,
+          linked_entry_id: 'entry-9',
+          linked_feed_id: 'feed-3',
+          linked_feed_title: '  Systems Blog  ',
+          author: '  alice  ',
+          linked_read_progress: 0.426,
+        },
+        'Writing a Compiler in Rust',
+        now,
+      );
+
+      expect(linkedMeta.linkedFeedLabel).toBe('Systems Blog');
+      expect(linkedMeta.cleanAuthor).toBe('alice');
+      expect(linkedMeta.discHref).toBe('https://news.ycombinator.com/item?id=42');
+      expect(linkedMeta.isInFeed).toBe(true);
+      expect(linkedMeta.showProgress).toBe(true);
+      expect(linkedMeta.progressPct).toBe(43);
+      expect(linkedMeta.sourceLabel).toBe('Systems Blog');
+      expect(linkedMeta.ageText).toBe('2h ago');
+      expect(linkedMeta.sleeveSubtitle).toBe('120 pts · 45 comments · 2h ago');
+      expect(linkedMeta.tvCastTarget).toEqual({
+        url: SAMPLE_STORY.url,
+        itemId: 'entry-9',
+        title: 'Writing a Compiler in Rust',
+        channel: 'Systems Blog',
+        readProgress: 0.426,
+        preferServerResume: true,
+      });
+
+      // Finished stories suppress progress bars; unsafe discussion links are stripped; fallback sourceLabel is Hacker News.
+      const fallbackMeta = deriveBoardStoryMeta(
+        {
+          ...SAMPLE_STORY,
+          discussion_url: 'javascript:alert(1)',
+          domain: null,
+          author: '   ',
+          score: null,
+          comment_count: null,
+          published_at: null,
+          is_finished: true,
+          linked_read_progress: 0.5,
+        },
+        'Ask HN: Demo',
+        now,
+      );
+
+      expect(fallbackMeta.discHref).toBeNull();
+      expect(fallbackMeta.isInFeed).toBe(false);
+      expect(fallbackMeta.showProgress).toBe(false);
+      expect(fallbackMeta.progressPct).toBe(0);
+      expect(fallbackMeta.ageText).toBe('');
+      expect(fallbackMeta.sourceLabel).toBe('Hacker News');
+      expect(fallbackMeta.sleeveSubtitle).toBe('');
+      expect(fallbackMeta.tvCastTarget).toEqual({
+        url: SAMPLE_STORY.url,
+        itemId: null,
+        title: 'Ask HN: Demo',
+        channel: null,
+        readProgress: 0.5,
+        preferServerResume: false,
+      });
+    });
   });
 
   describe('toggleBoardStoryStar', () => {

@@ -4,10 +4,6 @@
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
-  import {
-    dearrow,
-    deriveDeArrowToggleState,
-  } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
@@ -20,8 +16,9 @@
     resolveVideoPodcastPlayback,
   } from '../lib/utils/readerItem';
   import { watchDataRevision } from '../lib/utils/routeFetch.svelte';
-  import { isUnmodifiedPrimaryClick } from '../lib/utils/video';
+  import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
   import EpisodeChapters from '../components/EpisodeChapters.svelte';
+  import FallbackImg from '../components/FallbackImg.svelte';
   import Icons from '../components/Icons.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
   import ReaderVideoPlayer from '../components/ReaderVideoPlayer.svelte';
@@ -42,9 +39,6 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
-  let videoHeroRef = $state<ReturnType<typeof ReaderVideoHero> | null>(null);
-  let videoEmbedActive = $state(false);
-  let failedHeroThumbSrc = $state<string | null>(null);
   let linkModalOpen = $state(false);
   let linkModalTriggerEl = $state<HTMLElement | null>(null);
 
@@ -62,35 +56,40 @@
 
   let data = $derived(ctrl.data);
   let meta = $derived(ctrl.meta);
-  let dearrowState = $derived.by(() => {
-    if (!data) return null;
-    const videoUrl = meta.videoHref ?? data.detail.url;
-    return dearrow.resolve({
-      videoId: meta.youtubeVideoId,
-      url: videoUrl,
-      originalTitle: data.title_plain,
-      originalThumbnailUrl: meta.videoThumbnailUrl,
-      titleHtml: data.title_html,
-    });
+  const videoHero = createVideoHeroController({
+    getSource: () => {
+      if (!data) return null;
+      return {
+        url: meta.videoHref ?? data.detail.url,
+        itemHref: meta.videoHref,
+        youtubeVideoId: meta.youtubeVideoId,
+        isYouTubeVideo: meta.isYouTubeVideo,
+        originalTitle: data.title_plain,
+        titleHtml: data.title_html,
+        applyDeArrowTitle: meta.isPrimaryTitleYouTube,
+        originalThumbnailUrl: meta.videoThumbnailUrl,
+        fallbackThumbnailUrl: meta.videoThumbnailFallbackUrl,
+        heroChannelName: meta.videoHeroChannelName,
+        castChannelName: meta.videoChannelName,
+        itemId: meta.videoEntryId ?? data.detail.id,
+        readProgress: meta.effectiveProgress,
+        durationSeconds: data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null),
+        isStaticVideo: meta.isStaticVideo,
+        ignoreThumbnailFailure: Boolean(meta.videoSrc),
+        resetKey: ctrl.videoResetKey,
+      };
+    },
+    isThumbnailVisible: (embedActive) =>
+      !meta.isStaticVideo && Boolean(meta.videoSrc || (meta.hasVideoHero && !embedActive)),
+    onPauseOtherMedia: () => {
+      videoPlayerRef?.pause();
+      reader.pauseProseVideos();
+    },
+    onCast: (startSeconds) => ctrl.castCurrentVideo(startSeconds),
   });
-  let displayTitlePlain = $derived(
-    meta.isPrimaryTitleYouTube && dearrowState ? dearrowState.title : (data?.title_plain ?? ''),
-  );
-  let displayTitleHtml = $derived(
-    meta.isPrimaryTitleYouTube && dearrowState ? dearrowState.titleHtml : data?.title_html,
-  );
-  let dearrowToggle = $derived(
-    deriveDeArrowToggleState(dearrowState, {
-      showTitle: meta.isPrimaryTitleYouTube,
-      showThumbnail:
-        !meta.isStaticVideo && Boolean(meta.videoSrc || (meta.hasVideoHero && !videoEmbedActive)),
-      failedThumbnailSrc: failedHeroThumbSrc,
-      ignoreThumbnailFailure: Boolean(meta.videoSrc),
-    }),
-  );
   let safeDeArrowPoster = $derived(
-    dearrowState?.hasThumbnailOverride && !dearrowState.isShowingOriginal
-      ? safeImageSrc(dearrowState.thumbnailUrl)
+    videoHero.dearrowState?.hasThumbnailOverride && !videoHero.dearrowState.isShowingOriginal
+      ? safeImageSrc(videoHero.dearrowState.thumbnailUrl)
       : null,
   );
   let showAudioCoverHero = $derived(
@@ -104,13 +103,11 @@
     data?.audio_source?.feed_title?.trim() || meta.feedLabelText || meta.detailFeedTitle || '',
   );
   $effect(() => {
-    if (data && meta.isPrimaryTitleYouTube && displayTitlePlain) {
-      router.setTitle(displayTitlePlain);
+    if (data && meta.isPrimaryTitleYouTube && videoHero.displayTitlePlain) {
+      router.setTitle(videoHero.displayTitlePlain);
     }
   });
-  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && meta.youtubeVideoId));
-  let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
-  let activeTvLabel = $derived(activeTvDeviceName?.trim() || 'TV');
+  let activeTvLabel = $derived(videoHero.activeTvDeviceName?.trim() || 'TV');
   let isCastingThisVideo = $derived(
     Boolean(
       meta.youtubeVideoId &&
@@ -123,7 +120,9 @@
       (smartTube.activePlayback?.state === 'playing' ||
         smartTube.activePlayback?.state === 'buffering'),
   );
-  let useTvChapterState = $derived(isCastingThisVideo && !ctrl.videoPlaying && !videoEmbedActive);
+  let useTvChapterState = $derived(
+    isCastingThisVideo && !ctrl.videoPlaying && !videoHero.embedActive,
+  );
   let videoFeedPref = $derived(meta.isVideoPodcast ? feedPrefs.get(meta.videoFeedId) : null);
   let videoPlayback = $derived(
     resolveVideoPodcastPlayback({
@@ -176,7 +175,7 @@
     onBack: () => router.navigate(ctrl.returnTo),
     onProseVideoPlay: () => {
       videoPlayerRef?.pause();
-      videoHeroRef?.pause();
+      videoHero.pause();
     },
   });
 
@@ -221,22 +220,16 @@
     linkModalOpen = true;
   }
 
-  function handleToggleDeArrowOriginal(): void {
-    if (dearrowState?.videoId) {
-      dearrow.toggleShowOriginal(dearrowState.videoId);
-    }
-  }
-
   function pauseActiveMediaForCast(): void {
     videoPlayerRef?.pause();
-    videoHeroRef?.pause();
+    videoHero.pause();
     reader.pauseProseVideos();
   }
 
   function playCurrentAudio(triggerEl: HTMLElement, startTimeSeconds?: number): void {
     if (!data) return;
     videoPlayerRef?.pause();
-    videoHeroRef?.pause();
+    videoHero.pause();
     reader.pauseProseVideos();
     if (isCastingThisVideo && isTvVideoPlaying) {
       void smartTube.control('pause');
@@ -247,31 +240,12 @@
         meta,
         triggerEl,
         startTimeSeconds,
-        titleOverride: meta.isPrimaryTitleYouTube ? displayTitlePlain : undefined,
-        titleHtmlOverride: meta.isPrimaryTitleYouTube ? (displayTitleHtml ?? null) : undefined,
+        titleOverride: meta.isPrimaryTitleYouTube ? videoHero.displayTitlePlain : undefined,
+        titleHtmlOverride: meta.isPrimaryTitleYouTube
+          ? (videoHero.displayTitleHtml ?? null)
+          : undefined,
       }),
     );
-  }
-
-  function handleVideoLinkClick(e: MouseEvent): void {
-    if (canCastYouTube && isUnmodifiedPrimaryClick(e)) {
-      e.preventDefault();
-      handleCastCurrentVideo(videoHeroRef?.teardownForCast());
-      return;
-    }
-    ctrl.handleVideoLinkClick(e);
-    if (e.defaultPrevented) {
-      videoPlayerRef?.pause();
-      videoHeroRef?.teardownForCast();
-      reader.pauseProseVideos();
-    }
-  }
-
-  function handleCastCurrentVideo(startSeconds?: number): void {
-    const resolvedStart = startSeconds ?? videoHeroRef?.teardownForCast();
-    videoPlayerRef?.pause();
-    reader.pauseProseVideos();
-    ctrl.castCurrentVideo(resolvedStart);
   }
 
   function handleSelectChapter(
@@ -286,9 +260,9 @@
       return;
     }
     if (
-      canCastYouTube &&
+      videoHero.canCastYouTube &&
       !videoPlayerRef &&
-      !videoEmbedActive &&
+      !videoHero.embedActive &&
       !meta.hasAudio &&
       meta.youtubeVideoId
     ) {
@@ -303,7 +277,7 @@
       });
       return;
     }
-    const activeVideoPlayer = videoPlayerRef ?? (meta.youtubeVideoId ? videoHeroRef : null);
+    const activeVideoPlayer = videoPlayerRef ?? (meta.youtubeVideoId ? videoHero : null);
     if (activeVideoPlayer && (!meta.hasAudio || ctrl.videoPlaying)) {
       activeVideoPlayer.seekAndPlay(startSec);
       return;
@@ -358,13 +332,15 @@
       {showProseTools}
       {hasVisibleToc}
       dearrow={{
-        titlePlain: displayTitlePlain,
-        titleHtml: displayTitleHtml,
-        canToggleOriginal: Boolean((meta.videoSrc || !meta.hasVideoHero) && dearrowToggle.canToggle),
-        showingOriginal: Boolean(dearrowState?.isShowingOriginal),
-        overrideScope: dearrowToggle.scope,
-        overrideSummary: dearrowToggle.summary,
-        onToggleOriginal: handleToggleDeArrowOriginal,
+        titlePlain: videoHero.displayTitlePlain,
+        titleHtml: videoHero.displayTitleHtml,
+        canToggleOriginal: Boolean(
+          (meta.videoSrc || !meta.hasVideoHero) && videoHero.dearrowToggle.canToggle,
+        ),
+        showingOriginal: Boolean(videoHero.dearrowState?.isShowingOriginal),
+        overrideScope: videoHero.dearrowToggle.scope,
+        overrideSummary: videoHero.dearrowToggle.summary,
+        onToggleOriginal: videoHero.toggleDeArrowOriginal,
       }}
       audio={{
         isPlaying: isPlayingAudio,
@@ -372,9 +348,9 @@
         onPlay: playCurrentAudio,
       }}
       cast={{
-        canCastYouTube,
-        activeTvDeviceName,
-        onVideoLinkClick: handleVideoLinkClick,
+        canCastYouTube: videoHero.canCastYouTube,
+        activeTvDeviceName: videoHero.activeTvDeviceName,
+        onVideoLinkClick: videoHero.handleVideoLinkClick,
         onBeforeCastLinkedSource: pauseActiveMediaForCast,
       }}
       onOpenLinkModal={openLinkModal}
@@ -405,13 +381,13 @@
         resetKey={ctrl.videoResetKey}
         onPodcastFinished={ctrl.handlePodcastVideoFinished}
       />
-      {#if canCastYouTube}
+      {#if videoHero.canCastYouTube}
         <div class="reader-simulcast-tv-bar" role="region" aria-label="Cast linked YouTube video to TV">
           <button
             type="button"
             class="btn btn-small btn-primary"
             onclick={() =>
-              handleCastCurrentVideo(
+              videoHero.castVideo(
                 Number.isFinite(ctrl.videoCurrentTime) && ctrl.videoCurrentTime > 0
                   ? Math.floor(ctrl.videoCurrentTime)
                   : undefined,
@@ -423,7 +399,7 @@
           <button
             type="button"
             class="btn btn-small btn-ghost"
-            onclick={ctrl.queueCurrentVideoOnTv}
+            onclick={videoHero.queueVideoOnTv}
           >
             + TV Queue
           </button>
@@ -431,53 +407,13 @@
       {/if}
     {:else if meta.hasVideoHero}
       <ReaderVideoHero
-        bind:this={videoHeroRef}
+        hero={videoHero}
         bind:currentTime={ctrl.videoCurrentTime}
         bind:playing={ctrl.videoPlaying}
-        bind:embedActive={videoEmbedActive}
-        thumbnailUrl={dearrowState?.thumbnailUrl ?? meta.videoThumbnailUrl}
-        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? meta.videoThumbnailFallbackUrl}
-        itemHref={meta.videoHref}
-        channelName={meta.videoHeroChannelName}
-        durationDisplay={meta.videoDurationDisplay}
-        isYouTubeVideo={meta.isYouTubeVideo}
-        youtubeVideoId={meta.youtubeVideoId}
-        titlePlain={displayTitlePlain || data.title_plain}
-        itemId={meta.videoEntryId ?? data.detail.id}
-        readProgress={meta.effectiveProgress}
-        durationSeconds={data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null)}
-        resetKey={ctrl.videoResetKey}
-        isStaticVideo={meta.isStaticVideo}
-        {canCastYouTube}
-        {activeTvDeviceName}
-        dearrowCanToggleOriginal={dearrowToggle.canToggle}
-        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
-        dearrowOverrideScope={dearrowToggle.scope}
-        dearrowOverrideSummary={dearrowToggle.summary}
-        onPrimaryThumbnailFailed={(failedSrc) => {
-          failedHeroThumbSrc = failedSrc;
-        }}
-        onToggleDeArrowOriginal={handleToggleDeArrowOriginal}
-        onVideoLinkClick={handleVideoLinkClick}
-        onCastVideo={handleCastCurrentVideo}
-        onQueueVideoOnTv={ctrl.queueCurrentVideoOnTv}
-        onPlayStart={() => reader.pauseProseVideos()}
       />
     {:else if showAudioCoverHero && audioCoverImg.hasImage && audioCoverImg.activeSrc}
       <div class="reader-media-box audio-hero-card" role="region" aria-label="Audio episode artwork and playback">
-        {#key audioCoverImg.activeSrc}
-          {@const expectedSrc = audioCoverImg.activeSrc}
-          <img
-            class="audio-hero-cover"
-            src={expectedSrc}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable="false"
-            referrerpolicy="no-referrer"
-            onerror={() => audioCoverImg.handleError(expectedSrc)}
-          />
-        {/key}
+        <FallbackImg state={audioCoverImg} class="audio-hero-cover" draggable={false} />
         <div class="audio-hero-body">
           {#if audioHeroShowTitle || meta.durationDisplay}
             <div class="audio-hero-meta">
@@ -557,7 +493,7 @@
     <LinkEntryModal
       open={linkModalOpen}
       entryId={data.detail.id}
-      entryTitle={displayTitlePlain || data.title_plain}
+      entryTitle={videoHero.heroTitlePlain}
       busy={ctrl.linkBusy}
       returnFocusEl={linkModalTriggerEl}
       onLink={ctrl.linkCounterpart}
@@ -599,7 +535,7 @@
     border-radius: 2px;
   }
 
-  .audio-hero-cover {
+  .audio-hero-card :global(.audio-hero-cover) {
     width: 6rem;
     height: 6rem;
     border-radius: 3px;
@@ -656,7 +592,7 @@
   }
 
   @media (max-width: 600px) {
-    .audio-hero-cover {
+    .audio-hero-card :global(.audio-hero-cover) {
       width: 4.5rem;
       height: 4.5rem;
     }

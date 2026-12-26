@@ -69,3 +69,5 @@ export function createFallbackImageState(opts: FallbackImageOptions) {
 
   return new FallbackImageState();
 }
+
+export type FallbackImageState = ReturnType<typeof createFallbackImageState>;

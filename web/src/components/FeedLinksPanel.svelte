@@ -318,38 +318,60 @@
     }
   }
 
-  async function handleCreateManualLink(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    if (scanning || createBusy || !selectedFeedA || !selectedFeedB) return;
-    const key = pairKey(selectedFeedA.id, selectedFeedB.id);
-    if (busyPairKeys.has(key)) return;
+  async function runPairMutation(
+    key: string,
+    fallbackError: string,
+    fn: (releaseBusy: () => void) => Promise<void>,
+    onError?: () => void,
+  ): Promise<void> {
+    if (scanning || busyPairKeys.has(key)) return;
     linksFetch.abort();
-    createBusy = true;
     setPairBusy(key, true);
+    let releasedBusy = false;
+    const releaseBusy = () => {
+      if (releasedBusy) return;
+      releasedBusy = true;
+      setPairBusy(key, false);
+    };
     actionError = null;
-    const ytSide = createFormYoutubeSide;
     try {
-      const created = await endpoints.simulcast.createFeedLink({
-        feed_a_id: selectedFeedA.id,
-        feed_b_id: selectedFeedB.id,
-        static_video_feed_id: ytSide && createStaticVideo ? ytSide.id : null,
-      });
-      const panelAlive = !linksFetch.destroyed;
-      notifyWorkspaceChanged(panelAlive);
-      toast.show(formatFeedLinkCreatedToast(created));
-      if (panelAlive) {
-        createStaticVideo = false;
-        await loadFeedLinks();
-        await closeCreateForm(true);
-      }
+      await fn(releaseBusy);
     } catch (err) {
       if (!linksFetch.destroyed) {
-        actionError = err instanceof ApiError ? err.message : 'Unable to link feed pair.';
+        onError?.();
+        actionError = err instanceof ApiError ? err.message : fallbackError;
       }
     } finally {
-      createBusy = false;
-      setPairBusy(key, false);
+      releaseBusy();
     }
+  }
+
+  async function handleCreateManualLink(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (createBusy || !selectedFeedA || !selectedFeedB) return;
+    const feedAId = selectedFeedA.id;
+    const feedBId = selectedFeedB.id;
+    const ytSide = createFormYoutubeSide;
+    await runPairMutation(pairKey(feedAId, feedBId), 'Unable to link feed pair.', async () => {
+      createBusy = true;
+      try {
+        const created = await endpoints.simulcast.createFeedLink({
+          feed_a_id: feedAId,
+          feed_b_id: feedBId,
+          static_video_feed_id: ytSide && createStaticVideo ? ytSide.id : null,
+        });
+        const panelAlive = !linksFetch.destroyed;
+        notifyWorkspaceChanged(panelAlive);
+        toast.show(formatFeedLinkCreatedToast(created));
+        if (panelAlive) {
+          createStaticVideo = false;
+          await loadFeedLinks();
+          await closeCreateForm(true);
+        }
+      } finally {
+        createBusy = false;
+      }
+    });
   }
 
   async function handleAcceptSuggestion(
@@ -357,11 +379,7 @@
     index: number,
   ): Promise<void> {
     const key = pairKey(suggestion.feed_a_id, suggestion.feed_b_id);
-    if (scanning || busyPairKeys.has(key)) return;
-    linksFetch.abort();
-    setPairBusy(key, true);
-    actionError = null;
-    try {
+    await runPairMutation(key, 'Unable to link suggested feeds.', async () => {
       const created = await endpoints.simulcast.createFeedLink({
         feed_a_id: suggestion.feed_a_id,
         feed_b_id: suggestion.feed_b_id,
@@ -373,13 +391,7 @@
         await loadFeedLinks();
         await restoreListFocus(() => suggestionsListEl, index);
       }
-    } catch (err) {
-      if (!linksFetch.destroyed) {
-        actionError = err instanceof ApiError ? err.message : 'Unable to link suggested feeds.';
-      }
-    } finally {
-      setPairBusy(key, false);
-    }
+    });
   }
 
   async function handleDismissSuggestion(
@@ -387,25 +399,14 @@
     index: number,
   ): Promise<void> {
     const key = pairKey(suggestion.feed_a_id, suggestion.feed_b_id);
-    if (scanning || busyPairKeys.has(key)) return;
-    linksFetch.abort();
-    setPairBusy(key, true);
-    actionError = null;
-    try {
+    await runPairMutation(key, 'Unable to dismiss feed link suggestion.', async () => {
       await endpoints.simulcast.deleteFeedLink(suggestion.feed_a_id, suggestion.feed_b_id);
       toast.show('Dismissed suggestion — you can still link these feeds manually');
       if (!linksFetch.destroyed) {
         suggestions = suggestions.filter((s) => pairKey(s.feed_a_id, s.feed_b_id) !== key);
         await restoreListFocus(() => suggestionsListEl, index);
       }
-    } catch (err) {
-      if (!linksFetch.destroyed) {
-        actionError =
-          err instanceof ApiError ? err.message : 'Unable to dismiss feed link suggestion.';
-      }
-    } finally {
-      setPairBusy(key, false);
-    }
+    });
   }
 
   async function handleToggleStaticVideo(
@@ -413,70 +414,56 @@
     ytSide: { id: string; isStatic: boolean },
   ): Promise<void> {
     const key = pairKey(link.feed_a_id, link.feed_b_id);
-    if (scanning || busyPairKeys.has(key)) return;
-    linksFetch.abort();
     const prevStaticId = link.static_video_feed_id;
     const nextStaticId = ytSide.isStatic ? null : ytSide.id;
-    setPairBusy(key, true);
-    actionError = null;
-    links = links.map((item) =>
-      pairKey(item.feed_a_id, item.feed_b_id) === key
-        ? { ...item, static_video_feed_id: nextStaticId }
-        : item,
-    );
-    try {
-      const updated = await endpoints.simulcast.updateFeedLink({
-        feed_a_id: link.feed_a_id,
-        feed_b_id: link.feed_b_id,
-        static_video_feed_id: nextStaticId,
-      });
-      const panelAlive = !linksFetch.destroyed;
-      refresh.invalidateData();
-      if (panelAlive) {
-        revisionWatcher.sync();
-        links = links.map((item) =>
-          pairKey(item.feed_a_id, item.feed_b_id) === key ? updated : item,
-        );
-      }
-      toast.show(
-        nextStaticId
-          ? 'Marked YouTube uploads as static image'
-          : 'Cleared static image video setting',
+    const setLinkStatic = (staticId: string | null) => {
+      links = links.map((item) =>
+        pairKey(item.feed_a_id, item.feed_b_id) === key
+          ? { ...item, static_video_feed_id: staticId }
+          : item,
       );
-    } catch (err) {
-      if (!linksFetch.destroyed) {
-        links = links.map((item) =>
-          pairKey(item.feed_a_id, item.feed_b_id) === key
-            ? { ...item, static_video_feed_id: prevStaticId }
-            : item,
+    };
+    await runPairMutation(
+      key,
+      'Unable to update static video setting.',
+      async () => {
+        setLinkStatic(nextStaticId);
+        const updated = await endpoints.simulcast.updateFeedLink({
+          feed_a_id: link.feed_a_id,
+          feed_b_id: link.feed_b_id,
+          static_video_feed_id: nextStaticId,
+        });
+        const panelAlive = !linksFetch.destroyed;
+        refresh.invalidateData();
+        if (panelAlive) {
+          revisionWatcher.sync();
+          links = links.map((item) =>
+            pairKey(item.feed_a_id, item.feed_b_id) === key ? updated : item,
+          );
+        }
+        toast.show(
+          nextStaticId
+            ? 'Marked YouTube uploads as static image'
+            : 'Cleared static image video setting',
         );
-        actionError =
-          err instanceof ApiError ? err.message : 'Unable to update static video setting.';
-      }
-    } finally {
-      setPairBusy(key, false);
-    }
+      },
+      () => setLinkStatic(prevStaticId),
+    );
   }
 
   async function handleUnlinkPair(link: FeedLinkView, index: number): Promise<void> {
     const key = pairKey(link.feed_a_id, link.feed_b_id);
-    if (scanning || busyPairKeys.has(key)) return;
-    linksFetch.abort();
-    const titleA = displayPairFeedTitle(link.feed_a_id, link.feed_a_title, link.feed_a_type);
-    const titleB = displayPairFeedTitle(link.feed_b_id, link.feed_b_title, link.feed_b_type);
-    const pairLabel = formatFeedLinkPairSummary(titleA, link.feed_a_type, titleB, link.feed_b_type);
-    setPairBusy(key, true);
-    let releasedBusy = false;
-    actionError = null;
-    try {
+    await runPairMutation(key, 'Unable to unlink feed pair.', async (releaseBusy) => {
+      const titleA = displayPairFeedTitle(link.feed_a_id, link.feed_a_title, link.feed_a_type);
+      const titleB = displayPairFeedTitle(link.feed_b_id, link.feed_b_title, link.feed_b_type);
+      const pairLabel = formatFeedLinkPairSummary(titleA, link.feed_a_type, titleB, link.feed_b_type);
       await endpoints.simulcast.deleteFeedLink(link.feed_a_id, link.feed_b_id);
       const panelAlive = !linksFetch.destroyed;
       if (panelAlive) {
         await loadFeedLinks();
       }
       notifyWorkspaceChanged(!linksFetch.destroyed);
-      setPairBusy(key, false);
-      releasedBusy = true;
+      releaseBusy();
       let undoInFlight = false;
       toast.show(`Unlinked ${pairLabel}`, {
         onUndo: async () => {
@@ -514,15 +501,7 @@
       if (!linksFetch.destroyed) {
         await restoreListFocus(() => linksListEl, index);
       }
-    } catch (err) {
-      if (!linksFetch.destroyed) {
-        actionError = err instanceof ApiError ? err.message : 'Unable to unlink feed pair.';
-      }
-    } finally {
-      if (!releasedBusy) {
-        setPairBusy(key, false);
-      }
-    }
+    });
   }
 </script>
 

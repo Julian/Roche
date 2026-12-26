@@ -129,7 +129,7 @@ export function nextViewMode(current: ViewMode): ViewMode {
   return current === 'list' ? 'grid' : 'list';
 }
 
-export function normalizeViewOverride(
+function normalizeViewOverride(
   override: ViewModeOverride | null | undefined,
 ): ViewModeOverride | null {
   if (!override) return null;
@@ -928,6 +928,35 @@ export function aspectForInboxStream(opts: {
 /** Portrait-focal framing (`object-position: center 20%`) for people/avatars. */
 export function isPortraitFocalKind(kind: EntryKind): boolean {
   return kind === 'artist' || kind === 'channel';
+}
+
+export interface EntryTileFraming {
+  aspect: ArtworkAspect;
+  fit: 'cover' | 'contain';
+  focalTop: boolean;
+  circular: boolean;
+}
+
+/**
+ * Resolves `ArtworkTileFrame` framing props for a catalog/diary/queue entry tile:
+ * circular square avatars for labeled artist grids, `contain` letterboxing when a labeled
+ * tile's natural kind aspect differs from the grid aspect, and top-focal framing for portraits.
+ */
+export function resolveEntryTileFraming(opts: {
+  entryKind: EntryKind;
+  gridAspect: ArtworkAspect;
+  showLabels: boolean;
+  circularArtist?: boolean;
+}): EntryTileFraming {
+  const circular = Boolean(opts.circularArtist && opts.showLabels && opts.entryKind === 'artist');
+  const itemAspect = aspectForEntryKind(opts.entryKind);
+  const fit = opts.showLabels && !circular && itemAspect !== opts.gridAspect ? 'contain' : 'cover';
+  return {
+    aspect: circular ? 'square' : opts.gridAspect,
+    fit,
+    focalTop: isPortraitFocalKind(opts.entryKind),
+    circular,
+  };
 }
 
 /**

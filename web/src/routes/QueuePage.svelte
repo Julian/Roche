@@ -157,25 +157,15 @@
       const targetQueue = data.queues.find((q) => q.collection.id === selectedQueue);
       if (targetQueue) {
         const targetConfig = viewConfigForQueue(targetQueue);
-        const emittedView = viewMode.emittedParamFor({
+        viewMode.applyQueryParamsFor(sp, {
           scopeKey: wantQueueViewScopeKey(targetQueue.collection.id),
           defaultConfig: defaultConfigForQueue(targetQueue),
           explicitView: opts?.explicitView,
           reset: opts?.resetViewForQueue,
           fallbackMode: opts?.fallbackView ?? targetConfig.mode,
+          dropLabelsParam: opts?.dropLabelsParam,
+          dropColsParam: opts?.dropColsParam,
         });
-        if (emittedView) {
-          sp.set('view', emittedView);
-        }
-        const resolvedMode = opts?.explicitView ?? opts?.fallbackView ?? targetConfig.mode;
-        if (!opts?.resetViewForQueue && resolvedMode === 'grid') {
-          if (!opts?.dropLabelsParam && viewMode.urlOverride?.showLabels !== undefined) {
-            sp.set('labels', viewMode.urlOverride.showLabels ? '1' : '0');
-          }
-          if (!opts?.dropColsParam && viewMode.urlOverride?.columns !== undefined) {
-            sp.set('cols', String(viewMode.urlOverride.columns));
-          }
-        }
       }
     }
 

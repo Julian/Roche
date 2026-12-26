@@ -65,10 +65,6 @@ export class ProgressReporter {
     return this.#lastPostedProgress;
   }
 
-  get lastPostTimestamp(): number {
-    return this.#lastPostTs;
-  }
-
   reset(initialProgress = 0): void {
     this.#lastPostedProgress = clampProgressFraction(initialProgress);
     this.#lastPostTs = 0;

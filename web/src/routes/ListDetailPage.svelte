@@ -222,23 +222,13 @@
       parseEntryKind(nextKind) !== parsedKind ||
       (nextKind || '').trim().toLowerCase() !== kindParam.trim().toLowerCase();
     const nextQ = overrides.q !== undefined ? overrides.q : qParam;
-    const emittedView =
-      overrides.view !== undefined
-        ? overrides.view || undefined
-        : kindChanged
-          ? undefined
-          : viewMode.emittedViewParam;
-    const preserveGridParams =
-      !kindChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       page: nextPage && nextPage > 1 ? nextPage : undefined,
       status: emittedStatus,
       tier: nextTier || undefined,
       kind: nextKind || undefined,
       q: nextQ || undefined,
-      view: emittedView,
-      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
-      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
+      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged, view: overrides.view }),
     });
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
   }

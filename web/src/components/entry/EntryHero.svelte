@@ -14,6 +14,7 @@
   import CreatorLinks from '../CreatorLinks.svelte';
   import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import ExternalLinks from '../ExternalLinks.svelte';
+  import FallbackImg from '../FallbackImg.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
@@ -231,34 +232,25 @@
   class:is-artist-hero={isArtist}
 >
   {#if isArtist && !hideHeroArt}
-    {#if heroImg.hasImage && heroImg.activeSrc}
-      {#key heroImg.activeSrc}
-        {@const expectedSrc = heroImg.activeSrc}
-        <img
-          class="entry-art is-portrait"
-          src={expectedSrc}
-          alt=""
-          referrerpolicy="no-referrer"
-          onerror={() => heroImg.handleError(expectedSrc)}
-        />
-      {/key}
-    {:else}
-      <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
-        {faviconInitial(resolvedTitlePlain)}
-      </div>
-    {/if}
-  {:else if !hideHeroArt && heroImg.hasImage && heroImg.activeSrc && !isPublicationIconArt}
-    {#key heroImg.activeSrc}
-      {@const expectedSrc = heroImg.activeSrc}
-      <img
-        class="entry-art"
-        class:is-poster={isPosterHero}
-        src={expectedSrc}
-        alt=""
-        referrerpolicy="no-referrer"
-        onerror={() => heroImg.handleError(expectedSrc)}
-      />
-    {/key}
+    <FallbackImg
+      state={heroImg}
+      class="entry-art is-portrait"
+      loading={null}
+      decoding={null}
+    >
+      {#snippet fallback()}
+        <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
+          {faviconInitial(resolvedTitlePlain)}
+        </div>
+      {/snippet}
+    </FallbackImg>
+  {:else if !hideHeroArt && !isPublicationIconArt}
+    <FallbackImg
+      state={heroImg}
+      class={['entry-art', isPosterHero && 'is-poster']}
+      loading={null}
+      decoding={null}
+    />
   {/if}
 
   <div class="entry-hero-main">
@@ -488,7 +480,7 @@
     margin-bottom: 1.25rem;
   }
 
-  .entry-art {
+  .entry-hero :global(.entry-art) {
     width: 10.5rem;
     height: auto;
     max-height: 15rem;
@@ -498,12 +490,12 @@
     box-shadow: 0 6px 18px var(--shadow-art);
   }
 
-  .entry-art.is-poster {
+  .entry-hero :global(.entry-art.is-poster) {
     aspect-ratio: 2 / 3;
     max-height: none;
   }
 
-  .entry-art.is-portrait {
+  .entry-hero :global(.entry-art.is-portrait) {
     width: 8.75rem;
     height: 8.75rem;
     aspect-ratio: 1;
@@ -511,7 +503,7 @@
     object-position: center 20%;
   }
 
-  .entry-art-monogram {
+  .entry-hero .entry-art-monogram {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -684,7 +676,7 @@
       margin-bottom: 0;
     }
 
-    .entry-hero.is-artist-hero .entry-art.is-portrait {
+    .entry-hero.is-artist-hero :global(.entry-art.is-portrait) {
       grid-column: 1;
       grid-row: 1 / span 2;
       width: 5.25rem;
@@ -696,7 +688,7 @@
       margin-top: 0.55rem;
     }
 
-    .entry-art-monogram {
+    .entry-hero .entry-art-monogram {
       font-size: 1.8rem;
     }
   }

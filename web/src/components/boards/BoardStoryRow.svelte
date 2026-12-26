@@ -1,21 +1,17 @@
 <script lang="ts">
-  import {
-    IN_PROGRESS_MIN_PROGRESS,
-    READER_AUTO_READ_THRESHOLD,
-    type BoardItemView,
-  } from '../../lib/api/types';
+  import type { BoardItemView } from '../../lib/api/types';
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
+  import { deriveBoardStoryMeta } from '../../lib/utils/boardActions';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import {
     clampExcerpt,
     formatCommentsLabel,
-    formatRelativeAge,
-    safeHttpHref,
     safeUsableArtworkUrl,
   } from '../../lib/utils/format';
   import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
+  import FallbackImg from '../FallbackImg.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
@@ -68,26 +64,8 @@
     sanitize: safeUsableArtworkUrl,
   });
   let displayTitle = $derived(dearrowState.title);
-  let linkedFeedLabel = $derived(story.linked_feed_title?.trim() ?? '');
-  let cleanAuthor = $derived(story.author?.trim() ?? '');
-  let discHref = $derived(safeHttpHref(story.discussion_url));
-  let isInFeed = $derived(Boolean(story.linked_feed_id));
-  let storyProgress = $derived(story.linked_read_progress ?? 0);
-  let showProgress = $derived(
-    !story.is_finished &&
-      storyProgress >= IN_PROGRESS_MIN_PROGRESS &&
-      storyProgress < READER_AUTO_READ_THRESHOLD,
-  );
-  let tvLink = $derived(
-    smartTube.resolveLink({
-      url: story.url,
-      itemId: story.linked_entry_id ?? null,
-      title: plainTitle,
-      channel: linkedFeedLabel || cleanAuthor || story.domain || null,
-      readProgress: story.linked_read_progress ?? undefined,
-      preferServerResume: Boolean(story.linked_entry_id),
-    }),
-  );
+  let meta = $derived(deriveBoardStoryMeta(story, plainTitle));
+  let tvLink = $derived(smartTube.resolveLink(meta.tvCastTarget));
 
   function handlePrimaryClick(e: MouseEvent): void {
     if (!isUnmodifiedPrimaryClick(e)) return;
@@ -99,11 +77,11 @@
 <li
   class="board-row"
   class:board-seen={Boolean(story.seen_at)}
-  class:board-in-feed={isInFeed}
+  class:board-in-feed={meta.isInFeed}
   class:is-kbd-selected={isSelected}
   data-external-id={story.external_id}
   data-live-row={isLive ? '1' : undefined}
-  data-in-feed={isInFeed ? '1' : undefined}
+  data-in-feed={meta.isInFeed ? '1' : undefined}
 >
   <span class="board-rank-col">{story.rank}</span>
 
@@ -120,26 +98,15 @@
   </button>
 
   {#if thumbImg.hasImage && thumbImg.activeSrc}
-    {#key thumbImg.activeSrc}
-      {@const expectedSrc = thumbImg.activeSrc}
-      <a
-        class="board-row-thumb"
-        href={readerHref}
-        tabindex="-1"
-        aria-hidden="true"
-        onclick={handlePrimaryClick}
-      >
-        <img
-          src={expectedSrc}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable="false"
-          referrerpolicy="no-referrer"
-          onerror={() => thumbImg.handleError(expectedSrc)}
-        />
-      </a>
-    {/key}
+    <a
+      class="board-row-thumb"
+      href={readerHref}
+      tabindex="-1"
+      aria-hidden="true"
+      onclick={handlePrimaryClick}
+    >
+      <FallbackImg state={thumbImg} draggable={false} />
+    </a>
   {/if}
 
   <div class="board-body">
@@ -172,14 +139,14 @@
         <a
           class="board-feed-pill"
           href={`/?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
-          title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
+          title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
         >
           <FeedFavicon
-            title={linkedFeedLabel || story.domain || 'Feed'}
+            title={meta.linkedFeedLabel || story.domain || 'Feed'}
             candidates={faviconCandidates}
             size="sm"
           />
-          <span class="board-feed-pill-label">{linkedFeedLabel || 'In Feed'}</span>
+          <span class="board-feed-pill-label">{meta.linkedFeedLabel || 'In Feed'}</span>
         </a>
       {/if}
       {#if story.is_finished}
@@ -199,24 +166,24 @@
       {#if story.score !== null}
         <span class="board-meta-points">{story.score} pts</span>
       {/if}
-      {#if discHref}
+      {#if meta.discHref}
         <a
           class="board-comments-link"
-          href={discHref}
+          href={meta.discHref}
           target="_blank"
           rel="noopener noreferrer"
         >
           {formatCommentsLabel(story.comment_count)}
         </a>
       {/if}
-      {#if showProgress}
-        <span class="board-meta-progress">{Math.round(storyProgress * 100)}% read</span>
+      {#if meta.showProgress}
+        <span class="board-meta-progress">{meta.progressPct}% read</span>
       {/if}
-      {#if cleanAuthor}
-        <span>by {cleanAuthor}</span>
+      {#if meta.cleanAuthor}
+        <span>by {meta.cleanAuthor}</span>
       {/if}
-      {#if story.published_at}
-        <span>{formatRelativeAge(story.published_at)}</span>
+      {#if meta.ageText}
+        <span>{meta.ageText}</span>
       {/if}
       {#if tvLink.canCast}
         <a
@@ -354,7 +321,7 @@
     text-decoration: none;
   }
 
-  .board-row-thumb img {
+  .board-row-thumb :global(img) {
     width: 100%;
     height: 100%;
     object-fit: cover;

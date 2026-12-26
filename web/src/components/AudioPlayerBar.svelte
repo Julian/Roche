@@ -4,11 +4,11 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
-  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import { createPopoverHandlers } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
+  import FallbackImg from './FallbackImg.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
@@ -42,10 +42,6 @@
     player.track ? (audioQueue.titlePlain[player.track.itemId] ?? player.track.title) : '',
   );
   let plainTrackFeed = $derived(player.track?.feed?.trim() ?? '');
-  const artworkImg = createFallbackImageState({
-    getSrc: () => player.track?.artworkUrl,
-    getFallbackSrc: () => player.track?.artworkFallbackUrl,
-  });
   let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
   let castDuration = $derived(
     player.track && player.track.duration > 0
@@ -137,21 +133,12 @@
 >
   <div class="player-inner">
     <div class="player-identity">
-      {#if artworkImg.hasImage && artworkImg.activeSrc}
-        {#key artworkImg.activeSrc}
-          {@const expectedSrc = artworkImg.activeSrc}
-          <img
-            class="player-artwork"
-            src={expectedSrc}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable="false"
-            referrerpolicy="no-referrer"
-            onerror={() => artworkImg.handleError(expectedSrc)}
-          />
-        {/key}
-      {/if}
+      <FallbackImg
+        src={player.track?.artworkUrl}
+        fallbackSrc={player.track?.artworkFallbackUrl}
+        class="player-artwork"
+        draggable={false}
+      />
       <div class="player-meta">
         <div class="player-title" title={plainTrackTitle}>
           {#if player.track}
@@ -486,15 +473,7 @@
     gap: 0.75rem 1.25rem;
   }
 
-  .player-identity {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex: 1 1 13rem;
-    min-width: 0;
-  }
-
-  .player-artwork {
+  .player-bar :global(.player-artwork) {
     width: 2.5rem;
     height: 2.5rem;
     border-radius: 2px;

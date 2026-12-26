@@ -62,7 +62,7 @@ function isNumericFieldDirty(
   return parsed !== savedVal;
 }
 
-export function isPodcastSettingsDraftDirty(
+function isPodcastSettingsDraftDirty(
   feed: Pick<
     Feed,
     | 'auto_download_episodes'

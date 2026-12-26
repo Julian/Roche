@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
+  import FallbackImg from './FallbackImg.svelte';
   import Icons from './Icons.svelte';
   import MediaScrubber from './MediaScrubber.svelte';
 
@@ -14,10 +14,6 @@
   let ytFallbackThumb = $derived(
     playback ? resolveYoutubeThumbnailFallback(null, playback.videoId) : null,
   );
-  const thumbImg = createFallbackImageState({
-    getSrc: () => dearrowPlayback?.thumbnailUrl ?? ytFallbackThumb,
-    getFallbackSrc: () => dearrowPlayback?.fallbackThumbnailUrl ?? ytFallbackThumb,
-  });
   let playbackTitle = $derived(dearrowPlayback?.title ?? playback?.title ?? '');
   let playbackChannel = $derived(playback?.channel ?? '');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
@@ -40,22 +36,13 @@
 {#if playback}
   <aside id="roche-tv-bar" class="player-bar" aria-label="TV playback">
     <div class="player-inner">
-      <div class="tv-identity">
-        {#if thumbImg.hasImage && thumbImg.activeSrc}
-          {#key thumbImg.activeSrc}
-            {@const expectedSrc = thumbImg.activeSrc}
-            <img
-              class="tv-thumb"
-              src={expectedSrc}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              draggable="false"
-              referrerpolicy="no-referrer"
-              onerror={() => thumbImg.handleError(expectedSrc)}
-            />
-          {/key}
-        {/if}
+      <div class="player-identity">
+        <FallbackImg
+          src={dearrowPlayback?.thumbnailUrl ?? ytFallbackThumb}
+          fallbackSrc={dearrowPlayback?.fallbackThumbnailUrl ?? ytFallbackThumb}
+          class="tv-thumb"
+          draggable={false}
+        />
         <div class="player-meta">
           <div class="player-title" title={playbackTitle}>
             {#if playback.itemId}
@@ -135,15 +122,7 @@
 {/if}
 
 <style>
-  .tv-identity {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex: 1 1 13rem;
-    min-width: 0;
-  }
-
-  .tv-thumb {
+  .player-bar :global(.tv-thumb) {
     width: 4rem;
     height: 2.25rem;
     aspect-ratio: 16 / 9;

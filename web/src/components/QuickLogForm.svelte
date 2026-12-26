@@ -8,7 +8,7 @@
   import { LOGGABLE_KINDS, parseCsvList } from '../lib/utils/format';
   import { isQuickLogDraftDirty } from '../lib/utils/unsavedChanges';
 
-  export type QuickLogAction = 'consumed' | 'want' | 'started' | 'abandoned';
+  type QuickLogAction = 'consumed' | 'want' | 'started' | 'abandoned';
 
   const DEFAULT_ACTION_OPTIONS: ReadonlyArray<{ value: QuickLogAction; label: string }> = [
     { value: 'consumed', label: 'Finished' },

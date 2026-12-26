@@ -17,7 +17,7 @@
   import ModalDialog from '../ModalDialog.svelte';
   import RowThumbnail from '../RowThumbnail.svelte';
 
-  export type LinkCounterpartResult = { ok: true } | { ok: false; error: string };
+  type LinkCounterpartResult = { ok: true } | { ok: false; error: string };
 
   interface Props {
     open: boolean;

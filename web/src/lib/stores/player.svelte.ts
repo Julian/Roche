@@ -39,8 +39,6 @@ import {
 } from './player/storage';
 import { toast } from './toast.svelte';
 
-export type { AudioTrack };
-
 type FinishListener = (itemId: string) => void;
 
 class AudioPlayerStore {

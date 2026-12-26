@@ -6,7 +6,7 @@
     { section: 'show', title: 'Show HN', desc: 'Projects shared by builders' },
   ] as const;
 
-  export const HN_SECTION_OPTIONS = [
+  const HN_SECTION_OPTIONS = [
     { value: 'top', label: 'Top (Front Page)', shortLabel: 'Top' },
     { value: 'best', label: 'Best', shortLabel: 'Best' },
     { value: 'ask', label: 'Ask HN', shortLabel: 'Ask HN' },

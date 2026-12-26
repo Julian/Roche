@@ -130,7 +130,7 @@
 </script>
 
 <li
-  class="inbox-row catalog-progress-row"
+  class="inbox-row media-list-row catalog-progress-row"
   class:is-finished={Boolean(finishedRankTarget)}
   data-entry-id={entry.id}
 >
@@ -144,8 +144,8 @@
     onclick={handleVideoPrimaryClick}
   />
 
-  <div class="catalog-content">
-    <div class="catalog-body">
+  <div class="media-list-row-content catalog-content">
+    <div class="media-list-row-body catalog-body">
       <div class="catalog-title-line">
         <a
           href={meta.primaryHref}
@@ -219,36 +219,6 @@
 </li>
 
 <style>
-  li.catalog-progress-row {
-    --row-thumb-width: 9.5rem;
-    display: flex;
-    align-items: stretch;
-    gap: 0.75rem;
-    padding: 0 0.5rem 0 0;
-    border-bottom: 1px solid var(--rule-soft);
-    border-radius: 2px;
-    transition: background 120ms ease;
-  }
-
-  li.catalog-progress-row:hover {
-    background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
-  }
-
-  .catalog-content {
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 0.45rem 0.65rem;
-    padding-block: 0.72rem;
-  }
-
-  .catalog-body {
-    flex: 1 1 14rem;
-    min-width: 0;
-  }
-
   .catalog-title-line {
     display: flex;
     align-items: baseline;
@@ -290,33 +260,5 @@
     color: var(--ink-soft);
     line-height: 1.4;
     max-width: var(--prose-measure);
-  }
-
-  .inbox-controls {
-    margin-left: auto;
-  }
-
-  @media (max-width: 600px) {
-    li.catalog-progress-row {
-      --row-thumb-width: 5.5rem;
-      --row-thumb-placeholder-size: 1.5rem;
-      display: grid;
-      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
-      gap: 0 0.55rem;
-      padding: 0 0.25rem 0 0;
-    }
-    .catalog-content {
-      display: contents;
-    }
-    .catalog-body {
-      padding-block: 0.6rem;
-      min-width: 0;
-    }
-    .inbox-controls {
-      grid-column: 1 / -1;
-      margin-left: 0;
-      padding: 0.35rem 0 0.55rem 0.25rem;
-      border-top: 1px solid var(--rule-soft);
-    }
   }
 </style>

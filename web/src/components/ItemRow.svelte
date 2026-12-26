@@ -18,9 +18,9 @@
   import RowThumbnail from './RowThumbnail.svelte';
   import TvCastMark from './TvCastMark.svelte';
 
-  export type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
+  type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
 
-  export interface ItemRowQueueFinish {
+  interface ItemRowQueueFinish {
     target: FinishedRowTarget | null;
     onFinished?: (id: string) => void;
     onRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
@@ -184,7 +184,7 @@
 </script>
 
 <li
-  class="inbox-row"
+  class="inbox-row media-list-row"
   class:is-selected={selected}
   class:is-compact={compact}
   class:is-finished={Boolean(finishedRankTarget)}
@@ -201,8 +201,8 @@
     onclick={ctrl.handleVideoPrimaryClick}
   />
 
-  <div class="inbox-content">
-    <div class="inbox-body" class:has-star={!compact}>
+  <div class="media-list-row-content inbox-content">
+    <div class="media-list-row-body inbox-body" class:has-star={!compact}>
       {#if !compact}
         <button
           type="button"
@@ -506,19 +506,7 @@
 
 <style>
   li.inbox-row {
-    --row-thumb-width: 9.5rem;
     position: relative;
-    display: flex;
-    align-items: stretch;
-    gap: 0.75rem;
-    padding: 0 0.5rem 0 0;
-    border-bottom: 1px solid var(--rule-soft);
-    border-radius: 2px;
-    transition: background 120ms ease;
-  }
-
-  li.inbox-row:hover {
-    background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
   }
 
   li.inbox-row.is-compact {
@@ -530,16 +518,6 @@
 
   li.inbox-row.is-compact:hover {
     background: transparent;
-  }
-
-  .inbox-content {
-    flex: 1 1 0;
-    min-width: 0;
-    display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 0.45rem 0.65rem;
-    padding-block: 0.72rem;
   }
 
   li.inbox-row.is-compact .inbox-content {
@@ -571,11 +549,6 @@
     li.inbox-row.is-selected {
       outline: 2px solid Highlight;
     }
-  }
-
-  .inbox-body {
-    flex: 1 1 14rem;
-    min-width: 0;
   }
 
   .inbox-body.has-star {
@@ -701,10 +674,6 @@
     overflow: hidden;
   }
 
-  .inbox-controls {
-    margin-left: auto;
-  }
-
   @media (pointer: coarse) {
     .inbox-controls .btn {
       min-height: 44px;
@@ -713,28 +682,10 @@
 
   @media (max-width: 600px) {
     li.inbox-row:not(.is-compact) {
-      --row-thumb-width: 5.5rem;
-      --row-thumb-placeholder-size: 1.5rem;
-      display: grid;
-      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
       gap: 0 0.5rem;
-      padding: 0 0.25rem 0 0;
-    }
-    li.inbox-row:not(.is-compact) .inbox-content {
-      display: contents;
-    }
-    li.inbox-row:not(.is-compact) .inbox-body {
-      padding-block: 0.6rem;
-      min-width: 0;
     }
     li.inbox-row:not(.is-compact) .inbox-body.has-star {
       column-gap: 0.35rem;
-    }
-    li.inbox-row:not(.is-compact) .inbox-controls {
-      grid-column: 1 / -1;
-      margin-left: 0;
-      padding: 0.35rem 0 0.55rem 0.25rem;
-      border-top: 1px solid var(--rule-soft);
     }
     li.inbox-row.is-compact .inbox-controls {
       flex-basis: 100%;

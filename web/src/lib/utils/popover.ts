@@ -96,7 +96,7 @@ export function createPopoverHandlers(options: PopoverFocusOptions): PopoverFocu
 }
 
 /** Returns `true` when the browser supports CSS Anchor Positioning (`anchor-name` + `anchor()`). */
-export function supportsCssAnchorPositioning(): boolean {
+function supportsCssAnchorPositioning(): boolean {
   return (
     typeof CSS !== 'undefined' &&
     typeof CSS.supports === 'function' &&

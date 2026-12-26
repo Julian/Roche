@@ -5,10 +5,9 @@
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
   import {
-    aspectForEntryKind,
     groupRowsByTier,
-    isPortraitFocalKind,
     observeGridColumns,
+    resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
@@ -118,10 +117,12 @@
       {@const plainTitle = dearrowState.title}
       {@const resolvedTitleHtml = dearrowState.titleHtml}
       {@const creatorText = row.entry.creators.join(', ')}
-      {@const isCircularTile = circularPortrait && showLabels && row.entry.kind === 'artist'}
-      {@const itemAspect = aspectForEntryKind(row.entry.kind)}
-      {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
-      {@const focalTop = isPortraitFocalKind(row.entry.kind)}
+      {@const framing = resolveEntryTileFraming({
+        entryKind: row.entry.kind,
+        gridAspect: aspect,
+        showLabels,
+        circularArtist: circularPortrait,
+      })}
       {@const sleeveKicker = row.entry.release_year
         ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
         : entryKindLabel(row.entry.kind)}
@@ -129,7 +130,7 @@
       {#if showLabels}
         <li
           class="catalog-tile visual-grid-tile is-grid"
-          class:is-circular-artist={isCircularTile}
+          class:is-circular-artist={framing.circular}
           data-entry-id={row.entry.id}
         >
           <a
@@ -143,10 +144,10 @@
               src={dearrowState.thumbnailUrl}
               fallbackSrc={dearrowState.fallbackThumbnailUrl}
               showLabels={true}
-              aspect={isCircularTile ? 'square' : aspect}
-              fit={useContain ? 'contain' : 'cover'}
-              {focalTop}
-              circular={isCircularTile}
+              aspect={framing.aspect}
+              fit={framing.fit}
+              focalTop={framing.focalTop}
+              circular={framing.circular}
               title={plainTitle}
             />
           </a>
@@ -219,9 +220,9 @@
               src={dearrowState.thumbnailUrl}
               fallbackSrc={dearrowState.fallbackThumbnailUrl}
               showLabels={false}
-              {aspect}
-              fit="cover"
-              {focalTop}
+              aspect={framing.aspect}
+              fit={framing.fit}
+              focalTop={framing.focalTop}
               title={plainTitle}
               titleHtml={resolvedTitleHtml}
               kicker={sleeveKicker}

@@ -4,6 +4,7 @@
   import { faviconInitial } from '../lib/utils/format';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
+  import FallbackImg from './FallbackImg.svelte';
   import MathTitle from './MathTitle.svelte';
 
   interface Props {
@@ -62,21 +63,11 @@
   class:is-fallback={!img.hasImage}
 >
   {#if img.hasImage && img.activeSrc}
-    {#key img.activeSrc}
-      {@const expectedSrc = img.activeSrc}
-      <img
-        class="art-img"
-        class:is-contain={fit === 'contain'}
-        class:is-focal-top={focalTop}
-        src={expectedSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        draggable="false"
-        referrerpolicy="no-referrer"
-        onerror={() => img.handleError(expectedSrc)}
-      />
-    {/key}
+    <FallbackImg
+      state={img}
+      class={['art-img', fit === 'contain' && 'is-contain', focalTop && 'is-focal-top']}
+      draggable={false}
+    />
   {:else if fallback}
     {@render fallback()}
   {:else if !showLabels}
@@ -147,7 +138,7 @@
     box-shadow: inset 0 0 0 1px var(--rule);
   }
 
-  .art-img {
+  .art-frame :global(.art-img) {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -159,12 +150,12 @@
     transition: transform 200ms ease;
   }
 
-  .art-img.is-contain {
+  .art-frame :global(.art-img.is-contain) {
     object-fit: contain;
     padding: 0.35rem;
   }
 
-  .art-img.is-focal-top:not(.is-contain) {
+  .art-frame :global(.art-img.is-focal-top:not(.is-contain)) {
     object-position: center 20%;
   }
 

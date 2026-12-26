@@ -96,7 +96,7 @@
 </script>
 
 <li
-  class="queue-item-row"
+  class="media-list-row queue-item-row"
   class:is-finished={Boolean(finishedTarget)}
   class:has-rank={showPriorityRank}
 >
@@ -112,8 +112,8 @@
     rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
     onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
   />
-  <div class="queue-item-content">
-    <div class="queue-item-main">
+  <div class="media-list-row-content queue-item-content">
+    <div class="media-list-row-body queue-item-main">
       <div class="queue-item-title">
         <a
           href={meta.primaryHref}
@@ -196,29 +196,15 @@
 </li>
 
 <style>
-  li.queue-item-row {
-    --row-thumb-width: 9.5rem;
-    display: flex;
-    align-items: stretch;
-    gap: 0.75rem;
-    padding: 0;
-    border-bottom: 1px solid var(--rule-soft);
-  }
-
   .queue-item-content {
-    display: flex;
     align-items: center;
-    flex-wrap: wrap;
     justify-content: space-between;
     gap: 0.45rem 1rem;
-    flex: 1 1 0;
-    min-width: 0;
     padding-block: 0.68rem;
   }
 
   .queue-item-main {
-    flex: 1 1 12rem;
-    min-width: 0;
+    flex-basis: 12rem;
   }
 
   .queue-rank-num {
@@ -287,41 +273,20 @@
 
   .inbox-controls {
     gap: 0.35rem;
-    margin-left: auto;
   }
 
   @media (max-width: 600px) {
-    li.queue-item-row {
-      --row-thumb-width: 5.5rem;
-      --row-thumb-placeholder-size: 1.5rem;
-      display: grid;
-      grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
-      gap: 0 0.55rem;
-    }
-
     li.queue-item-row.has-rank {
       grid-template-columns: auto var(--row-thumb-width) minmax(0, 1fr);
-    }
-
-    .queue-item-content {
-      display: contents;
-    }
-
-    .queue-item-main {
-      padding-block: 0.6rem;
     }
 
     .queue-rank-num {
       padding-top: 0.8rem;
     }
 
-    .inbox-controls {
-      grid-column: 1 / -1;
+    li.queue-item-row .inbox-controls {
       width: 100%;
-      margin-left: 0;
       justify-content: flex-start;
-      padding: 0.35rem 0 0.55rem;
-      border-top: 1px solid var(--rule-soft);
     }
   }
 </style>

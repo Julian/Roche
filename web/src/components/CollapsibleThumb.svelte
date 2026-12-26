@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
+  import FallbackImg from './FallbackImg.svelte';
 
   interface Props {
     src?: string | null;
@@ -18,21 +19,9 @@
 </script>
 
 {#if img.hasImage && img.activeSrc}
-  {#key img.activeSrc}
-    {@const expectedSrc = img.activeSrc}
-    <span class={`collapsible-thumb ${className}`.trim()} aria-hidden="true">
-      <img
-        class="collapsible-thumb-img"
-        src={expectedSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        draggable="false"
-        referrerpolicy="no-referrer"
-        onerror={() => img.handleError(expectedSrc)}
-      />
-    </span>
-  {/key}
+  <span class={`collapsible-thumb ${className}`.trim()} aria-hidden="true">
+    <FallbackImg state={img} class="collapsible-thumb-img" draggable={false} />
+  </span>
 {/if}
 
 <style>
@@ -47,7 +36,7 @@
     flex-shrink: 0;
   }
 
-  .collapsible-thumb-img {
+  .collapsible-thumb :global(.collapsible-thumb-img) {
     width: 100%;
     height: 100%;
     object-fit: cover;

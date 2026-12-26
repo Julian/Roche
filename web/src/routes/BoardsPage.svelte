@@ -20,10 +20,7 @@
   import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
-  import {
-    boardsViewScopeKey,
-    resolveEmittedViewParam,
-  } from '../lib/utils/viewMode';
+  import { boardsViewScopeKey } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import Icons from '../components/Icons.svelte';
   import LoadMoreFooter from '../components/LoadMoreFooter.svelte';
@@ -91,31 +88,7 @@
     getScopeKey: () => boardsViewScopeKey(selectedBoard?.id ?? effectiveBoardId),
     getAspect: () => 'landscape',
     variant: 'stream',
-    onSyncUrl: (nextMode) => {
-      const sp = new URLSearchParams(router.route.query);
-      const isDismissedFilter = sp.get('view') === 'dismissed';
-      if (nextMode === 'list') {
-        sp.delete('labels');
-        sp.delete('cols');
-      }
-      if (isDismissedFilter) {
-        if (nextMode === 'list') {
-          router.replaceSearch(sp);
-        }
-        return;
-      }
-      const emitted = resolveEmittedViewParam({
-        mode: nextMode,
-        defaultMode: 'list',
-        savedMode: nextMode === 'list' ? null : nextMode,
-      });
-      if (emitted) {
-        sp.set('view', emitted);
-      } else {
-        sp.delete('view');
-      }
-      router.replaceSearch(sp);
-    },
+    preserveViewParam: (sp) => sp.get('view') === 'dismissed',
   });
 
   let visibleItems = $derived.by(() => {

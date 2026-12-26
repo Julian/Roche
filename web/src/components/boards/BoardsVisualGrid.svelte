@@ -1,17 +1,10 @@
 <script lang="ts">
-  import {
-    IN_PROGRESS_MIN_PROGRESS,
-    READER_AUTO_READ_THRESHOLD,
-    type BoardItemView,
-  } from '../../lib/api/types';
+  import type { BoardItemView } from '../../lib/api/types';
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
-  import {
-    formatCommentsLabel,
-    formatRelativeAge,
-    safeHttpHref,
-  } from '../../lib/utils/format';
+  import { deriveBoardStoryMeta } from '../../lib/utils/boardActions';
+  import { formatCommentsLabel } from '../../lib/utils/format';
   import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
   import {
     observeGridColumns,
@@ -195,40 +188,17 @@
     })}
     {@const displayTitle = da.title}
     {@const readerHref = storyReaderHref(story, boardId)}
-    {@const discHref = safeHttpHref(story.discussion_url)}
-    {@const linkedFeedLabel = story.linked_feed_title?.trim() ?? ''}
-    {@const tvLink = smartTube.resolveLink({
-      url: story.url,
-      itemId: story.linked_entry_id ?? null,
-      title: plainTitle,
-      channel: linkedFeedLabel || story.author?.trim() || story.domain || null,
-      readProgress: story.linked_read_progress ?? undefined,
-      preferServerResume: Boolean(story.linked_entry_id),
-    })}
+    {@const meta = deriveBoardStoryMeta(story, plainTitle)}
+    {@const tvLink = smartTube.resolveLink(meta.tvCastTarget)}
     {@const canCastTv = tvLink.canCast}
-    {@const isInFeed = Boolean(story.linked_feed_id)}
     {@const isLive = liveIds.has(story.external_id)}
     {@const isSelected = idx === selectedIdx}
     {@const busy = busyStoryIds.has(story.external_id)}
-    {@const storyProgress = story.linked_read_progress ?? 0}
-    {@const showProgress =
-      !story.is_finished &&
-      storyProgress >= IN_PROGRESS_MIN_PROGRESS &&
-      storyProgress < READER_AUTO_READ_THRESHOLD}
-    {@const progressPct = showProgress ? Math.round(storyProgress * 100) : 0}
-    {@const ageText = story.published_at ? formatRelativeAge(story.published_at) : ''}
-    {@const sourceLabel = linkedFeedLabel || story.domain || 'Hacker News'}
-    {@const metaParts = [
-      story.score !== null ? `${story.score} pts` : null,
-      story.comment_count !== null ? formatCommentsLabel(story.comment_count) : null,
-      ageText || null,
-    ].filter(Boolean)}
-    {@const sleeveSubtitle = metaParts.join(' · ')}
     {@const galleryAriaLabel = [
       `#${story.rank}`,
       displayTitle,
-      sourceLabel,
-      sleeveSubtitle || null,
+      meta.sourceLabel,
+      meta.sleeveSubtitle || null,
       canCastTv ? `casts to ${smartTube.activeDeviceLabel}` : null,
     ]
       .filter(Boolean)
@@ -238,11 +208,11 @@
       <li
         class="board-tile visual-grid-tile is-grid"
         class:board-seen={Boolean(story.seen_at)}
-        class:board-in-feed={isInFeed}
+        class:board-in-feed={meta.isInFeed}
         class:is-kbd-selected={isSelected}
         data-external-id={story.external_id}
         data-live-row={isLive ? '1' : undefined}
-        data-in-feed={isInFeed ? '1' : undefined}
+        data-in-feed={meta.isInFeed ? '1' : undefined}
       >
         <a
           class="visual-grid-art-link"
@@ -262,9 +232,9 @@
               <div class="board-typographic-plate" aria-hidden="true">
                 <div class="board-plate-source">
                   {#if favicons.length > 0}
-                    <FeedFavicon title={sourceLabel} candidates={favicons} size="md" />
+                    <FeedFavicon title={meta.sourceLabel} candidates={favicons} size="md" />
                   {/if}
-                  <span class="board-plate-domain">{sourceLabel}</span>
+                  <span class="board-plate-domain">{meta.sourceLabel}</span>
                 </div>
                 <span class="board-plate-title">
                   <MathTitle html={da.titleHtml} text={displayTitle} />
@@ -275,9 +245,9 @@
               <span class="art-overlay-pill board-rank-pill" aria-hidden="true">
                 #{story.rank}
               </span>
-              {#if showProgress}
+              {#if meta.showProgress}
                 <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${progressPct}%`}></div>
+                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
                 </div>
               {/if}
             {/snippet}
@@ -301,14 +271,14 @@
                 <a
                   class="board-tile-feed-link"
                   href={`/?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
-                  title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
+                  title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
                 >
                   <FeedFavicon
-                    title={linkedFeedLabel || story.domain || 'Feed'}
+                    title={meta.linkedFeedLabel || story.domain || 'Feed'}
                     candidates={favicons}
                     size="sm"
                   />
-                  <span class="board-tile-domain-text">{linkedFeedLabel || 'In Feed'}</span>
+                  <span class="board-tile-domain-text">{meta.linkedFeedLabel || 'In Feed'}</span>
                 </a>
               {:else if story.domain}
                 <span class="board-tile-domain">
@@ -321,18 +291,18 @@
               {#if story.score !== null}
                 <span class="board-tile-points">{story.score} pts</span>
               {/if}
-              {#if discHref}
+              {#if meta.discHref}
                 <a
                   class="board-tile-comments"
-                  href={discHref}
+                  href={meta.discHref}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   {formatCommentsLabel(story.comment_count)}
                 </a>
               {/if}
-              {#if ageText}
-                <span class="board-tile-age">{ageText}</span>
+              {#if meta.ageText}
+                <span class="board-tile-age">{meta.ageText}</span>
               {/if}
               {#if story.is_finished}
                 <span class="badge badge-finished">✓ Finished</span>
@@ -340,7 +310,7 @@
             </div>
 
             <div class="board-tile-actions">
-              {@render storyActions(story, displayTitle, discHref, readerHref, canCastTv, busy, 'grid')}
+              {@render storyActions(story, displayTitle, meta.discHref, readerHref, canCastTv, busy, 'grid')}
             </div>
           </div>
         </div>
@@ -349,11 +319,11 @@
       <li
         class="board-tile is-gallery"
         class:board-seen={Boolean(story.seen_at)}
-        class:board-in-feed={isInFeed}
+        class:board-in-feed={meta.isInFeed}
         class:is-kbd-selected={isSelected}
         data-external-id={story.external_id}
         data-live-row={isLive ? '1' : undefined}
-        data-in-feed={isInFeed ? '1' : undefined}
+        data-in-feed={meta.isInFeed ? '1' : undefined}
       >
         <div class="visual-gallery-surface board-gallery-surface">
           <ArtworkTileFrame
@@ -364,16 +334,16 @@
             hasTopOverlay={true}
             title={displayTitle}
             titleHtml={da.titleHtml}
-            kicker={`#${story.rank} · ${sourceLabel}`}
-            subtitle={sleeveSubtitle}
+            kicker={`#${story.rank} · ${meta.sourceLabel}`}
+            subtitle={meta.sleeveSubtitle}
           >
             {#snippet overlay()}
               <span class="art-overlay-pill board-rank-pill" aria-hidden="true">
                 #{story.rank}
               </span>
-              {#if showProgress}
+              {#if meta.showProgress}
                 <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${progressPct}%`}></div>
+                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
                 </div>
               {/if}
             {/snippet}
@@ -389,7 +359,7 @@
           </a>
 
           <div class="visual-gallery-actions board-gallery-actions">
-            {@render storyActions(story, displayTitle, discHref, readerHref, canCastTv, busy, 'gallery')}
+            {@render storyActions(story, displayTitle, meta.discHref, readerHref, canCastTv, busy, 'gallery')}
           </div>
 
           <div class="visual-gallery-scrim board-gallery-scrim" aria-hidden="true">
@@ -399,9 +369,9 @@
                 />{/if}
             </span>
             <span class="visual-scrim-meta">
-              <span class="visual-scrim-sub">{sourceLabel}</span>
-              {#if sleeveSubtitle}
-                <span>· {sleeveSubtitle}</span>
+              <span class="visual-scrim-sub">{meta.sourceLabel}</span>
+              {#if meta.sleeveSubtitle}
+                <span>· {meta.sleeveSubtitle}</span>
               {/if}
             </span>
           </div>

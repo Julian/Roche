@@ -8,10 +8,10 @@
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
-  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { entryKindLabel } from '../lib/utils/format';
   import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from './CreatorLinks.svelte';
+  import FallbackImg from './FallbackImg.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import TvCastMark from './TvCastMark.svelte';
@@ -136,10 +136,6 @@
       preferServerResume: hasReader,
     });
   });
-  const coverImg = createFallbackImageState({
-    getSrc: () => drawnDearrow?.thumbnailUrl ?? null,
-    getFallbackSrc: () => drawnDearrow?.fallbackThumbnailUrl ?? null,
-  });
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
     generator.total_pool > 0 ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100)) : 0,
@@ -233,23 +229,18 @@
             : drawnPlainTitle}
           onclick={drawnTvLink.onclick}
         >
-          {#if coverImg.hasImage && coverImg.activeSrc}
-            {#key coverImg.activeSrc}
-              {@const expectedSrc = coverImg.activeSrc}
-              <img
-                class="album-cover"
-                src={expectedSrc}
-                alt=""
-                loading="lazy"
-                referrerpolicy="no-referrer"
-                onerror={() => coverImg.handleError(expectedSrc)}
-              />
-            {/key}
-          {:else}
-            <div class="album-cover-placeholder" aria-hidden="true">
-              {entryKindLabel(drawn.kind).slice(0, 1)}
-            </div>
-          {/if}
+          <FallbackImg
+            src={drawnDearrow?.thumbnailUrl ?? null}
+            fallbackSrc={drawnDearrow?.fallbackThumbnailUrl ?? null}
+            class="album-cover"
+            decoding={null}
+          >
+            {#snippet fallback()}
+              <div class="album-cover-placeholder" aria-hidden="true">
+                {entryKindLabel(drawn.kind).slice(0, 1)}
+              </div>
+            {/snippet}
+          </FallbackImg>
         </a>
 
         <div class="sleeve-info">
@@ -461,7 +452,7 @@
     text-decoration: none;
   }
 
-  .album-cover,
+  .sleeve-art-link :global(.album-cover),
   .album-cover-placeholder {
     width: 6.25rem;
     height: 6.25rem;
@@ -565,7 +556,7 @@
       grid-template-columns: 4.75rem minmax(0, 1fr);
       gap: 0.7rem;
     }
-    .album-cover,
+    .sleeve-art-link :global(.album-cover),
     .album-cover-placeholder {
       width: 4.75rem;
       height: 4.75rem;
@@ -578,7 +569,7 @@
       grid-template-columns: 5.25rem 1fr;
       gap: 0.75rem;
     }
-    .album-cover,
+    .sleeve-art-link :global(.album-cover),
     .album-cover-placeholder {
       width: 5.25rem;
       height: 5.25rem;

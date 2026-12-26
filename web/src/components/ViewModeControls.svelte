@@ -4,7 +4,12 @@
     MIN_GRID_COLUMNS,
     type ViewMode,
   } from '../lib/utils/viewMode';
-  import ViewModeSwitch from './ViewModeSwitch.svelte';
+  import Icons, { type IconName } from './Icons.svelte';
+
+  const MODE_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: IconName }> = [
+    { value: 'list', label: 'List', icon: 'list_view' },
+    { value: 'grid', label: 'Grid', icon: 'grid_view' },
+  ];
 
   interface Props {
     mode: ViewMode;
@@ -59,7 +64,28 @@
 </script>
 
 <div class="view-mode-controls">
-  <ViewModeSwitch {mode} onChange={onModeChange} {ariaLabel} />
+  <div
+    class="segmented-switch view-mode-switch"
+    role="group"
+    aria-label={ariaLabel ?? 'View mode'}
+    data-view-mode={mode}
+  >
+    {#each MODE_OPTIONS as opt (opt.value)}
+      <button
+        type="button"
+        class="segmented-btn view-mode-btn"
+        class:is-active={mode === opt.value}
+        aria-pressed={mode === opt.value}
+        data-view-option={opt.value}
+        onclick={() => {
+          if (mode !== opt.value) onModeChange(opt.value);
+        }}
+      >
+        <Icons name={opt.icon} size={14} />
+        <span>{opt.label}</span>
+      </button>
+    {/each}
+  </div>
   {#if mode === 'grid'}
     <div
       class="segmented-switch grid-columns-stepper"
@@ -155,6 +181,14 @@
 
   .grid-labels-btn {
     padding: 0.24rem 0.56rem;
+  }
+
+  @media (max-width: 360px) {
+    .view-mode-btn {
+      gap: 0.22rem;
+      padding-inline: 0.42rem;
+      font-size: 0.73rem;
+    }
   }
 
   @media (pointer: coarse) {

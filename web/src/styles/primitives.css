@@ -632,6 +632,79 @@ details.editorial-panel[open] > summary {
   margin: 0;
 }
 
+/* Shared Media List Row Layout (ItemRow, InProgressCatalogRow, WantQueueRow) */
+li.media-list-row {
+  --row-thumb-width: 9.5rem;
+  display: flex;
+  align-items: stretch;
+  gap: 0.75rem;
+  padding: 0;
+  border-bottom: 1px solid var(--rule-soft);
+}
+
+li.media-list-row.inbox-row {
+  padding: 0 0.5rem 0 0;
+  border-radius: 2px;
+  transition: background 120ms ease;
+}
+
+li.media-list-row.inbox-row:hover {
+  background: color-mix(in srgb, var(--paper-deep) 55%, transparent);
+}
+
+.media-list-row-content {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  padding-block: 0.72rem;
+}
+
+.media-list-row-body {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+li.media-list-row .inbox-controls {
+  margin-left: auto;
+}
+
+@media (max-width: 600px) {
+  li.media-list-row:not(.is-compact) {
+    --row-thumb-width: 5.5rem;
+    --row-thumb-placeholder-size: 1.5rem;
+    display: grid;
+    grid-template-columns: var(--row-thumb-width) minmax(0, 1fr);
+    gap: 0 0.55rem;
+  }
+
+  li.media-list-row.inbox-row:not(.is-compact) {
+    padding: 0 0.25rem 0 0;
+  }
+
+  li.media-list-row:not(.is-compact) .media-list-row-content {
+    display: contents;
+  }
+
+  li.media-list-row:not(.is-compact) .media-list-row-body {
+    padding-block: 0.6rem;
+    min-width: 0;
+  }
+
+  li.media-list-row:not(.is-compact) .inbox-controls {
+    grid-column: 1 / -1;
+    margin-left: 0;
+    padding: 0.35rem 0 0.55rem;
+    border-top: 1px solid var(--rule-soft);
+  }
+
+  li.media-list-row.inbox-row:not(.is-compact) .inbox-controls {
+    padding-left: 0.25rem;
+  }
+}
+
 .item-byline {
   display: flex;
   flex-wrap: wrap;
@@ -923,6 +996,14 @@ li.board-row:focus-within .inbox-controls-subtle {
   flex-wrap: wrap;
 }
 
+.player-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+
 .player-meta {
   flex: 1 1 13rem;
   min-width: 0;
@@ -1051,7 +1132,7 @@ li.board-row:focus-within .inbox-controls-subtle {
   color: var(--ink);
 }
 
-/* Shared Segmented Switch Controls (ViewModeSwitch, ViewModeControls, ListsPage, ReaderPdfToolbar) */
+/* Shared Segmented Switch Controls (ViewModeControls, ListsPage, ReaderPdfToolbar) */
 .segmented-switch {
   display: inline-flex;
   align-items: stretch;

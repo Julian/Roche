@@ -73,7 +73,7 @@ export interface DeArrowToggleState {
   summary: string | null;
 }
 
-export function buildDeArrowOverrideSummary(
+function buildDeArrowOverrideSummary(
   titleSource: DeArrowTitleSource,
   thumbnailSource: DeArrowThumbnailSource,
 ): string | null {

@@ -12,11 +12,6 @@
   } from '../lib/api/types';
   import { returnToEntryBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
-  import { getCastableYouTubeVideoId, smartTube } from '../lib/cast/smarttube.svelte';
-  import {
-    dearrow,
-    deriveDeArrowToggleState,
-  } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import {
@@ -33,13 +28,11 @@
   import {
     entryKindDefaultListSlug,
     entryKindListTitle,
-    formatClockDuration,
   } from '../lib/utils/format';
   import { hasOpenAutoPopover, hasOpenModalDialog } from '../lib/utils/popover';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
-  import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
   import { safeHttpHref } from '../lib/utils/urlSecurity';
-  import { isUnmodifiedPrimaryClick } from '../lib/utils/video';
+  import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
   import EntryEditDrawer from '../components/entry/EntryEditDrawer.svelte';
   import EntryHero from '../components/entry/EntryHero.svelte';
   import EntryMusicSections from '../components/entry/EntryMusicSections.svelte';
@@ -70,9 +63,6 @@
   let addingKeys = $state<Record<string, boolean>>({});
 
   let heroRef = $state<EntryHero | null>(null);
-  let videoHeroRef = $state<ReturnType<typeof ReaderVideoHero> | null>(null);
-  let videoEmbedActive = $state(false);
-  let videoResetKey = $state(0);
   let musicSectionsRef = $state<EntryMusicSections | null>(null);
 
   let enriching = $derived(enrichingEntryId === id);
@@ -113,24 +103,7 @@
 
   let isStarred = $derived(Boolean(data?.parent_lists.some((p) => p.slug === 'starred')));
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
-  let failedHeroThumbSrc = $state<string | null>(null);
-  let youtubeVideoId = $derived(
-    getCastableYouTubeVideoId(data?.detail.entry.url, data?.detail.entry.kind),
-  );
   let readerItemId = $derived(data?.has_reader_item ? data.detail.entry.id : null);
-  let dearrowState = $derived.by(() => {
-    if (!data) return null;
-    const ytFallback = resolveYoutubeThumbnailFallback(data.detail.entry.url, youtubeVideoId);
-    return dearrow.resolve({
-      videoId: youtubeVideoId,
-      url: data.detail.entry.url,
-      originalTitle: data.title_plain,
-      originalThumbnailUrl: data.detail.entry.thumbnail_url ?? ytFallback,
-      titleHtml: data.title_html,
-    });
-  });
-  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
-  let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
   let entryDurationSeconds = $derived.by(() => {
     const meta = data?.detail.entry.metadata;
     if (!meta) return null;
@@ -138,25 +111,25 @@
     if (typeof meta.duration_seconds === 'number') return meta.duration_seconds;
     return null;
   });
-  let entryVideoDurationDisplay = $derived(
-    youtubeVideoId ? formatClockDuration(entryDurationSeconds) : null,
-  );
-  let entryVideoFallbackThumb = $derived.by(() => {
-    if (!data || !youtubeVideoId) return null;
-    const ytFallback = resolveYoutubeThumbnailFallback(data.detail.entry.url, youtubeVideoId);
-    const primary = dearrowState?.thumbnailUrl ?? data.detail.entry.thumbnail_url;
-    return dearrowState?.fallbackThumbnailUrl ?? (ytFallback && ytFallback !== primary ? ytFallback : null);
+  const videoHero = createVideoHeroController({
+    getSource: () => {
+      if (!data) return null;
+      return {
+        url: data.detail.entry.url,
+        kind: data.detail.entry.kind,
+        originalTitle: data.title_plain,
+        titleHtml: data.title_html,
+        originalThumbnailUrl: data.detail.entry.thumbnail_url,
+        heroChannelName: null,
+        castChannelName: data.detail.entry.creators[0] ?? null,
+        itemId: readerItemId,
+        durationSeconds: entryDurationSeconds,
+      };
+    },
   });
-  let dearrowToggle = $derived(
-    deriveDeArrowToggleState(dearrowState, {
-      showTitle: true,
-      showThumbnail: !videoEmbedActive,
-      failedThumbnailSrc: failedHeroThumbSrc,
-    }),
-  );
   $effect(() => {
-    if (data && dearrowState?.title) {
-      router.setTitle(dearrowState.title);
+    if (data && videoHero.displayTitlePlain) {
+      router.setTitle(videoHero.displayTitlePlain);
     }
   });
   let albumTracks = $derived(isAlbum ? (data?.tracks ?? []) : []);
@@ -266,19 +239,6 @@
     }
   }
 
-  function handleCastEntryVideo(startSeconds?: number): void {
-    if (!data || !youtubeVideoId) return;
-    const handoffSec = startSeconds ?? videoHeroRef?.teardownForCast();
-    void smartTube.playVideo({
-      videoId: youtubeVideoId,
-      itemId: readerItemId,
-      title: data.title_plain,
-      channel: data.detail.entry.creators[0] ?? null,
-      startSeconds: handoffSec,
-      duration: entryDurationSeconds,
-    });
-  }
-
   $effect(() => {
     void id;
     enrichingGeneration += 1;
@@ -287,10 +247,8 @@
     pendingEnrichReload = false;
     editOpen = false;
     editDirty = false;
-    failedHeroThumbSrc = null;
-    videoEmbedActive = false;
     untrack(() => {
-      videoResetKey += 1;
+      videoHero.resetForNavigation();
     });
   });
 
@@ -362,7 +320,7 @@
   async function handleStarToggle(): Promise<void> {
     if (!data || busy) return;
     const entryId = data.detail.entry.id;
-    const entryTitle = dearrowState?.title || data.title_plain;
+    const entryTitle = videoHero.displayTitlePlain || data.title_plain;
     const wasStarred = isStarred;
     busy = true;
     let toggled = false;
@@ -630,53 +588,26 @@
       <EntryHero
         bind:this={heroRef}
         {data}
-        displayTitlePlain={dearrowState?.title}
-        displayTitleHtml={dearrowState?.titleHtml}
-        primaryThumbnailUrl={dearrowState?.thumbnailUrl}
-        fallbackThumbnailUrl={dearrowState?.fallbackThumbnailUrl ?? null}
-        dearrowCanToggleOriginal={!youtubeVideoId && dearrowToggle.canToggle}
-        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
-        dearrowOverrideScope={dearrowToggle.scope}
-        dearrowOverrideSummary={dearrowToggle.summary}
-        onPrimaryThumbnailFailed={(failedSrc) => {
-          failedHeroThumbSrc = failedSrc;
-        }}
-        onToggleDeArrowOriginal={() => {
-          if (dearrowState?.videoId) {
-            dearrow.toggleShowOriginal(dearrowState.videoId);
-          }
-        }}
+        displayTitlePlain={videoHero.displayTitlePlain}
+        displayTitleHtml={videoHero.displayTitleHtml}
+        primaryThumbnailUrl={videoHero.thumbnailUrl}
+        fallbackThumbnailUrl={videoHero.fallbackThumbnailUrl}
+        dearrowCanToggleOriginal={!videoHero.youtubeVideoId && videoHero.dearrowToggle.canToggle}
+        dearrowShowingOriginal={Boolean(videoHero.dearrowState?.isShowingOriginal)}
+        dearrowOverrideScope={videoHero.dearrowToggle.scope}
+        dearrowOverrideSummary={videoHero.dearrowToggle.summary}
+        onPrimaryThumbnailFailed={videoHero.setFailedPrimaryThumb}
+        onToggleDeArrowOriginal={videoHero.toggleDeArrowOriginal}
         {backHref}
         {backLabel}
         {isArtist}
-        hideHeroArt={Boolean(youtubeVideoId)}
+        hideHeroArt={Boolean(videoHero.youtubeVideoId)}
         {isStarred}
         {showKindEyebrow}
         {entryHref}
-        {canCastYouTube}
-        {activeTvDeviceName}
-        onTitleLinkClick={youtubeVideoId
-          ? (e) => {
-              if (!data) return;
-              if (canCastYouTube && isUnmodifiedPrimaryClick(e)) {
-                e.preventDefault();
-                handleCastEntryVideo(videoHeroRef?.teardownForCast());
-                return;
-              }
-              smartTube.handleYouTubeLinkClick(e, {
-                url: data.detail.entry.url,
-                kind: data.detail.entry.kind,
-                itemId: readerItemId,
-                title: data.title_plain,
-                channel: data.detail.entry.creators[0] ?? null,
-                duration: entryDurationSeconds,
-                preferServerResume: Boolean(readerItemId),
-              });
-              if (e.defaultPrevented) {
-                videoHeroRef?.teardownForCast();
-              }
-            }
-          : undefined}
+        canCastYouTube={videoHero.canCastYouTube}
+        activeTvDeviceName={videoHero.activeTvDeviceName}
+        onTitleLinkClick={videoHero.youtubeVideoId ? videoHero.handleVideoLinkClick : undefined}
         albumTrackCount={albumTracks.length}
         {totalAlbumMs}
         {discogSummaryCount}
@@ -698,46 +629,8 @@
         onQueueToggle={() => void handleQueueToggle()}
       />
 
-      {#if youtubeVideoId}
-        <ReaderVideoHero
-          bind:this={videoHeroRef}
-          bind:embedActive={videoEmbedActive}
-          thumbnailUrl={dearrowState?.thumbnailUrl ?? data.detail.entry.thumbnail_url}
-          fallbackThumbnailUrl={entryVideoFallbackThumb}
-          itemHref={entryHref}
-          channelName={null}
-          durationDisplay={entryVideoDurationDisplay}
-          isYouTubeVideo={true}
-          {youtubeVideoId}
-          titlePlain={dearrowState?.title ?? data.title_plain}
-          itemId={readerItemId}
-          durationSeconds={entryDurationSeconds}
-          resetKey={videoResetKey}
-          {canCastYouTube}
-          {activeTvDeviceName}
-          dearrowCanToggleOriginal={dearrowToggle.canToggle}
-          dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
-          dearrowOverrideScope={dearrowToggle.scope}
-          dearrowOverrideSummary={dearrowToggle.summary}
-          onPrimaryThumbnailFailed={(failedSrc) => {
-            failedHeroThumbSrc = failedSrc;
-          }}
-          onToggleDeArrowOriginal={() => {
-            if (dearrowState?.videoId) {
-              dearrow.toggleShowOriginal(dearrowState.videoId);
-            }
-          }}
-          onCastVideo={(startSeconds) => handleCastEntryVideo(startSeconds)}
-          onQueueVideoOnTv={() => {
-            if (!data || !youtubeVideoId) return;
-            void smartTube.queueVideo({
-              videoId: youtubeVideoId,
-              itemId: readerItemId,
-              title: data.title_plain,
-              channel: data.detail.entry.creators[0] ?? null,
-            });
-          }}
-        />
+      {#if videoHero.youtubeVideoId}
+        <ReaderVideoHero hero={videoHero} />
       {/if}
 
       {#if editOpen}

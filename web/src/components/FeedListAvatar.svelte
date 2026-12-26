@@ -3,6 +3,7 @@
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
   import { hasFeedCoverArt } from '../lib/utils/viewMode';
+  import FallbackImg from './FallbackImg.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
 
   interface Props {
@@ -29,26 +30,17 @@
 </script>
 
 {#if img.hasImage && img.activeSrc}
-  {#key img.activeSrc}
-    {@const expectedSrc = img.activeSrc}
-    <span
-      class="feed-list-avatar"
-      class:is-sm={size === 'sm'}
-      aria-hidden="true"
-    >
-      <img
-        class="feed-list-avatar-img"
-        class:is-focal-top={feedType === 'youtube'}
-        src={expectedSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        draggable="false"
-        referrerpolicy="no-referrer"
-        onerror={() => img.handleError(expectedSrc)}
-      />
-    </span>
-  {/key}
+  <span
+    class="feed-list-avatar"
+    class:is-sm={size === 'sm'}
+    aria-hidden="true"
+  >
+    <FallbackImg
+      state={img}
+      class={['feed-list-avatar-img', feedType === 'youtube' && 'is-focal-top']}
+      draggable={false}
+    />
+  </span>
 {:else}
   <FeedFavicon {title} candidates={faviconCandidates} {size} />
 {/if}
@@ -73,7 +65,7 @@
     vertical-align: middle;
   }
 
-  .feed-list-avatar-img {
+  .feed-list-avatar :global(.feed-list-avatar-img) {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -83,7 +75,7 @@
     -webkit-user-drag: none;
   }
 
-  .feed-list-avatar-img.is-focal-top {
+  .feed-list-avatar :global(.feed-list-avatar-img.is-focal-top) {
     object-position: center 20%;
   }
 </style>

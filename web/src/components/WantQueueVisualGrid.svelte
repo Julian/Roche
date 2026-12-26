@@ -7,9 +7,8 @@
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import {
-    aspectForEntryKind,
-    isPortraitFocalKind,
     observeGridColumns,
+    resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
@@ -144,10 +143,12 @@
       (sort === 'published_desc' && meta.publishedLabel) ||
       (row.entry.release_year ? String(row.entry.release_year) : '') ||
       meta.queuedTime}
-    {@const itemAspect = aspectForEntryKind(row.entry.kind)}
-    {@const isCircularTile = circularArtist && showLabels && row.entry.kind === 'artist'}
-    {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
-    {@const focalTop = isPortraitFocalKind(row.entry.kind)}
+    {@const framing = resolveEntryTileFraming({
+      entryKind: row.entry.kind,
+      gridAspect: aspect,
+      showLabels,
+      circularArtist,
+    })}
     {@const hasGalleryTopOverlay = showPriorityRank || (!finishedTarget && Boolean(inProgressBadge))}
     {@const sleeveKicker = row.entry.release_year
       ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
@@ -159,7 +160,7 @@
       <li
         class="want-tile visual-grid-tile is-grid"
         class:is-finished={Boolean(finishedTarget)}
-        class:is-circular-artist={isCircularTile}
+        class:is-circular-artist={framing.circular}
         data-entry-id={row.entry.id}
       >
         <a
@@ -175,15 +176,15 @@
             src={dearrowState.thumbnailUrl}
             fallbackSrc={dearrowState.fallbackThumbnailUrl}
             showLabels={true}
-            aspect={isCircularTile ? 'square' : aspect}
-            fit={useContain ? 'contain' : 'cover'}
-            {focalTop}
-            circular={isCircularTile}
+            aspect={framing.aspect}
+            fit={framing.fit}
+            focalTop={framing.focalTop}
+            circular={framing.circular}
             title={meta.plainTitle}
           >
             {#snippet overlay()}
               {#if meta.videoDuration}
-                <span class="art-overlay-pill want-duration-pill" aria-hidden="true">
+                <span class="art-overlay-pill art-overlay-duration want-duration-pill" aria-hidden="true">
                   {meta.videoDuration}
                 </span>
               {/if}
@@ -261,9 +262,9 @@
             src={dearrowState.thumbnailUrl}
             fallbackSrc={dearrowState.fallbackThumbnailUrl}
             showLabels={false}
-            {aspect}
-            fit="cover"
-            {focalTop}
+            aspect={framing.aspect}
+            fit={framing.fit}
+            focalTop={framing.focalTop}
             hasTopOverlay={hasGalleryTopOverlay}
             hasBottomOverlay={Boolean(meta.videoDuration)}
             title={meta.plainTitle}
@@ -283,7 +284,7 @@
                 </div>
               {/if}
               {#if meta.videoDuration}
-                <span class="art-overlay-pill want-gallery-duration" aria-hidden="true">
+                <span class="art-overlay-pill art-overlay-duration want-gallery-duration" aria-hidden="true">
                   {meta.videoDuration}
                 </span>
               {/if}
@@ -383,15 +384,6 @@
 
   .want-tile.is-circular-artist :global(.want-remove-btn) {
     margin-left: 0;
-  }
-
-  .want-duration-pill,
-  .want-gallery-duration {
-    position: absolute;
-    right: 0.35rem;
-    bottom: 0.4rem;
-    z-index: 2;
-    pointer-events: none;
   }
 
   .want-caption {

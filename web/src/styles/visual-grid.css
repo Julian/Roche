@@ -473,6 +473,14 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
   white-space: nowrap;
 }
 
+.art-overlay-duration {
+  position: absolute;
+  right: 0.35rem;
+  bottom: 0.4rem;
+  z-index: 2;
+  pointer-events: none;
+}
+
 .art-overlay-btn {
   display: inline-flex;
   align-items: center;

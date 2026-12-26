@@ -15,9 +15,8 @@
   } from '../lib/utils/format';
   import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
-    aspectForEntryKind,
-    isPortraitFocalKind,
     observeGridColumns,
+    resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
@@ -27,7 +26,7 @@
   import MathTitle from './MathTitle.svelte';
   import TvCastMark from './TvCastMark.svelte';
 
-  export interface DiaryMonthGroup {
+  interface DiaryMonthGroup {
     label: string;
     entries: ConsumptionLogView[];
   }
@@ -71,7 +70,6 @@
   }: Props = $props();
 
   let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
-  let isCircularArtistGrid = $derived(showLabels && circularArtist);
 
   function onDarkStatusClass(status: ConsumptionStatus): string {
     switch (status) {
@@ -166,10 +164,12 @@
             preferServerResume: hasReader,
           })}
           {@const gallerySubtitle = [creatorText, feedTitle].filter(Boolean).join(' · ')}
-          {@const itemAspect = aspectForEntryKind(log.entry.kind)}
-          {@const isCircularTile = isCircularArtistGrid && log.entry.kind === 'artist'}
-          {@const useContain = showLabels && !isCircularTile && itemAspect !== aspect}
-          {@const focalTop = isPortraitFocalKind(log.entry.kind)}
+          {@const framing = resolveEntryTileFraming({
+            entryKind: log.entry.kind,
+            gridAspect: aspect,
+            showLabels,
+            circularArtist,
+          })}
           {@const sleeveKicker = [dateLabel, entryKindLabel(log.entry.kind)]
             .filter(Boolean)
             .join(' · ')}
@@ -177,7 +177,7 @@
           {#if showLabels}
             <li
               class="diary-tile visual-grid-tile is-grid"
-              class:is-circular-artist={isCircularTile}
+              class:is-circular-artist={framing.circular}
               data-log-id={log.id}
               data-entry-id={log.entry.id}
             >
@@ -192,10 +192,10 @@
                   src={dearrowState.thumbnailUrl}
                   fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   showLabels={true}
-                  aspect={isCircularTile ? 'square' : aspect}
-                  fit={useContain ? 'contain' : 'cover'}
-                  {focalTop}
-                  circular={isCircularTile}
+                  aspect={framing.aspect}
+                  fit={framing.fit}
+                  focalTop={framing.focalTop}
+                  circular={framing.circular}
                   title={plainTitle}
                 />
               </a>
@@ -251,9 +251,9 @@
                   src={dearrowState.thumbnailUrl}
                   fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   showLabels={false}
-                  {aspect}
-                  fit="cover"
-                  {focalTop}
+                  aspect={framing.aspect}
+                  fit={framing.fit}
+                  focalTop={framing.focalTop}
                   title={plainTitle}
                   titleHtml={resolvedTitleHtml}
                   kicker={sleeveKicker}

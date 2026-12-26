@@ -143,22 +143,12 @@
         : normalizedKindParam;
     const nextPage = overrides.page !== undefined ? overrides.page : 1;
     const kindChanged = nextKind !== normalizedKindParam;
-    const emittedView =
-      overrides.view !== undefined
-        ? overrides.view || undefined
-        : kindChanged
-          ? undefined
-          : viewMode.emittedViewParam;
-    const preserveGridParams =
-      !kindChanged && (overrides.view === undefined || overrides.view === 'grid');
     const qs = buildQuery({
       year: nextYear || undefined,
       status: nextStatus && nextStatus !== 'consumed' ? nextStatus : undefined,
       kind: nextKind || undefined,
       page: nextPage && nextPage > 1 ? nextPage : undefined,
-      view: emittedView,
-      labels: preserveGridParams ? viewMode.emittedLabelsParam : undefined,
-      cols: preserveGridParams ? viewMode.emittedColsParam : undefined,
+      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged, view: overrides.view }),
     });
     return `/diary${qs}`;
   }

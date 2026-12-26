@@ -38,6 +38,7 @@ import {
   registerViewModeShortcut,
   resolveCollectionAspect,
   resolveDominantListKind,
+  resolveEntryTileFraming,
   resolveEmittedViewParam,
   resolveMaxWebColumns,
   resolveViewConfig,
@@ -923,5 +924,80 @@ describe('Want Queue & Diary view mode scope keys and defaults', () => {
     expect(
       defaultWantQueueViewConfig({ slug: 'want:book', title: 'Books', rule_json: null }, [], 0).mode,
     ).toBe('list');
+  });
+
+  it('resolves entry tile framing across grid/gallery modes, circular artists, and mixed aspects', () => {
+    // Matching aspect in labeled grid -> cover, non-circular
+    expect(
+      resolveEntryTileFraming({
+        entryKind: 'book',
+        gridAspect: 'portrait',
+        showLabels: true,
+      }),
+    ).toEqual({
+      aspect: 'portrait',
+      fit: 'cover',
+      focalTop: false,
+      circular: false,
+    });
+
+    // Mismatched aspect in labeled grid -> contain letterboxing
+    expect(
+      resolveEntryTileFraming({
+        entryKind: 'video',
+        gridAspect: 'square',
+        showLabels: true,
+      }),
+    ).toEqual({
+      aspect: 'square',
+      fit: 'contain',
+      focalTop: false,
+      circular: false,
+    });
+
+    // Circular artist tile in labeled grid overrides aspect to square with cover and focalTop
+    expect(
+      resolveEntryTileFraming({
+        entryKind: 'artist',
+        gridAspect: 'portrait',
+        showLabels: true,
+        circularArtist: true,
+      }),
+    ).toEqual({
+      aspect: 'square',
+      fit: 'cover',
+      focalTop: true,
+      circular: true,
+    });
+
+    // Non-artist in circularArtist grid is never circular
+    expect(
+      resolveEntryTileFraming({
+        entryKind: 'channel',
+        gridAspect: 'portrait',
+        showLabels: true,
+        circularArtist: true,
+      }),
+    ).toEqual({
+      aspect: 'portrait',
+      fit: 'contain',
+      focalTop: true,
+      circular: false,
+    });
+
+    // Gallery mode (showLabels=false) always uses gridAspect + cover and never circular
+    expect(
+      resolveEntryTileFraming({
+        entryKind: 'artist',
+        gridAspect: 'portrait',
+        showLabels: false,
+        circularArtist: true,
+      }),
+    ).toEqual({
+      aspect: 'portrait',
+      fit: 'cover',
+      focalTop: true,
+      circular: false,
+    });
   });
 });

@@ -205,20 +205,13 @@
     if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
 
-    const emittedView = viewMode.emittedParamFor({
+    viewMode.applyQueryParamsFor(sp, {
       scopeKey: feedsViewScopeKey(kindFilter),
       defaultConfig: defaultFeedsViewConfig(kindFilter),
       explicitView: opts?.explicitView,
       reset: opts?.resetViewForKind,
       fallbackMode: viewMode.mode,
     });
-    if (emittedView) {
-      sp.set('view', emittedView);
-    }
-    if (!opts?.resetViewForKind && opts?.explicitView !== 'list') {
-      if (viewMode.emittedLabelsParam) sp.set('labels', viewMode.emittedLabelsParam);
-      if (viewMode.emittedColsParam) sp.set('cols', viewMode.emittedColsParam);
-    }
     router.replaceSearch(sp);
   }
 

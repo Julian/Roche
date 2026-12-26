@@ -861,24 +861,6 @@ export class ReaderController {
     smartTube.tryPlayUrl(buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName));
   };
 
-  queueCurrentVideoOnTv = (): void => {
-    if (!this.data || !this.meta.youtubeVideoId) return;
-    void smartTube.queueVideo({
-      videoId: this.meta.youtubeVideoId,
-      itemId: this.meta.videoEntryId ?? this.data.detail.id,
-      title: this.data.title_plain,
-      channel: this.meta.videoChannelName,
-    });
-  };
-
-  handleVideoLinkClick = (e: MouseEvent): void => {
-    if (!this.data) return;
-    smartTube.handleYouTubeLinkClick(
-      e,
-      buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName),
-    );
-  };
-
   handleAudioAutoFinished = (finishedId: string): void => {
     if (!this.data) return;
     const matchesCurrentGroup =

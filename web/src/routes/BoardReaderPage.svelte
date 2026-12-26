@@ -9,14 +9,11 @@
   } from '../lib/api/types';
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../lib/stores/boardPreviews.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
-  import { dearrow, deriveDeArrowToggleState } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
   import {
-    formatClockDuration,
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
@@ -24,13 +21,7 @@
   } from '../lib/utils/format';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
-  import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
-  import {
-    computeVideoResumeSeconds,
-    extractYouTubeVideoId,
-    isUnmodifiedPrimaryClick,
-    isYouTubeUrl,
-  } from '../lib/utils/video';
+  import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
   import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
   import Icons from '../components/Icons.svelte';
@@ -61,25 +52,18 @@
   let suppressAutoFinish = $state(false);
   let autoFinishTriggered = $state(false);
   let busy = $state(false);
-  let failedHeroThumbSrc = $state<string | null>(null);
 
   let proseEl = $state<HTMLElement | null>(null);
-  let videoHeroRef = $state<ReturnType<typeof ReaderVideoHero> | null>(null);
-  let videoPlaying = $state(false);
-  let videoEmbedActive = $state(false);
-  let videoResetKey = $state(0);
 
   let defaultBack = $derived(`/boards/${encodeURIComponent(boardId)}`);
   let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), defaultBack));
 
   let item = $derived(data?.view.item ?? null);
-  let youtubeVideoId = $derived(extractYouTubeVideoId(item?.url));
-  let isYouTubeVideo = $derived(Boolean(youtubeVideoId || isYouTubeUrl(item?.url)));
-  let canCastYouTube = $derived(Boolean(smartTube.activeDevice && youtubeVideoId));
-  let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
   let hasProse = $derived(Boolean(data?.content_html));
-  let showVideoHero = $derived(
-    Boolean(data && item && (data.view.fallback_reason === 'video' || isYouTubeVideo)),
+  let linkedEntryId = $derived(item?.linked_entry_id ?? data?.view.linked_entry?.id ?? null);
+  let linkedDurationSeconds = $derived(data?.view.linked_entry?.duration ?? null);
+  let linkedReadProgress = $derived(
+    item?.linked_read_progress || data?.view.linked_entry?.read_progress || 0,
   );
   let basePreviewThumbnailUrl = $derived.by(() => {
     if (!data || !item) return null;
@@ -90,30 +74,33 @@
       const previewThumb = boardPreviews.resolve(item.url, rawViewThumb);
       if (previewThumb) return previewThumb;
     }
-    return resolveYoutubeThumbnailFallback(item.url, youtubeVideoId);
+    return null;
   });
-  let dearrowState = $derived.by(() => {
-    if (!data || !item) return null;
-    return dearrow.resolve({
-      videoId: youtubeVideoId,
-      url: item.url,
-      originalTitle: data.title_plain,
-      originalThumbnailUrl: basePreviewThumbnailUrl,
-      titleHtml: data.title_html,
-    });
+  const videoHero = createVideoHeroController({
+    getSource: () => {
+      if (!data || !item) return null;
+      return {
+        url: item.url,
+        originalTitle: data.title_plain,
+        titleHtml: data.title_html,
+        originalThumbnailUrl: basePreviewThumbnailUrl,
+        heroChannelName: item.author?.trim() || item.domain || null,
+        castChannelName: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
+        itemId: linkedEntryId,
+        readProgress: linkedReadProgress,
+        durationSeconds: linkedDurationSeconds,
+      };
+    },
+    isThumbnailVisible: (embedActive) =>
+      (showVideoHero && !embedActive) || hasFallbackPreviewCandidate,
+    onPauseOtherMedia: () => reader.pauseProseVideos(),
   });
-  let videoHeroFallbackThumbnailUrl = $derived.by(() => {
-    const dearrowFb = dearrowState?.fallbackThumbnailUrl ?? null;
-    if (dearrowFb) return dearrowFb;
-    const ytFb = resolveYoutubeThumbnailFallback(item?.url, youtubeVideoId);
-    const primary = dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl;
-    return ytFb && ytFb !== primary ? ytFb : null;
-  });
-  let fallbackPreviewThumbUrl = $derived(
-    !hasProse && !showVideoHero ? (dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl) : null,
+  let showVideoHero = $derived(
+    Boolean(data && item && (data.view.fallback_reason === 'video' || videoHero.isYouTubeVideo)),
   );
+  let fallbackPreviewThumbUrl = $derived(!hasProse && !showVideoHero ? videoHero.thumbnailUrl : null);
   let fallbackPreviewFallbackThumbUrl = $derived(
-    !hasProse && !showVideoHero ? (dearrowState?.fallbackThumbnailUrl ?? null) : null,
+    !hasProse && !showVideoHero ? (videoHero.dearrowState?.fallbackThumbnailUrl ?? null) : null,
   );
   let hasFallbackPreviewCandidate = $derived(
     Boolean(
@@ -121,23 +108,9 @@
         safeUsableArtworkUrl(fallbackPreviewFallbackThumbUrl),
     ),
   );
-  let linkedDurationSeconds = $derived(data?.view.linked_entry?.duration ?? null);
-  let linkedDurationDisplay = $derived(formatClockDuration(linkedDurationSeconds));
-  let linkedReadProgress = $derived(
-    item?.linked_read_progress || data?.view.linked_entry?.read_progress || 0,
-  );
-  let dearrowToggle = $derived(
-    deriveDeArrowToggleState(dearrowState, {
-      showTitle: true,
-      showThumbnail: (showVideoHero && !videoEmbedActive) || hasFallbackPreviewCandidate,
-      failedThumbnailSrc: failedHeroThumbSrc,
-    }),
-  );
-  let displayTitlePlain = $derived(dearrowState?.title ?? data?.title_plain ?? '');
-  let displayTitleHtml = $derived(dearrowState ? dearrowState.titleHtml : data?.title_html);
   $effect(() => {
-    if (data && displayTitlePlain) {
-      router.setTitle(displayTitlePlain);
+    if (data && videoHero.displayTitlePlain) {
+      router.setTitle(videoHero.displayTitlePlain);
     }
   });
   let itemHref = $derived(safeHttpHref(item?.url));
@@ -146,7 +119,6 @@
   let isDismissed = $derived(Boolean(item?.is_dismissed));
   let isStarred = $derived(Boolean(item?.is_favorite));
   let isInQueue = $derived(Boolean(item?.in_want_to_read));
-  let linkedEntryId = $derived(item?.linked_entry_id ?? data?.view.linked_entry?.id ?? null);
   let compareHref = $derived(
     data?.rank_slug && linkedEntryId
       ? `/rank/${encodeURIComponent(data.rank_slug)}?focus=${encodeURIComponent(linkedEntryId)}`
@@ -214,7 +186,7 @@
 
   const reader = createReaderDwell({
     showProseTools: () => hasProse,
-    canAutoTrackScroll: () => hasProse && !showVideoHero && !videoPlaying,
+    canAutoTrackScroll: () => hasProse && !showVideoHero && !videoHero.playing,
     hasDwellContent: () => hasProse && !showVideoHero,
     onAutoFinish: triggerAutoFinish,
     onStar: toggleStar,
@@ -222,7 +194,7 @@
     onDismiss: toggleDismiss,
     getDiscussionHref: () => discHref,
     onBack: () => router.navigate(returnTo),
-    onProseVideoPlay: () => videoHeroRef?.pause(),
+    onProseVideoPlay: () => videoHero.pause(),
   });
 
   let contentHtml = $derived(data?.content_html ?? null);
@@ -243,9 +215,7 @@
       {
         onSuccess: async (payload, signal) => {
           data = payload;
-          videoPlaying = false;
-          videoEmbedActive = false;
-          videoResetKey += 1;
+          videoHero.resetForNavigation();
           router.setTitle(payload.title_plain);
           await tick();
           if (signal.aborted || readerFetch.destroyed) return;
@@ -260,64 +230,12 @@
     void boardId;
     void externalId;
     suppressAutoFinish = false;
-    failedHeroThumbSrc = null;
+    videoHero.setFailedPrimaryThumb(null);
     untrack(() => {
       void loadBoardReader();
     });
     return () => readerFetch.abort();
   });
-
-  function handleVideoLinkClick(e: MouseEvent): void {
-    if (!data || !item) return;
-    if (isYouTubeVideo && canCastYouTube && isUnmodifiedPrimaryClick(e)) {
-      e.preventDefault();
-      handleCastVideo(videoHeroRef?.teardownForCast());
-      return;
-    }
-    smartTube.handleYouTubeLinkClick(e, {
-      url: item.url,
-      itemId: linkedEntryId,
-      title: data.title_plain,
-      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
-      readProgress: linkedReadProgress,
-      duration: linkedDurationSeconds,
-      preferServerResume: Boolean(linkedEntryId),
-    });
-    if (e.defaultPrevented) {
-      videoHeroRef?.teardownForCast();
-      reader.pauseProseVideos();
-    }
-  }
-
-  function handleCastVideo(startSeconds?: number): void {
-    if (!data || !item || !youtubeVideoId) return;
-    const handoffSec = startSeconds ?? videoHeroRef?.teardownForCast();
-    reader.pauseProseVideos();
-    const resolvedStart =
-      typeof handoffSec === 'number' && Number.isFinite(handoffSec) && handoffSec >= 0
-        ? handoffSec
-        : linkedEntryId
-          ? undefined
-          : computeVideoResumeSeconds(linkedReadProgress, linkedDurationSeconds);
-    void smartTube.playVideo({
-      videoId: youtubeVideoId,
-      itemId: linkedEntryId,
-      title: data.title_plain,
-      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
-      startSeconds: resolvedStart,
-      duration: linkedDurationSeconds,
-    });
-  }
-
-  function handleQueueVideoOnTv(): void {
-    if (!data || !item || !youtubeVideoId) return;
-    void smartTube.queueVideo({
-      videoId: youtubeVideoId,
-      itemId: linkedEntryId,
-      title: data.title_plain,
-      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
-    });
-  }
 
   watchDataRevision(() => {
     void loadBoardReader();
@@ -610,30 +528,26 @@
           <a
             class="reader-title-link"
             href={itemHref}
-            target={isYouTubeVideo && canCastYouTube ? undefined : '_blank'}
+            target={videoHero.isYouTubeVideo && videoHero.canCastYouTube ? undefined : '_blank'}
             rel="noopener noreferrer"
-            onclick={isYouTubeVideo ? handleVideoLinkClick : undefined}
+            onclick={videoHero.isYouTubeVideo ? videoHero.handleVideoLinkClick : undefined}
           >
-            <MathTitle html={displayTitleHtml} text={displayTitlePlain} />{#if isYouTubeVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+            <MathTitle html={videoHero.displayTitleHtml} text={videoHero.displayTitlePlain} />{#if videoHero.isYouTubeVideo && videoHero.canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {videoHero.activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
           </a>
         {:else}
-          <MathTitle html={displayTitleHtml} text={displayTitlePlain} />
+          <MathTitle html={videoHero.displayTitleHtml} text={videoHero.displayTitlePlain} />
         {/if}
       {/if}
     {/snippet}
 
     {#snippet quickToolsBefore()}
-      {#if !showVideoHero && dearrowToggle.canToggle && dearrowState?.videoId}
+      {#if !showVideoHero && videoHero.dearrowToggle.canToggle && videoHero.dearrowState?.videoId}
         <DeArrowOriginalToggle
-          showingOriginal={dearrowState.isShowingOriginal}
+          showingOriginal={videoHero.dearrowState.isShowingOriginal}
           size="small"
-          scope={dearrowToggle.scope}
-          overrideSummary={dearrowToggle.summary}
-          onclick={() => {
-            if (dearrowState?.videoId) {
-              dearrow.toggleShowOriginal(dearrowState.videoId);
-            }
-          }}
+          scope={videoHero.dearrowToggle.scope}
+          overrideSummary={videoHero.dearrowToggle.summary}
+          onclick={videoHero.toggleDeArrowOriginal}
         />
       {/if}
     {/snippet}
@@ -701,41 +615,7 @@
 
   {#if data && item}
     {#if showVideoHero}
-      <ReaderVideoHero
-        bind:this={videoHeroRef}
-        bind:playing={videoPlaying}
-        bind:embedActive={videoEmbedActive}
-        thumbnailUrl={dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl}
-        fallbackThumbnailUrl={videoHeroFallbackThumbnailUrl}
-        {itemHref}
-        channelName={item.author?.trim() || item.domain || null}
-        durationDisplay={linkedDurationDisplay}
-        {isYouTubeVideo}
-        {youtubeVideoId}
-        titlePlain={dearrowState?.title ?? data.title_plain}
-        itemId={linkedEntryId}
-        readProgress={linkedReadProgress}
-        durationSeconds={linkedDurationSeconds}
-        resetKey={videoResetKey}
-        {canCastYouTube}
-        {activeTvDeviceName}
-        dearrowCanToggleOriginal={dearrowToggle.canToggle}
-        dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
-        dearrowOverrideScope={dearrowToggle.scope}
-        dearrowOverrideSummary={dearrowToggle.summary}
-        onPrimaryThumbnailFailed={(failedSrc) => {
-          failedHeroThumbSrc = failedSrc;
-        }}
-        onToggleDeArrowOriginal={() => {
-          if (dearrowState?.videoId) {
-            dearrow.toggleShowOriginal(dearrowState.videoId);
-          }
-        }}
-        onVideoLinkClick={handleVideoLinkClick}
-        onCastVideo={handleCastVideo}
-        onQueueVideoOnTv={handleQueueVideoOnTv}
-        onPlayStart={() => reader.pauseProseVideos()}
-      />
+      <ReaderVideoHero hero={videoHero} />
     {/if}
 
     {#if data.content_html}
@@ -800,7 +680,7 @@
         previewHref={itemHref}
         onPrimaryThumbnailFailed={(failedSrc) => {
           if (!showVideoHero) {
-            failedHeroThumbSrc = failedSrc;
+            videoHero.setFailedPrimaryThumb(failedSrc);
           }
         }}
         kicker={fallbackCopy.kicker}
