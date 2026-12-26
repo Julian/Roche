@@ -4,12 +4,12 @@ use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
         EditMergeAuthority, EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput,
-        PollTelemetrySnapshot, extract_entry_edited_hlc, extract_entry_edited_hlc_from_value,
-        is_editable_ident_scheme, is_pure_inbox_record, is_reserved_sync_ident_scheme,
-        lww_incoming_wins, merge_entry_metadata_json, normalize_incoming_entry_state,
-        opt_f64_bits_eq, pick_richer_text, resolve_edit_merge_authority,
-        resolve_merged_entry_fields, resolve_merged_entry_state, resolve_merged_feed_source_title,
-        resolve_merged_poll_telemetry, tombstone_beats_record,
+        FeedTitleMergeOutcome, PollTelemetrySnapshot, extract_entry_edited_hlc,
+        extract_entry_edited_hlc_from_value, is_editable_ident_scheme, is_pure_inbox_record,
+        is_reserved_sync_ident_scheme, lww_incoming_wins, merge_entry_metadata_json,
+        normalize_incoming_entry_state, opt_f64_bits_eq, pick_richer_text,
+        resolve_edit_merge_authority, resolve_merged_entry_fields, resolve_merged_entry_state,
+        resolve_merged_feed_source_title, resolve_merged_poll_telemetry, tombstone_beats_record,
     },
     feeds::is_url_placeholder_feed_title,
     hlc::{
@@ -900,6 +900,306 @@ impl<'a> NormalizedFeedFields<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedUrlChangeDisposition {
+    Unchanged,
+    Apply,
+    DeferredCollision,
+}
+
+struct ResolvedExistingFeedMerge<'a> {
+    config_newer: bool,
+    url_change: FeedUrlChangeDisposition,
+    merged_type: FeedType,
+    target_feed_url: &'a str,
+    title_outcome: FeedTitleMergeOutcome,
+    inc_telemetry: PollTelemetrySnapshot,
+    merged_telemetry: PollTelemetrySnapshot,
+    telemetry_changed_for_effective_url: bool,
+    target_site_url: Option<&'a str>,
+    target_thumb: Option<&'a str>,
+    merged_metadata_json: String,
+    yt_channel_id: Option<String>,
+}
+
+impl ResolvedExistingFeedMerge<'_> {
+    const fn apply_url_change(&self) -> bool {
+        matches!(self.url_change, FeedUrlChangeDisposition::Apply)
+    }
+
+    const fn deferred_url_collision(&self) -> bool {
+        matches!(self.url_change, FeedUrlChangeDisposition::DeferredCollision)
+    }
+
+    const fn target_kind(&self) -> EntryKind {
+        entry_kind_for_feed_type(self.merged_type)
+    }
+
+    fn kind_mismatch(&self, existing: &ExistingFeedRow) -> bool {
+        existing.entry_kind != self.target_kind()
+    }
+
+    fn entry_title_diverged(&self, existing: &ExistingFeedRow) -> bool {
+        existing.entry_title != self.title_outcome.title
+    }
+
+    const fn clear_yt_channel_fields(&self) -> bool {
+        self.apply_url_change()
+            && matches!(self.merged_type, FeedType::Youtube)
+            && self.yt_channel_id.is_none()
+    }
+
+    fn has_non_telemetry_changes(&self, existing: &ExistingFeedRow) -> bool {
+        self.config_newer
+            || self.kind_mismatch(existing)
+            || self.apply_url_change()
+            || self.title_outcome.feed_title.as_deref() != existing.feed_title.as_deref()
+            || self.entry_title_diverged(existing)
+            || self.merged_type != existing.source_type
+            || self.target_site_url != existing.site_url.as_deref()
+            || self.target_thumb != existing.entry_thumbnail_url.as_deref()
+            || self.merged_metadata_json != existing.entry_metadata_json
+    }
+
+    fn resolve_final_entry_hlc<'a>(
+        &self,
+        existing: &'a ExistingFeedRow,
+        fields: &'a NormalizedFeedFields<'_>,
+        target_hlc: &'a str,
+        minted_hlc: bool,
+    ) -> &'a str {
+        let target_entry_hlc = if self.deferred_url_collision() {
+            existing.hlc.as_str()
+        } else if minted_hlc
+            || self.kind_mismatch(existing)
+            || self.apply_url_change()
+            || self.entry_title_diverged(existing)
+        {
+            max_hlc(&fields.entry_hlc, target_hlc)
+        } else {
+            fields.entry_hlc.as_str()
+        };
+        max_hlc(&existing.entry_hlc, target_entry_hlc)
+    }
+
+    fn is_clean_echo(
+        &self,
+        existing: &ExistingFeedRow,
+        fs: &SyncFeedSource,
+        fields: &NormalizedFeedFields<'_>,
+        podcast_settings: &crate::domain::PodcastFeedSettings,
+        now: UtcDateTime,
+        since_seq: i64,
+    ) -> bool {
+        existing.entry_sync_seq <= since_seq
+            && compare_hlc(&fields.fs_hlc, &existing.hlc).is_gt()
+            && compare_hlc(&fields.entry_hlc, &existing.entry_hlc).is_gt()
+            && self.url_change == FeedUrlChangeDisposition::Unchanged
+            && !self.kind_mismatch(existing)
+            && !self.title_outcome.needs_heal_hlc_bump
+            && self.title_outcome.feed_title.as_deref() == fs.feed_title.as_deref()
+            && self.title_outcome.title == fields.raw_entry_title
+            && self.merged_telemetry == self.inc_telemetry
+            && self.target_site_url == fs.site_url.as_deref()
+            && self.target_thumb == fields.clean_thumb
+            && (fields.clean_lang.is_some() || existing.feed_language.is_none())
+            && (fields.clean_desc.is_some() || existing.entry_summary.is_none())
+            && self.config_newer
+            && fs.has_podcast_settings()
+            && fs.has_volume_boost()
+            && self.yt_channel_id.is_none()
+            && !self.clear_yt_channel_fields()
+            && feed_echo_fields_match(fs, fields, podcast_settings, &self.merged_metadata_json, now)
+    }
+}
+
+fn resolve_existing_feed_telemetry(
+    existing: &ExistingFeedRow,
+    fs: &SyncFeedSource,
+    fields: &NormalizedFeedFields<'_>,
+    config_newer: bool,
+    url_change: FeedUrlChangeDisposition,
+    target_feed_url: &str,
+    now: UtcDateTime,
+) -> (PollTelemetrySnapshot, PollTelemetrySnapshot, bool, bool) {
+    let apply_url_change = url_change == FeedUrlChangeDisposition::Apply;
+    let poll_matches_effective_url =
+        canonicalize_sync_url(fields.feed_url) == canonicalize_sync_url(target_feed_url);
+    let target_active = if config_newer { fs.is_active } else { existing.is_active };
+    let unarchived = !existing.is_active && target_active;
+    let ex_telemetry_norm = PollTelemetrySnapshot {
+        last_polled_at: existing.last_polled_at,
+        last_polled_by: existing.last_polled_by.clone(),
+        last_error: existing.last_error.clone(),
+        last_error_by: existing.last_error_by.clone(),
+        consecutive_failures: existing.consecutive_failures,
+    }
+    .normalized();
+    let inc_telemetry = PollTelemetrySnapshot {
+        last_polled_at: fs.last_polled_at,
+        last_polled_by: fields.clean_polled_by.map(str::to_owned),
+        last_error: fields.clean_err.map(str::to_owned),
+        last_error_by: fields.clean_err_by.map(str::to_owned),
+        consecutive_failures: fields.clean_consecutive_failures,
+    };
+    let merged_telemetry = if poll_matches_effective_url {
+        resolve_merged_poll_telemetry(
+            &ex_telemetry_norm,
+            &inc_telemetry,
+            now,
+            config_newer,
+            apply_url_change,
+            unarchived,
+        )
+    } else {
+        ex_telemetry_norm.clone()
+    };
+    let changed = poll_matches_effective_url && merged_telemetry != ex_telemetry_norm;
+    (inc_telemetry, merged_telemetry, poll_matches_effective_url, changed)
+}
+
+fn resolve_existing_feed_merge<'a>(
+    existing: &'a ExistingFeedRow,
+    fs: &SyncFeedSource,
+    fields: &'a NormalizedFeedFields<'a>,
+    config_newer: bool,
+    url_change: FeedUrlChangeDisposition,
+    now: UtcDateTime,
+) -> ResolvedExistingFeedMerge<'a> {
+    let entry_newer = lww_incoming_wins(&fields.entry_hlc, &existing.entry_hlc);
+    let merged_type = if config_newer { fs.source_type } else { existing.source_type };
+    let apply_url_change = url_change == FeedUrlChangeDisposition::Apply;
+    let deferred_url_collision = url_change == FeedUrlChangeDisposition::DeferredCollision;
+    let target_feed_url =
+        if apply_url_change { fields.feed_url } else { existing.feed_url.as_str() };
+
+    let title_outcome = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+        existing_feed_title: existing.feed_title.clone(),
+        existing_entry_title: Some(existing.entry_title.clone()),
+        existing_feed_url: existing.feed_url.clone(),
+        incoming_feed_title: fs.feed_title.clone(),
+        incoming_entry_title: (!fields.raw_entry_title.is_empty())
+            .then(|| fields.raw_entry_title.to_owned()),
+        incoming_feed_url: fields.feed_url.to_owned(),
+        target_feed_url: target_feed_url.to_owned(),
+        config_wins: config_newer,
+        url_changed: apply_url_change,
+        deferred_url_collision,
+    });
+
+    let (
+        inc_telemetry,
+        merged_telemetry,
+        poll_matches_effective_url,
+        telemetry_changed_for_effective_url,
+    ) = resolve_existing_feed_telemetry(
+        existing,
+        fs,
+        fields,
+        config_newer,
+        url_change,
+        target_feed_url,
+        now,
+    );
+
+    let existing_clean_site_url =
+        existing.site_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let target_site_url = if apply_url_change {
+        fields.clean_site_url
+    } else if !poll_matches_effective_url {
+        existing_clean_site_url
+    } else if config_newer {
+        fields.clean_site_url.or(existing_clean_site_url)
+    } else {
+        existing_clean_site_url.or(fields.clean_site_url)
+    };
+
+    let existing_edited_hlc = extract_entry_edited_hlc(&existing.entry_metadata_json);
+    let incoming_edited_hlc = extract_entry_edited_hlc_from_value(fields.metadata);
+    let edit_authority =
+        resolve_edit_merge_authority(existing_edited_hlc.as_deref(), incoming_edited_hlc);
+
+    let existing_clean_thumb =
+        existing.entry_thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let target_thumb = if apply_url_change {
+        fields.clean_thumb
+    } else if !poll_matches_effective_url {
+        existing_clean_thumb
+    } else {
+        match edit_authority {
+            EditMergeAuthority::IncomingEdit => fields.clean_thumb,
+            EditMergeAuthority::ExistingEdit => existing_clean_thumb,
+            EditMergeAuthority::Unedited => {
+                if entry_newer {
+                    fields.clean_thumb.or(existing_clean_thumb)
+                } else {
+                    existing_clean_thumb.or(fields.clean_thumb)
+                }
+            }
+        }
+    };
+
+    let merged_metadata_json = if apply_url_change || poll_matches_effective_url {
+        let meta_incoming_wins = edit_authority == EditMergeAuthority::IncomingEdit
+            || (edit_authority == EditMergeAuthority::Unedited && entry_newer);
+        merge_entry_metadata_json(
+            &existing.entry_metadata_json,
+            fields.metadata,
+            meta_incoming_wins,
+        )
+    } else {
+        existing.entry_metadata_json.clone()
+    };
+    let yt_channel_id = (merged_type == FeedType::Youtube)
+        .then(|| crate::util::media_urls::extract_youtube_channel_id(target_feed_url))
+        .flatten();
+
+    ResolvedExistingFeedMerge {
+        config_newer,
+        url_change,
+        merged_type,
+        target_feed_url,
+        title_outcome,
+        inc_telemetry,
+        merged_telemetry,
+        telemetry_changed_for_effective_url,
+        target_site_url,
+        target_thumb,
+        merged_metadata_json,
+        yt_channel_id,
+    }
+}
+
+fn feed_echo_fields_match(
+    fs: &SyncFeedSource,
+    fields: &NormalizedFeedFields<'_>,
+    podcast_settings: &crate::domain::PodcastFeedSettings,
+    persisted_meta_json: &str,
+    now: UtcDateTime,
+) -> bool {
+    clamp_incoming_timestamp_opt(fs.last_polled_at, now) == fs.last_polled_at
+        && fields.clean_err == fs.last_error.as_deref()
+        && fields.clean_polled_by == fs.last_polled_by.as_deref()
+        && fields.clean_err_by == fs.last_error_by.as_deref()
+        && fields.clean_consecutive_failures == fs.consecutive_failures
+        && fields.clean_lang == fs.language.as_deref()
+        && fields.interval == fs.poll_interval
+        && fs.show_in_inbox.is_some()
+        && podcast_settings_match_raw(fs, podcast_settings)
+        && metadata_json_matches_incoming(persisted_meta_json, fields.metadata)
+}
+
+struct ReconcileIdentContext<'a> {
+    existing_id: &'a str,
+    existing: &'a ExistingEntryRow,
+    merged: &'a ExistingEntryRow,
+    authority: EditMergeAuthority,
+    content_incoming_wins: bool,
+    incoming_omits_url: bool,
+    existing_omits_url: bool,
+    work_idents: &'a [EntryIdentifier],
+}
+
 struct TagMergeInput<'a> {
     clean_name: &'a str,
     nat_key: &'a str,
@@ -1432,7 +1732,6 @@ impl SyncRepo<'_> {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn update_existing_feed_in_tx(
         tx: &mut WriteTx<'_>,
         existing: ExistingFeedRow,
@@ -1442,135 +1741,26 @@ impl SyncRepo<'_> {
         since_seq: i64,
     ) -> Result<FeedMergeOutcome> {
         let config_newer = lww_incoming_wins(&fields.fs_hlc, &existing.hlc);
-        let entry_newer = lww_incoming_wins(&fields.entry_hlc, &existing.entry_hlc);
-        let merged_type = if config_newer { fs.source_type } else { existing.source_type };
-        let target_kind = entry_kind_for_feed_type(merged_type);
-        let kind_mismatch = existing.entry_kind != target_kind;
-
-        let wants_url_change = config_newer && fields.feed_url != existing.feed_url;
-        let apply_url_change = wants_url_change
-            && Self::can_apply_synced_feed_url_change_in_tx(tx.conn(), &existing, fields.feed_url)
-                .await?;
-        let deferred_url_collision = wants_url_change && !apply_url_change;
-        let target_feed_url =
-            if apply_url_change { fields.feed_url } else { existing.feed_url.as_str() };
-
-        let title_outcome = resolve_merged_feed_source_title(&FeedTitleMergeInput {
-            existing_feed_title: existing.feed_title.clone(),
-            existing_entry_title: Some(existing.entry_title.clone()),
-            existing_feed_url: existing.feed_url.clone(),
-            incoming_feed_title: fs.feed_title.clone(),
-            incoming_entry_title: (!fields.raw_entry_title.is_empty())
-                .then(|| fields.raw_entry_title.to_owned()),
-            incoming_feed_url: fields.feed_url.to_owned(),
-            target_feed_url: target_feed_url.to_owned(),
-            config_wins: config_newer,
-            url_changed: apply_url_change,
-            deferred_url_collision,
-        });
-        let target_feed_title = title_outcome.feed_title.as_deref();
-        let entry_title = title_outcome.title.as_str();
-        let entry_title_diverged = existing.entry_title != entry_title;
-
-        let target_active = if config_newer { fs.is_active } else { existing.is_active };
-        let unarchived = !existing.is_active && target_active;
-        let ex_telemetry = PollTelemetrySnapshot {
-            last_polled_at: existing.last_polled_at,
-            last_polled_by: existing.last_polled_by.clone(),
-            last_error: existing.last_error.clone(),
-            last_error_by: existing.last_error_by.clone(),
-            consecutive_failures: existing.consecutive_failures,
-        };
-        let ex_telemetry_norm = ex_telemetry.normalized();
-        let inc_telemetry = PollTelemetrySnapshot {
-            last_polled_at: fs.last_polled_at,
-            last_polled_by: fields.clean_polled_by.map(str::to_owned),
-            last_error: fields.clean_err.map(str::to_owned),
-            last_error_by: fields.clean_err_by.map(str::to_owned),
-            consecutive_failures: fields.clean_consecutive_failures,
-        };
-        let poll_matches_effective_url =
-            canonicalize_sync_url(fields.feed_url) == canonicalize_sync_url(target_feed_url);
-        let merged_telemetry = if poll_matches_effective_url {
-            resolve_merged_poll_telemetry(
-                &ex_telemetry_norm,
-                &inc_telemetry,
-                now,
-                config_newer,
-                apply_url_change,
-                unarchived,
-            )
-        } else {
-            ex_telemetry_norm.clone()
-        };
-
-        let existing_clean_site_url =
-            existing.site_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let target_site_url = if apply_url_change {
-            fields.clean_site_url
-        } else if !poll_matches_effective_url {
-            existing_clean_site_url
-        } else if config_newer {
-            fields.clean_site_url.or(existing_clean_site_url)
-        } else {
-            existing_clean_site_url.or(fields.clean_site_url)
-        };
-        let site_url_changed = target_site_url != existing.site_url.as_deref();
-
-        let existing_edited_hlc = extract_entry_edited_hlc(&existing.entry_metadata_json);
-        let incoming_edited_hlc = extract_entry_edited_hlc_from_value(fields.metadata);
-        let edit_authority =
-            resolve_edit_merge_authority(existing_edited_hlc.as_deref(), incoming_edited_hlc);
-
-        let existing_clean_thumb =
-            existing.entry_thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let target_thumb = if apply_url_change {
-            fields.clean_thumb
-        } else if !poll_matches_effective_url {
-            existing_clean_thumb
-        } else {
-            match edit_authority {
-                EditMergeAuthority::IncomingEdit => fields.clean_thumb,
-                EditMergeAuthority::ExistingEdit => existing_clean_thumb,
-                EditMergeAuthority::Unedited => {
-                    if entry_newer {
-                        fields.clean_thumb.or(existing_clean_thumb)
-                    } else {
-                        existing_clean_thumb.or(fields.clean_thumb)
-                    }
-                }
+        let url_change = if config_newer && fields.feed_url != existing.feed_url {
+            if Self::can_apply_synced_feed_url_change_in_tx(tx.conn(), &existing, fields.feed_url)
+                .await?
+            {
+                FeedUrlChangeDisposition::Apply
+            } else {
+                FeedUrlChangeDisposition::DeferredCollision
             }
-        };
-        let entry_thumb_changed = target_thumb != existing.entry_thumbnail_url.as_deref();
-
-        let merged_metadata_json = if apply_url_change || poll_matches_effective_url {
-            let meta_incoming_wins = edit_authority == EditMergeAuthority::IncomingEdit
-                || (edit_authority == EditMergeAuthority::Unedited && entry_newer);
-            merge_entry_metadata_json(
-                &existing.entry_metadata_json,
-                fields.metadata,
-                meta_incoming_wins,
-            )
         } else {
-            existing.entry_metadata_json.clone()
+            FeedUrlChangeDisposition::Unchanged
         };
-        let entry_metadata_changed = merged_metadata_json != existing.entry_metadata_json;
+        let plan =
+            resolve_existing_feed_merge(&existing, fs, fields, config_newer, url_change, now);
 
-        if !config_newer
-            && !kind_mismatch
-            && !apply_url_change
-            && target_feed_title == existing.feed_title.as_deref()
-            && !entry_title_diverged
-            && merged_type == existing.source_type
-            && !site_url_changed
-            && !entry_thumb_changed
-            && !entry_metadata_changed
-        {
-            if poll_matches_effective_url && merged_telemetry != ex_telemetry_norm {
+        if !plan.has_non_telemetry_changes(&existing) {
+            if plan.telemetry_changed_for_effective_url {
                 Self::update_feed_poll_telemetry_in_tx(
                     tx.conn(),
                     &existing.collection_id,
-                    &merged_telemetry,
+                    &plan.merged_telemetry,
                 )
                 .await?;
             }
@@ -1583,6 +1773,84 @@ impl SyncRepo<'_> {
             });
         }
 
+        let incoming_podcast_settings = fs.sanitized_podcast_settings();
+        // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
+        // (including legacy peers holding the poisoned URL at `existing.hlc` or `fields.fs_hlc`)
+        // converges to the healed title. Do not advance on a deferred URL collision.
+        let minted_hlc = if plan.title_outcome.needs_heal_hlc_bump {
+            let now_ms = now.timestamp_millis();
+            tx.witness_hlc(&existing.hlc, now_ms).await?;
+            tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
+            tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
+            Some(tx.next_hlc_at(now_ms).await?)
+        } else {
+            None
+        };
+        let fallback_hlc = if config_newer && !plan.deferred_url_collision() {
+            fields.fs_hlc.as_str()
+        } else {
+            existing.hlc.as_str()
+        };
+        let target_hlc = minted_hlc.as_deref().unwrap_or(fallback_hlc);
+        Self::persist_existing_feed_source_in_tx(
+            tx.conn(),
+            &existing,
+            fs,
+            fields,
+            &plan,
+            &incoming_podcast_settings,
+            target_hlc,
+        )
+        .await?;
+
+        Self::sync_existing_feed_identifiers_in_tx(tx.conn(), &existing, &plan).await?;
+
+        let final_entry_hlc =
+            plan.resolve_final_entry_hlc(&existing, fields, target_hlc, minted_hlc.is_some());
+        Self::persist_existing_feed_entry_in_tx(
+            tx.conn(),
+            &existing.collection_id,
+            fields,
+            &plan,
+            now,
+            final_entry_hlc,
+        )
+        .await?;
+
+        let is_clean_echo = minted_hlc.is_none()
+            && final_entry_hlc == fields.entry_hlc
+            && target_hlc == fields.fs_hlc
+            && plan.is_clean_echo(
+                &existing,
+                fs,
+                fields,
+                &incoming_podcast_settings,
+                now,
+                since_seq,
+            );
+        let effective_url = plan.target_feed_url.to_owned();
+        let url_changed = plan.apply_url_change();
+        let deferred_url_collision = plan.deferred_url_collision();
+        Ok(FeedMergeOutcome {
+            local_id: existing.collection_id,
+            effective_url,
+            url_changed,
+            deferred_url_collision,
+            is_clean_echo,
+        })
+    }
+
+    async fn persist_existing_feed_source_in_tx(
+        conn: &mut SqliteConnection,
+        existing: &ExistingFeedRow,
+        fs: &SyncFeedSource,
+        fields: &NormalizedFeedFields<'_>,
+        plan: &ResolvedExistingFeedMerge<'_>,
+        incoming_podcast_settings: &crate::domain::PodcastFeedSettings,
+        target_hlc: &str,
+    ) -> Result<()> {
+        let config_newer = plan.config_newer;
+        let target_active = if config_newer { fs.is_active } else { existing.is_active };
         let target_include_shorts =
             if config_newer { fs.include_shorts } else { existing.include_shorts };
         let target_fetch_full_content =
@@ -1594,26 +1862,6 @@ impl SyncRepo<'_> {
         };
         let apply_podcast_settings = config_newer && fs.has_podcast_settings();
         let apply_volume_boost = config_newer && fs.has_volume_boost();
-        let incoming_podcast_settings = fs.sanitized_podcast_settings();
-
-        // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
-        // (including legacy peers holding the poisoned URL at `existing.hlc` or `fields.fs_hlc`)
-        // converges to the healed title. Do not advance on a deferred URL collision.
-        let minted_hlc = if title_outcome.needs_heal_hlc_bump {
-            let now_ms = now.timestamp_millis();
-            tx.witness_hlc(&existing.hlc, now_ms).await?;
-            tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
-            tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
-            Some(tx.next_hlc_at(now_ms).await?)
-        } else {
-            None
-        };
-        let fallback_hlc = if config_newer && !deferred_url_collision {
-            fields.fs_hlc.as_str()
-        } else {
-            existing.hlc.as_str()
-        };
-        let target_hlc = minted_hlc.as_deref().unwrap_or(fallback_hlc);
         sqlx::query(
             "UPDATE feed_sources
              SET feed_url = ?,
@@ -1644,10 +1892,10 @@ impl SyncRepo<'_> {
                  hlc = ?
              WHERE collection_id = ?",
         )
-        .bind(target_feed_url)
-        .bind(merged_type)
-        .bind(target_feed_title)
-        .bind(target_site_url)
+        .bind(plan.target_feed_url)
+        .bind(plan.merged_type)
+        .bind(plan.title_outcome.feed_title.as_deref())
+        .bind(plan.target_site_url)
         .bind(config_newer)
         .bind(fields.clean_lang)
         .bind(fields.clean_lang)
@@ -1677,85 +1925,91 @@ impl SyncRepo<'_> {
         .bind(&incoming_podcast_settings.exclude_filter)
         .bind(apply_podcast_settings)
         .bind(incoming_podcast_settings.min_duration_secs)
-        .bind(merged_telemetry.last_polled_at)
-        .bind(merged_telemetry.last_polled_by.as_deref())
-        .bind(merged_telemetry.last_error.as_deref())
-        .bind(merged_telemetry.last_error_by.as_deref())
-        .bind(merged_telemetry.consecutive_failures)
+        .bind(plan.merged_telemetry.last_polled_at)
+        .bind(plan.merged_telemetry.last_polled_by.as_deref())
+        .bind(plan.merged_telemetry.last_error.as_deref())
+        .bind(plan.merged_telemetry.last_error_by.as_deref())
+        .bind(plan.merged_telemetry.consecutive_failures)
         .bind(target_hlc)
         .bind(&existing.collection_id)
-        .execute(tx.conn())
+        .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
 
-        let yt_channel_id = (merged_type == FeedType::Youtube)
-            .then(|| crate::util::media_urls::extract_youtube_channel_id(target_feed_url))
-            .flatten();
-        let yt_channel_url =
-            yt_channel_id.as_deref().map(|cid| format!("https://www.youtube.com/channel/{cid}"));
-        let yt_url_match_key =
-            yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
-        let clear_yt_channel_fields =
-            apply_url_change && merged_type == FeedType::Youtube && yt_channel_id.is_none();
-
-        if apply_url_change {
-            let new_nat_key = feed_natural_key(target_feed_url);
+    async fn sync_existing_feed_identifiers_in_tx(
+        conn: &mut SqliteConnection,
+        existing: &ExistingFeedRow,
+        plan: &ResolvedExistingFeedMerge<'_>,
+    ) -> Result<()> {
+        let yt_channel_id = plan.yt_channel_id.as_deref();
+        if plan.apply_url_change() {
+            let new_nat_key = feed_natural_key(plan.target_feed_url);
             entries_core::replace_entry_identifier_in_tx(
-                tx.conn(),
+                conn,
                 &existing.collection_id,
                 "feed_url",
                 &new_nat_key,
             )
             .await?;
-            if let Some(ref cid) = yt_channel_id {
+            if let Some(cid) = yt_channel_id {
                 entries_core::replace_entry_identifier_in_tx(
-                    tx.conn(),
+                    conn,
                     &existing.collection_id,
                     "youtube",
                     cid,
                 )
                 .await?;
-            } else if clear_yt_channel_fields {
+            } else if plan.clear_yt_channel_fields() {
                 sqlx::query(
                     "DELETE FROM entry_identifiers WHERE scheme = 'youtube' AND entry_id = ?",
                 )
                 .bind(&existing.collection_id)
-                .execute(tx.conn())
+                .execute(&mut *conn)
                 .await?;
             }
             SyncRepo::copy_item_tombstones_for_feed_url_change(
-                tx.conn(),
+                conn,
                 &existing.feed_url,
-                target_feed_url,
+                plan.target_feed_url,
             )
             .await?;
             if !is_syncable_public_url(&existing.feed_url)
-                && is_syncable_public_url(target_feed_url)
+                && is_syncable_public_url(plan.target_feed_url)
             {
                 FeedRepo::bump_feed_member_sync_and_content_seq_in_tx(
-                    tx.conn(),
+                    conn,
                     &existing.collection_id,
                 )
                 .await?;
             }
-        } else if let Some(ref cid) = yt_channel_id {
+        } else if let Some(cid) = yt_channel_id {
             entries_core::upsert_entry_identifier_in_tx(
-                tx.conn(),
+                conn,
                 &existing.collection_id,
                 "youtube",
                 cid,
             )
             .await?;
         }
+        Ok(())
+    }
 
-        let target_entry_hlc = if deferred_url_collision {
-            existing.hlc.as_str()
-        } else if minted_hlc.is_some() || kind_mismatch || apply_url_change || entry_title_diverged
-        {
-            max_hlc(&fields.entry_hlc, target_hlc)
-        } else {
-            fields.entry_hlc.as_str()
-        };
-        let final_entry_hlc = max_hlc(&existing.entry_hlc, target_entry_hlc);
+    async fn persist_existing_feed_entry_in_tx(
+        conn: &mut SqliteConnection,
+        collection_id: &str,
+        fields: &NormalizedFeedFields<'_>,
+        plan: &ResolvedExistingFeedMerge<'_>,
+        now: UtcDateTime,
+        final_entry_hlc: &str,
+    ) -> Result<()> {
+        let clear_yt_channel_fields = plan.clear_yt_channel_fields();
+        let yt_channel_url = plan
+            .yt_channel_id
+            .as_deref()
+            .map(|cid| format!("https://www.youtube.com/channel/{cid}"));
+        let yt_url_match_key =
+            yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
@@ -1769,64 +2023,25 @@ impl SyncRepo<'_> {
                  hlc = ?
              WHERE id = ?",
         )
-        .bind(target_kind)
-        .bind(entry_title)
+        .bind(plan.target_kind())
+        .bind(plan.title_outcome.title.as_str())
         .bind(clear_yt_channel_fields)
         .bind(yt_channel_url.as_deref())
         .bind(clear_yt_channel_fields)
         .bind(yt_url_match_key.as_deref())
-        .bind(config_newer)
+        .bind(plan.config_newer)
         .bind(fields.clean_desc)
         .bind(fields.clean_desc)
-        .bind(target_thumb)
-        .bind(&merged_metadata_json)
+        .bind(plan.target_thumb)
+        .bind(&plan.merged_metadata_json)
         .bind(now)
         .bind(final_entry_hlc)
-        .bind(&existing.collection_id)
-        .execute(tx.conn())
+        .bind(collection_id)
+        .execute(&mut *conn)
         .await?;
-        let clamped_polled_at = clamp_incoming_timestamp_opt(fs.last_polled_at, now);
-        let is_clean_echo = existing.entry_sync_seq <= since_seq
-            && compare_hlc(&fields.fs_hlc, &existing.hlc).is_gt()
-            && compare_hlc(&fields.entry_hlc, &existing.entry_hlc).is_gt()
-            && !apply_url_change
-            && !deferred_url_collision
-            && !kind_mismatch
-            && !title_outcome.needs_heal_hlc_bump
-            && minted_hlc.is_none()
-            && target_feed_title == fs.feed_title.as_deref()
-            && entry_title == fields.raw_entry_title
-            && clamped_polled_at == fs.last_polled_at
-            && fields.clean_err == fs.last_error.as_deref()
-            && fields.clean_polled_by == fs.last_polled_by.as_deref()
-            && fields.clean_err_by == fs.last_error_by.as_deref()
-            && fields.clean_consecutive_failures == fs.consecutive_failures
-            && merged_telemetry == inc_telemetry
-            && target_site_url == fs.site_url.as_deref()
-            && target_thumb == fields.clean_thumb
-            && fields.clean_lang == fs.language.as_deref()
-            && (fields.clean_lang.is_some() || existing.feed_language.is_none())
-            && (fields.clean_desc.is_some() || existing.entry_summary.is_none())
-            && fields.interval == fs.poll_interval
-            && fs.show_in_inbox.is_some()
-            && apply_podcast_settings
-            && apply_volume_boost
-            && podcast_settings_match_raw(fs, &incoming_podcast_settings)
-            && metadata_json_matches_incoming(&merged_metadata_json, fields.metadata)
-            && yt_channel_id.is_none()
-            && !clear_yt_channel_fields
-            && final_entry_hlc == fields.entry_hlc
-            && target_hlc == fields.fs_hlc;
-        Ok(FeedMergeOutcome {
-            local_id: existing.collection_id,
-            effective_url: target_feed_url.to_owned(),
-            url_changed: apply_url_change,
-            deferred_url_collision,
-            is_clean_echo,
-        })
+        Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn insert_new_feed_in_tx(
         tx: &mut WriteTx<'_>,
         incoming_id: &str,
@@ -1836,28 +2051,17 @@ impl SyncRepo<'_> {
         now: UtcDateTime,
         track_echo: bool,
     ) -> Result<FeedMergeOutcome> {
-        let local_id = if uuid::Uuid::parse_str(incoming_id).is_ok() {
-            let incoming_taken: Option<i64> =
-                sqlx::query_scalar("SELECT 1 FROM feed_sources WHERE collection_id = ? LIMIT 1")
-                    .bind(incoming_id)
-                    .fetch_optional(tx.conn())
-                    .await?;
-            if incoming_taken.is_none() {
-                incoming_id.to_owned()
-            } else {
-                uuid::Uuid::new_v4().to_string()
-            }
+        let candidate_id =
+            if uuid::Uuid::parse_str(incoming_id).is_ok() { incoming_id } else { &fields.det_id };
+        let taken: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM feed_sources WHERE collection_id = ? LIMIT 1")
+                .bind(candidate_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let local_id = if taken.is_some() {
+            uuid::Uuid::new_v4().to_string()
         } else {
-            let det_taken: Option<i64> =
-                sqlx::query_scalar("SELECT 1 FROM feed_sources WHERE collection_id = ? LIMIT 1")
-                    .bind(&fields.det_id)
-                    .fetch_optional(tx.conn())
-                    .await?;
-            if det_taken.is_some() {
-                uuid::Uuid::new_v4().to_string()
-            } else {
-                fields.det_id.clone()
-            }
+            candidate_id.to_owned()
         };
         let existed_in_entries = if track_echo {
             sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
@@ -1919,19 +2123,10 @@ impl SyncRepo<'_> {
             && local_id == incoming_id
             && fields.raw_entry_title == persisted_entry_title
             && rec_created_at == Some(created_at)
-            && clamped_polled_at == fs.last_polled_at
             && fields.clean_feed_title == fs.feed_title.as_deref()
             && fields.clean_site_url == fs.site_url.as_deref()
-            && fields.clean_lang == fs.language.as_deref()
-            && fields.clean_err == fs.last_error.as_deref()
-            && fields.clean_polled_by == fs.last_polled_by.as_deref()
-            && fields.clean_err_by == fs.last_error_by.as_deref()
-            && fields.clean_consecutive_failures == fs.consecutive_failures
-            && fields.interval == fs.poll_interval
-            && fs.show_in_inbox.is_some()
             && fs.source_type != FeedType::Youtube
-            && podcast_settings_match_raw(fs, &podcast_settings)
-            && metadata_json_matches_incoming(&persisted_meta_json, fields.metadata);
+            && feed_echo_fields_match(fs, fields, &podcast_settings, &persisted_meta_json, now);
         Ok(FeedMergeOutcome {
             local_id,
             effective_url: fields.feed_url.to_owned(),
@@ -3209,14 +3404,16 @@ impl SyncRepo<'_> {
         // Reconcile editable document identifiers, DAI URL rotations, and podcast repair pruning
         let idents_clean = Self::reconcile_existing_entry_identifiers_in_tx(
             tx,
-            existing_id,
-            &existing,
-            &merged,
-            authority,
-            content_incoming_wins,
-            incoming_omits_url,
-            existing_omits_url,
-            &item.work_idents,
+            &ReconcileIdentContext {
+                existing_id,
+                existing: &existing,
+                merged: &merged,
+                authority,
+                content_incoming_wins,
+                incoming_omits_url,
+                existing_omits_url,
+                work_idents: &item.work_idents,
+            },
             cache,
         )
         .await?;
@@ -3240,91 +3437,89 @@ impl SyncRepo<'_> {
         Ok((content_incoming_wins, row_matches_incoming))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     async fn reconcile_existing_entry_identifiers_in_tx(
         tx: &mut SqliteConnection,
-        existing_id: &str,
-        existing: &ExistingEntryRow,
-        merged: &ExistingEntryRow,
-        authority: EditMergeAuthority,
-        content_incoming_wins: bool,
-        incoming_omits_url: bool,
-        existing_omits_url: bool,
-        work_idents: &[EntryIdentifier],
+        ctx: &ReconcileIdentContext<'_>,
         cache: &mut Pass1bCache,
     ) -> Result<bool> {
         let mut all_clean = true;
-        if authority == EditMergeAuthority::IncomingEdit {
+        if ctx.authority == EditMergeAuthority::IncomingEdit {
             sqlx::query(
                 "DELETE FROM entry_identifiers
                  WHERE entry_id = ? AND scheme IN ('doi', 'isbn', 'arxiv')",
             )
-            .bind(existing_id)
+            .bind(ctx.existing_id)
             .execute(&mut *tx)
             .await?;
-            cache.record_deleted_editable_idents(existing_id);
+            cache.record_deleted_editable_idents(ctx.existing_id);
         }
-        if (authority == EditMergeAuthority::IncomingEdit || content_incoming_wins)
-            && merged.url != existing.url
-            && let Some(ref old_url) = existing.url
+        if (ctx.authority == EditMergeAuthority::IncomingEdit || ctx.content_incoming_wins)
+            && ctx.merged.url != ctx.existing.url
+            && let Some(ref old_url) = ctx.existing.url
         {
-            let old_norm = crate::db::normalize_identifier_value(existing.kind, "url", old_url);
+            let old_norm = crate::db::normalize_identifier_value(ctx.existing.kind, "url", old_url);
             if !old_norm.is_empty() {
                 sqlx::query(
                     "DELETE FROM entry_identifiers
                      WHERE entry_id = ? AND scheme = 'url' AND value = ?",
                 )
-                .bind(existing_id)
+                .bind(ctx.existing_id)
                 .bind(&old_norm)
                 .execute(&mut *tx)
                 .await?;
-                cache.record_deleted_identifier(existing_id, "url", &old_norm);
+                cache.record_deleted_identifier(ctx.existing_id, "url", &old_norm);
             }
         }
-        if content_incoming_wins && incoming_omits_url {
+        if ctx.content_incoming_wins && ctx.incoming_omits_url {
             Self::prune_repaired_podcast_identifiers_in_tx(
                 tx,
-                existing_id,
-                merged.kind,
-                work_idents,
+                ctx.existing_id,
+                ctx.merged.kind,
+                ctx.work_idents,
                 cache,
             )
             .await?;
         }
 
-        for ident in work_idents {
+        for ident in ctx.work_idents {
             let scheme = crate::db::normalize_identifier_scheme(&ident.scheme);
             if is_reserved_sync_ident_scheme(&scheme) {
                 continue;
             }
-            if authority == EditMergeAuthority::ExistingEdit && is_editable_ident_scheme(&scheme) {
+            if ctx.authority == EditMergeAuthority::ExistingEdit
+                && is_editable_ident_scheme(&scheme)
+            {
                 all_clean = false;
                 continue;
             }
-            let val = crate::db::normalize_identifier_value(merged.kind, &scheme, &ident.value);
+            let val = crate::db::normalize_identifier_value(ctx.merged.kind, &scheme, &ident.value);
             if scheme.is_empty() || val.is_empty() {
                 continue;
             }
-            if !content_incoming_wins && existing_omits_url {
+            if !ctx.content_incoming_wins && ctx.existing_omits_url {
                 if scheme == "url" {
                     all_clean = false;
                     continue;
                 }
                 if scheme == roche_core::identity::SCHEME_FEED_GUID
-                    && !cache.is_identifier_known_present(existing_id, &scheme, &val)
+                    && !cache.is_identifier_known_present(ctx.existing_id, &scheme, &val)
                 {
                     all_clean = false;
                     continue;
                 }
             }
-            if cache.is_identifier_known_present(existing_id, &scheme, &val) {
+            if cache.is_identifier_known_present(ctx.existing_id, &scheme, &val) {
                 continue;
             }
-            let inserted =
-                entries_core::upsert_entry_identifier_changed_in_tx(tx, existing_id, &scheme, &val)
-                    .await?;
+            let inserted = entries_core::upsert_entry_identifier_changed_in_tx(
+                tx,
+                ctx.existing_id,
+                &scheme,
+                &val,
+            )
+            .await?;
             if inserted {
-                cache.record_inserted_identifier(existing_id, scheme, val);
+                cache.record_inserted_identifier(ctx.existing_id, scheme, val);
             } else {
                 all_clean = false;
                 cache.invalidate_identifier_lookup(&scheme, &val);

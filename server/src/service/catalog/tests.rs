@@ -679,31 +679,17 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
     large_exclude.insert(ids[0].clone());
     large_exclude.insert(ids[4].clone());
     let repo = db.catalog();
-    let cnt = repo
-        .count_collection_zero_band_filtered(
-            "books",
-            false,
-            crate::domain::ListStatusFilter::Engaged,
-            &[],
-            None,
-            None,
-            &large_exclude,
-        )
-        .await
-        .unwrap();
+    let band_query = crate::db::CollectionBandQuery::ZeroBand {
+        status: crate::domain::ListStatusFilter::Engaged,
+        engaged_compared_ids: &[],
+        kind_filter: None,
+        search: None,
+        exclude_ids: &large_exclude,
+    };
+    let cnt = repo.count_collection_band_filtered("books", false, &band_query).await.unwrap();
     assert_eq!(cnt, 3);
     let slice = repo
-        .load_collection_zero_band_slice(
-            "books",
-            false,
-            crate::domain::ListStatusFilter::Engaged,
-            &[],
-            None,
-            None,
-            &large_exclude,
-            10,
-            0,
-        )
+        .load_collection_band_slice_with_added_at("books", false, &band_query, 10, 0)
         .await
         .unwrap();
     assert_eq!(slice.len(), 3);

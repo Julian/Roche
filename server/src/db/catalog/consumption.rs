@@ -25,6 +25,28 @@ use crate::{
     util::clock::now_utc,
 };
 
+/// Input for replaying a peer-synced `consumption_log` record inside a write transaction.
+pub struct SyncedConsumptionLog<'a> {
+    pub incoming_log_id: &'a str,
+    pub raw_entry_id: &'a str,
+    pub status: ConsumptionStatus,
+    pub notes: Option<&'a str>,
+    pub event_ts: UtcDateTime,
+    pub now: UtcDateTime,
+    pub explicit_hlc: Option<&'a str>,
+}
+
+struct ConsumptionWrite<'a> {
+    log_id: &'a str,
+    entry_id: &'a str,
+    status: ConsumptionStatus,
+    clean_notes: Option<&'a str>,
+    event_ts: UtcDateTime,
+    now: UtcDateTime,
+    advance_generators: bool,
+    explicit_hlc: Option<&'a str>,
+}
+
 /// Removes `entry_id` from all `Want` queues inside `tx` and records `collection_entry`
 /// tombstones so peer sync propagates the promotion out of offline Want queues.
 pub async fn remove_from_want_queues_in_tx(
@@ -213,16 +235,18 @@ impl CatalogRepo<'_> {
             event_ts.timestamp_millis(),
             status.as_str(),
         );
-        Self::insert_consumption_and_engage_cached_in_tx(
+        Self::insert_consumption_and_engage_in_tx(
             tx,
-            &log_id,
-            &canon_id,
-            status,
-            clean_notes,
-            event_ts,
-            now,
-            true,
-            None,
+            &ConsumptionWrite {
+                log_id: &log_id,
+                entry_id: &canon_id,
+                status,
+                clean_notes,
+                event_ts,
+                now,
+                advance_generators: true,
+                explicit_hlc: None,
+            },
             cache,
         )
         .await?;
@@ -238,54 +262,50 @@ impl CatalogRepo<'_> {
     /// Intentionally defers generator advancement so `merge_incoming_generators_in_tx` can first
     /// merge the peer's own generator state (with its HLC) before advancing any remaining terminal
     /// local draws.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn log_consumption_with_id_in_tx(
         tx: &mut WriteTx<'_>,
-        incoming_log_id: &str,
-        raw_entry_id: &str,
-        status: ConsumptionStatus,
-        notes: Option<&str>,
-        event_ts: UtcDateTime,
-        now: UtcDateTime,
-        explicit_hlc: Option<&str>,
+        input: &SyncedConsumptionLog<'_>,
     ) -> DbResult<(String, String, bool)> {
-        let canon_id = Self::follow_merged_id_in_tx(tx.conn(), raw_entry_id)
+        let canon_id = Self::follow_merged_id_in_tx(tx.conn(), input.raw_entry_id)
             .await?
-            .ok_or_else(|| DbError::NotFound(format!("Entry '{raw_entry_id}'")))?;
+            .ok_or_else(|| DbError::NotFound(format!("Entry '{}'", input.raw_entry_id)))?;
         let resolved = resolve_incoming_consumption_log_id(
-            incoming_log_id,
-            raw_entry_id,
+            input.incoming_log_id,
+            input.raw_entry_id,
             &canon_id,
-            event_ts.timestamp_millis(),
-            status.as_str(),
+            input.event_ts.timestamp_millis(),
+            input.status.as_str(),
         );
         if resolved.is_auto_log
             && let Some((auto_id, inserted_new)) =
                 Self::ensure_auto_consumed_with_parents_inner_in_tx(
                     tx,
                     &canon_id,
-                    notes,
-                    event_ts,
-                    now,
+                    input.notes,
+                    input.event_ts,
+                    input.now,
                     false,
-                    explicit_hlc,
+                    input.explicit_hlc,
                 )
                 .await?
         {
             return Ok((auto_id, canon_id, inserted_new));
         }
 
-        let clean_notes = notes.map(str::trim).filter(|s| !s.is_empty());
+        let clean_notes = input.notes.map(str::trim).filter(|s| !s.is_empty());
         let inserted_new = Self::insert_consumption_and_engage_in_tx(
             tx,
-            &resolved.log_id,
-            &canon_id,
-            status,
-            clean_notes,
-            event_ts,
-            now,
-            false,
-            explicit_hlc,
+            &ConsumptionWrite {
+                log_id: &resolved.log_id,
+                entry_id: &canon_id,
+                status: input.status,
+                clean_notes,
+                event_ts: input.event_ts,
+                now: input.now,
+                advance_generators: false,
+                explicit_hlc: input.explicit_hlc,
+            },
+            None,
         )
         .await?;
         Ok((resolved.log_id, canon_id, inserted_new))
@@ -424,87 +444,50 @@ impl CatalogRepo<'_> {
         let auto_id = deterministic_auto_consumption_log_id(&canon_id);
         let inserted_new = Self::insert_consumption_and_engage_in_tx(
             tx,
-            &auto_id,
-            &canon_id,
-            ConsumptionStatus::Consumed,
-            clean_notes,
-            event_ts,
-            now,
-            advance_generators,
-            clean_explicit,
+            &ConsumptionWrite {
+                log_id: &auto_id,
+                entry_id: &canon_id,
+                status: ConsumptionStatus::Consumed,
+                clean_notes,
+                event_ts,
+                now,
+                advance_generators,
+                explicit_hlc: clean_explicit,
+            },
+            None,
         )
         .await?;
         Ok(Some((auto_id, inserted_new)))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn insert_consumption_and_engage_in_tx(
         tx: &mut WriteTx<'_>,
-        log_id: &str,
-        canon_id: &str,
-        status: ConsumptionStatus,
-        clean_notes: Option<&str>,
-        event_ts: UtcDateTime,
-        now: UtcDateTime,
-        advance_generators: bool,
-        explicit_hlc: Option<&str>,
-    ) -> DbResult<bool> {
-        Self::insert_consumption_and_engage_cached_in_tx(
-            tx,
-            log_id,
-            canon_id,
-            status,
-            clean_notes,
-            event_ts,
-            now,
-            advance_generators,
-            explicit_hlc,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_consumption_and_engage_cached_in_tx(
-        tx: &mut WriteTx<'_>,
-        log_id: &str,
-        canon_id: &str,
-        status: ConsumptionStatus,
-        clean_notes: Option<&str>,
-        event_ts: UtcDateTime,
-        now: UtcDateTime,
-        advance_generators: bool,
-        explicit_hlc: Option<&str>,
-        mut cache: Option<&mut BatchTxCache>,
+        write: &ConsumptionWrite<'_>,
+        cache: Option<&mut BatchTxCache>,
     ) -> DbResult<bool> {
         let existing: Option<(Option<String>, ConsumptionStatus, String)> =
             sqlx::query_as("SELECT notes, status, hlc FROM consumption_log WHERE id = ?")
-                .bind(log_id)
+                .bind(write.log_id)
                 .fetch_optional(tx.conn())
                 .await?;
 
-        let explicit_non_empty = explicit_hlc.map(str::trim).filter(|s| !s.is_empty());
+        let explicit_non_empty = write.explicit_hlc.map(str::trim).filter(|s| !s.is_empty());
         if let Some((ref existing_notes, existing_status, _)) = existing
             && explicit_non_empty.is_none()
         {
             Self::handle_existing_local_consumption_in_tx(
                 tx,
-                log_id,
-                canon_id,
-                status,
+                write,
                 existing_status,
                 existing_notes.as_deref(),
-                clean_notes,
-                event_ts,
-                now,
-                advance_generators,
                 cache,
             )
             .await?;
             return Ok(false);
         }
 
-        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, log_id).await?;
+        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, write.log_id)
+            .await?;
 
         let existed_before = existing.is_some();
         let incoming_hlc = match explicit_non_empty {
@@ -522,97 +505,86 @@ impl CatalogRepo<'_> {
                 notes = COALESCE(excluded.notes, consumption_log.notes),
                 hlc = excluded.hlc",
         )
-        .bind(log_id)
-        .bind(canon_id)
-        .bind(event_ts)
-        .bind(status)
-        .bind(clean_notes)
-        .bind(now)
+        .bind(write.log_id)
+        .bind(write.entry_id)
+        .bind(write.event_ts)
+        .bind(write.status)
+        .bind(write.clean_notes)
+        .bind(write.now)
         .bind(&final_hlc)
         .execute(tx.conn())
         .await?;
 
-        if status == ConsumptionStatus::Consumed {
-            let already_engaged =
-                cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
-            if !already_engaged {
-                Self::detach_want_and_audio_queues_for_consumed_in_tx(
-                    tx,
-                    canon_id,
-                    now,
-                    explicit_non_empty,
-                )
-                .await?;
-                Self::engage_consumed_parents_cached_in_tx(
-                    tx,
-                    canon_id,
-                    event_ts,
-                    now,
-                    cache.as_deref_mut(),
-                )
-                .await?;
-                if let Some(c) = cache {
-                    c.engaged_consumed_entries.insert(canon_id.to_owned());
-                }
-            }
-        }
-        if advance_generators
-            && matches!(status, ConsumptionStatus::Consumed | ConsumptionStatus::Abandoned)
-        {
-            Self::advance_generators_for_entry_in_tx(tx, canon_id, now).await?;
-        }
+        Self::apply_consumption_side_effects_in_tx(tx, write, None, cache).await?;
         Ok(!existed_before)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_existing_local_consumption_in_tx(
         tx: &mut WriteTx<'_>,
-        log_id: &str,
-        canon_id: &str,
-        status: ConsumptionStatus,
+        write: &ConsumptionWrite<'_>,
         existing_status: ConsumptionStatus,
         existing_notes: Option<&str>,
-        clean_notes: Option<&str>,
-        event_ts: UtcDateTime,
-        now: UtcDateTime,
-        advance_generators: bool,
-        mut cache: Option<&mut BatchTxCache>,
+        cache: Option<&mut BatchTxCache>,
     ) -> DbResult<()> {
-        if clean_notes.is_some() && existing_notes != clean_notes {
-            SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, log_id)
+        if write.clean_notes.is_some() && existing_notes != write.clean_notes {
+            SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::ConsumptionLog, write.log_id)
                 .await?;
             let log_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE consumption_log SET notes = ?, hlc = ? WHERE id = ?")
-                .bind(clean_notes)
+                .bind(write.clean_notes)
                 .bind(&log_hlc)
-                .bind(log_id)
+                .bind(write.log_id)
                 .execute(tx.conn())
                 .await?;
         }
-        let already_engaged = status == ConsumptionStatus::Consumed
-            && cache.as_deref().is_some_and(|c| c.engaged_consumed_entries.contains(canon_id));
-        if status == ConsumptionStatus::Consumed && !already_engaged {
-            remove_from_want_queues_in_tx(tx, canon_id, now).await?;
-            let _ = crate::db::remove_entry_from_audio_queue_in_tx(tx, canon_id, now).await?;
-            if existing_status != ConsumptionStatus::Consumed {
+        Self::apply_consumption_side_effects_in_tx(tx, write, Some(existing_status), cache).await
+    }
+
+    async fn apply_consumption_side_effects_in_tx(
+        tx: &mut WriteTx<'_>,
+        write: &ConsumptionWrite<'_>,
+        existing_local_status: Option<ConsumptionStatus>,
+        mut cache: Option<&mut BatchTxCache>,
+    ) -> DbResult<()> {
+        let already_engaged = write.status == ConsumptionStatus::Consumed
+            && cache
+                .as_deref()
+                .is_some_and(|c| c.engaged_consumed_entries.contains(write.entry_id));
+        if write.status == ConsumptionStatus::Consumed && !already_engaged {
+            if existing_local_status.is_some() {
+                remove_from_want_queues_in_tx(tx, write.entry_id, write.now).await?;
+                let _ =
+                    crate::db::remove_entry_from_audio_queue_in_tx(tx, write.entry_id, write.now)
+                        .await?;
+            } else {
+                Self::detach_want_and_audio_queues_for_consumed_in_tx(
+                    tx,
+                    write.entry_id,
+                    write.now,
+                    write.explicit_hlc,
+                )
+                .await?;
+            }
+            if existing_local_status != Some(ConsumptionStatus::Consumed) {
                 Self::engage_consumed_parents_cached_in_tx(
                     tx,
-                    canon_id,
-                    event_ts,
-                    now,
+                    write.entry_id,
+                    write.event_ts,
+                    write.now,
                     cache.as_deref_mut(),
                 )
                 .await?;
             }
             if let Some(c) = cache {
-                c.engaged_consumed_entries.insert(canon_id.to_owned());
+                c.engaged_consumed_entries.insert(write.entry_id.to_owned());
             }
         }
-        if advance_generators
-            && !already_engaged
-            && matches!(status, ConsumptionStatus::Consumed | ConsumptionStatus::Abandoned)
+        let skip_gen = existing_local_status.is_some() && already_engaged;
+        if write.advance_generators
+            && !skip_gen
+            && matches!(write.status, ConsumptionStatus::Consumed | ConsumptionStatus::Abandoned)
         {
-            Self::advance_generators_for_entry_in_tx(tx, canon_id, now).await?;
+            Self::advance_generators_for_entry_in_tx(tx, write.entry_id, write.now).await?;
         }
         Ok(())
     }

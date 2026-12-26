@@ -2107,6 +2107,24 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
         .unwrap();
 
     // 1. ASCII case-insensitive match + zero-band pagination & preview thumbnails
+    let load_zero_ids = |col_id: &'static str| async move {
+        let empty = HashSet::new();
+        let query = super::CollectionBandQuery::ZeroBand {
+            status: roche_core::domain::ListStatusFilter::All,
+            engaged_compared_ids: &[],
+            kind_filter: None,
+            search: None,
+            exclude_ids: &empty,
+        };
+        catalog
+            .load_collection_band_slice_with_added_at(col_id, false, &query, 10, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(e, _)| e.id)
+            .collect::<Vec<_>>()
+    };
+
     seed_dyn(&db, "dyn-nolan", "nolan-works", r#"{"creator":"nolan"}"#).await;
     assert_eq!(catalog.count_rankable_members("dyn-nolan", false).await.unwrap(), 1);
     let page_meta = catalog
@@ -2116,125 +2134,26 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
     assert_eq!(page_meta.total_count, 1);
     assert!(page_meta.present_member_ids.contains(&nolan.id));
     assert!(!page_meta.present_member_ids.contains(&piaf.id));
-    let slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-nolan",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![nolan.id.as_str()]);
+    assert_eq!(load_zero_ids("dyn-nolan").await, vec![nolan.id.clone()]);
 
     // 2. Non-ASCII mixed-case variants: multi-diacritic Latin, Cyrillic, Greek, all-caps, & GLOB metachars
     seed_dyn(&db, "dyn-piaf", "piaf-works", r#"{"creator":"édith piaf"}"#).await;
     assert_eq!(catalog.count_rankable_members("dyn-piaf", false).await.unwrap(), 1);
 
     seed_dyn(&db, "dyn-bjork", "bjork-works", r#"{"creator":"björk"}"#).await;
-    let bjork_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-bjork",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        bjork_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![bjork.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-bjork").await, vec![bjork.id.clone()]);
 
     seed_dyn(&db, "dyn-alvaro", "alvaro-works", r#"{"creator":"álvaro garcía"}"#).await;
-    let alvaro_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-alvaro",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        alvaro_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![alvaro.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-alvaro").await, vec![alvaro.id.clone()]);
 
     seed_dyn(&db, "dyn-tolstoy", "tolstoy-works", r#"{"creator":"толстой"}"#).await;
-    let tolstoy_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-tolstoy",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        tolstoy_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![tolstoy.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-tolstoy").await, vec![tolstoy.id.clone()]);
 
     seed_dyn(&db, "dyn-plato", "plato-works", r#"{"creator":"πλάτων"}"#).await;
-    let plato_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-plato",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        plato_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![plato.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-plato").await, vec![plato.id.clone()]);
 
     seed_dyn(&db, "dyn-glob-meta", "glob-meta-works", r#"{"creator":"édith*?[1]"}"#).await;
-    let glob_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-glob-meta",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        glob_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![glob_meta.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-glob-meta").await, vec![glob_meta.id.clone()]);
 
     // Verify `list_collections` member_count agrees with SQL filtering across all dynamic collections.
     let all_cols = catalog.list_collections(false, false).await.unwrap();
@@ -2259,24 +2178,7 @@ async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_an
     assert_eq!(catalog.count_rankable_members("dyn-punct", false).await.unwrap(), 0);
 
     seed_dyn(&db, "dyn-pct", "percent-works", r#"{"creator":"100% Pure_"}"#).await;
-    let pct_slice = catalog
-        .load_collection_zero_band_slice(
-            "dyn-pct",
-            false,
-            roche_core::domain::ListStatusFilter::All,
-            &[],
-            None,
-            None,
-            &HashSet::new(),
-            10,
-            0,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        pct_slice.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-        vec![wildcard.id.as_str()]
-    );
+    assert_eq!(load_zero_ids("dyn-pct").await, vec![wildcard.id.clone()]);
 }
 
 #[tokio::test]

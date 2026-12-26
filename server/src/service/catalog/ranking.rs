@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{CatalogService, ep_cache::EpScoreCache};
 pub use crate::db::WantQueueSort;
 use crate::{
-    db::{CatalogEntry, CollectionSummary, ComparedMemberStub, EntryDetailView},
+    db::{
+        CatalogEntry, CollectionBandQuery, CollectionSummary, ComparedMemberStub, EntryDetailView,
+    },
     domain::{CollectionRole, EntryKind, ListStatusFilter},
     ranking::{
         N_QUANTILES, Score, ZeroSplitBands, cmp_title_id_ascii, rescale_to_quantiles,
@@ -351,14 +353,16 @@ impl CatalogService<'_> {
                     compared_ids_in_col.iter().cloned().collect();
                 let uncompared_matching = self
                     .repo
-                    .count_collection_zero_band_with_search(
+                    .count_collection_band_filtered(
                         &meta.collection.id,
                         false,
-                        effective_status,
-                        engaged_ids,
-                        None,
-                        None,
-                        &all_compared_set,
+                        &CollectionBandQuery::ZeroBand {
+                            status: effective_status,
+                            engaged_compared_ids: engaged_ids,
+                            kind_filter: None,
+                            search: None,
+                            exclude_ids: &all_compared_set,
+                        },
                     )
                     .await?;
                 narrowed_tiers[idx] += uncompared_matching;
@@ -485,14 +489,16 @@ impl CatalogService<'_> {
                 full_total.saturating_sub(exclude_ids.len())
             } else {
                 self.repo
-                    .count_collection_zero_band_with_search(
+                    .count_collection_band_filtered(
                         &meta.collection.id,
                         false,
-                        pool_status_for_zero,
-                        engaged_ids,
-                        filter.kind,
-                        sql_search,
-                        &exclude_ids,
+                        &CollectionBandQuery::ZeroBand {
+                            status: pool_status_for_zero,
+                            engaged_compared_ids: engaged_ids,
+                            kind_filter: filter.kind,
+                            search: sql_search,
+                            exclude_ids: &exclude_ids,
+                        },
                     )
                     .await?
             };
@@ -528,18 +534,17 @@ impl CatalogService<'_> {
         };
 
         // 4th band: unengaged & uncompared entries when viewing `status=all` on an engaged-default list.
+        let unengaged_query = CollectionBandQuery::Unengaged {
+            engaged_compared_ids: engaged_ids,
+            kind_filter: filter.kind,
+            search: sql_search,
+        };
         let unengaged_total_matching = if is_expanding_to_all && target_tier.is_none() {
             if filter.kind.is_none() && raw_query.is_none() {
                 meta.all_total_count.saturating_sub(full_total)
             } else {
                 self.repo
-                    .count_collection_unengaged_with_search(
-                        &meta.collection.id,
-                        false,
-                        engaged_ids,
-                        filter.kind,
-                        sql_search,
-                    )
+                    .count_collection_band_filtered(&meta.collection.id, false, &unengaged_query)
                     .await?
             }
         } else {
@@ -583,14 +588,16 @@ impl CatalogService<'_> {
                 } else if z_limit > 0 {
                     let zero_entries = self
                         .repo
-                        .load_collection_zero_band_slice_with_search(
+                        .load_collection_band_slice_with_added_at(
                             &meta.collection.id,
                             false,
-                            pool_status_for_zero,
-                            engaged_ids,
-                            filter.kind,
-                            sql_search,
-                            &exclude_ids,
+                            &CollectionBandQuery::ZeroBand {
+                                status: pool_status_for_zero,
+                                engaged_compared_ids: engaged_ids,
+                                kind_filter: filter.kind,
+                                search: sql_search,
+                                exclude_ids: &exclude_ids,
+                            },
                             z_limit,
                             z_offset,
                         )
@@ -635,12 +642,10 @@ impl CatalogService<'_> {
                 if u_limit > 0 {
                     let unengaged_entries = self
                         .repo
-                        .load_collection_unengaged_slice_with_search(
+                        .load_collection_band_slice_with_added_at(
                             &meta.collection.id,
                             false,
-                            engaged_ids,
-                            filter.kind,
-                            sql_search,
+                            &unengaged_query,
                             u_limit,
                             u_offset,
                         )

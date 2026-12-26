@@ -69,7 +69,7 @@ struct FeedBackfillReport {
     results: Vec<FeedBackfillItem>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(super) struct FeedBackfillItem {
     pub(super) id: String,
     pub(super) title: String,
@@ -144,19 +144,16 @@ async fn run_feeds_action_checked(
             json,
         } => {
             let collected = collect_feed_sources(sources, file.as_deref()).await?;
-            run_feeds_add(
-                service,
-                collected,
-                feed_type.map(FeedType::from),
-                title.as_deref(),
-                description.as_deref(),
-                include_shorts,
-                fetch_full_content,
-                hide_from_inbox,
-                poll,
+            let opts = FeedAddOptions {
+                requested_type: feed_type.map_or_default(FeedType::from),
+                title: title.as_deref(),
+                description: description.as_deref(),
+                include_shorts: include_shorts.then_some(true),
+                fetch_full_content: fetch_full_content.then_some(true),
+                show_in_inbox: hide_from_inbox.then_some(false),
                 json,
-            )
-            .await
+            };
+            run_feeds_add(service, collected, &opts, poll).await
         }
         FeedCommand::Update {
             target,
@@ -446,39 +443,23 @@ async fn add_single_feed_source(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 async fn run_feeds_add(
     service: &RocheService,
     sources: Vec<String>,
-    feed_type: Option<FeedType>,
-    title: Option<&str>,
-    description: Option<&str>,
-    include_shorts: bool,
-    fetch_full_content: bool,
-    hide_from_inbox: bool,
+    opts: &FeedAddOptions<'_>,
     poll: bool,
-    json: bool,
 ) -> anyhow::Result<()> {
-    if sources.len() > 1 && (title.is_some() || description.is_some()) {
+    if sources.len() > 1 && (opts.title.is_some() || opts.description.is_some()) {
         anyhow::bail!("--title and --description can only be used when adding a single feed");
     }
 
-    let opts = FeedAddOptions {
-        requested_type: feed_type.unwrap_or_default(),
-        title,
-        description,
-        include_shorts: include_shorts.then_some(true),
-        fetch_full_content: fetch_full_content.then_some(true),
-        show_in_inbox: hide_from_inbox.then_some(false),
-        json,
-    };
     let mut added_feeds = Vec::new();
     let mut results = Vec::with_capacity(sources.len());
     let mut skipped_existing = 0usize;
     let mut failed = 0usize;
 
     for raw in sources {
-        let outcome = add_single_feed_source(service, raw, &opts).await;
+        let outcome = add_single_feed_source(service, raw, opts).await;
         match outcome.status {
             "added" => {
                 if let Some(feed) = &outcome.feed {
@@ -494,7 +475,7 @@ async fn run_feeds_add(
     let polled = if poll && !added_feeds.is_empty() {
         let count = added_feeds.len();
         service.feeds().poll_feeds_concurrently(added_feeds).await;
-        if !json {
+        if !opts.json {
             println!("Polled {count} newly added feed(s).");
         }
         count
@@ -502,7 +483,7 @@ async fn run_feeds_add(
         0
     };
 
-    if json {
+    if opts.json {
         let report = FeedAddReport {
             added: results.iter().filter(|r| r.status == "added").count(),
             skipped_existing,
@@ -837,7 +818,6 @@ pub(super) async fn backfill_single_feed_cli(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 async fn run_feeds_backfill(
     service: &RocheService,
     params: FeedBackfillCliParams<'_>,
@@ -915,19 +895,7 @@ async fn run_feeds_backfill(
         } else {
             backfilled += 1;
             if !json {
-                println!(
-                    "{}",
-                    format_backfill_summary_line(
-                        &safe_title,
-                        archive,
-                        item.pages_fetched,
-                        item.inserted,
-                        item.linked,
-                        item.existing,
-                        item.skipped_shorts,
-                        item.has_more,
-                    )
-                );
+                println!("{}", format_backfill_summary_line(&safe_title, archive, &item));
             }
         }
         results.push(item);
@@ -1090,22 +1058,17 @@ fn format_linked_note(linked: usize) -> String {
     if linked > 0 { format!(" (+{linked} linked)") } else { String::new() }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn format_backfill_summary_line(
     safe_title: &str,
     archive: bool,
-    pages_fetched: usize,
-    inserted: usize,
-    linked: usize,
-    existing: usize,
-    skipped_shorts: usize,
-    has_more: bool,
+    item: &FeedBackfillItem,
 ) -> String {
-    let more_note = if has_more { " (more available)" } else { " (end of history)" };
+    let more_note = if item.has_more { " (more available)" } else { " (end of history)" };
     let archive_note = if archive { " [archived]" } else { "" };
-    let linked_note = format_linked_note(linked);
+    let linked_note = format_linked_note(item.linked);
     format!(
-        "Backfilled '{safe_title}'{archive_note}: {pages_fetched} page(s), +{inserted} new{linked_note}, {existing} existing, {skipped_shorts} short(s) skipped{more_note}"
+        "Backfilled '{safe_title}'{archive_note}: {} page(s), +{} new{linked_note}, {} existing, {} short(s) skipped{more_note}",
+        item.pages_fetched, item.inserted, item.existing, item.skipped_shorts
     )
 }
 
@@ -1115,13 +1078,35 @@ mod tests {
 
     #[test]
     fn test_format_backfill_summary_line_includes_linked_when_nonzero() {
-        let with_linked = format_backfill_summary_line("My Playlist", false, 1, 2, 5, 3, 0, true);
+        let with_linked = format_backfill_summary_line(
+            "My Playlist",
+            false,
+            &FeedBackfillItem {
+                pages_fetched: 1,
+                inserted: 2,
+                linked: 5,
+                existing: 3,
+                has_more: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             with_linked,
             "Backfilled 'My Playlist': 1 page(s), +2 new (+5 linked), 3 existing, 0 short(s) skipped (more available)"
         );
 
-        let without_linked = format_backfill_summary_line("My Channel", true, 2, 4, 0, 1, 1, false);
+        let without_linked = format_backfill_summary_line(
+            "My Channel",
+            true,
+            &FeedBackfillItem {
+                pages_fetched: 2,
+                inserted: 4,
+                existing: 1,
+                skipped_shorts: 1,
+                has_more: false,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             without_linked,
             "Backfilled 'My Channel' [archived]: 2 page(s), +4 new, 1 existing, 1 short(s) skipped (end of history)"

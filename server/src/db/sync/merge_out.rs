@@ -69,6 +69,15 @@ struct SyncClockRow {
     memberships_version: i64,
 }
 
+impl SyncClockRow {
+    const fn digest_cache_key(&self) -> MembershipDigestCacheKey {
+        MembershipDigestCacheKey {
+            restore_epoch: self.restore_epoch,
+            memberships_version: self.memberships_version,
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct SyncCandidateRow {
     sync_seq: i64,
@@ -254,6 +263,141 @@ struct RawSyncBoardItemStateRow {
     in_snapshot: bool,
 }
 
+#[derive(Clone, Copy)]
+struct SyncPageWindow<'a> {
+    effective_since: i64,
+    content_since: i64,
+    cutoff_seq: i64,
+    stub_budget: Option<usize>,
+    now: UtcDateTime,
+    non_public_feed_ids: &'a HashSet<String>,
+    echo_filter: Option<&'a EchoSkipFilter>,
+}
+
+struct RawSyncPageDelta {
+    raw_entries: Vec<RawSyncEntryRow>,
+    collection_entries: Vec<SyncCollectionEntryRecord>,
+    collection_generators: Vec<SyncCollectionGeneratorRecord>,
+    consumption_log: Vec<SyncConsumptionLogRecord>,
+    comparisons: Vec<SyncComparisonRecord>,
+    tombstones: Vec<SyncTombstone>,
+    feed_links: Vec<SyncFeedLinkRecord>,
+    entry_links: Vec<SyncEntryLinkRecord>,
+}
+
+impl RawSyncPageDelta {
+    fn filter_non_public_feed_refs(&mut self, non_public_feed_ids: &HashSet<String>) {
+        if non_public_feed_ids.is_empty() {
+            return;
+        }
+        self.collection_entries.retain(|ce| {
+            !non_public_feed_ids.contains(&ce.collection_id)
+                && !non_public_feed_ids.contains(&ce.entry_id)
+        });
+        self.consumption_log.retain(|log| !non_public_feed_ids.contains(&log.entry_id));
+        self.comparisons.retain(|comp| {
+            !comp
+                .scope_collection_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|id| non_public_feed_ids.contains(id))
+                && !comp.ordering.iter().flatten().any(|id| non_public_feed_ids.contains(id.trim()))
+        });
+        self.feed_links.retain(|fl| {
+            !non_public_feed_ids.contains(&fl.feed_a_id)
+                && !non_public_feed_ids.contains(&fl.feed_b_id)
+        });
+        self.entry_links.retain(|el| {
+            !non_public_feed_ids.contains(&el.entry_a_id)
+                && !non_public_feed_ids.contains(&el.entry_b_id)
+        });
+        self.raw_entries.retain(|row| !non_public_feed_ids.contains(&row.id));
+    }
+
+    fn retain_excluding_entries(&mut self, skipped_ids: &HashSet<String>) {
+        if skipped_ids.is_empty() {
+            return;
+        }
+        self.collection_entries.retain(|ce| {
+            !skipped_ids.contains(&ce.collection_id) && !skipped_ids.contains(&ce.entry_id)
+        });
+        self.feed_links.retain(|fl| {
+            !skipped_ids.contains(&fl.feed_a_id) && !skipped_ids.contains(&fl.feed_b_id)
+        });
+        self.entry_links.retain(|el| {
+            !skipped_ids.contains(&el.entry_a_id) && !skipped_ids.contains(&el.entry_b_id)
+        });
+    }
+
+    fn collect_missing_referenced_entry_ids(&self, state: &RefEntryBundleState<'_>) -> Vec<String> {
+        let mut missing = HashSet::new();
+        let mut push_ref = |id: &str| {
+            if state.is_missing_selectable(id) {
+                missing.insert(id.trim().to_owned());
+            }
+        };
+
+        for row in &self.raw_entries {
+            if let Some(ref target) = row.merged_into_id {
+                push_ref(target);
+            }
+        }
+        for ce in &self.collection_entries {
+            push_ref(&ce.collection_id);
+            push_ref(&ce.entry_id);
+        }
+        for g in &self.collection_generators {
+            push_ref(&g.collection_id);
+            if let Some(ref cur) = g.current_entry_id {
+                push_ref(cur);
+            }
+        }
+        for log in &self.consumption_log {
+            push_ref(&log.entry_id);
+        }
+        for comp in &self.comparisons {
+            if let Some(ref sc) = comp.scope_collection_id {
+                push_ref(sc);
+            }
+            for group in &comp.ordering {
+                for eid in group {
+                    push_ref(eid);
+                }
+            }
+        }
+        for fl in &self.feed_links {
+            push_ref(&fl.feed_a_id);
+            push_ref(&fl.feed_b_id);
+        }
+        for el in &self.entry_links {
+            push_ref(&el.entry_a_id);
+            push_ref(&el.entry_b_id);
+        }
+        missing.into_iter().collect()
+    }
+
+    fn into_delta(
+        self,
+        entries: Vec<SyncEntryRecord>,
+        boards: Vec<SyncBoardRecord>,
+        board_item_states: Vec<SyncBoardItemStateRecord>,
+    ) -> SyncPageDelta {
+        SyncPageDelta {
+            entries,
+            collection_entries: self.collection_entries,
+            collection_generators: self.collection_generators,
+            consumption_log: self.consumption_log,
+            comparisons: self.comparisons,
+            tombstones: self.tombstones,
+            boards,
+            board_item_states,
+            feed_links: self.feed_links,
+            entry_links: self.entry_links,
+        }
+    }
+}
+
+#[derive(Default)]
 struct SyncPageDelta {
     entries: Vec<SyncEntryRecord>,
     collection_entries: Vec<SyncCollectionEntryRecord>,
@@ -390,42 +534,10 @@ impl SyncRepo<'_> {
         .await
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn collect_peer_sync_response_in_tx_cached(
-        &self,
-        tx: crate::db::ReadTx<'_>,
-        requested_since_seq: i64,
-        max_page_changes: usize,
-        page_budget: usize,
-        server_hlc: String,
-        now: UtcDateTime,
-        forced_reset_reason: Option<SyncResetReason>,
-        peer_resync_min_retained_seq: i64,
-    ) -> Result<PeerSyncResponse> {
-        self.collect_peer_sync_response_in_tx_with_options(
-            tx,
-            OutgoingSyncOptions {
-                requested_since_seq,
-                max_page_changes,
-                page_budget,
-                server_hlc,
-                now,
-                forced_reset_reason,
-                peer_resync_min_retained_seq,
-                peer_paging_floor_seq: 0,
-                peer_paging_target_seq: 0,
-                echo_filter: None,
-            },
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn collect_peer_sync_response_in_tx_with_options(
         &self,
         mut tx: crate::db::ReadTx<'_>,
-        opts: OutgoingSyncOptions<'_>,
+        mut opts: OutgoingSyncOptions<'_>,
     ) -> Result<PeerSyncResponse> {
         let clock: SyncClockRow = sqlx::query_as(
             "SELECT current_seq, min_retained_seq, restore_epoch, memberships_version
@@ -434,10 +546,6 @@ impl SyncRepo<'_> {
         )
         .fetch_one(tx.conn())
         .await?;
-        let digest_cache_key = MembershipDigestCacheKey {
-            restore_epoch: clock.restore_epoch,
-            memberships_version: clock.memberships_version,
-        };
 
         let clamped_since = opts.requested_since_seq.max(0);
         let reset_reason = resolve_sync_reset_reason(
@@ -453,129 +561,65 @@ impl SyncRepo<'_> {
             opts.peer_paging_floor_seq,
             opts.peer_paging_target_seq,
         );
-        let active_echo_filter = if reset_required { None } else { opts.echo_filter };
-
-        let active_peers = Self::list_active_peers_in_tx(tx.conn(), opts.now).await?;
-        if effective_since >= clock.current_seq {
-            return Self::finish_empty_peer_sync_response(
-                tx,
-                clock.current_seq,
-                opts.server_hlc,
-                opts.now,
-                reset_reason,
-                active_peers,
-                digest_cache_key,
-                self.memberships_digest_cache,
-            )
-            .await;
+        if reset_required {
+            opts.echo_filter = None;
         }
 
-        let mut scan_since = effective_since;
-        let (cutoff_seq, has_more, delta) = loop {
-            let candidates = Self::probe_outgoing_candidates_in_tx(
-                tx.conn(),
-                scan_since,
-                content_since,
-                opts.max_page_changes,
-            )
-            .await?;
-            if candidates.is_empty() {
-                return Self::finish_empty_peer_sync_response(
-                    tx,
-                    clock.current_seq,
-                    opts.server_hlc,
-                    opts.now,
-                    reset_reason,
-                    active_peers,
-                    digest_cache_key,
-                    self.memberships_digest_cache,
+        let active_peers = Self::list_active_peers_in_tx(tx.conn(), opts.now).await?;
+        let page = if effective_since >= clock.current_seq {
+            None
+        } else {
+            let mut scan_since = effective_since;
+            loop {
+                let candidates = Self::probe_outgoing_candidates_in_tx(
+                    tx.conn(),
+                    scan_since,
+                    content_since,
+                    opts.max_page_changes,
                 )
-                .await;
-            }
+                .await?;
+                if candidates.is_empty() {
+                    break None;
+                }
 
-            let (cutoff_seq, has_more, delta) = Self::load_shrinking_sync_page_in_tx(
-                tx.conn(),
-                &candidates,
-                scan_since,
-                content_since,
-                clock.current_seq,
-                opts.max_page_changes,
-                opts.page_budget,
-                opts.now,
-                active_echo_filter,
-            )
-            .await?;
-            if delta.is_empty()
-                && has_more
-                && cutoff_seq > scan_since
-                && active_echo_filter.is_some_and(|filter| cutoff_seq <= filter.post_merge_seq)
-            {
-                scan_since = cutoff_seq;
-                continue;
+                let (cutoff_seq, has_more, delta) = Self::load_shrinking_sync_page_in_tx(
+                    tx.conn(),
+                    &candidates,
+                    scan_since,
+                    content_since,
+                    clock.current_seq,
+                    &opts,
+                )
+                .await?;
+                if delta.is_empty()
+                    && has_more
+                    && cutoff_seq > scan_since
+                    && opts.echo_filter.is_some_and(|filter| cutoff_seq <= filter.post_merge_seq)
+                {
+                    scan_since = cutoff_seq;
+                    continue;
+                }
+                break Some((cutoff_seq, has_more, delta));
             }
-            break (cutoff_seq, has_more, delta);
         };
-        let collection_memberships_digest = if !has_more && !reset_required {
-            Self::load_collection_memberships_digest_in_tx(
-                tx.conn(),
-                digest_cache_key,
-                self.memberships_digest_cache,
-            )
-            .await?
-        } else {
-            None
-        };
-        let remaining_counts = if has_more && !reset_required {
-            Some(Self::load_remaining_counts_in_tx(tx.conn(), cutoff_seq).await?)
-        } else {
-            None
-        };
-        tx.commit().await?;
 
-        Ok(PeerSyncResponse {
-            server_peer_id: SERVER_PEER_ID.to_owned(),
-            sync_seq: cutoff_seq,
-            server_hlc: opts.server_hlc,
-            sync_timestamp: opts.now,
-            has_more,
-            reset_required,
-            reset_reason,
-            active_peers,
-            entries: delta.entries,
-            collection_entries: delta.collection_entries,
-            collection_generators: delta.collection_generators,
-            consumption_log: delta.consumption_log,
-            comparisons: delta.comparisons,
-            tombstones: delta.tombstones,
-            boards: delta.boards,
-            board_item_states: delta.board_item_states,
-            feed_links: delta.feed_links,
-            entry_links: delta.entry_links,
-            collection_memberships_digest,
-            server_head_seq: Some(clock.current_seq),
-            remaining_counts,
-            accepts_gzip_requests: Some(true),
-        })
+        self.finish_peer_sync_response(tx, &clock, opts, reset_reason, active_peers, page).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn load_shrinking_sync_page_in_tx(
         conn: &mut SqliteConnection,
         candidates: &[SyncCandidateRow],
         effective_since: i64,
         content_since: i64,
         current_seq: i64,
-        max_page_changes: usize,
-        page_budget: usize,
-        now: UtcDateTime,
-        echo_filter: Option<&EchoSkipFilter>,
+        opts: &OutgoingSyncOptions<'_>,
     ) -> Result<(i64, bool, SyncPageDelta)> {
         let (mut cutoff_seq, mut has_more, mut used_bytes) = compute_sync_page_cutoff(
             candidates,
             effective_since,
             current_seq,
-            max_page_changes,
-            page_budget,
+            opts.max_page_changes,
+            opts.page_budget,
         );
         let mut distinct_seqs = distinct_candidate_seqs_up_to(candidates, cutoff_seq);
         let non_public_feed_ids = Self::load_non_public_feed_ids_in_tx(conn).await?;
@@ -583,19 +627,17 @@ impl SyncRepo<'_> {
         let delta = loop {
             let can_shrink = distinct_seqs.len() > 1;
             let stub_budget =
-                if can_shrink { Some(page_budget.saturating_sub(used_bytes)) } else { None };
-            if let Some(page) = Self::load_sync_page_delta_in_tx(
-                conn,
+                if can_shrink { Some(opts.page_budget.saturating_sub(used_bytes)) } else { None };
+            let window = SyncPageWindow {
                 effective_since,
                 content_since,
                 cutoff_seq,
                 stub_budget,
-                now,
-                &non_public_feed_ids,
-                echo_filter,
-            )
-            .await?
-            {
+                now: opts.now,
+                non_public_feed_ids: &non_public_feed_ids,
+                echo_filter: opts.echo_filter,
+            };
+            if let Some(page) = Self::load_sync_page_delta_in_tx(conn, &window).await? {
                 break page;
             }
             let next_len = (distinct_seqs.len() / 2).max(1);
@@ -706,36 +748,59 @@ impl SyncRepo<'_> {
         Ok(SyncCollectionMembershipsSnapshot { sync_seq, digest, collections })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn finish_empty_peer_sync_response(
+    async fn finish_peer_sync_response(
+        &self,
         mut tx: crate::db::ReadTx<'_>,
-        sync_seq: i64,
-        server_hlc: String,
-        now: UtcDateTime,
+        clock: &SyncClockRow,
+        opts: OutgoingSyncOptions<'_>,
         reset_reason: Option<SyncResetReason>,
         active_peers: Vec<PeerNode>,
-        digest_cache_key: MembershipDigestCacheKey,
-        digest_cache: &MembershipDigestCache,
+        page: Option<(i64, bool, SyncPageDelta)>,
     ) -> Result<PeerSyncResponse> {
-        let collection_memberships_digest = if reset_reason.is_some() {
-            None
-        } else {
+        let reset_required = reset_reason.is_some();
+        let (sync_seq, has_more, delta) =
+            page.unwrap_or_else(|| (clock.current_seq, false, SyncPageDelta::default()));
+        let collection_memberships_digest = if !has_more && !reset_required {
             Self::load_collection_memberships_digest_in_tx(
                 tx.conn(),
-                digest_cache_key,
-                digest_cache,
+                clock.digest_cache_key(),
+                self.memberships_digest_cache,
             )
             .await?
+        } else {
+            None
+        };
+        let remaining_counts = if has_more && !reset_required {
+            Some(Self::load_remaining_counts_in_tx(tx.conn(), sync_seq).await?)
+        } else {
+            None
         };
         tx.commit().await?;
-        Ok(empty_peer_sync_response(
+
+        Ok(PeerSyncResponse {
+            server_peer_id: SERVER_PEER_ID.to_owned(),
             sync_seq,
-            server_hlc,
-            now,
+            server_hlc: opts.server_hlc,
+            sync_timestamp: opts.now,
+            has_more,
+            reset_required,
             reset_reason,
             active_peers,
+            entries: delta.entries,
+            collection_entries: delta.collection_entries,
+            collection_generators: delta.collection_generators,
+            consumption_log: delta.consumption_log,
+            comparisons: delta.comparisons,
+            tombstones: delta.tombstones,
+            boards: delta.boards,
+            board_item_states: delta.board_item_states,
+            feed_links: delta.feed_links,
+            entry_links: delta.entry_links,
             collection_memberships_digest,
-        ))
+            server_head_seq: Some(clock.current_seq),
+            remaining_counts,
+            accepts_gzip_requests: Some(true),
+        })
     }
 
     async fn load_collection_memberships_digest_in_tx(
@@ -838,28 +903,25 @@ impl SyncRepo<'_> {
         Ok(rows)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    async fn load_sync_page_delta_in_tx(
+    async fn load_raw_sync_page_delta_in_tx(
         conn: &mut SqliteConnection,
-        effective_since: i64,
-        content_since: i64,
-        cutoff_seq: i64,
-        stub_budget: Option<usize>,
-        now: UtcDateTime,
-        non_public_feed_ids: &HashSet<String>,
-        echo_filter: Option<&EchoSkipFilter>,
-    ) -> Result<Option<SyncPageDelta>> {
+        window: &SyncPageWindow<'_>,
+    ) -> Result<RawSyncPageDelta> {
         let mut collection_entries = Self::load_outgoing_collection_entries_in_tx(
             conn,
-            effective_since,
-            cutoff_seq,
-            echo_filter,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
         )
         .await?;
-        let mut collection_generators =
-            Self::load_outgoing_generators_in_tx(conn, effective_since, cutoff_seq, echo_filter)
-                .await?;
-        filter_non_public_feed_generators(non_public_feed_ids, &mut collection_generators);
+        let mut collection_generators = Self::load_outgoing_generators_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+        filter_non_public_feed_generators(window.non_public_feed_ids, &mut collection_generators);
         Self::append_missing_generator_memberships_in_tx(
             conn,
             &mut collection_entries,
@@ -867,112 +929,108 @@ impl SyncRepo<'_> {
         )
         .await?;
 
-        let mut consumption_log = Self::load_outgoing_consumption_log_in_tx(
+        let consumption_log = Self::load_outgoing_consumption_log_in_tx(
             conn,
-            effective_since,
-            cutoff_seq,
-            echo_filter,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
         )
         .await?;
-        let mut comparisons =
-            Self::load_comparisons_in_tx(conn, effective_since, cutoff_seq, echo_filter).await?;
-        let tombstones =
-            Self::load_outgoing_tombstones_in_tx(conn, effective_since, cutoff_seq, echo_filter)
-                .await?;
-        let mut feed_links =
-            Self::load_outgoing_feed_links_in_tx(conn, effective_since, cutoff_seq, echo_filter)
-                .await?;
-        let mut entry_links =
-            Self::load_outgoing_entry_links_in_tx(conn, effective_since, cutoff_seq, echo_filter)
-                .await?;
-        let mut raw_entries =
-            Self::load_outgoing_raw_entries_in_tx(conn, effective_since, cutoff_seq, echo_filter)
-                .await?;
-
-        filter_non_public_feed_refs(
-            non_public_feed_ids,
-            &mut collection_entries,
-            &mut consumption_log,
-            &mut comparisons,
-            &mut feed_links,
-            &mut entry_links,
-            &mut raw_entries,
-        );
-        let (pure_private_drop_ids, mut force_content_ids) =
-            Self::filter_pure_private_feed_entries_and_links_in_tx(
-                conn,
-                &mut raw_entries,
-                &mut entry_links,
-                non_public_feed_ids,
-            )
-            .await?;
-        let mut excluded_for_refs: HashSet<String> = non_public_feed_ids.clone();
-        excluded_for_refs.extend(pure_private_drop_ids);
-
-        let Some((future_ref_ids, gen_ref_ids)) = Self::append_referenced_entries_in_tx(
+        let comparisons = Self::load_comparisons_in_tx(
             conn,
-            &mut raw_entries,
-            &excluded_for_refs,
-            &collection_entries,
-            &collection_generators,
-            &consumption_log,
-            &comparisons,
-            &feed_links,
-            &entry_links,
-            cutoff_seq,
-            stub_budget,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
         )
-        .await?
-        else {
-            return Ok(None);
-        };
-        force_content_ids.extend(gen_ref_ids);
-
-        let (entries, skipped_feed_ids) = Self::hydrate_outgoing_entries(
+        .await?;
+        let tombstones = Self::load_outgoing_tombstones_in_tx(
             conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+        let feed_links = Self::load_outgoing_feed_links_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+        let entry_links = Self::load_outgoing_entry_links_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+        let raw_entries = Self::load_outgoing_raw_entries_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+
+        Ok(RawSyncPageDelta {
             raw_entries,
-            &future_ref_ids,
-            content_since,
-            &force_content_ids,
-            None,
-        )
-        .await?;
-        if !skipped_feed_ids.is_empty() {
-            collection_entries.retain(|ce| {
-                !skipped_feed_ids.contains(&ce.collection_id)
-                    && !skipped_feed_ids.contains(&ce.entry_id)
-            });
-            feed_links.retain(|fl| {
-                !skipped_feed_ids.contains(&fl.feed_a_id)
-                    && !skipped_feed_ids.contains(&fl.feed_b_id)
-            });
-            entry_links.retain(|el| {
-                !skipped_feed_ids.contains(&el.entry_a_id)
-                    && !skipped_feed_ids.contains(&el.entry_b_id)
-            });
-        }
-        let (boards, board_item_states) = Self::load_outgoing_boards_and_states_in_tx(
-            conn,
-            effective_since,
-            content_since,
-            cutoff_seq,
-            now,
-            echo_filter,
-        )
-        .await?;
-
-        Ok(Some(SyncPageDelta {
-            entries,
             collection_entries,
             collection_generators,
             consumption_log,
             comparisons,
             tombstones,
-            boards,
-            board_item_states,
             feed_links,
             entry_links,
-        }))
+        })
+    }
+
+    async fn load_sync_page_delta_in_tx(
+        conn: &mut SqliteConnection,
+        window: &SyncPageWindow<'_>,
+    ) -> Result<Option<SyncPageDelta>> {
+        let mut draft = Self::load_raw_sync_page_delta_in_tx(conn, window).await?;
+        draft.filter_non_public_feed_refs(window.non_public_feed_ids);
+        let (pure_private_drop_ids, mut force_content_ids) =
+            Self::filter_pure_private_feed_entries_and_links_in_tx(
+                conn,
+                &mut draft.raw_entries,
+                &mut draft.entry_links,
+                window.non_public_feed_ids,
+            )
+            .await?;
+        let mut excluded_for_refs: HashSet<String> = window.non_public_feed_ids.clone();
+        excluded_for_refs.extend(pure_private_drop_ids);
+
+        let Some((future_ref_ids, gen_ref_ids)) =
+            Self::append_referenced_entries_in_tx(conn, &mut draft, &excluded_for_refs, window)
+                .await?
+        else {
+            return Ok(None);
+        };
+        force_content_ids.extend(gen_ref_ids);
+
+        let raw_entries = std::mem::take(&mut draft.raw_entries);
+        let (entries, skipped_feed_ids) = Self::hydrate_outgoing_entries(
+            conn,
+            raw_entries,
+            &future_ref_ids,
+            window.content_since,
+            &force_content_ids,
+            None,
+        )
+        .await?;
+        draft.retain_excluding_entries(&skipped_feed_ids);
+        let (boards, board_item_states) = Self::load_outgoing_boards_and_states_in_tx(
+            conn,
+            window.effective_since,
+            window.content_since,
+            window.cutoff_seq,
+            window.now,
+            window.echo_filter,
+        )
+        .await?;
+
+        Ok(Some(draft.into_delta(entries, boards, board_item_states)))
     }
 
     async fn load_sequenced_outgoing_in_tx<T>(
@@ -1519,30 +1577,22 @@ impl SyncRepo<'_> {
     /// Ensures every outgoing child record on this page has its referenced `entries` present
     /// (bundling generator target entries regardless of `sync_seq` and fetching future-seq stubs
     /// for other child references). Returns `Ok(None)` if required stubs overflow `stub_budget`.
-    #[allow(clippy::too_many_arguments)]
     async fn append_referenced_entries_in_tx(
         conn: &mut SqliteConnection,
-        raw_entries: &mut Vec<RawSyncEntryRow>,
+        draft: &mut RawSyncPageDelta,
         excluded_ids: &HashSet<String>,
-        collection_entries: &[SyncCollectionEntryRecord],
-        collection_generators: &[SyncCollectionGeneratorRecord],
-        consumption_log: &[SyncConsumptionLogRecord],
-        comparisons: &[SyncComparisonRecord],
-        feed_links: &[SyncFeedLinkRecord],
-        entry_links: &[SyncEntryLinkRecord],
-        cutoff_seq: i64,
-        stub_budget: Option<usize>,
+        window: &SyncPageWindow<'_>,
     ) -> Result<Option<(HashSet<String>, HashSet<String>)>> {
         let mut state = RefEntryBundleState {
-            present_ids: raw_entries.iter().map(|r| r.id.clone()).collect(),
+            present_ids: draft.raw_entries.iter().map(|r| r.id.clone()).collect(),
             future_ref_ids: HashSet::new(),
             excluded_ids,
-            cutoff_seq,
-            remaining_stub_budget: stub_budget,
+            cutoff_seq: window.cutoff_seq,
+            remaining_stub_budget: window.stub_budget,
         };
         let mut gen_ref_ids: HashSet<String> = HashSet::new();
         let generator_entry_refs =
-            collect_missing_generator_entry_ids(&state, collection_generators);
+            collect_missing_generator_entry_ids(&state, &draft.collection_generators);
         if !generator_entry_refs.is_empty() {
             let Some((extra_gen, used_gen)) = Self::fetch_referenced_entries_in_tx(
                 conn,
@@ -1556,19 +1606,10 @@ impl SyncRepo<'_> {
             };
             state.consume_fetched(&extra_gen, used_gen);
             gen_ref_ids.extend(extra_gen.iter().map(|r| r.id.clone()));
-            raw_entries.extend(extra_gen);
+            draft.raw_entries.extend(extra_gen);
         }
 
-        let missing_refs = collect_missing_referenced_entry_ids(
-            &state,
-            raw_entries,
-            collection_entries,
-            collection_generators,
-            consumption_log,
-            comparisons,
-            feed_links,
-            entry_links,
-        );
+        let missing_refs = draft.collect_missing_referenced_entry_ids(&state);
         if !missing_refs.is_empty() {
             let Some((extra, used)) = Self::fetch_referenced_entries_in_tx(
                 conn,
@@ -1582,11 +1623,11 @@ impl SyncRepo<'_> {
             };
             state.consume_fetched(&extra, used);
             let next_merge_targets = collect_missing_merge_targets(&extra, &state);
-            raw_entries.extend(extra);
+            draft.raw_entries.extend(extra);
 
             if !Self::follow_future_merge_targets_in_tx(
                 conn,
-                raw_entries,
+                &mut draft.raw_entries,
                 &mut state,
                 next_merge_targets,
             )
@@ -2877,40 +2918,6 @@ const fn resolve_sync_reset_reason(
     None
 }
 
-fn empty_peer_sync_response(
-    sync_seq: i64,
-    server_hlc: String,
-    sync_timestamp: UtcDateTime,
-    reset_reason: Option<SyncResetReason>,
-    active_peers: Vec<PeerNode>,
-    collection_memberships_digest: Option<String>,
-) -> PeerSyncResponse {
-    PeerSyncResponse {
-        server_peer_id: SERVER_PEER_ID.to_owned(),
-        sync_seq,
-        server_hlc,
-        sync_timestamp,
-        has_more: false,
-        reset_required: reset_reason.is_some(),
-        reset_reason,
-        active_peers,
-        entries: Vec::new(),
-        collection_entries: Vec::new(),
-        collection_generators: Vec::new(),
-        consumption_log: Vec::new(),
-        comparisons: Vec::new(),
-        tombstones: Vec::new(),
-        boards: Vec::new(),
-        board_item_states: Vec::new(),
-        feed_links: Vec::new(),
-        entry_links: Vec::new(),
-        collection_memberships_digest,
-        server_head_seq: Some(sync_seq),
-        remaining_counts: None,
-        accepts_gzip_requests: Some(true),
-    }
-}
-
 fn compute_sync_page_cutoff(
     candidates: &[SyncCandidateRow],
     effective_since: i64,
@@ -3010,41 +3017,6 @@ fn filter_non_public_feed_generators(
     }
 }
 
-fn filter_non_public_feed_refs(
-    non_public_feed_ids: &HashSet<String>,
-    collection_entries: &mut Vec<SyncCollectionEntryRecord>,
-    consumption_log: &mut Vec<SyncConsumptionLogRecord>,
-    comparisons: &mut Vec<SyncComparisonRecord>,
-    feed_links: &mut Vec<SyncFeedLinkRecord>,
-    entry_links: &mut Vec<SyncEntryLinkRecord>,
-    raw_entries: &mut Vec<RawSyncEntryRow>,
-) {
-    if non_public_feed_ids.is_empty() {
-        return;
-    }
-    collection_entries.retain(|ce| {
-        !non_public_feed_ids.contains(&ce.collection_id)
-            && !non_public_feed_ids.contains(&ce.entry_id)
-    });
-    consumption_log.retain(|log| !non_public_feed_ids.contains(&log.entry_id));
-    comparisons.retain(|comp| {
-        !comp
-            .scope_collection_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|id| non_public_feed_ids.contains(id))
-            && !comp.ordering.iter().flatten().any(|id| non_public_feed_ids.contains(id.trim()))
-    });
-    feed_links.retain(|fl| {
-        !non_public_feed_ids.contains(&fl.feed_a_id) && !non_public_feed_ids.contains(&fl.feed_b_id)
-    });
-    entry_links.retain(|el| {
-        !non_public_feed_ids.contains(&el.entry_a_id)
-            && !non_public_feed_ids.contains(&el.entry_b_id)
-    });
-    raw_entries.retain(|row| !non_public_feed_ids.contains(&row.id));
-}
-
 fn merge_chain_depth(start_id: &str, targets_by_id: &HashMap<&str, &str>) -> usize {
     let mut depth = 0usize;
     let mut cur = start_id;
@@ -3125,63 +3097,6 @@ fn collect_missing_merge_targets(
         {
             missing.insert(target.to_owned());
         }
-    }
-    missing.into_iter().collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_missing_referenced_entry_ids(
-    state: &RefEntryBundleState<'_>,
-    raw_entries: &[RawSyncEntryRow],
-    collection_entries: &[SyncCollectionEntryRecord],
-    collection_generators: &[SyncCollectionGeneratorRecord],
-    consumption_log: &[SyncConsumptionLogRecord],
-    comparisons: &[SyncComparisonRecord],
-    feed_links: &[SyncFeedLinkRecord],
-    entry_links: &[SyncEntryLinkRecord],
-) -> Vec<String> {
-    let mut missing = HashSet::new();
-    let mut push_ref = |id: &str| {
-        if state.is_missing_selectable(id) {
-            missing.insert(id.trim().to_owned());
-        }
-    };
-
-    for row in raw_entries {
-        if let Some(ref target) = row.merged_into_id {
-            push_ref(target);
-        }
-    }
-    for ce in collection_entries {
-        push_ref(&ce.collection_id);
-        push_ref(&ce.entry_id);
-    }
-    for g in collection_generators {
-        push_ref(&g.collection_id);
-        if let Some(ref cur) = g.current_entry_id {
-            push_ref(cur);
-        }
-    }
-    for log in consumption_log {
-        push_ref(&log.entry_id);
-    }
-    for comp in comparisons {
-        if let Some(ref sc) = comp.scope_collection_id {
-            push_ref(sc);
-        }
-        for group in &comp.ordering {
-            for eid in group {
-                push_ref(eid);
-            }
-        }
-    }
-    for fl in feed_links {
-        push_ref(&fl.feed_a_id);
-        push_ref(&fl.feed_b_id);
-    }
-    for el in entry_links {
-        push_ref(&el.entry_a_id);
-        push_ref(&el.entry_b_id);
     }
     missing.into_iter().collect()
 }

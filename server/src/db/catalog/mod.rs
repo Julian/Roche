@@ -17,7 +17,7 @@ mod tests;
 
 #[cfg(test)]
 pub use collections::derive_manual_collection_slug_and_id;
-pub use consumption::remove_from_want_queues_in_tx;
+pub use consumption::{SyncedConsumptionLog, remove_from_want_queues_in_tx};
 pub use entries::CatalogSearchOptions;
 pub use models::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
@@ -31,7 +31,7 @@ pub use models::{
     BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput, BatchGeneratorInput,
     BatchLogInput, ConsumptionLogRow,
 };
-pub use rankings::CollectionSearchFilter;
+pub use rankings::{CollectionBandQuery, CollectionSearchFilter};
 pub use roche_core::identity_norm::{
     normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
 };

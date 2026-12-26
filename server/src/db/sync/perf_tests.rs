@@ -17,7 +17,7 @@ use super::{
     CachedMembershipDigest, MembershipDigestCache, MembershipDigestCacheKey,
     merge_out::{
         LIVE_COLLECTION_MEMBERS_AFTER_SQL, LIVE_COLLECTION_MEMBERS_FIRST_SQL,
-        LIVE_MANUAL_COLLECTION_IDS_SQL, PROBE_OUTGOING_CANDIDATES_SQL,
+        LIVE_MANUAL_COLLECTION_IDS_SQL, OutgoingSyncOptions, PROBE_OUTGOING_CANDIDATES_SQL,
         bind_probe_outgoing_candidates,
     },
 };
@@ -895,7 +895,7 @@ async fn test_membership_digest_cache_hits_invalidations_and_naive_parity() {
     assert_eq!(d0_hit, d0);
     assert_eq!(db.sync().memberships_digest_cache.stats(), (1, 1));
 
-    // Also verify `collect_peer_sync_response_in_tx_cached` hits the cache directly.
+    // Also verify `collect_peer_sync_response_in_tx_with_options` hits the cache directly.
     {
         let head_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
             .fetch_one(pool)
@@ -904,15 +904,20 @@ async fn test_membership_digest_cache_hits_invalidations_and_naive_parity() {
         let tx = crate::db::begin_read(pool).await.unwrap();
         let cached_resp = db
             .sync()
-            .collect_peer_sync_response_in_tx_cached(
+            .collect_peer_sync_response_in_tx_with_options(
                 tx,
-                head_seq,
-                100,
-                usize::MAX,
-                String::new(),
-                now,
-                None,
-                0,
+                OutgoingSyncOptions {
+                    requested_since_seq: head_seq,
+                    max_page_changes: 100,
+                    page_budget: usize::MAX,
+                    server_hlc: String::new(),
+                    now,
+                    forced_reset_reason: None,
+                    peer_resync_min_retained_seq: 0,
+                    peer_paging_floor_seq: 0,
+                    peer_paging_target_seq: 0,
+                    echo_filter: None,
+                },
             )
             .await
             .unwrap();
