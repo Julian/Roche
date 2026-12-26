@@ -466,11 +466,6 @@ internal fun InboxUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String
         excludeEntryId = activeAudioEntryId,
     )
 
-internal fun QueueUiState.isEntryInQueue(entryId: String): Boolean = entryId in catalog.wantEntryIds
-
-internal fun QueueUiState.isEntryInAudioUpNext(entryId: String): Boolean =
-    entryId in audioQueueEntryIds
-
 internal fun QueueUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
     findNextQueuedAudioEntry(
         entriesById = entryById,

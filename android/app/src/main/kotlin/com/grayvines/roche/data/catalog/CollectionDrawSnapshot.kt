@@ -15,9 +15,7 @@ import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.externalIdentifierUrl
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.model.EntryKind
-import kotlinx.serialization.Serializable
 
-@Serializable
 data class CollectionDrawSnapshot(
     val collectionId: String = "",
     val collectionSlug: String = "",

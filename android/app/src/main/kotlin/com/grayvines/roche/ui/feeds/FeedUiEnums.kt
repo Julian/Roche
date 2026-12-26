@@ -32,13 +32,3 @@ enum class FeedTypeFilter(val label: String, val emptyStateNoun: String = label)
             ARXIV -> FeedType.ARXIV
         }
 }
-
-enum class FeedListFilter(val label: String) {
-    ALL("All"),
-    UNREAD("New"),
-    ERRORS("Errors"),
-    RSS("RSS"),
-    PODCAST("Podcasts"),
-    YOUTUBE("YouTube"),
-    ARXIV("arXiv"),
-}

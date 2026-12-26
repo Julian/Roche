@@ -1,18 +1,16 @@
 package com.grayvines.roche.data.dearrow
 
-import com.grayvines.roche.core.coreJson
-import com.grayvines.roche.core.readBoundedText
-import com.grayvines.roche.core.runCatchingIgnoring
-import com.grayvines.roche.core.writeBytesAtomicallyToFile
+import com.grayvines.roche.core.BoundedJsonDiskCache
 import java.io.File
 import kotlinx.serialization.Serializable
 import uniffi.roche_core.DeArrowBranding
 
 private const val DISK_CACHE_VERSION = 1
-internal const val MAX_DISK_BUCKETS = 512
+private const val MAX_DISK_BUCKETS = 512
 private const val MAX_DISK_CACHE_CHARS = 8 * 1024 * 1024
 private const val DISK_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L
 private const val CACHE_FILE_NAME = "dearrow_branding_cache.json"
+private const val BUCKETS_FIELD_NAME = "buckets"
 
 @Serializable
 internal data class PersistedDeArrowBranding(
@@ -56,92 +54,30 @@ internal data class PersistedDeArrowBucket(
     val entries: Map<String, PersistedDeArrowBranding> = emptyMap(),
 )
 
-@Serializable
-private data class PersistedDeArrowEnvelope(
-    val version: Int = DISK_CACHE_VERSION,
-    val buckets: Map<String, PersistedDeArrowBucket> = emptyMap(),
-)
-
 internal class DeArrowDiskCache(
-    private val cacheDir: File?,
-    private val maxCacheChars: Int = MAX_DISK_CACHE_CHARS,
+    cacheDir: File?,
+    maxCacheChars: Int = MAX_DISK_CACHE_CHARS,
 ) {
-    private val cacheFile: File?
-        get() = cacheDir?.let { File(it, CACHE_FILE_NAME) }
+    private val store =
+        BoundedJsonDiskCache(
+            cacheDir = cacheDir,
+            fileName = CACHE_FILE_NAME,
+            version = DISK_CACHE_VERSION,
+            entriesFieldName = BUCKETS_FIELD_NAME,
+            valueSerializer = PersistedDeArrowBucket.serializer(),
+            maxEntries = MAX_DISK_BUCKETS,
+            maxCacheChars = maxCacheChars,
+            timestampMs = { it.fetchedAtMs },
+            maxAgeMs = { DISK_RETENTION_MS },
+        )
 
-    fun load(nowMs: Long = System.currentTimeMillis()): Map<String, PersistedDeArrowBucket> {
-        val file = cacheFile?.takeIf { it.isFile } ?: return emptyMap()
-        val parsed = runCatching {
-            val raw = file.inputStream().use { input -> readBoundedText(input, maxCacheChars) }
-            coreJson.decodeFromString(PersistedDeArrowEnvelope.serializer(), raw)
-        }
-            .getOrNull()
-        if (parsed == null || parsed.version != DISK_CACHE_VERSION) {
-            return emptyMap()
-        }
-        return pruneAndBoundBuckets(parsed.buckets, nowMs)
-    }
+    fun load(nowMs: Long = System.currentTimeMillis()): Map<String, PersistedDeArrowBucket> =
+        store.load(nowMs)
 
     fun save(
         buckets: Map<String, PersistedDeArrowBucket>,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        val dir = cacheDir ?: return
-        val target = File(dir, CACHE_FILE_NAME)
-        val ordered = pruneAndSortBuckets(buckets, nowMs)
-        runCatchingIgnoring {
-            val encoded = encodeWithinCharLimit(ordered)
-            writeBytesAtomicallyToFile(encoded.toByteArray(Charsets.UTF_8), target)
-        }
+        store.save(buckets, nowMs)
     }
-
-    private fun encodeWithinCharLimit(
-        newestFirst: List<Map.Entry<String, PersistedDeArrowBucket>>
-    ): String {
-        val full = encodeBuckets(newestFirst)
-        if (full.length <= maxCacheChars) {
-            return full
-        }
-        var low = 0
-        var high = newestFirst.size
-        var bestEncoded = encodeBuckets(emptyList())
-        while (low < high) {
-            val mid = low + (high - low + 1) / 2
-            val candidate = encodeBuckets(newestFirst.subList(0, mid))
-            if (candidate.length <= maxCacheChars) {
-                bestEncoded = candidate
-                low = mid
-            } else {
-                high = mid - 1
-            }
-        }
-        return bestEncoded
-    }
-
-    private fun encodeBuckets(entries: List<Map.Entry<String, PersistedDeArrowBucket>>): String =
-        coreJson.encodeToString(
-            PersistedDeArrowEnvelope.serializer(),
-            PersistedDeArrowEnvelope(
-                version = DISK_CACHE_VERSION,
-                buckets = entries.associate { it.key to it.value },
-            ),
-        )
-
-    private fun pruneAndSortBuckets(
-        buckets: Map<String, PersistedDeArrowBucket>,
-        nowMs: Long,
-    ): List<Map.Entry<String, PersistedDeArrowBucket>> =
-        buckets.entries
-            .filter { (_, bucket) ->
-                val ageMs = nowMs - bucket.fetchedAtMs
-                ageMs in 0L..DISK_RETENTION_MS
-            }
-            .sortedByDescending { it.value.fetchedAtMs }
-            .take(MAX_DISK_BUCKETS)
-
-    private fun pruneAndBoundBuckets(
-        buckets: Map<String, PersistedDeArrowBucket>,
-        nowMs: Long,
-    ): Map<String, PersistedDeArrowBucket> =
-        pruneAndSortBuckets(buckets, nowMs).associate { it.key to it.value }
 }

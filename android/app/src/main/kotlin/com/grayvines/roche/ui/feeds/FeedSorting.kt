@@ -12,38 +12,6 @@ private const val SUBTITLE_SEPARATOR = " · "
 internal fun filterAndSortFeeds(
     activeFeeds: List<FeedItem>,
     archivedFeeds: List<FeedItem>,
-    filter: FeedListFilter,
-    sortOrder: FeedSortOrder,
-    showArchived: Boolean,
-): List<FeedItem> {
-    val status =
-        when (filter) {
-            FeedListFilter.UNREAD -> FeedStatusFilter.UNREAD
-            FeedListFilter.ERRORS -> FeedStatusFilter.ERRORS
-            else -> FeedStatusFilter.ALL
-        }
-    val type =
-        when (filter) {
-            FeedListFilter.RSS -> FeedTypeFilter.RSS
-            FeedListFilter.PODCAST -> FeedTypeFilter.PODCAST
-            FeedListFilter.YOUTUBE -> FeedTypeFilter.YOUTUBE
-            FeedListFilter.ARXIV -> FeedTypeFilter.ARXIV
-            else -> FeedTypeFilter.ALL
-        }
-    return filterAndSortFeeds(
-        activeFeeds = activeFeeds,
-        archivedFeeds = archivedFeeds,
-        statusFilter = status,
-        typeFilter = type,
-        searchQuery = "",
-        sortOrder = sortOrder,
-        showArchived = showArchived,
-    )
-}
-
-internal fun filterAndSortFeeds(
-    activeFeeds: List<FeedItem>,
-    archivedFeeds: List<FeedItem>,
     statusFilter: FeedStatusFilter,
     typeFilter: FeedTypeFilter,
     searchQuery: String = "",

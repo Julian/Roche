@@ -26,8 +26,6 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
-import com.grayvines.roche.ui.shell.isEntryInAudioUpNext
-import com.grayvines.roche.ui.shell.isEntryInQueue
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,10 +121,10 @@ class UnifiedQueueAndInProgressTest {
         diaryStatusFilter: ConsumptionStatus?,
         bookId: String,
     ) {
-        assertTrue(migrated.isEntryInQueue("art-prog"))
-        assertFalse(migrated.isEntryInAudioUpNext("art-prog"))
+        assertTrue("art-prog" in migrated.catalog.wantEntryIds)
+        assertFalse("art-prog" in migrated.audioQueueEntryIds)
         assertEquals(listOf("ep-audio"), migrated.queueEntries.map { it.id })
-        assertTrue(migrated.isEntryInAudioUpNext("ep-audio"))
+        assertTrue("ep-audio" in migrated.audioQueueEntryIds)
         assertEquals(setOf("art-prog", bookId), migrated.inProgressItems.map { it.entryId }.toSet())
         assertTrue(
             migrated.inProgressItems.any {
@@ -150,7 +148,7 @@ class UnifiedQueueAndInProgressTest {
             state.undoEvent?.kind is UndoActionKind.RestoreCollectionEntry
         }
         val afterToggleOff =
-            viewModel.queueState.first { state -> !state.isEntryInQueue("art-prog") }
+            viewModel.queueState.first { state -> "art-prog" !in state.catalog.wantEntryIds }
         assertFalse("art-prog" in afterToggleOff.catalog.wantToReadEntryIds)
 
         viewModel.dispatch(MainAction.SkipStartedEntry(bookId))
@@ -167,7 +165,7 @@ class UnifiedQueueAndInProgressTest {
             WANT_TO_READ_COLLECTION_ID in
                 env.repository.catalog.findWantCollectionsForEntry("art-prog")
         )
-        assertTrue(afterToggleOn.isEntryInQueue("art-prog"))
+        assertTrue("art-prog" in afterToggleOn.catalog.wantEntryIds)
     }
 
     private suspend fun seedActiveStartedFixture() {
@@ -425,7 +423,7 @@ class UnifiedQueueAndInProgressTest {
             withViewModel { vm ->
                 vm.queueState.first {
                     "ep-audio" in it.catalog.wantToReadEntryIds &&
-                        it.isEntryInAudioUpNext("ep-audio")
+                        "ep-audio" in it.audioQueueEntryIds
                 }
                 vm.dispatch(MainAction.CompleteWantEntry("ep-audio", rankImmediately = false))
                 val finishedState =
@@ -436,7 +434,7 @@ class UnifiedQueueAndInProgressTest {
                 val ep = requireNotNull(env.repository.inbox.loadInboxEntry("ep-audio"))
                 assertTrue(ep.isArchived)
                 assertTrue(ep.isFinished)
-                assertFalse(finishedState.isEntryInAudioUpNext("ep-audio"))
+                assertFalse("ep-audio" in finishedState.audioQueueEntryIds)
             }
         }
 

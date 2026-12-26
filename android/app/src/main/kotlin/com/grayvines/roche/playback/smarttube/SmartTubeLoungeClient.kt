@@ -123,23 +123,6 @@ internal class SmartTubeLoungeClient(
         screenMutex(device.screenId).withLock { refreshTokenLocked(device) }
 
     suspend fun checkAvailability(
-        loungeToken: String,
-        screenId: String? = null,
-    ): Boolean {
-        if (loungeToken.isBlank()) return false
-        val response =
-            postForm(
-                url = GET_AVAILABILITY_URL,
-                formParams = mapOf(PARAM_LOUNGE_TOKEN to loungeToken),
-            )
-        return response.statusCode in HTTP_OK_MIN..HTTP_OK_MAX &&
-            SmartTubeLoungeParser.parseAvailabilityResponse(
-                body = response.body,
-                expectedScreenId = screenId,
-            )
-    }
-
-    suspend fun checkAvailability(
         device: PairedSmartTubeDevice,
         onTokenRefreshed: (suspend (PairedSmartTubeDevice) -> Unit)? = null,
     ): Pair<PairedSmartTubeDevice, Boolean> =

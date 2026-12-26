@@ -1,33 +1,13 @@
 package com.grayvines.roche.data
 
-import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.data.local.InboxItemRow
-import com.grayvines.roche.data.local.ItemTagRow
-import com.grayvines.roche.data.local.TagRow
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
-
-internal fun groupSortedTagNamesByItemId(
-    tags: List<TagRow>,
-    itemTags: List<ItemTagRow>,
-): Map<String, List<String>> {
-    val tagsById = tags.associateBy { it.id }
-    return itemTags
-        .groupBy(
-            keySelector = { it.itemId },
-            valueTransform = { tagsById[it.tagId]?.name },
-        )
-        .mapValues { (_, names) ->
-            names
-                .filterNotNull()
-                .sortedWith(compareBy<String, String>(SORT_TITLE_COMPARATOR) { it }.thenBy { it })
-        }
-}
 
 internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry =
     InboxEntry(

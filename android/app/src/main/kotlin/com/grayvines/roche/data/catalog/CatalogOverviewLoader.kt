@@ -127,7 +127,6 @@ internal suspend fun loadCatalogOverviewSnapshot(
         consumedCount = diaryConsumedCount,
         globalTiers = globalTiers,
         generators = generatorStates,
-        comparisonCount = dao.countComparisons(),
         wantToReadPreview = wantToReadPreview,
         wantToReadEntryIds = wantToReadEntryIds,
         starredEntryIds = starredEntryIds,

@@ -257,7 +257,6 @@ data class CatalogSnapshot(
     val consumedCount: Int = 0,
     val globalTiers: GlobalTierIndex = GlobalTierIndex(),
     val generators: List<CollectionGeneratorState> = emptyList(),
-    val comparisonCount: Int = 0,
     val wantToReadPreview: List<RankedCatalogEntry> = emptyList(),
     val wantToReadEntryIds: Set<String> = wantToReadPreview.mapTo(HashSet()) { it.entry.id },
     val starredEntryIds: Set<String> = emptySet(),

@@ -108,15 +108,6 @@ interface FeedDao {
     suspend fun getTagByName(name: String): TagRow?
 
     @Query(
-        "SELECT ce.entryId AS itemId, ce.collectionId AS tagId " +
-            "FROM collection_entries ce " +
-            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
-            "WHERE cs.role = 'tag' AND e.mergedIntoId IS NULL"
-    )
-    suspend fun getAllItemTags(): List<ItemTagRow>
-
-    @Query(
         "SELECT e.title FROM collection_entries ce " +
             "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
             "INNER JOIN entries e ON e.id = cs.collectionId " +

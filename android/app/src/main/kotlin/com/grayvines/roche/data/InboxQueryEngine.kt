@@ -162,8 +162,8 @@ internal fun extractSearchMatchSnippet(entry: InboxEntry, rawQuery: String): Str
     val candidates =
         listOfNotNull(
             entry.contentText?.takeIf { it.isNotBlank() },
-            entry.summary?.let { stripBasicHtmlTags(it) }?.takeIf { it.isNotBlank() },
-            entry.contentHtml?.let { stripBasicHtmlTags(it) }?.takeIf { it.isNotBlank() },
+            entry.summary?.let(::cleanSearchSnippetText)?.takeIf { it.isNotBlank() },
+            entry.contentHtml?.let(::cleanSearchSnippetText)?.takeIf { it.isNotBlank() },
         )
     for (source in candidates) {
         val normalizedSource = source.replace(WHITESPACE_REGEX, " ").trim()
@@ -196,8 +196,6 @@ private fun findSnippetNeedle(
     }
     return null
 }
-
-private fun stripBasicHtmlTags(raw: String): String = cleanSearchSnippetText(raw)
 
 private const val MIN_SNIPPET_QUERY_LEN = 2
 private const val SNIPPET_CONTEXT_RADIUS = 48

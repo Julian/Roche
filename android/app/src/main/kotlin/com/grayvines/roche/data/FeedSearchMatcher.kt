@@ -41,11 +41,7 @@ private data class RankedFeedMatch(
     val tier: Int,
 )
 
-internal data class MatchedFeedIds(
-    val allTermsFeedIds: Set<String> = emptySet(),
-    val anyTermFeedIds: Set<String> = emptySet(),
-    val perTermFeedIds: List<Set<String>> = emptyList(),
-)
+internal data class MatchedFeedIds(val perTermFeedIds: List<Set<String>> = emptyList())
 
 private val FEED_BROWSE_COMPARATOR: Comparator<FeedItem> =
     compareByDescending<FeedItem> { it.isActive }
@@ -59,8 +55,6 @@ private val RANKED_FEED_MATCH_COMPARATOR: Comparator<RankedFeedMatch> =
         .thenBy(SORT_TITLE_COMPARATOR) { it.cleanTitle }
         .thenBy { it.feed.title }
         .thenBy { it.feed.id }
-
-internal fun tokenizeFeedSearchQuery(rawQuery: String): List<String> = tokenizeSearchQuery(rawQuery)
 
 internal fun matchesFeedSearch(feed: FeedItem, rawQuery: String): Boolean {
     if (cleanSearchQuery(rawQuery).isEmpty()) return true
@@ -92,42 +86,27 @@ internal fun findMatchingFeedIdsByTitle(
         return MatchedFeedIds(perTermFeedIds = List(foldedTokens.size) { emptySet() })
     }
     val perTermSets = List(foldedTokens.size) { HashSet<String>() }
-    val anyTermSet = HashSet<String>()
-    val allTermsSet = HashSet<String>()
     for (feed in feeds) {
-        recordFeedTitleMatches(feed, foldedTokens, perTermSets, anyTermSet, allTermsSet)
+        recordFeedTitleMatches(feed, foldedTokens, perTermSets)
     }
-    return MatchedFeedIds(
-        allTermsFeedIds = allTermsSet,
-        anyTermFeedIds = anyTermSet,
-        perTermFeedIds = perTermSets,
-    )
+    return MatchedFeedIds(perTermFeedIds = perTermSets)
 }
 
 private fun recordFeedTitleMatches(
     feed: FeedRow,
     foldedTokens: List<String>,
     perTermSets: List<MutableSet<String>>,
-    anyTermSet: MutableSet<String>,
-    allTermsSet: MutableSet<String>,
 ) {
     val haystacks = realTitleHaystacks(feed.title, feed.url)
     if (haystacks.isEmpty()) return
-    var matchedAll = true
     for (index in foldedTokens.indices) {
         val token = foldedTokens[index]
-        val matched =
+        if (
             token.isNotEmpty() &&
                 haystacks.any { haystack -> containsCollectionSearchToken(haystack, token) }
-        if (matched) {
+        ) {
             perTermSets[index].add(feed.id)
-            anyTermSet.add(feed.id)
-        } else {
-            matchedAll = false
         }
-    }
-    if (matchedAll) {
-        allTermsSet.add(feed.id)
     }
 }
 

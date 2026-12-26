@@ -366,7 +366,7 @@ class CatalogEpCacheTest {
                     }
                 }
             try {
-                val (catalogEmission1, catalogSnap1) =
+                val (catalogEmission1, _) =
                     withContext(Dispatchers.Default) {
                         withTimeout(5_000L) { catalogLatest.filterNotNull().first() }
                     }
@@ -376,6 +376,8 @@ class CatalogEpCacheTest {
                     }
                 val inboxLoads1 = repository.domainStreams.inboxLoadCount.get()
                 val inboxStampBeforeComp = dao.getRepositoryStamp().toInboxInputStamp()
+                val comparisonCountBefore = dao.countComparisons()
+                val epGlobalBeforeComp = catalog.epCacheStats.globalRecomputes
 
                 // 1. Comparison-only write updates active catalog collector without rebuilding
                 // active inbox collector
@@ -385,11 +387,13 @@ class CatalogEpCacheTest {
                         withTimeout(5_000L) {
                             catalogLatest.filterNotNull().first { (count, snap) ->
                                 count > catalogEmission1 &&
-                                    snap.comparisonCount == catalogSnap1.comparisonCount + 1
+                                    fixture.movie3 in snap.globalTiers.tierByComparedEntryId
                             }
                         }
                     }
-                assertEquals(catalogSnap1.comparisonCount + 1, catalogSnap2.comparisonCount)
+                assertEquals(comparisonCountBefore + 1, dao.countComparisons())
+                assertTrue(fixture.movie3 in catalogSnap2.globalTiers.tierByComparedEntryId)
+                assertTrue(catalog.epCacheStats.globalRecomputes > epGlobalBeforeComp)
                 assertEquals(inboxStampBeforeComp, dao.getRepositoryStamp().toInboxInputStamp())
                 assertEquals(inboxLoads1, repository.domainStreams.inboxLoadCount.get())
 

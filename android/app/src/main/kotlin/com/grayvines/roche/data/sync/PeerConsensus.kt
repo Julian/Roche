@@ -65,19 +65,6 @@ internal fun shouldPeerPollBoard(
         forceLocalForNonPublic = true,
     )
 
-internal fun shouldPeerPollBoard(
-    localPeerId: String,
-    activePeers: List<PeerNodeDto>,
-    board: BoardEntity,
-    nowInstant: Instant,
-): Boolean =
-    shouldPeerPollBoard(
-        localPeerId = localPeerId,
-        activePeers = activePeers,
-        board = board,
-        nowEpochSeconds = nowInstant.epochSecond,
-    )
-
 private const val POLL_CACHE_NS_FEED = "feed"
 private const val POLL_CACHE_NS_BOARD = "board"
 
