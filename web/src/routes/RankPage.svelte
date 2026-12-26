@@ -1323,9 +1323,7 @@
     .settled-focus-head :global(.settled-focus-thumb) {
       min-height: 4.25rem;
     }
-  }
 
-  @media (max-width: 600px) {
     .rank-card {
       --row-thumb-width: 4.5rem;
       --row-thumb-placeholder-size: 1.3rem;

@@ -84,12 +84,4 @@
     flex-direction: column;
     gap: 0.15rem;
   }
-
-  .field-hint {
-    margin: 0.15rem 0 0;
-    font-size: 0.78rem;
-    line-height: 1.4;
-    color: var(--ink-soft);
-    overflow-wrap: break-word;
-  }
 </style>

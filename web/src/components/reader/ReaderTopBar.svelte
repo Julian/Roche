@@ -196,13 +196,6 @@
     text-decoration: underline;
   }
 
-  .reader-header :global(.title-ext-mark) {
-    font-size: 0.52em;
-    vertical-align: 0.28em;
-    margin-left: 0.24em;
-    color: var(--ink-faint);
-  }
-
   .reader-meta-row {
     display: flex;
     flex-wrap: wrap;

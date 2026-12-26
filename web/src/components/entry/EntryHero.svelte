@@ -559,13 +559,6 @@
     text-decoration: underline;
   }
 
-  .title-ext-mark {
-    font-size: 0.52em;
-    vertical-align: 0.28em;
-    margin-left: 0.24em;
-    color: var(--ink-faint);
-  }
-
   .entry-byline {
     display: flex;
     flex-wrap: wrap;

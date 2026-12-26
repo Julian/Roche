@@ -526,6 +526,57 @@
   }
 </script>
 
+{#snippet feedSide(
+  feedId: string,
+  title: string,
+  feedType: FeedType,
+  thumbnailUrl: string | null,
+  faviconCandidates: string[],
+)}
+  <span class="feed-link-side">
+    <FeedListAvatar
+      {title}
+      {feedType}
+      {thumbnailUrl}
+      {faviconCandidates}
+      size="sm"
+    />
+    <a class="feed-link-name" href={`/?status=all&feed=${encodeURIComponent(feedId)}`}>
+      {title}
+    </a>
+    <span class="badge badge-kind">{feedTypeLabel(feedType)}</span>
+  </span>
+{/snippet}
+
+{#snippet feedPair(
+  pair: FeedLinkView | FeedLinkSuggestionView,
+  titleA: string,
+  titleB: string,
+  badgeText: string,
+  badgeClass?: string,
+)}
+  <div class="feed-link-pair">
+    {@render feedSide(
+      pair.feed_a_id,
+      titleA,
+      pair.feed_a_type,
+      pair.feed_a_thumbnail_url,
+      pair.feed_a_favicon_candidates,
+    )}
+    <span class="feed-link-sep" aria-hidden="true">↔</span>
+    {@render feedSide(
+      pair.feed_b_id,
+      titleB,
+      pair.feed_b_type,
+      pair.feed_b_thumbnail_url,
+      pair.feed_b_favicon_candidates,
+    )}
+    <span class={badgeClass ? `badge ${badgeClass}` : 'badge'}>
+      {badgeText}
+    </span>
+  </div>
+{/snippet}
+
 {#if shouldRenderPanel}
   <section class="feed-links-panel" aria-labelledby="roche-feed-links-heading">
     <div class="feed-links-header">
@@ -706,44 +757,13 @@
                     feed_b_type: s.feed_b_type,
                   })}
                   <li class="feed-link-row is-suggestion">
-                    <div class="feed-link-pair">
-                      <span class="feed-link-side">
-                        <FeedListAvatar
-                          title={titleA}
-                          feedType={s.feed_a_type}
-                          thumbnailUrl={s.feed_a_thumbnail_url}
-                          faviconCandidates={s.feed_a_favicon_candidates}
-                          size="sm"
-                        />
-                        <a
-                          class="feed-link-name"
-                          href={`/?status=all&feed=${encodeURIComponent(s.feed_a_id)}`}
-                        >
-                          {titleA}
-                        </a>
-                        <span class="badge badge-kind">{feedTypeLabel(s.feed_a_type)}</span>
-                      </span>
-                      <span class="feed-link-sep" aria-hidden="true">↔</span>
-                      <span class="feed-link-side">
-                        <FeedListAvatar
-                          title={titleB}
-                          feedType={s.feed_b_type}
-                          thumbnailUrl={s.feed_b_thumbnail_url}
-                          faviconCandidates={s.feed_b_favicon_candidates}
-                          size="sm"
-                        />
-                        <a
-                          class="feed-link-name"
-                          href={`/?status=all&feed=${encodeURIComponent(s.feed_b_id)}`}
-                        >
-                          {titleB}
-                        </a>
-                        <span class="badge badge-kind">{feedTypeLabel(s.feed_b_type)}</span>
-                      </span>
-                      <span class="badge badge-reason">
-                        {formatFeedMatchReason(s.reason, s.observed_cross_links)}
-                      </span>
-                    </div>
+                    {@render feedPair(
+                      s,
+                      titleA,
+                      titleB,
+                      formatFeedMatchReason(s.reason, s.observed_cross_links),
+                      'badge-reason',
+                    )}
 
                     <div class="feed-link-actions">
                       <button
@@ -796,44 +816,12 @@
                   })}
                   {@const ytSide = resolveYoutubeSideFeed(link)}
                   <li class="feed-link-row">
-                    <div class="feed-link-pair">
-                      <span class="feed-link-side">
-                        <FeedListAvatar
-                          title={titleA}
-                          feedType={link.feed_a_type}
-                          thumbnailUrl={link.feed_a_thumbnail_url}
-                          faviconCandidates={link.feed_a_favicon_candidates}
-                          size="sm"
-                        />
-                        <a
-                          class="feed-link-name"
-                          href={`/?status=all&feed=${encodeURIComponent(link.feed_a_id)}`}
-                        >
-                          {titleA}
-                        </a>
-                        <span class="badge badge-kind">{feedTypeLabel(link.feed_a_type)}</span>
-                      </span>
-                      <span class="feed-link-sep" aria-hidden="true">↔</span>
-                      <span class="feed-link-side">
-                        <FeedListAvatar
-                          title={titleB}
-                          feedType={link.feed_b_type}
-                          thumbnailUrl={link.feed_b_thumbnail_url}
-                          faviconCandidates={link.feed_b_favicon_candidates}
-                          size="sm"
-                        />
-                        <a
-                          class="feed-link-name"
-                          href={`/?status=all&feed=${encodeURIComponent(link.feed_b_id)}`}
-                        >
-                          {titleB}
-                        </a>
-                        <span class="badge badge-kind">{feedTypeLabel(link.feed_b_type)}</span>
-                      </span>
-                      <span class="badge">
-                        {link.origin === 'auto' ? 'Auto' : 'Manual'}
-                      </span>
-                    </div>
+                    {@render feedPair(
+                      link,
+                      titleA,
+                      titleB,
+                      link.origin === 'auto' ? 'Auto' : 'Manual',
+                    )}
 
                     <div class="feed-link-actions">
                       {#if ytSide}

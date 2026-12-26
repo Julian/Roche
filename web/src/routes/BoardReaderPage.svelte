@@ -14,7 +14,6 @@
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow, deriveDeArrowToggleState } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import {
     formatClockDuration,
     formatCommentsLabel,
@@ -38,6 +37,7 @@
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
+  import ReaderFallbackCard from '../components/reader/ReaderFallbackCard.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
   import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
   import ReaderTopBar from '../components/reader/ReaderTopBar.svelte';
@@ -110,16 +110,18 @@
     const primary = dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl;
     return ytFb && ytFb !== primary ? ytFb : null;
   });
-  const fallbackPreviewImg = createFallbackImageState({
-    getSrc: () => (!hasProse && !showVideoHero ? (dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl) : null),
-    getFallbackSrc: () => (!hasProse && !showVideoHero ? (dearrowState?.fallbackThumbnailUrl ?? null) : null),
-    sanitize: safeUsableArtworkUrl,
-    onPrimaryFailed: (failedSrc) => {
-      if (!showVideoHero) {
-        failedHeroThumbSrc = failedSrc;
-      }
-    },
-  });
+  let fallbackPreviewThumbUrl = $derived(
+    !hasProse && !showVideoHero ? (dearrowState?.thumbnailUrl ?? basePreviewThumbnailUrl) : null,
+  );
+  let fallbackPreviewFallbackThumbUrl = $derived(
+    !hasProse && !showVideoHero ? (dearrowState?.fallbackThumbnailUrl ?? null) : null,
+  );
+  let hasFallbackPreviewCandidate = $derived(
+    Boolean(
+      safeUsableArtworkUrl(fallbackPreviewThumbUrl) ||
+        safeUsableArtworkUrl(fallbackPreviewFallbackThumbUrl),
+    ),
+  );
   let linkedDurationSeconds = $derived(data?.view.linked_entry?.duration ?? null);
   let linkedDurationDisplay = $derived(formatClockDuration(linkedDurationSeconds));
   let linkedReadProgress = $derived(
@@ -128,7 +130,7 @@
   let dearrowToggle = $derived(
     deriveDeArrowToggleState(dearrowState, {
       showTitle: true,
-      showThumbnail: (showVideoHero && !videoEmbedActive) || fallbackPreviewImg.hasAnyCandidate,
+      showThumbnail: (showVideoHero && !videoEmbedActive) || hasFallbackPreviewCandidate,
       failedThumbnailSrc: failedHeroThumbSrc,
     }),
   );
@@ -751,83 +753,7 @@
       </div>
     {:else if showVideoHero}
       {#if data.fallback_summary_html || (discHref && discHref !== itemHref)}
-        <section class="board-reader-fallback board-video-notes" aria-label="Video story context">
-          {#if data.fallback_summary_html}
-            <div class="fallback-summary reader-prose">
-              {@html data.fallback_summary_html}
-            </div>
-          {/if}
-          {#if discHref && discHref !== itemHref}
-            <div class="flex-row">
-              <a
-                class="btn btn-ghost"
-                href={discHref}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
-              </a>
-            </div>
-          {/if}
-        </section>
-      {/if}
-    {:else}
-      <section class="board-reader-fallback" aria-label="External story summary">
-        {#if fallbackPreviewImg.hasImage && fallbackPreviewImg.activeSrc}
-          {#key fallbackPreviewImg.activeSrc}
-            {@const expectedSrc = fallbackPreviewImg.activeSrc}
-            <figure class="fallback-preview-figure">
-              {#if itemHref}
-                <a
-                  class="fallback-preview-link"
-                  href={itemHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  tabindex="-1"
-                  aria-hidden="true"
-                >
-                  <img
-                    class="fallback-preview-img"
-                    src={expectedSrc}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    referrerpolicy="no-referrer"
-                    onerror={() => fallbackPreviewImg.handleError(expectedSrc)}
-                  />
-                </a>
-              {:else}
-                <img
-                  class="fallback-preview-img"
-                  src={expectedSrc}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  referrerpolicy="no-referrer"
-                  onerror={() => fallbackPreviewImg.handleError(expectedSrc)}
-                />
-              {/if}
-            </figure>
-          {/key}
-        {/if}
-        <div class="fallback-kicker">{fallbackCopy.kicker}</div>
-        <p class="fallback-msg">{fallbackCopy.message}</p>
-        {#if data.fallback_summary_html}
-          <div class="fallback-summary reader-prose">
-            {@html data.fallback_summary_html}
-          </div>
-        {/if}
-        <div class="flex-row">
-          {#if itemHref}
-            <a
-              class="btn btn-primary"
-              href={itemHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {fallbackCopy.primaryLabel} ↗
-            </a>
-          {/if}
+        {#snippet videoNotesActions()}
           {#if discHref && discHref !== itemHref}
             <a
               class="btn btn-ghost"
@@ -838,13 +764,61 @@
               Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
             </a>
           {/if}
-          {#if data.view.fallback_reason === 'fetch_failed'}
-            <button type="button" class="btn btn-ghost" onclick={() => void loadBoardReader()}>
-              Retry Extraction
-            </button>
-          {/if}
-        </div>
-      </section>
+        {/snippet}
+        <ReaderFallbackCard
+          class="board-reader-fallback board-video-notes"
+          ariaLabel="Video story context"
+          subtle
+          summaryHtml={data.fallback_summary_html}
+          actions={discHref && discHref !== itemHref ? videoNotesActions : undefined}
+        />
+      {/if}
+    {:else}
+      {#snippet externalFallbackActions()}
+        {#if itemHref}
+          <a
+            class="btn btn-primary"
+            href={itemHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {fallbackCopy.primaryLabel} ↗
+          </a>
+        {/if}
+        {#if discHref && discHref !== itemHref}
+          <a
+            class="btn btn-ghost"
+            href={discHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
+          </a>
+        {/if}
+        {#if data?.view.fallback_reason === 'fetch_failed'}
+          <button type="button" class="btn btn-ghost" onclick={() => void loadBoardReader()}>
+            Retry Extraction
+          </button>
+        {/if}
+      {/snippet}
+      <ReaderFallbackCard
+        class="board-reader-fallback"
+        ariaLabel="External story summary"
+        thumbnailUrl={fallbackPreviewThumbUrl}
+        fallbackThumbnailUrl={fallbackPreviewFallbackThumbUrl}
+        previewHref={itemHref}
+        onPrimaryThumbnailFailed={(failedSrc) => {
+          if (!showVideoHero) {
+            failedHeroThumbSrc = failedSrc;
+          }
+        }}
+        kicker={fallbackCopy.kicker}
+        message={fallbackCopy.message}
+        summaryHtml={data.fallback_summary_html}
+        actions={itemHref || (discHref && discHref !== itemHref) || data.view.fallback_reason === 'fetch_failed'
+          ? externalFallbackActions
+          : undefined}
+      />
     {/if}
   {/if}
 
@@ -902,59 +876,5 @@
   .board-reader-feed-link:hover {
     color: var(--accent);
     text-decoration: underline;
-  }
-
-  .board-reader-fallback {
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-left: 3px solid var(--accent);
-    border-radius: 2px;
-    padding: 1.15rem 1.25rem;
-    margin: 0 0 1.5rem;
-  }
-
-  .fallback-kicker {
-    font-size: 0.72rem;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--accent);
-    margin-bottom: 0.4rem;
-  }
-
-  .fallback-msg {
-    margin: 0 0 0.85rem;
-    color: var(--ink-soft);
-    font-size: 0.94rem;
-  }
-
-  .fallback-summary {
-    margin-bottom: 0.9rem;
-    font-size: 0.94rem;
-  }
-
-  .fallback-preview-figure {
-    margin: 0 0 0.95rem;
-    max-width: 28rem;
-  }
-
-  .fallback-preview-link {
-    display: block;
-    text-decoration: none;
-  }
-
-  .fallback-preview-img {
-    display: block;
-    width: 100%;
-    max-height: 18rem;
-    aspect-ratio: 16 / 9;
-    object-fit: cover;
-    border-radius: 2px;
-    border: 1px solid var(--rule);
-    background: var(--paper);
-  }
-
-  .board-video-notes {
-    border-left-color: var(--rule);
   }
 </style>

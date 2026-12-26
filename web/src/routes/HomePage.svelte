@@ -961,6 +961,22 @@
     });
   }
 
+  function applyUnreadRemovalEffect(
+    item: Parameters<typeof computeUnreadRemovalEffect>[0],
+  ): void {
+    const removalEffect = computeUnreadRemovalEffect(item);
+    if (removalEffect.decrementGlobal) {
+      totalUnread = Math.max(0, totalUnread - 1);
+      refresh.adjustUnread(-1);
+    }
+    if (removalEffect.decrementFeedId) {
+      const removedFeedId = removalEffect.decrementFeedId;
+      feeds = feeds.map((f) =>
+        f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
+      );
+    }
+  }
+
   function handleInProgressTriageRemoved(id: string): void {
     const removed = homeData?.in_progress.find(
       (r) => (r.source === 'item' ? r.item.id : r.entry.id) === id,
@@ -975,19 +991,7 @@
     }
     // Also remove from stream immediately so the item doesn't ghost-flash below while reloading.
     items = items.filter((i) => i.id !== id);
-    const removalEffect = computeUnreadRemovalEffect(
-      removed?.source === 'item' ? removed.item : null,
-    );
-    if (removalEffect.decrementGlobal) {
-      totalUnread = Math.max(0, totalUnread - 1);
-      refresh.adjustUnread(-1);
-    }
-    if (removalEffect.decrementFeedId) {
-      const removedFeedId = removalEffect.decrementFeedId;
-      feeds = feeds.map((f) =>
-        f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
-      );
-    }
+    applyUnreadRemovalEffect(removed?.source === 'item' ? removed.item : null);
     void Promise.all([
       loadHomeWidgets(),
       loadFeedsAndTags(),
@@ -1034,17 +1038,7 @@
     pager.markExcluded(id);
     items = items.filter((i) => i.id !== id);
     if (statusParam === 'new') {
-      const removalEffect = computeUnreadRemovalEffect(removed);
-      if (removalEffect.decrementGlobal) {
-        totalUnread = Math.max(0, totalUnread - 1);
-        refresh.adjustUnread(-1);
-      }
-      if (removalEffect.decrementFeedId) {
-        const removedFeedId = removalEffect.decrementFeedId;
-        feeds = feeds.map((f) =>
-          f.id === removedFeedId ? { ...f, unread_count: Math.max(0, f.unread_count - 1) } : f,
-        );
-      }
+      applyUnreadRemovalEffect(removed);
     }
     if (action === 'finish' || action === 'restore' || removed?.in_want_to_read || wasInProgress) {
       void loadHomeWidgets();

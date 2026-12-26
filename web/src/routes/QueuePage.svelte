@@ -796,7 +796,7 @@
 
       <div class:is-reloading={loadingSort || loading} aria-busy={loadingSort || loading}>
       {#if hasActiveFilters && visibleQueues.length === 0 && visibleInProgress.length === 0}
-        <div class="queue-empty-filter">
+        <div class="empty-filter queue-empty-filter">
           <p class="empty mt-0 mb-sm">No queued items match your current filters.</p>
           <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
             Clear filters
@@ -1107,14 +1107,6 @@
 
   .queue-pill-strip {
     margin: 0.35rem 0 0;
-  }
-
-  .queue-empty-filter {
-    padding: 1.5rem 1.25rem;
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-radius: 2px;
-    margin: 0.5rem 0 1.5rem;
   }
 
   .queue-section {

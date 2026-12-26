@@ -548,7 +548,7 @@
         {#if data.all_total === 0}
           <p class="empty">No works in this list yet.</p>
         {:else if data.status_filter === 'engaged' && data.full_total === 0 && !tierParam && !kindParam && !qParam}
-          <div class="list-empty-filter">
+          <div class="empty-filter">
             <p class="empty mt-0 mb-sm">
               No started or finished works yet ({data.all_total} in list).
             </p>
@@ -560,7 +560,7 @@
             </a>
           </div>
         {:else}
-          <div class="list-empty-filter">
+          <div class="empty-filter">
             <p class="empty mt-0 mb-sm">No entries match the current filter.</p>
             {#if isFiltered || localFilter.trim().length > 0}
               <button
@@ -795,14 +795,6 @@
     padding-block: 0.28rem;
     padding-left: 0.55rem;
     font-size: 0.84rem;
-  }
-
-  .list-empty-filter {
-    padding: 1.25rem;
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-radius: 2px;
-    margin: 0.5rem 0 1.25rem;
   }
 
   .tier-bars {
