@@ -14,6 +14,10 @@ use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use thiserror::Error;
 
+pub use crate::http_head::{
+    HeadEndScanner, find_html_head_end, is_likely_utf16_text, looks_like_binary_payload,
+};
+
 /// Maximum number of stacked `Content-Encoding` layers permitted on a single HTTP response.
 const MAX_CONTENT_ENCODING_LAYERS: usize = 4;
 

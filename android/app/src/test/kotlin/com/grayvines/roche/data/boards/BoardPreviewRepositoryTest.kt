@@ -84,13 +84,35 @@ class BoardPreviewRepositoryTest {
                     )
                     .joinToString("\n")
 
-            val scanner = HtmlHeadEndScanner()
             val bytes = html.toByteArray(Charsets.UTF_8)
-            val found = scanner.advance(bytes, bytes.size)
+            val found = HtmlHeadEndScanner().use { scanner -> scanner.advance(bytes, bytes.size) }
             assertTrue(found > 0)
             val prefix = String(bytes, 0, found, Charsets.UTF_8)
             assertTrue(prefix.contains("""og:image"""))
             assertFalse(prefix.contains("<body>"))
+
+            // Incremental chunk-by-chunk feeding produces the exact same head boundary.
+            val chunkedFound =
+                HtmlHeadEndScanner().use { scanner ->
+                    var offset = -1
+                    var pos = 0
+                    while (pos < bytes.size && offset < 0) {
+                        val end = minOf(pos + 7, bytes.size)
+                        val chunk = bytes.copyOfRange(pos, end)
+                        offset = scanner.feedChunk(chunk, chunk.size)
+                        pos = end
+                    }
+                    offset
+                }
+            assertEquals(found, chunkedFound)
+
+            // Implicit <body> cutoff when </head> is omitted.
+            val implicitBodyHtml =
+                """<html><head><meta property="og:image" content="/implicit.webp"><body><p>Body</p></body></html>"""
+            val implicitBytes = implicitBodyHtml.toByteArray(Charsets.UTF_8)
+            val implicitFound =
+                HtmlHeadEndScanner().use { scanner -> scanner.feedChunk(implicitBytes) }
+            assertEquals(implicitBodyHtml.indexOf("<body>"), implicitFound)
 
             val drained =
                 drainHtmlHeadPrefix(
