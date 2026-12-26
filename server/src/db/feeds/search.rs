@@ -316,7 +316,16 @@ mod tests {
             )
             .await
             .unwrap();
-        feeds.update(&paused_prefix.id, None, None, Some(false), None, None).await.unwrap();
+        feeds
+            .update_with_options(
+                &paused_prefix.id,
+                crate::db::UpdateFeedParams {
+                    is_active: Some(false),
+                    ..crate::db::UpdateFeedParams::default()
+                },
+            )
+            .await
+            .unwrap();
         let substring_feed = feeds
             .create(
                 FeedType::Rss,

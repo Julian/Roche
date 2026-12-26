@@ -32,7 +32,7 @@ use crate::{
     db::{
         ActivityEntityType, BoardPollBatch, BoardPollCandidate, CollectionRole, ConsumptionStatus,
         ContentType, Db, DbError, EntryIdentifier, EntryKind, FeedType, InboxState,
-        UpsertEntryInput,
+        UpdateFeedParams, UpsertEntryInput,
     },
     domain::{AudioQueuePlacement, NewEpisodesAction},
 };
@@ -2019,11 +2019,14 @@ async fn test_private_feed_promotion_after_feed_deletion_and_private_to_public_u
     // Trigger all 4 visibility transitions:
     // (1) Delete `del_feed`
     assert!(db.feeds().delete(&del_feed.id).await.unwrap());
-    // (2) Update `upd_feed` URL to public via `FeedRepo::update`
+    // (2) Update `upd_feed` URL to public via `FeedRepo::update_with_options`
     let public_upd_url = Url::parse("https://public.example.org/now-public.xml").unwrap();
     assert!(
         db.feeds()
-            .update(&upd_feed.id, None, None, None, None, Some(&public_upd_url))
+            .update_with_options(
+                &upd_feed.id,
+                UpdateFeedParams { url: Some(&public_upd_url), ..UpdateFeedParams::default() },
+            )
             .await
             .unwrap()
     );
@@ -3207,7 +3210,13 @@ async fn test_private_feed_bulk_promotion_distinct_sync_seq_and_multipage_pagina
     // Trigger all 3 bulk/queue transitions.
     let public_url = Url::parse("https://public.example.org/bulk-upd.xml").unwrap();
     assert!(
-        db.feeds().update(&upd_feed.id, None, None, None, None, Some(&public_url)).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &upd_feed.id,
+                UpdateFeedParams { url: Some(&public_url), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
     );
     assert!(db.feeds().delete(&del_feed.id).await.unwrap());
     let _ = db

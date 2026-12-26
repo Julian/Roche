@@ -79,6 +79,16 @@ impl BoardReaderCache {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ListBoardItemsParams {
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+    pub include_dismissed: bool,
+    pub dismissed_only: bool,
+    pub live_more: bool,
+    pub live_offset: Option<usize>,
+}
+
 #[derive(Debug, Default, Clone, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CreateBoardRequest"))]
 pub struct CreateBoardInput {
@@ -368,17 +378,19 @@ impl BoardService<'_> {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn list_items(
         &self,
         board_id: &str,
-        page: Option<usize>,
-        per_page: Option<usize>,
-        include_dismissed: bool,
-        dismissed_only: bool,
-        live_more: bool,
-        live_offset: Option<usize>,
+        params: ListBoardItemsParams,
     ) -> Result<BoardItemsPage, AppError> {
+        let ListBoardItemsParams {
+            page,
+            per_page,
+            include_dismissed,
+            dismissed_only,
+            live_more,
+            live_offset,
+        } = params;
         let board = self.get(board_id).await?;
         let safe_per_page = per_page.unwrap_or(BOARD_DEFAULT_PAGE_SIZE).clamp(1, 90);
         let safe_page = page.unwrap_or(1).max(1);
@@ -1920,7 +1932,14 @@ Second paragraph of the abstract.</summary>
         // Second item with a different `#fragment` picks up the fresh preview from cache.
         let page = service
             .boards()
-            .list_items(&board.id, Some(1), Some(10), false, false, false, None)
+            .list_items(
+                &board.id,
+                ListBoardItemsParams {
+                    page: Some(1),
+                    per_page: Some(10),
+                    ..ListBoardItemsParams::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(

@@ -42,7 +42,7 @@ const MAX_BATCH_IDENTIFIERS_PER_ENTRY: usize = 32;
 /// Transaction-scoped lookup cache shared across operations within a single `WriteTx` to avoid
 /// redundant database lookups when applying large batches (e.g. thousands of songs and plays).
 #[derive(Debug, Default)]
-pub(super) struct BatchTxCache {
+pub struct BatchTxCache {
     pub resolved_refs: HashMap<String, String>,
     pub resolved_collection_refs: HashMap<String, String>,
     pub artist_ids: HashMap<String, String>,
@@ -250,15 +250,16 @@ impl CatalogRepo<'_> {
             &doc.entry
         };
 
-        let (entry_id, created) = Self::upsert_entry_with_created_cached_in_tx(
+        let (entry_id, created) = Self::upsert_entry_in_tx(
             tx,
             effective_entry,
             kind,
             title,
             now,
-            None,
-            None,
-            Some(cache),
+            super::UpsertEntryTxOptions {
+                cache: Some(cache),
+                ..super::UpsertEntryTxOptions::default()
+            },
         )
         .await?;
 
@@ -648,9 +649,18 @@ impl CatalogRepo<'_> {
             } else {
                 &item.entry
             };
-            let entry_id =
-                Self::upsert_entry_cached_in_tx(tx, entry_input, kind, title, now, Some(cache))
-                    .await?;
+            let (entry_id, _) = Self::upsert_entry_in_tx(
+                tx,
+                entry_input,
+                kind,
+                title,
+                now,
+                super::UpsertEntryTxOptions {
+                    cache: Some(cache),
+                    ..super::UpsertEntryTxOptions::default()
+                },
+            )
+            .await?;
             if let Some(key) = item.ref_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 ref_map.insert(key.to_owned(), entry_id.clone());
             }

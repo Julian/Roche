@@ -86,7 +86,14 @@ async fn test_youtube_channel_discovery_create_update_metadata_and_no_raw_html_f
     let source = FeedService::parse_source("@3Blue1Brown").unwrap();
     let created = svc
         .feeds()
-        .create(FeedType::Rss, source, Some("3Blue1Brown"), None, Some(true), None, None, None)
+        .create(
+            source,
+            CreateFeedInput {
+                title: Some("3Blue1Brown"),
+                include_shorts: Some(true),
+                ..CreateFeedInput::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(created.feed_type, FeedType::Youtube);
@@ -144,7 +151,10 @@ async fn test_youtube_channel_discovery_create_update_metadata_and_no_raw_html_f
     let broken_source = FeedService::parse_source(broken_handle_url).unwrap();
     let err = svc
         .feeds()
-        .create(FeedType::Youtube, broken_source, None, None, None, None, None, None)
+        .create(
+            broken_source,
+            CreateFeedInput { feed_type: FeedType::Youtube, ..CreateFeedInput::default() },
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::BadRequest(_)));
@@ -1757,11 +1767,7 @@ async fn test_youtube_create_backfill_and_avatar_refresh_populate_and_heal_chann
 
     // 1. Subscribing via @handle without an explicit title immediately sets the discovered channel title
     let source = FeedService::parse_source("@3Blue1Brown").unwrap();
-    let created = svc
-        .feeds()
-        .create(FeedType::Rss, source, None, None, None, None, None, None)
-        .await
-        .unwrap();
+    let created = svc.feeds().create(source, CreateFeedInput::default()).await.unwrap();
     assert_eq!(created.title.as_deref(), Some("3Blue1Brown"));
 
     // 2. Backfilling a YouTube feed whose feed_title was poisoned with its URL heals its title
@@ -1823,14 +1829,8 @@ async fn test_youtube_create_placeholder_title_and_consent_page_guard() {
     let created_with_url_title = svc
         .feeds()
         .create(
-            FeedType::Rss,
             FeedService::parse_source("@3Blue1Brown").unwrap(),
-            Some(&url_title),
-            None,
-            None,
-            None,
-            None,
-            None,
+            CreateFeedInput { title: Some(&url_title), ..CreateFeedInput::default() },
         )
         .await
         .unwrap();
@@ -2012,14 +2012,8 @@ async fn test_feed_create_opml_and_refresh_avatars_cover_all_feed_types() {
     let created_blog = svc
         .feeds()
         .create(
-            FeedType::Rss,
             FeedService::parse_source("https://essays.example.com/").unwrap(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            CreateFeedInput::default(),
         )
         .await
         .unwrap();
@@ -2123,14 +2117,8 @@ async fn test_slow_favicon_never_aborts_rss_discovery_and_refresh_avatars_surfac
     let created = svc
         .feeds()
         .create(
-            FeedType::Rss,
             FeedService::parse_source("https://slowicon.example.com/").unwrap(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            CreateFeedInput::default(),
         )
         .await
         .unwrap();

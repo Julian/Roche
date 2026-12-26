@@ -325,6 +325,35 @@ pub struct CreateFeedParams<'a> {
     pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UpdateFeedParams<'a> {
+    pub title: Option<&'a str>,
+    pub poll_interval: Option<i64>,
+    pub is_active: Option<bool>,
+    pub feed_type: Option<FeedType>,
+    pub url: Option<&'a Url>,
+    pub include_shorts: Option<bool>,
+    pub fetch_full_content: Option<bool>,
+    pub show_in_inbox: Option<bool>,
+    pub thumbnail_url: Option<&'a str>,
+    pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
+}
+
+impl UpdateFeedParams<'_> {
+    fn has_changes(&self, clean_thumb: Option<&str>) -> bool {
+        self.title.is_some()
+            || self.poll_interval.is_some()
+            || self.is_active.is_some()
+            || self.feed_type.is_some()
+            || self.url.is_some()
+            || self.include_shorts.is_some()
+            || self.fetch_full_content.is_some()
+            || self.show_in_inbox.is_some()
+            || clean_thumb.is_some()
+            || self.podcast_settings.is_some_and(|p| !p.is_empty())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BackfillVideoCandidate {
     pub title: String,
@@ -1136,60 +1165,13 @@ impl<'a> FeedRepo<'a> {
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    #[cfg(test)]
-    pub async fn update(
-        &self,
-        id: &str,
-        title: Option<&str>,
-        poll_interval: Option<i64>,
-        is_active: Option<bool>,
-        feed_type: Option<FeedType>,
-        url: Option<&Url>,
-    ) -> Result<bool> {
-        self.update_with_options(
-            id,
-            title,
-            poll_interval,
-            is_active,
-            feed_type,
-            url,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub async fn update_with_options(
         &self,
         id: &str,
-        title: Option<&str>,
-        poll_interval: Option<i64>,
-        is_active: Option<bool>,
-        feed_type: Option<FeedType>,
-        url: Option<&Url>,
-        include_shorts: Option<bool>,
-        fetch_full_content: Option<bool>,
-        show_in_inbox: Option<bool>,
-        thumbnail_url: Option<&str>,
-        podcast_settings: Option<&PodcastFeedSettingsPatch>,
+        params: UpdateFeedParams<'_>,
     ) -> Result<bool> {
-        let clean_thumb = thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
-        let has_podcast_patch = podcast_settings.is_some_and(|p| !p.is_empty());
-        if title.is_none()
-            && poll_interval.is_none()
-            && is_active.is_none()
-            && feed_type.is_none()
-            && url.is_none()
-            && include_shorts.is_none()
-            && fetch_full_content.is_none()
-            && show_in_inbox.is_none()
-            && clean_thumb.is_none()
-            && !has_podcast_patch
-        {
+        let clean_thumb = params.thumbnail_url.map(str::trim).filter(|s| !s.is_empty());
+        if !params.has_changes(clean_thumb) {
             return Ok(self.get(id).await?.is_some());
         }
 
@@ -1210,26 +1192,26 @@ impl<'a> FeedRepo<'a> {
         };
 
         let feed_hlc = tx.next_hlc().await?;
-        let target_url_for_title = url.map_or(existing.feed_url.as_str(), Url::as_str);
-        let effective_incoming_title = title.map(str::trim).filter(|t| {
+        let target_url_for_title = params.url.map_or(existing.feed_url.as_str(), Url::as_str);
+        let effective_incoming_title = params.title.map(str::trim).filter(|t| {
             !t.is_empty()
                 && !is_url_placeholder_feed_title(t, &existing.feed_url)
                 && !is_url_placeholder_feed_title(t, target_url_for_title)
         });
         let req = FeedUpdateRequest {
-            raw_title: title,
+            raw_title: params.title,
             effective_incoming_title,
-            poll_interval,
-            is_active,
-            feed_type,
-            include_shorts,
-            fetch_full_content,
-            show_in_inbox,
+            poll_interval: params.poll_interval,
+            is_active: params.is_active,
+            feed_type: params.feed_type,
+            include_shorts: params.include_shorts,
+            fetch_full_content: params.fetch_full_content,
+            show_in_inbox: params.show_in_inbox,
             clean_thumb,
-            podcast_settings,
+            podcast_settings: params.podcast_settings,
         };
 
-        let (current_feed_url, url_changed, mut mutated) = if let Some(new_url) = url
+        let (current_feed_url, url_changed, mut mutated) = if let Some(new_url) = params.url
             && new_url.as_str() != existing.feed_url
         {
             let new_url_str = new_url.as_str();
@@ -1943,16 +1925,7 @@ impl<'a> FeedRepo<'a> {
     pub async fn archive(&self, id: &str) -> Result<bool> {
         self.update_with_options(
             id,
-            None,
-            None,
-            Some(false),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            UpdateFeedParams { is_active: Some(false), ..UpdateFeedParams::default() },
         )
         .await
     }
@@ -1960,16 +1933,7 @@ impl<'a> FeedRepo<'a> {
     pub async fn unarchive(&self, id: &str) -> Result<bool> {
         self.update_with_options(
             id,
-            None,
-            None,
-            Some(true),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            UpdateFeedParams { is_active: Some(true), ..UpdateFeedParams::default() },
         )
         .await
     }
