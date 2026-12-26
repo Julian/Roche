@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -27,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -73,6 +73,7 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SkipDrawIcon
 import com.grayvines.roche.ui.components.WikipediaIcon
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -699,32 +700,21 @@ private fun CompactRankButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics { role = Role.Button },
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = colors.accentBlueFilled,
+        shape = RocheShapes.Control,
+        minHeight = 32.dp,
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+        modifier = modifier,
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 32.dp)
-                    .clip(shape)
-                    .background(colors.accentBlueFilled)
-                    .padding(horizontal = 13.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = "Finish & Rank",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = "Finish & Rank",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

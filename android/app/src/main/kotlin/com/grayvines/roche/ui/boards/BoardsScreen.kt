@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,9 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -104,16 +100,16 @@ import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheHeaderTitleSwitcher
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheInlineActionCue
+import com.grayvines.roche.ui.components.RocheInlineFilterBar
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.RocheMetaPill
-import com.grayvines.roche.ui.components.RocheMetaPillLabel
-import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheSwipeToDismissRow
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
+import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
@@ -596,10 +592,12 @@ private fun BoardsFilterDrawer(
         onDismiss = onDismiss,
         testTag = "board_filter_drawer",
     ) {
-        BoardInlineFilterBar(
+        RocheInlineFilterBar(
             query = filterQuery,
+            placeholder = "Filter loaded stories…",
+            inputTestTag = "board_filter_input",
+            clearTestTag = "board_filter_clear_btn",
             onQueryChange = { onAction(MainAction.UpdateBoardFilterQuery(it)) },
-            onClear = { onAction(MainAction.UpdateBoardFilterQuery("")) },
         )
         RocheFilterSection(title = "Stories") {
             FilterChipPill(
@@ -619,34 +617,6 @@ private fun BoardsFilterDrawer(
                     onAction(MainAction.SelectBoardStreamFilter(BoardStreamFilter.DISMISSED))
                 },
                 modifier = Modifier.testTag("board_filter_dismissed"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun BoardInlineFilterBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClear: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        RocheOutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Filter loaded stories…", fontSize = 13.sp) },
-            singleLine = true,
-            modifier = Modifier.weight(1f).testTag("board_filter_input"),
-        )
-        if (query.isNotEmpty()) {
-            HeaderActionButton(
-                label = "Clear",
-                onClick = onClear,
-                modifier = Modifier.testTag("board_filter_clear_btn"),
             )
         }
     }
@@ -1073,44 +1043,34 @@ private fun BoardQuickAddPresetChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
     val bg = if (isCreating) colors.accentBlue.copy(alpha = 0.14f) else colors.surface
     val border = if (isCreating) colors.accentBlue else colors.border
     val textColor = if (isCreating) colors.accentBlue else colors.textSecondary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(enabled = !isCreating, onClick = onClick)
-                .semantics { role = Role.Button },
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = bg,
+        borderColor = border,
+        shape = RocheShapes.Control,
+        enabled = !isCreating,
+        minHeight = 32.dp,
+        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+        horizontalSpacing = 6.dp,
+        modifier = modifier,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier =
-                Modifier.heightIn(min = 32.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(1.dp, border, shape)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-        ) {
-            if (isCreating) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.8.dp,
-                    color = colors.accentBlue,
-                )
-            }
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
+        if (isCreating) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.8.dp,
+                color = colors.accentBlue,
             )
         }
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1527,29 +1487,14 @@ private fun BoardStoryStatusBadgesRow(item: BoardItemView) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (item.isInFeed) {
-            val feedLabel =
-                item.linkedFeedTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf {
-                    it.isNotEmpty()
-                } ?: "In Feed"
-            RocheMetaPill(
-                textColor = colors.accentBlue,
+            BoardFeedBadgePill(
+                item = item,
                 modifier = Modifier.testTag("board_badge_feed_${item.externalId}"),
-            ) {
-                SiteFaviconBadge(
-                    faviconCandidates = item.linkedFeedFaviconCandidates,
-                    domain = item.displayDomain,
-                    title = feedLabel,
-                    feedType = item.linkedFeedType,
-                    size = 13.dp,
-                )
-                RocheMetaPillLabel(text = feedLabel, textColor = colors.accentBlue)
-            }
+            )
         }
         if (item.isFinished) {
-            RocheMetaPill(
-                text = "✓ Finished",
-                textColor = colors.accentVerdigris,
-                modifier = Modifier.testTag("board_badge_finished_${item.externalId}"),
+            BoardFinishedBadgePill(
+                modifier = Modifier.testTag("board_badge_finished_${item.externalId}")
             )
         }
         if (showProgress) {
@@ -1609,7 +1554,7 @@ private fun BoardStoryQuickActionButtons(
 ) {
     val colors = LocalRocheColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        BoardQueueQuickButton(
+        BoardQueueTogglePill(
             isInQueue = item.isInQueue,
             onClick = onToggleQueue,
             modifier = Modifier.testTag("board_queue_${item.externalId}"),
@@ -1663,7 +1608,6 @@ private fun BoardCommentsChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
     val compactCount = formatBoardCompactComments(commentCount)
     val a11yDesc =
         if (commentCount != null && commentCount > 0) {
@@ -1671,81 +1615,20 @@ private fun BoardCommentsChip(
         } else {
             "Open discussion"
         }
-    Box(
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = colors.surfaceElevated,
+        borderColor = colors.border,
+        contentDescription = a11yDesc,
         contentAlignment = Alignment.CenterStart,
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = a11yDesc
-                },
+        modifier = modifier,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier =
-                Modifier.heightIn(min = 28.dp)
-                    .clip(shape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.border, shape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clearAndSetSemantics {},
-        ) {
-            CommentBubbleIcon(tint = colors.accentEcru, size = 13.dp)
-            if (compactCount != null) {
-                Text(
-                    text = compactCount,
-                    color = colors.textSecondary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BoardQueueQuickButton(
-    isInQueue: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
-    val bg = if (isInQueue) colors.accentBlue.copy(alpha = 0.16f) else Color.Transparent
-    val border = if (isInQueue) colors.accentBlue.copy(alpha = 0.5f) else colors.border
-    val fg = if (isInQueue) colors.accentBlue else colors.textSecondary
-    val label = if (isInQueue) "✓ Queue" else "+ Queue"
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = if (isInQueue) "Remove from Queue" else "Add to Queue"
-                },
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 28.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(1.dp, border, shape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clearAndSetSemantics {},
-        ) {
+        CommentBubbleIcon(tint = colors.accentEcru, size = 13.dp)
+        if (compactCount != null) {
             Text(
-                text = label,
-                color = fg,
+                text = compactCount,
+                color = colors.textSecondary,
+                fontFamily = FontFamily.Monospace,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -1760,37 +1643,20 @@ private fun BoardRestoreQuickButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Small
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Restore story"
-                },
+    RocheTappablePill(
+        onClick = onClick,
+        backgroundColor = colors.accentBlue.copy(alpha = 0.12f),
+        borderColor = colors.accentBlue.copy(alpha = 0.45f),
+        contentDescription = "Restore story",
+        modifier = modifier,
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 28.dp)
-                    .clip(shape)
-                    .background(colors.accentBlue.copy(alpha = 0.12f))
-                    .border(1.dp, colors.accentBlue.copy(alpha = 0.45f), shape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .clearAndSetSemantics {},
-        ) {
-            Text(
-                text = "Restore",
-                color = colors.accentBlue,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = "Restore",
+            color = colors.accentBlue,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

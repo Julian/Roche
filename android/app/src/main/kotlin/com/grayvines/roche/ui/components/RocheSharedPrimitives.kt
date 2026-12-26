@@ -2,14 +2,20 @@
 
 package com.grayvines.roche.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -573,6 +579,85 @@ internal fun RocheStepperButton(
             fontSize = fontSize,
             fontWeight = fontWeight,
             modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun RocheVerticalRevealVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    edge: Alignment.Vertical = Alignment.Top,
+    content: @Composable () -> Unit,
+) {
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter =
+            expandVertically(animationSpec = motion.fastSpatialSpec(), expandFrom = edge) +
+                fadeIn(animationSpec = motion.fastEffectsSpec()),
+        exit =
+            shrinkVertically(animationSpec = motion.fastSpatialSpec(), shrinkTowards = edge) +
+                fadeOut(animationSpec = motion.fastEffectsSpec()),
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun RocheTappablePill(
+    onClick: () -> Unit,
+    backgroundColor: Color,
+    modifier: Modifier = Modifier,
+    borderColor: Color? = null,
+    shape: Shape = RocheShapes.Small,
+    enabled: Boolean = true,
+    contentDescription: String? = null,
+    contentAlignment: Alignment = Alignment.Center,
+    minHeight: Dp = 28.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+    horizontalSpacing: Dp = 4.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val touchTargetMod =
+        if (contentAlignment == Alignment.Center) {
+            Modifier.minimumInteractiveComponentSize()
+        } else {
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        }
+    val borderMod = if (borderColor != null) Modifier.border(1.dp, borderColor, shape) else Modifier
+    val innerSemMod = if (contentDescription != null) Modifier.clearAndSetSemantics {} else Modifier
+    val minHeightMod = if (minHeight > 0.dp) Modifier.heightIn(min = minHeight) else Modifier
+    Box(
+        contentAlignment = contentAlignment,
+        modifier =
+            modifier
+                .then(touchTargetMod)
+                .clip(shape)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    if (contentDescription != null) {
+                        this.contentDescription = contentDescription
+                    }
+                    if (!enabled) {
+                        disabled()
+                    }
+                },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+            modifier =
+                minHeightMod
+                    .clip(shape)
+                    .background(backgroundColor)
+                    .then(borderMod)
+                    .padding(contentPadding)
+                    .then(innerSemMod),
+            content = content,
         )
     }
 }
