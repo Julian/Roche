@@ -4,10 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -23,11 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +36,7 @@ import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.components.PredictiveBackDrawerContainer
 import com.grayvines.roche.ui.components.RocheCompactSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
+import com.grayvines.roche.ui.components.RocheStepperButton
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -181,10 +175,9 @@ private fun ReaderFontSizeStepper(
                 .border(1.dp, colors.border, shape)
                 .padding(horizontal = 2.dp),
     ) {
-        ReaderStepperButton(
+        RocheStepperButton(
             label = "A−",
             contentDescription = "Decrease font size",
-            testTag = "reader_font_smaller_btn",
             enabled = canDecrease,
             onClick = {
                 onAction(
@@ -193,6 +186,7 @@ private fun ReaderFontSizeStepper(
                     )
                 )
             },
+            modifier = Modifier.testTag("reader_font_smaller_btn"),
         )
         Text(
             text = "$pct%",
@@ -203,10 +197,9 @@ private fun ReaderFontSizeStepper(
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(min = 42.dp),
         )
-        ReaderStepperButton(
+        RocheStepperButton(
             label = "A+",
             contentDescription = "Increase font size",
-            testTag = "reader_font_larger_btn",
             enabled = canIncrease,
             onClick = {
                 onAction(
@@ -215,40 +208,7 @@ private fun ReaderFontSizeStepper(
                     )
                 )
             },
-        )
-    }
-}
-
-@Composable
-private fun ReaderStepperButton(
-    label: String,
-    contentDescription: String,
-    testTag: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val labelColor = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.45f)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RocheShapes.Small)
-                .clickable(enabled = enabled, onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    this.contentDescription = contentDescription
-                    if (!enabled) {
-                        disabled()
-                    }
-                }
-                .testTag(testTag),
-    ) {
-        Text(
-            text = label,
-            color = labelColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Normal,
+            modifier = Modifier.testTag("reader_font_larger_btn"),
         )
     }
 }

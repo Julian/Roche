@@ -40,6 +40,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -537,6 +538,76 @@ internal fun UnpinnedTabBackButton(
             size = 19.dp,
             modifier = Modifier.clearAndSetSemantics {},
         )
+    }
+}
+
+@Composable
+internal fun RocheStepperButton(
+    label: String,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 13.sp,
+    fontWeight: FontWeight = FontWeight.Normal,
+    fontFamily: FontFamily? = null,
+) {
+    val colors = LocalRocheColors.current
+    val labelColor = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.45f)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    this.contentDescription = contentDescription
+                },
+    ) {
+        Text(
+            text = label,
+            color = labelColor,
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+@Composable
+internal fun RocheInlineFilterBar(
+    query: String,
+    placeholder: String,
+    inputTestTag: String,
+    clearTestTag: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onClear: () -> Unit = { onQueryChange("") },
+    shape: Shape = RocheShapes.Control,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        RocheOutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text(placeholder, fontSize = 13.sp) },
+            singleLine = true,
+            shape = shape,
+            modifier = Modifier.weight(1f).testTag(inputTestTag),
+        )
+        if (query.isNotEmpty()) {
+            HeaderActionButton(
+                label = "Clear",
+                onClick = onClear,
+                modifier = Modifier.testTag(clearTestTag),
+            )
+        }
     }
 }
 

@@ -607,30 +607,14 @@ private fun LazyGridScope.youtubeBackfillFooterGridItem(
     state: InboxUiState,
     onAction: (MainAction) -> Unit,
 ) {
-    if (
-        !canBackfillYoutubeScope(
-            selectedFeed = selectedFeed,
-            activeFilter = state.activeFilter,
-            selectedTag = selectedTag,
-            isInitialLoading = state.isInitialLoading,
-            activeFormatFilter = state.activeFormatFilter,
-        )
-    ) {
-        return
-    }
-    val feed = selectedFeed ?: return
-    val cursor = state.feedBackfillCursors.cursorForFeed(feed.id, feed.url, feed.includeShorts)
-    val isBackfilling = state.backfillingFeedId == feed.id
+    val footer = resolveYoutubeBackfillFooterState(selectedFeed, selectedTag, state) ?: return
     item(
-        key = "yt_backfill_footer_${feed.id}",
+        key = "yt_backfill_footer_${footer.feedId}",
         span = { GridItemSpan(maxLineSpan) },
     ) {
         YoutubeBackfillFooter(
-            isLoading = isBackfilling,
-            isDisabled = state.backfillingFeedId != null && !isBackfilling,
-            hasMore = cursor?.hasMore != false,
-            lastFailed = cursor?.lastFailed == true,
-            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(feed.id)) },
+            footerState = footer,
+            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(footer.feedId)) },
         )
     }
 }

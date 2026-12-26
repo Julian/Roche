@@ -622,33 +622,51 @@ private fun InboxAutoLoadMoreEffect(
     }
 }
 
+internal data class YoutubeBackfillFooterState(
+    val feedId: String,
+    val isLoading: Boolean,
+    val isDisabled: Boolean,
+    val hasMore: Boolean,
+    val lastFailed: Boolean,
+)
+
+internal fun resolveYoutubeBackfillFooterState(
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+    state: InboxUiState,
+): YoutubeBackfillFooterState? {
+    val feed =
+        selectedFeed?.takeIf {
+            canBackfillYoutubeScope(
+                selectedFeed = it,
+                activeFilter = state.activeFilter,
+                selectedTag = selectedTag,
+                isInitialLoading = state.isInitialLoading,
+                activeFormatFilter = state.activeFormatFilter,
+            )
+        } ?: return null
+    val cursor = state.feedBackfillCursors.cursorForFeed(feed.id, feed.url, feed.includeShorts)
+    val isLoading = state.backfillingFeedId == feed.id
+    return YoutubeBackfillFooterState(
+        feedId = feed.id,
+        isLoading = isLoading,
+        isDisabled = state.backfillingFeedId != null && !isLoading,
+        hasMore = cursor?.hasMore != false,
+        lastFailed = cursor?.lastFailed == true,
+    )
+}
+
 private fun LazyListScope.youtubeBackfillFooterItem(
     selectedFeed: FeedItem?,
     selectedTag: String?,
     state: InboxUiState,
     onAction: (MainAction) -> Unit,
 ) {
-    if (
-        !canBackfillYoutubeScope(
-            selectedFeed = selectedFeed,
-            activeFilter = state.activeFilter,
-            selectedTag = selectedTag,
-            isInitialLoading = state.isInitialLoading,
-            activeFormatFilter = state.activeFormatFilter,
-        )
-    ) {
-        return
-    }
-    val feed = selectedFeed ?: return
-    val cursor = state.feedBackfillCursors.cursorForFeed(feed.id, feed.url, feed.includeShorts)
-    val isBackfilling = state.backfillingFeedId == feed.id
-    item(key = "yt_backfill_footer_${feed.id}") {
+    val footer = resolveYoutubeBackfillFooterState(selectedFeed, selectedTag, state) ?: return
+    item(key = "yt_backfill_footer_${footer.feedId}") {
         YoutubeBackfillFooter(
-            isLoading = isBackfilling,
-            isDisabled = state.backfillingFeedId != null && !isBackfilling,
-            hasMore = cursor?.hasMore != false,
-            lastFailed = cursor?.lastFailed == true,
-            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(feed.id)) },
+            footerState = footer,
+            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(footer.feedId)) },
         )
     }
 }
@@ -663,21 +681,7 @@ private fun InboxEmptyOrLoadingPane(
     if (state.isInitialLoading) {
         RocheTabLoadingState(label = "Loading inbox…", testTag = "inbox_loading_state")
     } else {
-        val youtubeFeed = selectedFeed?.takeIf {
-            canBackfillYoutubeScope(
-                selectedFeed = it,
-                activeFilter = state.activeFilter,
-                selectedTag = selectedTag,
-                isInitialLoading = state.isInitialLoading,
-                activeFormatFilter = state.activeFormatFilter,
-            )
-        }
-        val isBackfilling = youtubeFeed != null && state.backfillingFeedId == youtubeFeed.id
-        val cursor = youtubeFeed?.let {
-            state.feedBackfillCursors.cursorForFeed(it.id, it.url, it.includeShorts)
-        }
-        val hasMoreBackfill = cursor?.hasMore != false
-        val lastFailed = cursor?.lastFailed == true
+        val footer = resolveYoutubeBackfillFooterState(selectedFeed, selectedTag, state)
         InboxEmptyState(
             hasEntriesAtAll =
                 state.hasAnyEntriesInScope
@@ -696,14 +700,13 @@ private fun InboxEmptyOrLoadingPane(
             onManageFeedsClick = { onAction(MainAction.SelectTab(AppTab.FEEDS)) },
             onSyncClick = { onAction(MainAction.SyncNow) },
             content =
-                youtubeFeed?.let { feed ->
+                footer?.let { footerState ->
                     {
                         YoutubeBackfillFooter(
-                            isLoading = isBackfilling,
-                            isDisabled = state.backfillingFeedId != null && !isBackfilling,
-                            hasMore = hasMoreBackfill,
-                            lastFailed = lastFailed,
-                            onLoadOlder = { onAction(MainAction.BackfillYoutubeFeed(feed.id)) },
+                            footerState = footerState,
+                            onLoadOlder = {
+                                onAction(MainAction.BackfillYoutubeFeed(footerState.feedId))
+                            },
                         )
                     }
                 },
@@ -725,18 +728,15 @@ internal fun hasEntriesInCurrentInboxScope(
 
 @Composable
 internal fun YoutubeBackfillFooter(
-    isLoading: Boolean,
-    isDisabled: Boolean,
-    hasMore: Boolean,
+    footerState: YoutubeBackfillFooterState,
     onLoadOlder: () -> Unit,
-    lastFailed: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (!hasMore) {
+        if (!footerState.hasMore) {
             Text(
                 text = "All available videos loaded",
                 color = colors.textMuted,
@@ -749,7 +749,7 @@ internal fun YoutubeBackfillFooter(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (lastFailed && !isLoading) {
+                if (footerState.lastFailed && !footerState.isLoading) {
                     Text(
                         text = "Could not load older videos",
                         color = colors.textMuted,
@@ -758,9 +758,9 @@ internal fun YoutubeBackfillFooter(
                     )
                 }
                 YoutubeBackfillButton(
-                    isLoading = isLoading,
-                    enabled = !isLoading && !isDisabled,
-                    label = if (lastFailed) "Retry" else "Load older videos",
+                    isLoading = footerState.isLoading,
+                    enabled = !footerState.isLoading && !footerState.isDisabled,
+                    label = if (footerState.lastFailed) "Retry" else "Load older videos",
                     onClick = onLoadOlder,
                 )
             }
