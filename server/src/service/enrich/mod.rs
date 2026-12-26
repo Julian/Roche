@@ -133,12 +133,6 @@ impl ArtistEnricher {
         }
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub fn default_for_runtime() -> Self {
-        Self::disabled()
-    }
-
     #[must_use]
     pub const fn active_http_client(&self) -> Option<&SafeHttpClient> {
         self.http_client.as_ref()
@@ -1173,7 +1167,7 @@ mod tests {
         assert!(enricher_a.active_http_client().is_none());
         assert!(enricher_a.active_doc_http_client().is_none());
 
-        let default_test_enricher = ArtistEnricher::default_for_runtime();
+        let default_test_enricher = ArtistEnricher::disabled();
         assert!(default_test_enricher.active_http_client().is_none());
         assert!(default_test_enricher.active_doc_http_client().is_none());
     }

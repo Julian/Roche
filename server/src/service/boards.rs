@@ -146,7 +146,9 @@ pub enum BoardReaderFallbackReason {
 pub struct BoardReaderView {
     pub board: Board,
     pub item: BoardItemView,
+    #[serde(skip)]
     pub content_html: Option<String>,
+    #[serde(skip)]
     pub extracted_summary: Option<String>,
     pub thumbnail_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

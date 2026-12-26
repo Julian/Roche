@@ -499,8 +499,25 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     migrator_v12.migrations.to_mut().retain(|m| m.version <= 12);
     migrator_v12.run(&pre_pool).await.unwrap();
 
+    sqlx::query("INSERT INTO entries_fts(entries_fts) VALUES('integrity-check')")
+        .execute(&pre_pool)
+        .await
+        .expect("012_strict_tables.sql must leave entries_fts b-tree intact");
+    let v12_fts_desynced: bool = sqlx::query_scalar(
+        "SELECT (EXISTS (
+             SELECT 1 FROM entries e
+             LEFT JOIN entries_fts f ON f.rowid = e.rowid AND f.entry_id = e.id
+             WHERE e.merged_into_id IS NULL AND f.rowid IS NULL
+         ) OR (
+             (SELECT COUNT(*) FROM entries_fts) !=
+             (SELECT COUNT(*) FROM entries WHERE merged_into_id IS NULL)
+         ))",
+    )
+    .fetch_one(&pre_pool)
+    .await
+    .unwrap();
     assert!(
-        !verify_and_heal_fts_index(&pre_pool).await.unwrap(),
+        !v12_fts_desynced,
         "012_strict_tables.sql must preserve entries.rowid <-> entries_fts alignment without rebuild"
     );
 

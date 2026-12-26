@@ -243,7 +243,7 @@ export type BoardItemView = { board_id: string, external_id: string, rank: numbe
 
 export type BoardItemsPagePayload = { board_title_plain: string, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, board: Board, items: Array<BoardItemView>, page: number, per_page: number, has_more_buffered: boolean, has_more_live: boolean, is_live_page: boolean, next_live_offset: number | null, };
 
-export type BoardReaderView = { board: Board, item: BoardItemView, content_html: string | null, extracted_summary: string | null, thumbnail_url: string | null, fallback_reason?: BoardReaderFallbackReason | null, linked_entry: Item | null, };
+export type BoardReaderView = { board: Board, item: BoardItemView, thumbnail_url: string | null, fallback_reason?: BoardReaderFallbackReason | null, linked_entry: Item | null, };
 
 export type BoardReaderRichPayload = { view: BoardReaderView, board_title_plain: string, title_html: string, title_plain: string, favicon_candidates: Array<string>, content_html: string | null, fallback_summary_html: string | null, reading_minutes: number | null, tags: Array<Tag>, can_rank: boolean, rank_slug: string | null, };
 

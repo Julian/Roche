@@ -300,7 +300,7 @@ impl RocheService {
             media_store,
             fetcher: DynFeedFetcher::new(fetcher),
             video_downloader,
-            artist_enricher: ArtistEnricher::default_for_runtime(),
+            artist_enricher: ArtistEnricher::disabled(),
             lounge_transport: DynLoungeTransport::offline(),
         };
         Self::with_parts(db, config, parts)

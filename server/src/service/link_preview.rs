@@ -24,8 +24,9 @@ use crate::{
     content::{HtmlHeadPrefix, HttpFetchError},
     ingest::{FeedFetcher as _, is_offline_blocked},
     util::{
-        CooldownPolicy, HardTtlExpiry, HostCooldownCircuit, MonotonicTestClock,
-        keyed_locks::KeyedAsyncLocks,
+        CooldownPolicy, HostCooldownCircuit, MonotonicTestClock, StaleCacheOutcome, StaleLookup,
+        StaleTtlPolicy, StaleWhileErrorCache, StaleWhileErrorEntry, await_within_deadline,
+        keyed_locks::KeyedAsyncLocks, remaining_fetch_budget,
     },
 };
 
@@ -45,6 +46,13 @@ const POSITIVE_PREVIEW_STALE_TTL: Duration = Duration::from_hours(24);
 const AUTHORITATIVE_EMPTY_TTL: Duration = Duration::from_hours(2);
 const TRANSIENT_ERROR_TTL: Duration = Duration::from_mins(5);
 
+const LINK_PREVIEW_TTL_POLICY: StaleTtlPolicy = StaleTtlPolicy {
+    positive_fresh: POSITIVE_PREVIEW_FRESH_TTL,
+    positive_stale: POSITIVE_PREVIEW_STALE_TTL,
+    authoritative_empty: AUTHORITATIVE_EMPTY_TTL,
+    transient_error: TRANSIENT_ERROR_TTL,
+};
+
 const LINK_PREVIEW_COOLDOWN_POLICY: CooldownPolicy = CooldownPolicy {
     rate_limit: Duration::from_mins(10),
     transient_failure: Duration::from_mins(2),
@@ -53,67 +61,8 @@ const LINK_PREVIEW_COOLDOWN_POLICY: CooldownPolicy = CooldownPolicy {
 const MAX_TRACKED_COOLDOWN_HOSTS: u64 = 2_048;
 const HOST_COOLDOWN_IDLE_TTL: Duration = Duration::from_mins(30);
 
-#[derive(Debug, Clone)]
-enum CachedPreviewKind {
-    Found(Option<String>),
-    TransientError,
-}
-
-#[derive(Debug, Clone)]
-struct CachedPreview {
-    kind: CachedPreviewKind,
-    fetched_at: Instant,
-    retry_after: Option<Instant>,
-}
-
-impl CachedPreview {
-    const fn found(thumbnail_url: Option<String>, now: Instant) -> Self {
-        Self { kind: CachedPreviewKind::Found(thumbnail_url), fetched_at: now, retry_after: None }
-    }
-
-    const fn transient_error(now: Instant) -> Self {
-        Self { kind: CachedPreviewKind::TransientError, fetched_at: now, retry_after: None }
-    }
-
-    const fn hard_ttl(&self) -> Duration {
-        match &self.kind {
-            CachedPreviewKind::Found(Some(_)) => POSITIVE_PREVIEW_STALE_TTL,
-            CachedPreviewKind::Found(None) => AUTHORITATIVE_EMPTY_TTL,
-            CachedPreviewKind::TransientError => TRANSIENT_ERROR_TTL,
-        }
-    }
-
-    fn remaining_hard_ttl(&self, now: Instant) -> Duration {
-        self.hard_ttl().saturating_sub(now.saturating_duration_since(self.fetched_at))
-    }
-
-    fn is_within_stale_window(&self, now: Instant) -> bool {
-        matches!(self.kind, CachedPreviewKind::Found(Some(_)))
-            && now.saturating_duration_since(self.fetched_at) < POSITIVE_PREVIEW_STALE_TTL
-    }
-
-    fn is_fresh(&self, now: Instant) -> bool {
-        let elapsed = now.saturating_duration_since(self.fetched_at);
-        match &self.kind {
-            CachedPreviewKind::Found(Some(_)) => elapsed < POSITIVE_PREVIEW_FRESH_TTL,
-            CachedPreviewKind::Found(None) => elapsed < AUTHORITATIVE_EMPTY_TTL,
-            CachedPreviewKind::TransientError => elapsed < TRANSIENT_ERROR_TTL,
-        }
-    }
-
-    fn is_in_stale_backoff(&self, now: Instant) -> bool {
-        self.is_within_stale_window(now) && self.retry_after.is_some_and(|until| now < until)
-    }
-
-    fn estimated_bytes(&self) -> u32 {
-        let payload_bytes = match &self.kind {
-            CachedPreviewKind::Found(Some(url)) => url.len(),
-            CachedPreviewKind::Found(None) | CachedPreviewKind::TransientError => 0,
-        };
-        let total = payload_bytes.saturating_add(128);
-        u32::try_from(total).unwrap_or(u32::MAX)
-    }
-}
+type CachedPreview = StaleWhileErrorEntry<String>;
+type PreviewFetchOutcome = StaleCacheOutcome<String>;
 
 #[derive(Debug, Default)]
 struct HostSemaphores {
@@ -141,7 +90,7 @@ impl HostSemaphores {
 /// stale-while-error serving, and per-host rate-limit / failure circuit breaking.
 #[derive(Debug, Clone)]
 pub struct LinkPreviewCache {
-    entries: Cache<String, CachedPreview>,
+    entries: StaleWhileErrorCache<String, String>,
     url_locks: KeyedAsyncLocks<String, ()>,
     fetch_semaphore: Arc<Semaphore>,
     host_semaphores: Arc<HostSemaphores>,
@@ -159,14 +108,17 @@ impl LinkPreviewCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: Cache::builder()
-                .max_capacity(MAX_LINK_PREVIEW_CACHE_WEIGHT_BYTES)
-                .weigher(|key: &String, value: &CachedPreview| {
+            entries: StaleWhileErrorCache::with_weigher(
+                MAX_LINK_PREVIEW_CACHE_WEIGHT_BYTES,
+                LINK_PREVIEW_TTL_POLICY,
+                |key: &String, positive: Option<&String>| {
                     let key_bytes = u32::try_from(key.len()).unwrap_or(u32::MAX);
-                    value.estimated_bytes().saturating_add(key_bytes)
-                })
-                .expire_after(HardTtlExpiry::new(CachedPreview::remaining_hard_ttl))
-                .build(),
+                    let payload_bytes = positive.map_or(0, String::len);
+                    u32::try_from(payload_bytes.saturating_add(128))
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(key_bytes)
+                },
+            ),
             url_locks: KeyedAsyncLocks::new(),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_GLOBAL_PREVIEW_CONCURRENCY)),
             host_semaphores: Arc::new(HostSemaphores::default()),
@@ -191,14 +143,7 @@ impl LinkPreviewCache {
     /// window (24h). Performs zero network requests and never mutates cache state.
     #[must_use]
     pub fn peek(&self, canonical_url: &str) -> Option<String> {
-        let now = self.now();
-        let entry = self.entries.get(canonical_url)?;
-        match &entry.kind {
-            CachedPreviewKind::Found(Some(url)) if entry.is_within_stale_window(now) => {
-                Some(url.clone())
-            }
-            _ => None,
-        }
+        self.entries.peek_stale(canonical_url, self.now())
     }
 
     /// Warms the cache with an already-validated thumbnail URL (for example after full board
@@ -207,8 +152,7 @@ impl LinkPreviewCache {
         if canonical_url.is_empty() {
             return;
         }
-        let now = self.now();
-        self.entries.insert(canonical_url.to_owned(), CachedPreview::found(thumbnail_url, now));
+        self.entries.insert_option(canonical_url.to_owned(), thumbnail_url, self.now());
     }
 
     fn is_host_in_cooldown(&self, host: &str, now: Instant) -> bool {
@@ -250,9 +194,10 @@ pub struct LinkPreviewService<'a> {
     pub(super) service: &'a RocheService,
 }
 
-enum PreviewFetchOutcome {
-    Resolved(Option<String>),
-    Failed,
+struct PreviewTarget<'a> {
+    canon_url: &'a str,
+    parsed_url: &'a Url,
+    host: &'a str,
 }
 
 fn parse_and_canonicalize_preview_url(raw: &str) -> Option<(Url, String)> {
@@ -367,17 +312,6 @@ fn interleave_groups_by_host(
     interleaved
 }
 
-async fn await_within_deadline<F: std::future::Future>(
-    deadline: Instant,
-    fut: F,
-) -> Option<F::Output> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return None;
-    }
-    tokio::time::timeout(remaining, fut).await.ok()
-}
-
 impl LinkPreviewService<'_> {
     /// Resolves ephemeral preview thumbnails for up to [`MAX_BOARD_PREVIEW_BATCH_URLS`] URLs
     /// using bounded HTML `<head>` prefix fetches, zero-network short-circuits, single-flight
@@ -470,9 +404,14 @@ impl LinkPreviewService<'_> {
         let mut failed_urls = Vec::new();
         for (raws, outcome) in resolved {
             match outcome {
-                PreviewFetchOutcome::Resolved(thumb) => {
+                PreviewFetchOutcome::Found(thumb) => {
                     for raw in raws {
-                        previews.insert(raw, thumb.clone());
+                        previews.insert(raw, Some(thumb.clone()));
+                    }
+                }
+                PreviewFetchOutcome::Empty => {
+                    for raw in raws {
+                        previews.insert(raw, None);
                     }
                 }
                 PreviewFetchOutcome::Failed => {
@@ -485,51 +424,6 @@ impl LinkPreviewService<'_> {
         Ok(BoardPreviewsResponse { previews, failed_urls })
     }
 
-    fn resolve_from_cached_hit(hit: &CachedPreview, now: Instant) -> Option<PreviewFetchOutcome> {
-        if hit.is_fresh(now) || hit.is_in_stale_backoff(now) {
-            return Some(match &hit.kind {
-                CachedPreviewKind::Found(opt) => PreviewFetchOutcome::Resolved(opt.clone()),
-                CachedPreviewKind::TransientError => PreviewFetchOutcome::Failed,
-            });
-        }
-        None
-    }
-
-    fn serve_stale_read_only(
-        stale_entry: Option<&CachedPreview>,
-        now: Instant,
-    ) -> PreviewFetchOutcome {
-        if let Some(stale) = stale_entry
-            && stale.is_within_stale_window(now)
-            && let CachedPreviewKind::Found(Some(url)) = &stale.kind
-        {
-            return PreviewFetchOutcome::Resolved(Some(url.clone()));
-        }
-        PreviewFetchOutcome::Failed
-    }
-
-    fn fallback_or_record_failure(
-        cache: &LinkPreviewCache,
-        canon_url: &str,
-        stale_entry: Option<&CachedPreview>,
-        now: Instant,
-    ) -> PreviewFetchOutcome {
-        if let Some(stale) = stale_entry
-            && stale.is_within_stale_window(now)
-            && let CachedPreviewKind::Found(Some(url)) = &stale.kind
-        {
-            let refreshed_stale = CachedPreview {
-                kind: CachedPreviewKind::Found(Some(url.clone())),
-                fetched_at: stale.fetched_at,
-                retry_after: Some(now + TRANSIENT_ERROR_TTL),
-            };
-            cache.entries.insert(canon_url.to_owned(), refreshed_stale);
-            return PreviewFetchOutcome::Resolved(Some(url.clone()));
-        }
-        cache.entries.insert(canon_url.to_owned(), CachedPreview::transient_error(now));
-        PreviewFetchOutcome::Failed
-    }
-
     async fn resolve_single(
         &self,
         canon_url: &str,
@@ -538,92 +432,82 @@ impl LinkPreviewService<'_> {
     ) -> PreviewFetchOutcome {
         let cache = &self.service.link_preview_cache;
         let now = cache.now();
-        let initial_hit = cache.entries.get(canon_url);
-        if let Some(ref hit) = initial_hit
-            && let Some(outcome) = Self::resolve_from_cached_hit(hit, now)
-        {
-            return outcome;
-        }
+        let initial_existing = match cache.entries.lookup(canon_url, now) {
+            StaleLookup::Hit(outcome) => return outcome,
+            StaleLookup::Miss(existing) => existing,
+        };
         if self.service.fetcher.is_offline() {
-            return Self::serve_stale_read_only(initial_hit.as_ref(), now);
+            return cache.entries.serve_stale_read_only(initial_existing, now);
         }
+        drop(initial_existing);
         let Some(host) = normalized_host(parsed_url) else {
-            return PreviewFetchOutcome::Resolved(None);
+            return PreviewFetchOutcome::Empty;
         };
 
         // Fixed lock hierarchy: per-URL single-flight -> per-host semaphore -> global semaphore.
         let Some(_url_lock) =
             await_within_deadline(deadline, cache.url_locks.acquire(canon_url)).await
         else {
-            let latest = cache.entries.get(canon_url);
-            return Self::serve_stale_read_only(latest.as_ref(), cache.now());
+            return cache.entries.serve_stale_for_key(canon_url, cache.now());
         };
 
         let now = cache.now();
-        let existing = cache.entries.get(canon_url);
-        if let Some(ref hit) = existing
-            && let Some(outcome) = Self::resolve_from_cached_hit(hit, now)
-        {
-            return outcome;
-        }
+        let existing = match cache.entries.lookup(canon_url, now) {
+            StaleLookup::Hit(outcome) => return outcome,
+            StaleLookup::Miss(existing) => existing,
+        };
         if cache.is_host_in_cooldown(&host, now) {
-            return Self::serve_stale_read_only(existing.as_ref(), now);
+            return cache.entries.serve_stale_read_only(existing, now);
         }
 
         let host_sem = cache.host_semaphores.get_or_create(&host);
         let Some(Ok(host_permit)) = await_within_deadline(deadline, host_sem.acquire_owned()).await
         else {
-            return Self::serve_stale_read_only(existing.as_ref(), cache.now());
+            return cache.entries.serve_stale_read_only(existing, cache.now());
         };
         let Some(Ok(global_permit)) =
             await_within_deadline(deadline, cache.fetch_semaphore.acquire()).await
         else {
-            return Self::serve_stale_read_only(existing.as_ref(), cache.now());
+            return cache.entries.serve_stale_read_only(existing, cache.now());
         };
 
         let fetch_started_at = cache.now();
         if cache.is_host_in_cooldown(&host, fetch_started_at) {
-            return Self::serve_stale_read_only(existing.as_ref(), fetch_started_at);
+            return cache.entries.serve_stale_read_only(existing, fetch_started_at);
         }
-        let remaining_for_fetch = deadline.saturating_duration_since(Instant::now());
-        if remaining_for_fetch.is_zero() {
-            return Self::serve_stale_read_only(existing.as_ref(), fetch_started_at);
-        }
-        let truncated_by_batch_deadline = remaining_for_fetch < LINK_PREVIEW_FETCH_TIMEOUT;
-        let fetch_budget = remaining_for_fetch.min(LINK_PREVIEW_FETCH_TIMEOUT);
+        let Some(fetch_budget) = remaining_fetch_budget(deadline, LINK_PREVIEW_FETCH_TIMEOUT)
+        else {
+            return cache.entries.serve_stale_read_only(existing, fetch_started_at);
+        };
 
         let fetch_res = tokio::time::timeout(
-            fetch_budget,
+            fetch_budget.timeout,
             self.service.fetcher.fetch_html_head_prefix(parsed_url, MAX_LINK_PREVIEW_HEAD_BYTES),
         )
         .await;
         drop(global_permit);
         drop(host_permit);
 
-        Self::handle_fetch_outcome(
-            cache,
-            canon_url,
-            parsed_url,
-            &host,
-            existing.as_ref(),
+        self.handle_fetch_outcome(
+            PreviewTarget { canon_url, parsed_url, host: &host },
+            existing,
             fetch_res,
             fetch_started_at,
-            truncated_by_batch_deadline,
+            fetch_budget.truncated_by_deadline,
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_fetch_outcome(
-        cache: &LinkPreviewCache,
-        canon_url: &str,
-        parsed_url: &Url,
-        host: &str,
-        existing: Option<&CachedPreview>,
+        &self,
+        target: PreviewTarget<'_>,
+        existing: Option<CachedPreview>,
         fetch_res: Result<anyhow::Result<Option<HtmlHeadPrefix>>, tokio::time::error::Elapsed>,
         fetch_started_at: Instant,
         truncated_by_batch_deadline: bool,
     ) -> PreviewFetchOutcome {
+        let PreviewTarget { canon_url, parsed_url, host } = target;
+        let cache = &self.service.link_preview_cache;
         let finished_at = cache.now();
         match fetch_res {
             Ok(Ok(Some(prefix))) => {
@@ -639,27 +523,24 @@ impl LinkPreviewService<'_> {
                 .and_then(|thumb| resolve_and_validate_thumbnail_url(&thumb, Some(&final_url)));
 
                 cache.record_host_success(host, fetch_started_at);
-                cache.entries.insert(
-                    canon_url.to_owned(),
-                    CachedPreview::found(extracted.clone(), finished_at),
-                );
-                PreviewFetchOutcome::Resolved(extracted)
+                cache.entries.insert_option(canon_url.to_owned(), extracted.clone(), finished_at);
+                extracted.map_or(PreviewFetchOutcome::Empty, PreviewFetchOutcome::Found)
             }
             Ok(Ok(None)) => {
                 cache.record_host_success(host, fetch_started_at);
-                cache.entries.insert(canon_url.to_owned(), CachedPreview::found(None, finished_at));
-                PreviewFetchOutcome::Resolved(None)
+                cache.entries.insert_empty(canon_url.to_owned(), finished_at);
+                PreviewFetchOutcome::Empty
             }
             Ok(Err(err)) => match classify_preview_error(&err) {
-                PreviewErrorClass::Offline => Self::serve_stale_read_only(existing, finished_at),
+                PreviewErrorClass::Offline => {
+                    cache.entries.serve_stale_read_only(existing, finished_at)
+                }
                 PreviewErrorClass::AuthoritativeEmpty { counts_as_host_success } => {
                     if counts_as_host_success {
                         cache.record_host_success(host, fetch_started_at);
                     }
-                    cache
-                        .entries
-                        .insert(canon_url.to_owned(), CachedPreview::found(None, finished_at));
-                    PreviewFetchOutcome::Resolved(None)
+                    cache.entries.insert_empty(canon_url.to_owned(), finished_at);
+                    PreviewFetchOutcome::Empty
                 }
                 PreviewErrorClass::RateLimitedOrBotChallenge => {
                     tracing::debug!(
@@ -669,7 +550,11 @@ impl LinkPreviewService<'_> {
                         "Board link preview fetch rate-limited or bot-challenged"
                     );
                     cache.record_host_rate_limited(host, finished_at);
-                    Self::fallback_or_record_failure(cache, canon_url, existing, finished_at)
+                    cache.entries.fallback_or_record_failure(
+                        canon_url.to_owned(),
+                        existing,
+                        finished_at,
+                    )
                 }
                 PreviewErrorClass::Transient => {
                     tracing::debug!(
@@ -679,7 +564,11 @@ impl LinkPreviewService<'_> {
                         "Board link preview fetch failed"
                     );
                     cache.record_host_transient_failure(host, finished_at);
-                    Self::fallback_or_record_failure(cache, canon_url, existing, finished_at)
+                    cache.entries.fallback_or_record_failure(
+                        canon_url.to_owned(),
+                        existing,
+                        finished_at,
+                    )
                 }
             },
             Err(_) => {
@@ -690,10 +579,14 @@ impl LinkPreviewService<'_> {
                     "Board link preview fetch timed out"
                 );
                 if truncated_by_batch_deadline {
-                    Self::serve_stale_read_only(existing, finished_at)
+                    cache.entries.serve_stale_read_only(existing, finished_at)
                 } else {
                     cache.record_host_transient_failure(host, finished_at);
-                    Self::fallback_or_record_failure(cache, canon_url, existing, finished_at)
+                    cache.entries.fallback_or_record_failure(
+                        canon_url.to_owned(),
+                        existing,
+                        finished_at,
+                    )
                 }
             }
         }
@@ -1045,7 +938,7 @@ mod tests {
                 media_store,
                 fetcher: DynFeedFetcher::offline(),
                 video_downloader: DynVideoDownloader::offline(),
-                artist_enricher: ArtistEnricher::default_for_runtime(),
+                artist_enricher: ArtistEnricher::disabled(),
                 lounge_transport: DynLoungeTransport::offline(),
             },
         );
@@ -1080,7 +973,7 @@ mod tests {
             offline_svc
                 .link_preview_cache
                 .entries
-                .get("https://uncached.example.com/miss")
+                .get_entry("https://uncached.example.com/miss")
                 .is_none()
         );
     }

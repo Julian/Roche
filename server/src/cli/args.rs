@@ -24,19 +24,19 @@ pub struct CliOverrides {
         global = true,
         value_name = "HOST"
     )]
-    pub host: Option<String>,
+    pub(super) host: Option<String>,
 
     /// TCP port to listen on [env: `ROCHE_PORT`]
     #[arg(short, long, global = true, value_name = "PORT")]
-    pub port: Option<u16>,
+    pub(super) port: Option<u16>,
 
     /// Base directory for data, database, and media storage [env: `ROCHE_DATA_DIR`]
     #[arg(long, global = true, value_name = "DIR")]
-    pub data_dir: Option<PathBuf>,
+    pub(super) data_dir: Option<PathBuf>,
 
     /// Tailscale Service name to auto-advertise via `tailscale serve` (e.g. `svc:roche`) [env: `ROCHE_TAILSCALE_ADVERTISE_SERVICE`]
     #[arg(long, global = true, value_name = "SERVICE")]
-    pub advertise_service: Option<String>,
+    pub(super) advertise_service: Option<String>,
 }
 
 impl Provider for CliOverrides {
@@ -64,7 +64,7 @@ impl Provider for CliOverrides {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 #[allow(clippy::doc_markdown)]
-pub enum Command {
+pub(super) enum Command {
     /// Run the HTTP server (default)
     Serve,
     /// Generate a short-lived pairing code on demand
@@ -204,7 +204,7 @@ pub enum Command {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum SimulcastCommand {
+pub(super) enum SimulcastCommand {
     /// Scan subscribed feeds for cross-feed simulcast feed pairs and matching episodes/entries
     Scan {
         /// Preview discovered feed links, suggestions, and entry links without modifying the database
@@ -220,7 +220,7 @@ pub enum SimulcastCommand {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum DbCommand {
+pub(super) enum DbCommand {
     /// Print SQLite file size, freelist, `auto_vacuum` mode, and top tables/indexes via dbstat
     Stats {
         /// Number of largest tables/indexes to list
@@ -238,7 +238,7 @@ pub enum DbCommand {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum CatalogCommand {
+pub(super) enum CatalogCommand {
     /// Apply a JSON (or streaming NDJSON) batch of catalog entries, logs, comparisons, and generators
     Apply {
         /// Path to the JSON batch file (or `-` to read from stdin)
@@ -299,7 +299,7 @@ pub enum CatalogCommand {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum DeviceCommand {
+pub(super) enum DeviceCommand {
     /// List all paired devices
     List,
     /// Revoke a paired device token by ID
@@ -310,26 +310,26 @@ pub enum DeviceCommand {
 }
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
-pub struct BackupRunArgs {
+pub(super) struct BackupRunArgs {
     /// Write the backup directly to an explicit file path (skips retention pruning)
     #[arg(short, long, value_name = "FILE")]
-    pub output: Option<PathBuf>,
+    pub(super) output: Option<PathBuf>,
     /// Override the managed backup directory for this run
     #[arg(long, value_name = "DIR")]
-    pub dir: Option<PathBuf>,
+    pub(super) dir: Option<PathBuf>,
     /// Write an uncompressed `.db` snapshot instead of Zstandard `.db.zst`
     #[arg(long)]
-    pub no_compress: bool,
+    pub(super) no_compress: bool,
     /// Skip GFS retention pruning after creating the backup
     #[arg(long)]
-    pub no_prune: bool,
+    pub(super) no_prune: bool,
     /// Also incrementally mirror `storage.media_dir` into `<backup_dir>/media`
     #[arg(long)]
-    pub include_media: bool,
+    pub(super) include_media: bool,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum BackupCommand {
+pub(super) enum BackupCommand {
     /// List managed backups and their GFS retention tiers
     List {
         /// Override the managed backup directory to inspect
@@ -361,26 +361,26 @@ pub enum BackupCommand {
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
-pub struct MediaEntryArgs {
+pub(super) struct MediaEntryArgs {
     /// Entry kind (`movie`, `album`, `book`, `tv`, `game`, `song`, `article`, `paper`, `video`, ...)
-    pub kind: String,
+    pub(super) kind: String,
     /// Title, UUID, or external identifier
-    pub title: String,
+    pub(super) title: String,
     /// Release year
     #[arg(short, long)]
-    pub year: Option<i32>,
+    pub(super) year: Option<i32>,
     /// Creator(s) (repeatable: `--creator "Frank Sinatra"`)
     #[arg(long = "creator", visible_alias = "by")]
-    pub creators: Vec<String>,
+    pub(super) creators: Vec<String>,
     /// Primary web/consumption URL
     #[arg(long)]
-    pub url: Option<String>,
+    pub(super) url: Option<String>,
     /// External identifiers as `scheme=value` (e.g. `--id spotify=3GmwKB1tgPZgXeRJZSm9WX`)
     #[arg(long = "id", value_name = "SCHEME=VALUE")]
-    pub identifiers: Vec<String>,
+    pub(super) identifiers: Vec<String>,
     /// Optional diary notes
     #[arg(long)]
-    pub notes: Option<String>,
+    pub(super) notes: Option<String>,
 }
 
 impl MediaEntryArgs {
@@ -409,34 +409,34 @@ impl MediaEntryArgs {
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
-pub struct RankArgs {
+pub(super) struct RankArgs {
     /// Target collection slug or kind (e.g. `albums`, `movies`, `sci_fi_canon`)
-    pub target: String,
+    pub(super) target: String,
     /// Rank the want-queue priority order for `target`
     #[arg(long)]
-    pub want: bool,
+    pub(super) want: bool,
     /// Maximum cluster size per round (2..=5)
     #[arg(short = 'k', long = "max-k", default_value_t = 5)]
-    pub max_k: usize,
+    pub(super) max_k: usize,
     /// Maximum comparison rounds in this session
     #[arg(short = 'n', long = "max-iters", default_value_t = 50)]
-    pub max_iters: usize,
+    pub(super) max_iters: usize,
     /// Seed clusters around a specific item (title, UUID, or external ID) until settled
     #[arg(long)]
-    pub focus: Option<String>,
+    pub(super) focus: Option<String>,
     /// Seed clusters from the N most recently consumed items
     #[arg(long)]
-    pub recent: Option<usize>,
+    pub(super) recent: Option<usize>,
     /// Restrict universe to items matching creator substring
     #[arg(long)]
-    pub by: Option<String>,
+    pub(super) by: Option<String>,
     /// Restrict universe to children of a parent collection (title or UUID)
     #[arg(long)]
-    pub from: Option<String>,
+    pub(super) from: Option<String>,
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
-pub enum DrawCommand {
+pub(super) enum DrawCommand {
     /// Display active collection draws (or a specific list's generator status)
     Status {
         /// Optional manual list slug or ID
@@ -479,7 +479,7 @@ pub enum DrawCommand {
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliFeedType {
+pub(super) enum CliFeedType {
     Rss,
     Podcast,
     Youtube,
@@ -498,7 +498,7 @@ impl From<CliFeedType> for FeedType {
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliSkipSilence {
+pub(super) enum CliSkipSilence {
     #[value(alias = "default")]
     Inherit,
     On,
@@ -517,7 +517,7 @@ impl From<CliSkipSilence> for Option<bool> {
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 #[value(rename_all = "kebab-case")]
-pub enum CliVolumeBoost {
+pub(super) enum CliVolumeBoost {
     #[value(alias = "inherit")]
     Default,
     Off,
@@ -549,7 +549,7 @@ impl From<CliVolumeBoost> for Option<VolumeBoost> {
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 #[value(rename_all = "snake_case")]
-pub enum CliNewEpisodesAction {
+pub(super) enum CliNewEpisodesAction {
     Inbox,
     #[value(alias = "queue-top")]
     QueueTop,
@@ -569,7 +569,7 @@ impl From<CliNewEpisodesAction> for NewEpisodesAction {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 #[allow(clippy::doc_markdown)]
-pub enum FeedCommand {
+pub(super) enum FeedCommand {
     /// List subscribed feeds (default when no subcommand is given)
     List {
         /// Filter by feed type

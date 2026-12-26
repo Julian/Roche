@@ -5,7 +5,6 @@ use std::{
 };
 
 use futures_util::stream::{self, StreamExt as _};
-use moka::sync::Cache;
 use reqwest::StatusCode;
 use roche_core::dearrow::{
     DeArrowBranding, MAX_DEARROW_BATCH_VIDEO_IDS, dearrow_branding_prefix_url, dearrow_hash_prefix,
@@ -19,8 +18,9 @@ use crate::{
     content::HttpFetchError,
     ingest::{FeedFetcher as _, is_offline_blocked},
     util::{
-        CooldownPolicy, HardTtlExpiry, HostCooldownCircuit, MonotonicTestClock,
-        keyed_locks::KeyedAsyncLocks,
+        CooldownPolicy, HostCooldownCircuit, MonotonicTestClock, StaleCacheOutcome, StaleLookup,
+        StaleTtlPolicy, StaleWhileErrorCache, StaleWhileErrorEntry, await_within_deadline,
+        keyed_locks::KeyedAsyncLocks, remaining_fetch_budget,
     },
 };
 
@@ -36,91 +36,36 @@ const STALE_EVICTION_TTL: Duration = Duration::from_hours(24);
 const NOT_FOUND_BUCKET_TTL: Duration = Duration::from_mins(15);
 const TRANSIENT_ERROR_BUCKET_TTL: Duration = Duration::from_mins(2);
 
+const DEARROW_TTL_POLICY: StaleTtlPolicy = StaleTtlPolicy {
+    positive_fresh: POSITIVE_BUCKET_TTL,
+    positive_stale: STALE_EVICTION_TTL,
+    authoritative_empty: NOT_FOUND_BUCKET_TTL,
+    transient_error: TRANSIENT_ERROR_BUCKET_TTL,
+};
+
 const DEARROW_COOLDOWN_POLICY: CooldownPolicy = CooldownPolicy {
     rate_limit: Duration::from_secs(90),
     transient_failure: Duration::from_secs(30),
     failure_threshold: 3,
 };
 
-#[derive(Debug, Clone)]
-enum CachedPrefixKind {
-    Found(Arc<HashMap<String, DeArrowBranding>>),
-    NotFound,
-    TransientError,
-}
+type PrefixBrandingMap = Arc<HashMap<String, DeArrowBranding>>;
+type CachedPrefixBucket = StaleWhileErrorEntry<PrefixBrandingMap>;
+type PrefixFetchOutcome = StaleCacheOutcome<PrefixBrandingMap>;
 
-#[derive(Debug, Clone)]
-struct CachedPrefixBucket {
-    kind: CachedPrefixKind,
-    fetched_at: Instant,
-    retry_after: Option<Instant>,
-}
-
-impl CachedPrefixBucket {
-    const fn found(entries: Arc<HashMap<String, DeArrowBranding>>, now: Instant) -> Self {
-        Self { kind: CachedPrefixKind::Found(entries), fetched_at: now, retry_after: None }
-    }
-
-    const fn not_found(now: Instant) -> Self {
-        Self { kind: CachedPrefixKind::NotFound, fetched_at: now, retry_after: None }
-    }
-
-    const fn transient_error(now: Instant) -> Self {
-        Self { kind: CachedPrefixKind::TransientError, fetched_at: now, retry_after: None }
-    }
-
-    const fn hard_ttl(&self) -> Duration {
-        match self.kind {
-            CachedPrefixKind::Found(_) => STALE_EVICTION_TTL,
-            CachedPrefixKind::NotFound => NOT_FOUND_BUCKET_TTL,
-            CachedPrefixKind::TransientError => TRANSIENT_ERROR_BUCKET_TTL,
-        }
-    }
-
-    fn remaining_hard_ttl(&self, now: Instant) -> Duration {
-        self.hard_ttl().saturating_sub(now.saturating_duration_since(self.fetched_at))
-    }
-
-    fn is_within_stale_window(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.fetched_at) < STALE_EVICTION_TTL
-    }
-
-    fn is_fresh(&self, now: Instant) -> bool {
-        match self.kind {
-            CachedPrefixKind::Found(_) => {
-                now.saturating_duration_since(self.fetched_at) < POSITIVE_BUCKET_TTL
-            }
-            CachedPrefixKind::NotFound => {
-                now.saturating_duration_since(self.fetched_at) < NOT_FOUND_BUCKET_TTL
-            }
-            CachedPrefixKind::TransientError => {
-                now.saturating_duration_since(self.fetched_at) < TRANSIENT_ERROR_BUCKET_TTL
-            }
-        }
-    }
-
-    fn is_in_stale_backoff(&self, now: Instant) -> bool {
-        matches!(self.kind, CachedPrefixKind::Found(_))
-            && self.is_within_stale_window(now)
-            && self.retry_after.is_some_and(|until| now < until)
-    }
-
-    fn estimated_bytes(&self) -> u32 {
-        let payload_bytes: usize = match &self.kind {
-            CachedPrefixKind::Found(map) => map
-                .values()
-                .map(|b| {
-                    160usize
-                        .saturating_add(b.video_id.len())
-                        .saturating_add(b.title.as_ref().map_or(0, String::len))
-                        .saturating_add(b.thumbnail_url.as_ref().map_or(0, String::len))
-                })
-                .sum(),
-            CachedPrefixKind::NotFound | CachedPrefixKind::TransientError => 64,
-        };
-        let total = payload_bytes.saturating_add(128);
-        u32::try_from(total).unwrap_or(u32::MAX)
-    }
+fn estimated_bucket_bytes(key: &str, positive: Option<&HashMap<String, DeArrowBranding>>) -> u32 {
+    let payload_bytes: usize = positive.map_or(64, |map| {
+        map.values()
+            .map(|b| {
+                160usize
+                    .saturating_add(b.video_id.len())
+                    .saturating_add(b.title.as_ref().map_or(0, String::len))
+                    .saturating_add(b.thumbnail_url.as_ref().map_or(0, String::len))
+            })
+            .sum()
+    });
+    let key_bytes = u32::try_from(key.len()).unwrap_or(u32::MAX);
+    u32::try_from(payload_bytes.saturating_add(128)).unwrap_or(u32::MAX).saturating_add(key_bytes)
 }
 
 /// Memory-bounded in-memory cache of `DeArrow` 4-hex SHA-256 prefix buckets with single-flight
@@ -128,7 +73,7 @@ impl CachedPrefixBucket {
 /// host-level rate-limit circuit breaking.
 #[derive(Debug, Clone)]
 pub struct DeArrowCache {
-    buckets: Cache<String, CachedPrefixBucket>,
+    buckets: StaleWhileErrorCache<String, PrefixBrandingMap>,
     prefix_locks: KeyedAsyncLocks<String, ()>,
     fetch_semaphore: Arc<Semaphore>,
     host_cooldown: HostCooldownCircuit,
@@ -145,14 +90,13 @@ impl DeArrowCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buckets: Cache::builder()
-                .max_capacity(MAX_DEARROW_CACHE_WEIGHT_BYTES)
-                .weigher(|key: &String, value: &CachedPrefixBucket| {
-                    let key_bytes = u32::try_from(key.len()).unwrap_or(u32::MAX);
-                    value.estimated_bytes().saturating_add(key_bytes)
-                })
-                .expire_after(HardTtlExpiry::new(CachedPrefixBucket::remaining_hard_ttl))
-                .build(),
+            buckets: StaleWhileErrorCache::with_weigher(
+                MAX_DEARROW_CACHE_WEIGHT_BYTES,
+                DEARROW_TTL_POLICY,
+                |key: &String, positive: Option<&PrefixBrandingMap>| {
+                    estimated_bucket_bytes(key, positive.map(Arc::as_ref))
+                },
+            ),
             prefix_locks: KeyedAsyncLocks::new(),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_GLOBAL_DEARROW_CONCURRENCY)),
             host_cooldown: HostCooldownCircuit::new(&DEARROW_COOLDOWN_POLICY),
@@ -172,8 +116,7 @@ impl DeArrowCache {
     #[cfg(test)]
     fn insert_found_now_for_test(&self, prefix: &str, entries: HashMap<String, DeArrowBranding>) {
         let fetched_at = self.now();
-        self.buckets
-            .insert(prefix.to_owned(), CachedPrefixBucket::found(Arc::new(entries), fetched_at));
+        self.buckets.insert_positive(prefix.to_owned(), Arc::new(entries), fetched_at);
     }
 }
 
@@ -187,12 +130,6 @@ pub struct DeArrowBrandingResponse {
 
 pub struct DeArrowService<'a> {
     pub(super) service: &'a RocheService,
-}
-
-enum PrefixFetchOutcome {
-    Found(Arc<HashMap<String, DeArrowBranding>>),
-    NotFound,
-    Failed,
 }
 
 impl DeArrowService<'_> {
@@ -246,7 +183,7 @@ impl DeArrowService<'_> {
                         }
                     }
                 }
-                PrefixFetchOutcome::NotFound => {}
+                PrefixFetchOutcome::Empty => {}
                 PrefixFetchOutcome::Failed => {
                     failed_ids.extend(ids);
                 }
@@ -257,123 +194,56 @@ impl DeArrowService<'_> {
         Ok(DeArrowBrandingResponse { entries, failed_ids })
     }
 
-    fn resolve_from_cached_hit(
-        hit: &CachedPrefixBucket,
-        now: Instant,
-    ) -> Option<PrefixFetchOutcome> {
-        if hit.is_fresh(now) || hit.is_in_stale_backoff(now) {
-            return Some(match &hit.kind {
-                CachedPrefixKind::Found(map) => PrefixFetchOutcome::Found(Arc::clone(map)),
-                CachedPrefixKind::NotFound => PrefixFetchOutcome::NotFound,
-                CachedPrefixKind::TransientError => PrefixFetchOutcome::Failed,
-            });
-        }
-        None
-    }
-
-    fn serve_stale_read_only(
-        stale_found: Option<&CachedPrefixBucket>,
-        now: Instant,
-    ) -> PrefixFetchOutcome {
-        if let Some(stale) = stale_found
-            && stale.is_within_stale_window(now)
-            && let CachedPrefixKind::Found(map) = &stale.kind
-        {
-            return PrefixFetchOutcome::Found(Arc::clone(map));
-        }
-        PrefixFetchOutcome::Failed
-    }
-
-    fn fallback_or_record_failure(
-        cache: &DeArrowCache,
-        prefix: &str,
-        stale_found: Option<&CachedPrefixBucket>,
-        now: Instant,
-    ) -> PrefixFetchOutcome {
-        if let Some(stale) = stale_found
-            && stale.is_within_stale_window(now)
-            && let CachedPrefixKind::Found(map) = &stale.kind
-        {
-            let refreshed_stale = CachedPrefixBucket {
-                kind: CachedPrefixKind::Found(Arc::clone(map)),
-                fetched_at: stale.fetched_at,
-                retry_after: Some(now + TRANSIENT_ERROR_BUCKET_TTL),
-            };
-            cache.buckets.insert(prefix.to_owned(), refreshed_stale);
-            return PrefixFetchOutcome::Found(Arc::clone(map));
-        }
-        cache.buckets.insert(prefix.to_owned(), CachedPrefixBucket::transient_error(now));
-        PrefixFetchOutcome::Failed
-    }
-
     async fn resolve_prefix(&self, prefix: &str, deadline: Instant) -> PrefixFetchOutcome {
         let cache = &self.service.dearrow_cache;
         let now = cache.now();
-        let initial_hit = cache.buckets.get(prefix);
-        if let Some(ref hit) = initial_hit
-            && let Some(outcome) = Self::resolve_from_cached_hit(hit, now)
-        {
-            return outcome;
-        }
+        let initial_existing = match cache.buckets.lookup(prefix, now) {
+            StaleLookup::Hit(outcome) => return outcome,
+            StaleLookup::Miss(existing) => existing,
+        };
 
         // Short-circuit offline mode read-only without acquiring locks or mutating cache state.
         if self.service.fetcher.is_offline() {
-            return Self::serve_stale_read_only(initial_hit.as_ref(), now);
+            return cache.buckets.serve_stale_read_only(initial_existing, now);
         }
+        drop(initial_existing);
 
-        let remaining_before_lock = deadline.saturating_duration_since(Instant::now());
-        if remaining_before_lock.is_zero() {
-            return Self::serve_stale_read_only(initial_hit.as_ref(), now);
-        }
-
-        let Ok(_lock) =
-            tokio::time::timeout(remaining_before_lock, cache.prefix_locks.acquire(prefix)).await
+        let Some(_lock) = await_within_deadline(deadline, cache.prefix_locks.acquire(prefix)).await
         else {
-            let latest = cache.buckets.get(prefix);
-            return Self::serve_stale_read_only(latest.as_ref(), cache.now());
+            return cache.buckets.serve_stale_for_key(prefix, cache.now());
         };
 
         let now = cache.now();
-        let existing = cache.buckets.get(prefix);
-        if let Some(ref hit) = existing
-            && let Some(outcome) = Self::resolve_from_cached_hit(hit, now)
-        {
-            return outcome;
-        }
+        let existing = match cache.buckets.lookup(prefix, now) {
+            StaleLookup::Hit(outcome) => return outcome,
+            StaleLookup::Miss(existing) => existing,
+        };
 
         if cache.host_cooldown.is_in_cooldown(now) {
-            return Self::serve_stale_read_only(existing.as_ref(), now);
-        }
-
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Self::serve_stale_read_only(existing.as_ref(), now);
+            return cache.buckets.serve_stale_read_only(existing, now);
         }
 
         let Some(url) = dearrow_branding_prefix_url(prefix) else {
-            return PrefixFetchOutcome::NotFound;
+            return PrefixFetchOutcome::Empty;
         };
 
-        let Ok(Ok(permit)) =
-            tokio::time::timeout(remaining_budget, cache.fetch_semaphore.acquire()).await
+        let Some(Ok(permit)) =
+            await_within_deadline(deadline, cache.fetch_semaphore.acquire()).await
         else {
-            return Self::serve_stale_read_only(existing.as_ref(), cache.now());
+            return cache.buckets.serve_stale_read_only(existing, cache.now());
         };
 
         let fetch_started_at = cache.now();
         if cache.host_cooldown.is_in_cooldown(fetch_started_at) {
-            return Self::serve_stale_read_only(existing.as_ref(), fetch_started_at);
+            return cache.buckets.serve_stale_read_only(existing, fetch_started_at);
         }
 
-        let remaining_for_fetch = deadline.saturating_duration_since(Instant::now());
-        if remaining_for_fetch.is_zero() {
-            return Self::serve_stale_read_only(existing.as_ref(), fetch_started_at);
-        }
-        let truncated_by_batch_deadline = remaining_for_fetch < DEARROW_FETCH_TIMEOUT;
-        let fetch_budget = remaining_for_fetch.min(DEARROW_FETCH_TIMEOUT);
+        let Some(fetch_budget) = remaining_fetch_budget(deadline, DEARROW_FETCH_TIMEOUT) else {
+            return cache.buckets.serve_stale_read_only(existing, fetch_started_at);
+        };
 
         let fetch_res = tokio::time::timeout(
-            fetch_budget,
+            fetch_budget.timeout,
             self.service.fetcher.fetch_json_no_retry(&url, MAX_DEARROW_RESPONSE_BYTES),
         )
         .await;
@@ -382,10 +252,10 @@ impl DeArrowService<'_> {
         Self::handle_fetch_outcome(
             cache,
             prefix,
-            existing.as_ref(),
+            existing,
             fetch_res,
             fetch_started_at,
-            truncated_by_batch_deadline,
+            fetch_budget.truncated_by_deadline,
         )
         .await
     }
@@ -393,7 +263,7 @@ impl DeArrowService<'_> {
     async fn handle_fetch_outcome(
         cache: &DeArrowCache,
         prefix: &str,
-        existing: Option<&CachedPrefixBucket>,
+        existing: Option<CachedPrefixBucket>,
         fetch_res: Result<anyhow::Result<String>, tokio::time::error::Elapsed>,
         fetch_started_at: Instant,
         truncated_by_batch_deadline: bool,
@@ -416,14 +286,19 @@ impl DeArrowService<'_> {
                             "DeArrow branding prefix lookup returned invalid JSON payload"
                         );
                         cache.host_cooldown.record_transient_failure(finished_at);
-                        Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
+                        cache.buckets.fallback_or_record_failure(
+                            prefix.to_owned(),
+                            existing,
+                            finished_at,
+                        )
                     },
                     |entries| {
                         cache.host_cooldown.record_success(fetch_started_at);
                         let entries_arc = Arc::new(entries);
-                        cache.buckets.insert(
+                        cache.buckets.insert_positive(
                             prefix.to_owned(),
-                            CachedPrefixBucket::found(Arc::clone(&entries_arc), finished_at),
+                            Arc::clone(&entries_arc),
+                            finished_at,
                         );
                         PrefixFetchOutcome::Found(entries_arc)
                     },
@@ -431,8 +306,8 @@ impl DeArrowService<'_> {
             }
             Ok(Err(err)) if is_http_status(&err, StatusCode::NOT_FOUND) => {
                 cache.host_cooldown.record_success(fetch_started_at);
-                cache.buckets.insert(prefix.to_owned(), CachedPrefixBucket::not_found(finished_at));
-                PrefixFetchOutcome::NotFound
+                cache.buckets.insert_empty(prefix.to_owned(), finished_at);
+                PrefixFetchOutcome::Empty
             }
             Ok(Err(err)) if is_rate_limited_or_bot_challenge(&err) => {
                 tracing::debug!(
@@ -441,10 +316,10 @@ impl DeArrowService<'_> {
                     "DeArrow branding API rate-limited or bot-challenged"
                 );
                 cache.host_cooldown.record_rate_limited(finished_at);
-                Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
+                cache.buckets.fallback_or_record_failure(prefix.to_owned(), existing, finished_at)
             }
             Ok(Err(err)) if is_offline_blocked(&err) => {
-                Self::serve_stale_read_only(existing, finished_at)
+                cache.buckets.serve_stale_read_only(existing, finished_at)
             }
             Ok(Err(err)) => {
                 tracing::debug!(
@@ -453,7 +328,7 @@ impl DeArrowService<'_> {
                     "DeArrow branding prefix lookup failed"
                 );
                 cache.host_cooldown.record_transient_failure(finished_at);
-                Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
+                cache.buckets.fallback_or_record_failure(prefix.to_owned(), existing, finished_at)
             }
             Err(_) => {
                 tracing::debug!(
@@ -462,10 +337,14 @@ impl DeArrowService<'_> {
                     "DeArrow branding prefix lookup timed out"
                 );
                 if truncated_by_batch_deadline {
-                    Self::serve_stale_read_only(existing, finished_at)
+                    cache.buckets.serve_stale_read_only(existing, finished_at)
                 } else {
                     cache.host_cooldown.record_transient_failure(finished_at);
-                    Self::fallback_or_record_failure(cache, prefix, existing, finished_at)
+                    cache.buckets.fallback_or_record_failure(
+                        prefix.to_owned(),
+                        existing,
+                        finished_at,
+                    )
                 }
             }
         }
@@ -767,7 +646,7 @@ mod tests {
             ),
             media_store,
             fetcher: crate::ingest::DynFeedFetcher::offline(),
-            artist_enricher: crate::service::ArtistEnricher::default_for_runtime(),
+            artist_enricher: crate::service::ArtistEnricher::disabled(),
             lounge_transport: crate::service::smarttube::DynLoungeTransport::offline(),
         };
         let svc = RocheService::with_parts(db, config, parts);
@@ -820,24 +699,36 @@ mod tests {
         assert!(!res.entries.contains_key(vid_expired));
         assert_eq!(res.failed_ids, vec![vid_expired.to_owned()]);
         // Offline read-only path must not stamp retry_after on the cached bucket.
-        assert!(svc.dearrow_cache.buckets.get(&prefix_live).unwrap().retry_after.is_none());
+        assert!(svc.dearrow_cache.buckets.get_entry(&prefix_live).unwrap().retry_after().is_none());
     }
 
     #[test]
     fn stale_bucket_remaining_hard_ttl_decreases_and_expires_after_24h() {
-        let fetched_at = Instant::now();
+        use moka::Expiry as _;
+
+        let cache = DeArrowCache::new();
+        let fetched_at = cache.now();
+        cache.buckets.insert_positive("abcd".to_owned(), Arc::new(HashMap::new()), fetched_at);
+
         let at_23h = fetched_at + Duration::from_hours(23);
-        let stale_23h = CachedPrefixBucket {
-            kind: CachedPrefixKind::Found(Arc::new(HashMap::new())),
-            fetched_at,
-            retry_after: Some(at_23h + TRANSIENT_ERROR_BUCKET_TTL),
+        let StaleLookup::Miss(existing) = cache.buckets.lookup("abcd", at_23h) else {
+            panic!("expected stale miss at 23h");
         };
-        let remaining = stale_23h.remaining_hard_ttl(at_23h);
-        assert_eq!(remaining, Duration::from_hours(1));
+        let outcome = cache.buckets.fallback_or_record_failure("abcd".to_owned(), existing, at_23h);
+        assert!(matches!(outcome, PrefixFetchOutcome::Found(_)));
+
+        let stale_23h = cache.buckets.get_entry("abcd").unwrap();
+        assert_eq!(
+            DEARROW_TTL_POLICY.expire_after_update(&"abcd", &stale_23h, at_23h, None),
+            Some(Duration::from_hours(1)),
+        );
 
         let at_25h = fetched_at + STALE_EVICTION_TTL + Duration::from_hours(1);
-        assert_eq!(stale_23h.remaining_hard_ttl(at_25h), Duration::ZERO);
-        assert!(!stale_23h.is_in_stale_backoff(at_25h));
+        assert_eq!(
+            DEARROW_TTL_POLICY.expire_after_update(&"abcd", &stale_23h, at_25h, None),
+            Some(Duration::ZERO),
+        );
+        assert!(matches!(cache.buckets.lookup("abcd", at_25h), StaleLookup::Miss(_)));
     }
 
     #[tokio::test]
@@ -868,7 +759,7 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::Acquire), 4);
         assert!(!svc.dearrow_cache.host_cooldown.is_in_cooldown(Instant::now()));
-        assert!(svc.dearrow_cache.buckets.get(&prefix).is_none());
+        assert!(svc.dearrow_cache.buckets.get_entry(&prefix).is_none());
     }
 
     #[tokio::test]
@@ -909,7 +800,7 @@ mod tests {
             }
             _ => panic!("expected stale read-only Found on prefix lock timeout"),
         }
-        assert!(svc.dearrow_cache.buckets.get(&prefix).unwrap().retry_after.is_none());
+        assert!(svc.dearrow_cache.buckets.get_entry(&prefix).unwrap().retry_after().is_none());
         assert_eq!(calls.load(Ordering::Acquire), 0);
     }
 
@@ -1106,7 +997,7 @@ mod tests {
             }
             _ => panic!("expected stale read-only Found on batch-deadline cutoff"),
         }
-        assert!(svc.dearrow_cache.buckets.get(&prefix).unwrap().retry_after.is_none());
+        assert!(svc.dearrow_cache.buckets.get_entry(&prefix).unwrap().retry_after().is_none());
         assert!(!svc.dearrow_cache.host_cooldown.is_in_cooldown(svc.dearrow_cache.now()));
     }
 }

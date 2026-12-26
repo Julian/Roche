@@ -4,7 +4,10 @@ pub mod fs_perms;
 pub mod hash;
 pub mod keyed_locks;
 pub mod patch;
-pub use cache_guard::{CooldownPolicy, HardTtlExpiry, HostCooldownCircuit};
+pub use cache_guard::{
+    CooldownPolicy, HostCooldownCircuit, StaleCacheOutcome, StaleLookup, StaleTtlPolicy,
+    StaleWhileErrorCache, StaleWhileErrorEntry, await_within_deadline, remaining_fetch_budget,
+};
 pub use clock::MonotonicTestClock;
 pub use patch::Patch;
 pub use roche_core::{

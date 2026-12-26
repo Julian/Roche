@@ -7,7 +7,7 @@ use axum::{
         FromRequest, FromRequestParts, Path, Query, Request,
         rejection::{JsonRejection, PathRejection, QueryRejection, StringRejection},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use roche_core::http_body::BoundedGzipReader;
@@ -662,14 +662,42 @@ where
 }
 
 /// RFC 9457-compliant Query extractor that converts `QueryRejection` into `application/problem+json`.
-#[derive(Debug, Clone, Copy, Default, FromRequestParts)]
-#[from_request(via(Query), rejection(ApiError))]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ProblemQuery<T>(pub T);
 
+impl<T, S> FromRequestParts<S> for ProblemQuery<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Query(value)| Self(value))
+            .map_err(ApiError::from)
+    }
+}
+
 /// RFC 9457-compliant Path extractor that converts `PathRejection` into `application/problem+json`.
-#[derive(Debug, Clone, Copy, Default, FromRequestParts)]
-#[from_request(via(Path), rejection(ApiError))]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ProblemPath<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for ProblemPath<T>
+where
+    T: DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Path::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Path(value)| Self(value))
+            .map_err(ApiError::from)
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

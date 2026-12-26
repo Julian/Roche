@@ -8,7 +8,7 @@ use crate::{
     util::terminal::sanitize_terminal_text,
 };
 
-pub async fn run_simulcast_cmd(cfg: &Config, action: SimulcastCommand) -> Result<()> {
+pub(super) async fn run_simulcast_cmd(cfg: &Config, action: SimulcastCommand) -> Result<()> {
     match action {
         SimulcastCommand::Scan { dry_run, feed, json } => {
             let db = crate::RocheServer::connect_db(cfg).await?;

@@ -146,8 +146,11 @@ impl<'a> WriteTx<'a> {
         self.commit_without_fts_flush().await
     }
 
-    /// Persists `sync_clock.last_hlc` and commits without flushing `fts_pending` (only used when
-    /// running maintenance against a pre-v039 schema during migration tests).
+    /// Persists `sync_clock.last_hlc` and commits without flushing `fts_pending`.
+    ///
+    /// Used internally by [`Self::commit`] after an explicit flush and by startup-maintenance
+    /// transactions that either already flushed/rebuilt `entries_fts` or must avoid draining
+    /// `fts_pending` before `verify_and_heal_fts_index_with_lock` runs.
     pub(crate) async fn commit_without_fts_flush(mut self) -> std::result::Result<(), sqlx::Error> {
         if self.clock_dirty
             && let Some(last_hlc) =

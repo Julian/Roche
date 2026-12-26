@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use super::{
+    args::{
+        BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, FeedCommand, MediaEntryArgs,
+        RankArgs, SimulcastCommand,
+    },
     backup::run_backup_cmd,
     catalog::{run_catalog_apply_cmd, run_log_entry_cmd},
     *,

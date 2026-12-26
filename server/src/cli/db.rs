@@ -3,7 +3,7 @@ use anyhow::Result;
 use super::args::DbCommand;
 use crate::config::Config;
 
-pub async fn run_db_cmd(cfg: &Config, action: DbCommand) -> Result<()> {
+pub(super) async fn run_db_cmd(cfg: &Config, action: DbCommand) -> Result<()> {
     match action {
         DbCommand::Stats { top } => {
             let stats =

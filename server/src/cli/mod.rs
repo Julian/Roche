@@ -13,11 +13,8 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-pub use self::args::{
-    BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, CliOverrides, Command, DbCommand,
-    DeviceCommand, DrawCommand, FeedCommand, MediaEntryArgs, RankArgs, SimulcastCommand,
-};
 use self::{
+    args::{CliOverrides, Command, DeviceCommand, DrawCommand},
     backup::run_backup_cmd,
     catalog::{run_catalog_cmd, run_diary_cmd, run_lists_cmd, run_log_entry_cmd, run_show_cmd},
     db::run_db_cmd,
@@ -39,13 +36,13 @@ use crate::{
 pub struct Cli {
     /// Path to configuration file [env: `ROCHE_CONFIG`]
     #[arg(short, long, global = true, value_name = "FILE")]
-    pub config: Option<PathBuf>,
+    config: Option<PathBuf>,
 
     #[command(flatten)]
-    pub overrides: CliOverrides,
+    pub(crate) overrides: CliOverrides,
 
     #[command(subcommand)]
-    pub command: Option<Command>,
+    command: Option<Command>,
 }
 
 impl Cli {
@@ -54,7 +51,7 @@ impl Cli {
         matches!(self.command, None | Some(Command::Serve))
     }
 
-    pub(crate) fn load_config(&self) -> anyhow::Result<Config> {
+    fn load_config(&self) -> anyhow::Result<Config> {
         Config::load_with_provider(self.config.as_deref(), &self.overrides)
     }
 
