@@ -425,41 +425,32 @@ impl CatalogService<'_> {
                 RankedEntryRow { rank, entry, score, tier, bar_pct, added_at, is_unranked: false }
             };
 
+        let stub_matches_filters = |stub: &ComparedMemberStub| -> bool {
+            stub_matches_status(&stub.id)
+                && stub_matches_kind_and_query(
+                    stub,
+                    filter.kind,
+                    search_terms.as_deref(),
+                    compared_feed_memberships.get(&stub.id),
+                    &per_term_feed_sets,
+                )
+                && (target_tier.is_none() || target_tier == compared_tiers.get(&stub.id).copied())
+        };
+
         let mut above_filtered: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.above.iter().enumerate() {
-            if stub_matches_status(&stub.id)
-                && stub_matches_kind_and_query(
-                    stub,
-                    filter.kind,
-                    search_terms.as_deref(),
-                    compared_feed_memberships.get(&stub.id),
-                    &per_term_feed_sets,
-                )
-            {
-                let row_tier = compared_tiers.get(&stub.id).copied();
-                if target_tier.is_none() || target_tier == row_tier {
-                    let rank = if is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
-                    above_filtered.push((rank, stub.id.clone()));
-                }
+            if stub_matches_filters(stub) {
+                let rank = if is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
+                above_filtered.push((rank, stub.id.clone()));
             }
         }
-        let mut below_candidates: Vec<(usize, String)> = Vec::new();
-        for (idx, stub) in bands.below.iter().enumerate() {
-            if stub_matches_status(&stub.id)
-                && stub_matches_kind_and_query(
-                    stub,
-                    filter.kind,
-                    search_terms.as_deref(),
-                    compared_feed_memberships.get(&stub.id),
-                    &per_term_feed_sets,
-                )
-            {
-                let row_tier = compared_tiers.get(&stub.id).copied();
-                if target_tier.is_none() || target_tier == row_tier {
-                    below_candidates.push((idx, stub.id.clone()));
-                }
-            }
-        }
+        let mut below_candidates: Vec<(usize, String)> = bands
+            .below
+            .iter()
+            .enumerate()
+            .filter(|(_, stub)| stub_matches_filters(stub))
+            .map(|(idx, stub)| (idx, stub.id.clone()))
+            .collect();
 
         let uncompared_matches_tier =
             target_tier.is_none() || (target_tier == uncompared_tier && target_tier.is_some());

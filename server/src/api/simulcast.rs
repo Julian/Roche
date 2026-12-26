@@ -141,64 +141,59 @@ pub(super) struct FeedLinkMutationRequest {
     static_video_feed_id: Option<String>,
 }
 
+fn hydrate_feed_link_side_media(
+    thumbnail_url: &mut Option<String>,
+    favicon_candidates: &mut Vec<String>,
+    site_url: Option<&str>,
+    feed_url: &str,
+    https_only: bool,
+) {
+    *favicon_candidates = resolve_web_favicon_candidates(
+        thumbnail_url.as_deref(),
+        site_url,
+        Some(feed_url),
+        None,
+        https_only,
+    );
+    *thumbnail_url = thumbnail_url
+        .as_deref()
+        .and_then(|u| resolve_and_validate_favicon_url(u, site_url.or(Some(feed_url))));
+}
+
 fn sanitize_feed_link_view(view: &mut FeedLinkView, https_only: bool) {
     sanitize_opt_plain(&mut view.feed_a_title);
     sanitize_opt_plain(&mut view.feed_b_title);
-    view.feed_a_favicon_candidates = resolve_web_favicon_candidates(
-        view.feed_a_thumbnail_url.as_deref(),
+    hydrate_feed_link_side_media(
+        &mut view.feed_a_thumbnail_url,
+        &mut view.feed_a_favicon_candidates,
         view.feed_a_site_url.as_deref(),
-        Some(view.feed_a_url.as_str()),
-        None,
+        &view.feed_a_url,
         https_only,
     );
-    view.feed_b_favicon_candidates = resolve_web_favicon_candidates(
-        view.feed_b_thumbnail_url.as_deref(),
+    hydrate_feed_link_side_media(
+        &mut view.feed_b_thumbnail_url,
+        &mut view.feed_b_favicon_candidates,
         view.feed_b_site_url.as_deref(),
-        Some(view.feed_b_url.as_str()),
-        None,
+        &view.feed_b_url,
         https_only,
     );
-    view.feed_a_thumbnail_url = view.feed_a_thumbnail_url.as_deref().and_then(|u| {
-        resolve_and_validate_favicon_url(
-            u,
-            view.feed_a_site_url.as_deref().or(Some(view.feed_a_url.as_str())),
-        )
-    });
-    view.feed_b_thumbnail_url = view.feed_b_thumbnail_url.as_deref().and_then(|u| {
-        resolve_and_validate_favicon_url(
-            u,
-            view.feed_b_site_url.as_deref().or(Some(view.feed_b_url.as_str())),
-        )
-    });
 }
 
 fn hydrate_feed_link_suggestion_for_web(view: &mut FeedLinkSuggestionView, https_only: bool) {
-    view.feed_a_favicon_candidates = resolve_web_favicon_candidates(
-        view.feed_a_thumbnail_url.as_deref(),
+    hydrate_feed_link_side_media(
+        &mut view.feed_a_thumbnail_url,
+        &mut view.feed_a_favicon_candidates,
         view.feed_a_site_url.as_deref(),
-        Some(view.feed_a_url.as_str()),
-        None,
+        &view.feed_a_url,
         https_only,
     );
-    view.feed_b_favicon_candidates = resolve_web_favicon_candidates(
-        view.feed_b_thumbnail_url.as_deref(),
+    hydrate_feed_link_side_media(
+        &mut view.feed_b_thumbnail_url,
+        &mut view.feed_b_favicon_candidates,
         view.feed_b_site_url.as_deref(),
-        Some(view.feed_b_url.as_str()),
-        None,
+        &view.feed_b_url,
         https_only,
     );
-    view.feed_a_thumbnail_url = view.feed_a_thumbnail_url.as_deref().and_then(|u| {
-        resolve_and_validate_favicon_url(
-            u,
-            view.feed_a_site_url.as_deref().or(Some(view.feed_a_url.as_str())),
-        )
-    });
-    view.feed_b_thumbnail_url = view.feed_b_thumbnail_url.as_deref().and_then(|u| {
-        resolve_and_validate_favicon_url(
-            u,
-            view.feed_b_site_url.as_deref().or(Some(view.feed_b_url.as_str())),
-        )
-    });
 }
 
 async fn build_entry_links_response(

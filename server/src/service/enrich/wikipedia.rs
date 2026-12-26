@@ -252,14 +252,7 @@ pub(super) fn build_wikipedia_summary_url(slug: &str) -> Option<Url> {
     Url::parse(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{encoded_slug}")).ok()
 }
 
-fn build_wikipedia_artist_search_url(artist_name: &str) -> Option<Url> {
-    let trimmed = clean_wiki_search_phrase(artist_name, 160);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let srsearch = format!(
-        "\"{trimmed}\" (band OR musician OR singer OR rapper OR composer OR songwriter OR vocalist OR duo OR group OR orchestra)"
-    );
+pub(super) fn build_wikipedia_search_url(srsearch: &str) -> Option<Url> {
     Url::parse_with_params(
         "https://en.wikipedia.org/w/api.php",
         [
@@ -268,10 +261,21 @@ fn build_wikipedia_artist_search_url(artist_name: &str) -> Option<Url> {
             ("srlimit", "8"),
             ("utf8", "1"),
             ("format", "json"),
-            ("srsearch", srsearch.as_str()),
+            ("srsearch", srsearch),
         ],
     )
     .ok()
+}
+
+fn build_wikipedia_artist_search_url(artist_name: &str) -> Option<Url> {
+    let trimmed = clean_wiki_search_phrase(artist_name, 160);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let srsearch = format!(
+        "\"{trimmed}\" (band OR musician OR singer OR rapper OR composer OR songwriter OR vocalist OR duo OR group OR orchestra)"
+    );
+    build_wikipedia_search_url(&srsearch)
 }
 
 async fn fetch_wikipedia_artist_summary<M: TextFetcher>(

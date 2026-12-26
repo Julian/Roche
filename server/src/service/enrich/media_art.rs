@@ -9,10 +9,11 @@ use super::{
     itunes::{self, MAX_ITUNES_JSON_BYTES},
     normalize_artist_tokens, strip_leading_the, truncate_summary,
     wikipedia::{
-        MAX_WIKIPEDIA_BYTES, WikipediaSearchHit, build_wikipedia_summary_url,
-        clean_wiki_search_phrase, clean_wikipedia_description, contains_word,
-        contains_word_sequence, existing_wikipedia_slug, parse_wikipedia_base_summary,
-        parse_wikipedia_search_json, select_wikipedia_media_image, split_wikipedia_disambiguator,
+        MAX_WIKIPEDIA_BYTES, WikipediaSearchHit, build_wikipedia_search_url,
+        build_wikipedia_summary_url, clean_wiki_search_phrase, clean_wikipedia_description,
+        contains_word, contains_word_sequence, existing_wikipedia_slug,
+        parse_wikipedia_base_summary, parse_wikipedia_search_json, select_wikipedia_media_image,
+        split_wikipedia_disambiguator,
     },
 };
 use crate::{
@@ -879,18 +880,7 @@ pub fn build_wikipedia_media_search_url(
         _ => return None,
     };
 
-    Url::parse_with_params(
-        "https://en.wikipedia.org/w/api.php",
-        [
-            ("action", "query"),
-            ("list", "search"),
-            ("srlimit", "8"),
-            ("utf8", "1"),
-            ("format", "json"),
-            ("srsearch", srsearch.as_str()),
-        ],
-    )
-    .ok()
+    build_wikipedia_search_url(&srsearch)
 }
 
 #[must_use]

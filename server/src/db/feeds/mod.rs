@@ -13,7 +13,8 @@ use url::Url;
 
 use super::{
     ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind, FeedType, ItemRepo,
-    SyncRepo, WriteLock, WriteTx, entries_core, query_util::push_bound_id_list,
+    SyncRepo, WriteLock, WriteTx, entries_core,
+    query_util::{exec_chunked_with_size, fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
 };
 use crate::{
     domain::{
@@ -1121,7 +1122,7 @@ impl<'a> FeedRepo<'a> {
             return Ok(HashSet::new());
         }
         let mut conn = self.pool.acquire().await?;
-        let found: Vec<String> = crate::db::query_util::fetch_chunked_scalar_by_ids(
+        let found: Vec<String> = fetch_chunked_scalar_by_ids(
             &mut conn,
             &unique_ids,
             "SELECT fs.collection_id
@@ -1956,7 +1957,7 @@ impl<'a> FeedRepo<'a> {
         conn: &mut SqliteConnection,
         entry_ids: &[String],
     ) -> std::result::Result<(), sqlx::Error> {
-        const BUMP_CHUNK_SIZE: usize = 200;
+        const BUMP_VALUES_CHUNK_SIZE: usize = 200;
         if entry_ids.is_empty() {
             return Ok(());
         }
@@ -1967,33 +1968,33 @@ impl<'a> FeedRepo<'a> {
                 unique.push(id.as_str());
             }
         }
-        for chunk in unique.chunks(BUMP_CHUNK_SIZE) {
-            let mut select_qb = QueryBuilder::<Sqlite>::new("SELECT id FROM entries WHERE id IN (");
-            push_bound_id_list(&mut select_qb, chunk);
-            select_qb.push(")");
-            let live_ids: Vec<String> = select_qb
-                .build_query_scalar()
-                .persistent(chunk.len() == BUMP_CHUNK_SIZE)
-                .fetch_all(&mut *conn)
-                .await?;
-            if live_ids.is_empty() {
-                continue;
-            }
-            let count = i64::try_from(live_ids.len()).unwrap_or(i64::MAX);
-            sqlx::query("UPDATE sync_clock SET current_seq = current_seq + ? WHERE id = 1")
-                .bind(count)
-                .execute(&mut *conn)
-                .await?;
-            let end_seq: i64 =
-                sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
-                    .fetch_one(&mut *conn)
-                    .await?;
-            let base_seq = end_seq - count;
+        let live_ids: Vec<String> = fetch_chunked_scalar_by_ids(
+            &mut *conn,
+            &unique,
+            "SELECT id FROM entries WHERE id IN (",
+            ")",
+        )
+        .await?;
+        if live_ids.is_empty() {
+            return Ok(());
+        }
+        let count = i64::try_from(live_ids.len()).unwrap_or(i64::MAX);
+        sqlx::query("UPDATE sync_clock SET current_seq = current_seq + ? WHERE id = 1")
+            .bind(count)
+            .execute(&mut *conn)
+            .await?;
+        let end_seq: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(&mut *conn)
+            .await?;
+        let mut next_seq = end_seq - count + 1;
 
+        let _ = exec_chunked_with_size(&mut *conn, &live_ids, BUMP_VALUES_CHUNK_SIZE, |chunk| {
+            let chunk_start = next_seq;
+            next_seq += i64::try_from(chunk.len()).unwrap_or(0);
             let mut update_qb = QueryBuilder::<Sqlite>::new("WITH b(id, seq) AS (");
-            update_qb.push_values(live_ids.iter().enumerate(), |mut b, (idx, id)| {
-                let seq = base_seq + i64::try_from(idx).unwrap_or(0) + 1;
-                b.push_bind(id).push_bind(seq);
+            update_qb.push_values(chunk.iter().enumerate(), |mut b, (idx, id)| {
+                let seq = chunk_start + i64::try_from(idx).unwrap_or(0);
+                b.push_bind(id.as_str()).push_bind(seq);
             });
             update_qb.push(
                 ") UPDATE entries
@@ -2012,11 +2013,8 @@ impl<'a> FeedRepo<'a> {
                    WHERE entries.id = b.id",
             );
             update_qb
-                .build()
-                .persistent(live_ids.len() == BUMP_CHUNK_SIZE)
-                .execute(&mut *conn)
-                .await?;
-        }
+        })
+        .await?;
         Ok(())
     }
 
@@ -2055,33 +2053,28 @@ impl<'a> FeedRepo<'a> {
         conn: &mut SqliteConnection,
         entry_ids: &[String],
     ) -> std::result::Result<(), sqlx::Error> {
-        const CHUNK_SIZE: usize = 200;
-        if entry_ids.is_empty() {
-            return Ok(());
+        match entry_ids {
+            [] => return Ok(()),
+            [single] => {
+                return Self::bump_private_feed_member_on_promotion_in_tx(conn, single).await;
+            }
+            _ => {}
         }
-        if entry_ids.len() == 1 {
-            return Self::bump_private_feed_member_on_promotion_in_tx(conn, &entry_ids[0]).await;
-        }
+        let rows: Vec<(String, String)> = fetch_chunked_by_ids(
+            &mut *conn,
+            entry_ids,
+            "SELECT ce.entry_id, fs.feed_url
+             FROM collection_entries ce
+             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+             WHERE ce.entry_id IN (",
+            ")",
+        )
+        .await?;
         let mut to_bump: Vec<String> = Vec::new();
         let mut seen_bump: HashSet<String> = HashSet::new();
-        for chunk in entry_ids.chunks(CHUNK_SIZE) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT ce.entry_id, fs.feed_url
-                 FROM collection_entries ce
-                 JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                 WHERE ce.entry_id IN (",
-            );
-            push_bound_id_list(&mut qb, chunk);
-            qb.push(")");
-            let rows: Vec<(String, String)> = qb
-                .build_query_as()
-                .persistent(chunk.len() == CHUNK_SIZE)
-                .fetch_all(&mut *conn)
-                .await?;
-            for (entry_id, feed_url) in rows {
-                if !is_syncable_public_url(&feed_url) && seen_bump.insert(entry_id.clone()) {
-                    to_bump.push(entry_id);
-                }
+        for (entry_id, feed_url) in rows {
+            if !is_syncable_public_url(&feed_url) && seen_bump.insert(entry_id.clone()) {
+                to_bump.push(entry_id);
             }
         }
         if !to_bump.is_empty() {

@@ -25,8 +25,9 @@ use super::{
     ActivityEntityType, CatalogRepo, Db, DbResult, FeedRepo, MediaRepo, NewFeedRow, SyncRepo,
     WriteTx,
     entries_core::{self, EntryInsertParams, EntryStateUpsert},
-    load_audio_queue_entry_ids_in_conn, replace_audio_queue_order_in_tx,
-    set_favorite_membership_in_tx,
+    load_audio_queue_entry_ids_in_conn,
+    media::{EnclosureKind, EnclosureSpec},
+    replace_audio_queue_order_in_tx, set_favorite_membership_in_tx,
 };
 use crate::util::media_urls::extract_arxiv_id;
 
@@ -771,31 +772,27 @@ async fn upsert_episode_media_in_tx(
     if !episode_media_would_backfill_in_conn(&mut *conn, entry_id, mapped).await? {
         return Ok(false);
     }
-    if mapped.audio_url.is_some() {
-        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
-            conn,
-            entry_id,
-            mapped.audio_url.as_deref(),
-            mapped.file_size,
-            mapped.duration_secs,
-            now,
-        )
-        .await?;
-        Ok(true)
-    } else if mapped.video_url.is_some() {
-        MediaRepo::upsert_video_enclosure_in_tx(
-            conn,
-            entry_id,
-            mapped.video_url.as_deref(),
-            mapped.file_size,
-            mapped.duration_secs,
-            now,
-        )
-        .await?;
-        Ok(true)
+    let (kind, remote_url) = if let Some(url) = mapped.audio_url.as_deref() {
+        (EnclosureKind::Audio, Some(url))
+    } else if let Some(url) = mapped.video_url.as_deref() {
+        (EnclosureKind::Video, Some(url))
     } else {
-        Ok(false)
-    }
+        return Ok(false);
+    };
+    MediaRepo::upsert_enclosure_media_in_tx(
+        conn,
+        &EnclosureSpec {
+            entry_id,
+            kind,
+            remote_url,
+            file_size: mapped.file_size,
+            duration: mapped.duration_secs,
+            created_at: now,
+        },
+        false,
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Applies a prepared `AntennaPod` import batch inside a single write transaction.

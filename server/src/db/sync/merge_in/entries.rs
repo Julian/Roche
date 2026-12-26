@@ -41,6 +41,7 @@ use crate::db::{
     PollItemCandidate, UpsertEntryInput, WriteTx,
     entries_core::{self, EntryInsertParams},
     feeds::{NewFeedRow, entry_kind_for_feed_type},
+    media::{EnclosureKind, EnclosureSpec},
     query_util::{
         fetch_chunked_by_ids, fetch_chunked_scalar_by_ids, fetch_chunked_with_builder,
         push_bound_id_list,
@@ -93,47 +94,12 @@ struct ExistingEntryRow {
 #[derive(sqlx::FromRow)]
 struct PrefetchedEntryRow {
     id: String,
-    kind: EntryKind,
-    title: String,
-    creators_json: String,
-    url: Option<String>,
-    published_at: Option<UtcDateTime>,
-    release_year: Option<i32>,
-    summary: Option<String>,
-    thumbnail_url: Option<String>,
-    metadata_json: String,
-    hlc: String,
-    sync_seq: i64,
-}
-
-impl From<PrefetchedEntryRow> for ExistingEntryRow {
-    fn from(row: PrefetchedEntryRow) -> Self {
-        Self {
-            kind: row.kind,
-            title: row.title,
-            creators_json: row.creators_json,
-            url: row.url,
-            published_at: row.published_at,
-            release_year: row.release_year,
-            summary: row.summary,
-            thumbnail_url: row.thumbnail_url,
-            metadata_json: row.metadata_json,
-            hlc: row.hlc,
-            sync_seq: row.sync_seq,
-        }
-    }
+    #[sqlx(flatten)]
+    row: ExistingEntryRow,
 }
 
 #[derive(Clone, sqlx::FromRow)]
 struct ExistingContentRow {
-    #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
-    content_html: Option<String>,
-    content_type: ContentType,
-}
-
-#[derive(sqlx::FromRow)]
-struct PrefetchedContentRow {
-    entry_id: String,
     #[sqlx(try_from = "crate::db::content_codec::DecodedContentHtml")]
     content_html: Option<String>,
     content_type: ContentType,
@@ -149,13 +115,10 @@ struct EntryStateRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct PrefetchedEntryStateRow {
+struct PrefetchedByEntryIdRow<T> {
     entry_id: String,
-    inbox_state: InboxState,
-    read_at: Option<UtcDateTime>,
-    progress: f64,
-    interaction_updated_at: Option<UtcDateTime>,
-    hlc: String,
+    #[sqlx(flatten)]
+    row: T,
 }
 
 const fn is_dedup_container_kind(kind: EntryKind) -> bool {
@@ -399,9 +362,8 @@ impl Pass1bCache {
             ")",
         )
         .await?;
-        for row in entry_rows {
-            let id = row.id.clone();
-            self.existing_entries.insert(id, ExistingEntryRow::from(row));
+        for prefetched in entry_rows {
+            self.existing_entries.insert(prefetched.id, prefetched.row);
         }
 
         let spec_rows: Vec<String> = fetch_chunked_scalar_by_ids(
@@ -440,28 +402,23 @@ impl Pass1bCache {
         }
 
         if items.iter().any(|it| has_content_payload(it.prep)) {
-            let content_rows: Vec<PrefetchedContentRow> = fetch_chunked_by_ids(
-                tx,
-                existing_ids,
-                "SELECT entry_id, COALESCE(content_html_zstd, content_html) AS content_html, content_type
-                 FROM entry_content WHERE entry_id IN (",
-                ")",
-            )
-            .await?;
+            let content_rows: Vec<PrefetchedByEntryIdRow<ExistingContentRow>> =
+                fetch_chunked_by_ids(
+                    tx,
+                    existing_ids,
+                    "SELECT entry_id, COALESCE(content_html_zstd, content_html) AS content_html, content_type
+                     FROM entry_content WHERE entry_id IN (",
+                    ")",
+                )
+                .await?;
             self.prefetched_content_ids.extend(existing_ids.iter().cloned());
-            for row in content_rows {
-                self.existing_contents.insert(
-                    row.entry_id,
-                    ExistingContentRow {
-                        content_html: row.content_html,
-                        content_type: row.content_type,
-                    },
-                );
+            for prefetched in content_rows {
+                self.existing_contents.insert(prefetched.entry_id, prefetched.row);
             }
         }
 
         if items.iter().any(|it| it.prep.record.state.is_some()) {
-            let state_rows: Vec<PrefetchedEntryStateRow> = fetch_chunked_by_ids(
+            let state_rows: Vec<PrefetchedByEntryIdRow<EntryStateRow>> = fetch_chunked_by_ids(
                 tx,
                 existing_ids,
                 "SELECT entry_id, inbox_state, read_at, progress, interaction_updated_at, hlc
@@ -470,17 +427,8 @@ impl Pass1bCache {
             )
             .await?;
             self.prefetched_state_ids.extend(existing_ids.iter().cloned());
-            for row in state_rows {
-                self.existing_states.insert(
-                    row.entry_id,
-                    EntryStateRow {
-                        inbox_state: row.inbox_state,
-                        read_at: row.read_at,
-                        progress: row.progress,
-                        interaction_updated_at: row.interaction_updated_at,
-                        hlc: row.hlc,
-                    },
-                );
+            for prefetched in state_rows {
+                self.existing_states.insert(prefetched.entry_id, prefetched.row);
             }
         }
         if self.track_echo && !self.non_public_feed_ids.is_empty() {
@@ -3078,27 +3026,19 @@ impl SyncRepo<'_> {
                 || merged_ct == ContentType::Audio);
         if should_write_audio {
             let audio_size = prep.clean_audio_url.is_some().then_some(meta_file_size).flatten();
-            if incoming_won_entry_hlc && prep.clean_audio_url.is_some() {
-                MediaRepo::upsert_audio_enclosure_overwrite_with_size_in_tx(
-                    tx,
-                    target_id,
-                    prep.clean_audio_url.as_deref(),
-                    audio_size,
-                    prep.clean_duration,
-                    safe_created,
-                )
-                .await?;
-            } else {
-                MediaRepo::upsert_audio_enclosure_with_size_in_tx(
-                    tx,
-                    target_id,
-                    prep.clean_audio_url.as_deref(),
-                    audio_size,
-                    prep.clean_duration,
-                    safe_created,
-                )
-                .await?;
-            }
+            MediaRepo::upsert_enclosure_media_in_tx(
+                tx,
+                &EnclosureSpec {
+                    entry_id: target_id,
+                    kind: EnclosureKind::Audio,
+                    remote_url: prep.clean_audio_url.as_deref(),
+                    file_size: audio_size,
+                    duration: prep.clean_duration,
+                    created_at: safe_created,
+                },
+                incoming_won_entry_hlc && prep.clean_audio_url.is_some(),
+            )
+            .await?;
         } else if !db_created_new
             && incoming_won_entry_hlc
             && rec.content.is_some()
@@ -3116,27 +3056,19 @@ impl SyncRepo<'_> {
 
         if let Some(ref vid_url) = prep.clean_video_url {
             let video_size = prep.clean_audio_url.is_none().then_some(meta_file_size).flatten();
-            if incoming_won_entry_hlc {
-                MediaRepo::upsert_video_enclosure_overwrite_in_tx(
-                    tx,
-                    target_id,
-                    Some(vid_url.as_str()),
-                    video_size,
-                    prep.clean_duration,
-                    safe_created,
-                )
-                .await?;
-            } else {
-                MediaRepo::upsert_video_enclosure_in_tx(
-                    tx,
-                    target_id,
-                    Some(vid_url.as_str()),
-                    video_size,
-                    prep.clean_duration,
-                    safe_created,
-                )
-                .await?;
-            }
+            MediaRepo::upsert_enclosure_media_in_tx(
+                tx,
+                &EnclosureSpec {
+                    entry_id: target_id,
+                    kind: EnclosureKind::Video,
+                    remote_url: Some(vid_url.as_str()),
+                    file_size: video_size,
+                    duration: prep.clean_duration,
+                    created_at: safe_created,
+                },
+                incoming_won_entry_hlc,
+            )
+            .await?;
         } else if !db_created_new
             && incoming_won_entry_hlc
             && rec.content.is_some()

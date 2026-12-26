@@ -19,6 +19,7 @@ use crate::{
         CatalogRepo, ContentType, DbError, DbResult as Result, EntryKind, FeedType, InboxState,
         MediaRepo, WriteTx,
         entries_core::{self, EntryInsertParams, EntryMetadataBackfill, resolve_dedup_entry_id},
+        media::{EnclosureKind, EnclosureSpec},
     },
     domain::{NewEpisodesAction, PodcastFeedSettings},
     feeds::{
@@ -27,6 +28,13 @@ use crate::{
     },
     util::{clock::now_utc, media_urls::extract_arxiv_id},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnclosureBackfillOutcome {
+    Unchanged,
+    Backfilled,
+    Rotated,
+}
 
 fn is_valid_channel_anchor_ts(ts: UtcDateTime, now: UtcDateTime) -> bool {
     let min_ts = UtcDateTime::from_ymd_hms(2005, 1, 1, 0, 0, 0);
@@ -624,23 +632,31 @@ impl FeedRepo<'_> {
         let video_size = (item.audio_url.is_none() && item.video_url.is_some())
             .then_some(keys.enclosure_file_size)
             .flatten();
-        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
+        MediaRepo::upsert_enclosure_media_in_tx(
             &mut *conn,
-            entry_id,
-            item.audio_url.as_deref(),
-            audio_size,
-            keys.clean_duration,
-            now,
+            &EnclosureSpec {
+                entry_id,
+                kind: EnclosureKind::Audio,
+                remote_url: item.audio_url.as_deref(),
+                file_size: audio_size,
+                duration: keys.clean_duration,
+                created_at: now,
+            },
+            false,
         )
         .await?;
         if item.video_url.is_some() {
-            MediaRepo::upsert_video_enclosure_in_tx(
+            MediaRepo::upsert_enclosure_media_in_tx(
                 &mut *conn,
-                entry_id,
-                item.video_url.as_deref(),
-                video_size,
-                keys.clean_duration,
-                now,
+                &EnclosureSpec {
+                    entry_id,
+                    kind: EnclosureKind::Video,
+                    remote_url: item.video_url.as_deref(),
+                    file_size: video_size,
+                    duration: keys.clean_duration,
+                    created_at: now,
+                },
+                false,
             )
             .await?;
         }
@@ -1448,35 +1464,41 @@ impl FeedRepo<'_> {
             .flatten();
 
         if item.audio_url.is_some() || clean_duration.is_some() {
-            let enclosure_updated = Self::backfill_poll_audio_enclosure_in_tx(
+            let outcome = Self::backfill_poll_enclosure_in_tx(
                 tx.conn(),
-                existing_id,
+                &EnclosureSpec {
+                    entry_id: existing_id,
+                    kind: EnclosureKind::Audio,
+                    remote_url: item.audio_url.as_deref(),
+                    file_size: audio_size,
+                    duration: clean_duration,
+                    created_at: now,
+                },
                 is_podcast_feed,
-                item.audio_url.as_deref(),
-                audio_size,
-                clean_duration,
-                now,
             )
             .await?;
-            changed |= enclosure_updated;
+            changed |= outcome != EnclosureBackfillOutcome::Unchanged;
         }
 
         let mut rotated_video_url: Option<&str> = None;
         if item.video_url.is_some() {
-            let (video_updated, rotated) = Self::backfill_poll_video_enclosure_in_tx(
+            let outcome = Self::backfill_poll_enclosure_in_tx(
                 tx.conn(),
-                existing_id,
+                &EnclosureSpec {
+                    entry_id: existing_id,
+                    kind: EnclosureKind::Video,
+                    remote_url: item.video_url.as_deref(),
+                    file_size: video_size,
+                    duration: clean_duration,
+                    created_at: now,
+                },
                 is_podcast_feed,
-                item.video_url.as_deref(),
-                video_size,
-                clean_duration,
-                now,
             )
             .await?;
-            if rotated {
+            if outcome == EnclosureBackfillOutcome::Rotated {
                 rotated_video_url = item.video_url.as_deref();
             }
-            changed |= video_updated;
+            changed |= outcome != EnclosureBackfillOutcome::Unchanged;
         }
 
         if podcast_meta.is_some() || rotated_video_url.is_some() {
@@ -1561,135 +1583,61 @@ impl FeedRepo<'_> {
         Ok(true)
     }
 
-    async fn backfill_poll_audio_enclosure_in_tx(
+    async fn backfill_poll_enclosure_in_tx(
         conn: &mut SqliteConnection,
-        existing_id: &str,
+        enclosure: &EnclosureSpec<'_>,
         allow_dai_rotation: bool,
-        audio_url: Option<&str>,
-        file_size: Option<i64>,
-        clean_duration: Option<i64>,
-        now: UtcDateTime,
-    ) -> std::result::Result<bool, sqlx::Error> {
-        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT remote_url, file_size, duration FROM entry_media
-             WHERE entry_id = ? AND local_path IS NULL AND media_type = 'audio'
-             LIMIT 1",
-        )
-        .bind(existing_id)
-        .fetch_optional(&mut *conn)
-        .await?;
+    ) -> std::result::Result<EnclosureBackfillOutcome, sqlx::Error> {
+        let select_sql = match enclosure.kind {
+            EnclosureKind::Audio => {
+                "SELECT remote_url, file_size, duration FROM entry_media
+                 WHERE entry_id = ? AND local_path IS NULL AND media_type = 'audio'
+                 LIMIT 1"
+            }
+            EnclosureKind::Video => {
+                "SELECT remote_url, file_size, duration FROM entry_media
+                 WHERE entry_id = ? AND local_path IS NULL AND media_type = 'video'
+                   AND id LIKE 'enclosure:%'
+                 LIMIT 1"
+            }
+        };
+        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> =
+            sqlx::query_as(select_sql).bind(enclosure.entry_id).fetch_optional(&mut *conn).await?;
 
         if let Some((Some(old_url), _, _)) = &before_enclosure
             && allow_dai_rotation
-            && let Some(new_url) = audio_url.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(new_url) = enclosure.remote_url.map(str::trim).filter(|s| !s.is_empty())
             && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
         {
-            MediaRepo::upsert_audio_enclosure_overwrite_with_size_in_tx(
+            MediaRepo::upsert_enclosure_media_in_tx(
                 &mut *conn,
-                existing_id,
-                Some(new_url),
-                file_size,
-                clean_duration,
-                now,
+                &EnclosureSpec { remote_url: Some(new_url), ..*enclosure },
+                true,
             )
             .await?;
             Self::maybe_update_entry_url_on_dai_rotation_in_tx(
                 &mut *conn,
-                existing_id,
+                enclosure.entry_id,
                 old_url,
                 new_url,
             )
             .await?;
-            return Ok(true);
+            return Ok(EnclosureBackfillOutcome::Rotated);
         }
 
         let needs_enclosure_update = match before_enclosure {
             None => true,
             Some((cur_url, cur_size, cur_dur)) => {
-                (cur_url.is_none() && audio_url.is_some())
-                    || (cur_size.is_none() && file_size.is_some())
-                    || (cur_dur.is_none() && clean_duration.is_some())
+                (cur_url.is_none() && enclosure.remote_url.is_some())
+                    || (cur_size.is_none() && enclosure.file_size.is_some())
+                    || (cur_dur.is_none() && enclosure.duration.is_some())
             }
         };
         if !needs_enclosure_update {
-            return Ok(false);
+            return Ok(EnclosureBackfillOutcome::Unchanged);
         }
-        MediaRepo::upsert_audio_enclosure_with_size_in_tx(
-            &mut *conn,
-            existing_id,
-            audio_url,
-            file_size,
-            clean_duration,
-            now,
-        )
-        .await?;
-        Ok(true)
-    }
-
-    async fn backfill_poll_video_enclosure_in_tx(
-        conn: &mut SqliteConnection,
-        existing_id: &str,
-        allow_dai_rotation: bool,
-        video_url: Option<&str>,
-        file_size: Option<i64>,
-        clean_duration: Option<i64>,
-        now: UtcDateTime,
-    ) -> std::result::Result<(bool, bool), sqlx::Error> {
-        let before_enclosure: Option<(Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT remote_url, file_size, duration FROM entry_media
-             WHERE entry_id = ? AND local_path IS NULL AND media_type = 'video'
-               AND id LIKE 'enclosure:%'
-             LIMIT 1",
-        )
-        .bind(existing_id)
-        .fetch_optional(&mut *conn)
-        .await?;
-
-        if let Some((Some(old_url), _, _)) = &before_enclosure
-            && allow_dai_rotation
-            && let Some(new_url) = video_url.map(str::trim).filter(|s| !s.is_empty())
-            && canonicalize_sync_url(old_url) != canonicalize_sync_url(new_url)
-        {
-            MediaRepo::upsert_video_enclosure_overwrite_in_tx(
-                &mut *conn,
-                existing_id,
-                Some(new_url),
-                file_size,
-                clean_duration,
-                now,
-            )
-            .await?;
-            Self::maybe_update_entry_url_on_dai_rotation_in_tx(
-                &mut *conn,
-                existing_id,
-                old_url,
-                new_url,
-            )
-            .await?;
-            return Ok((true, true));
-        }
-
-        let needs_enclosure_update = match before_enclosure {
-            None => true,
-            Some((cur_url, cur_size, cur_dur)) => {
-                (cur_url.is_none() && video_url.is_some())
-                    || (cur_size.is_none() && file_size.is_some())
-                    || (cur_dur.is_none() && clean_duration.is_some())
-            }
-        };
-        if !needs_enclosure_update {
-            return Ok((false, false));
-        }
-        MediaRepo::upsert_video_enclosure_in_tx(
-            &mut *conn,
-            existing_id,
-            video_url,
-            file_size,
-            clean_duration,
-            now,
-        )
-        .await?;
-        Ok((true, false))
+        MediaRepo::upsert_enclosure_media_in_tx(&mut *conn, enclosure, false).await?;
+        Ok(EnclosureBackfillOutcome::Backfilled)
     }
 
     pub async fn mark_error(&self, id: &str, error: &str) -> Result<()> {

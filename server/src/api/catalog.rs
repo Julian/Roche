@@ -225,20 +225,27 @@ pub(super) async fn catalog_list_generator_patch(
     Ok(Json(state))
 }
 
+fn build_generator_advance_response(
+    mut completed_entry: CatalogEntry,
+    mut generator: CollectionGeneratorState,
+) -> GeneratorAdvanceResponse {
+    let completed_title_plain = strip_inline_math_delimiters(&completed_entry.title);
+    sanitize_catalog_creators(&mut completed_entry);
+    sanitize_generator_plain_fields(&mut generator);
+    GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }
+}
+
 pub(super) async fn catalog_list_generator_finish(
     State(service): State<Arc<RocheService>>,
     ProblemPath(slug_or_id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (mut completed_entry, mut generator) = service
+    let (completed_entry, generator) = service
         .db()
         .catalog()
         .finish_active_generator_entry(&slug_or_id, req.notes.as_deref())
         .await?;
-    let completed_title_plain = strip_inline_math_delimiters(&completed_entry.title);
-    sanitize_catalog_creators(&mut completed_entry);
-    sanitize_generator_plain_fields(&mut generator);
-    Ok(Json(GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }))
+    Ok(Json(build_generator_advance_response(completed_entry, generator)))
 }
 
 pub(super) async fn catalog_list_generator_abandon(
@@ -246,15 +253,12 @@ pub(super) async fn catalog_list_generator_abandon(
     ProblemPath(slug_or_id): ProblemPath<String>,
     OptionalProblemJson(req): OptionalProblemJson<GeneratorAdvanceRequest>,
 ) -> Result<Json<GeneratorAdvanceResponse>, ApiError> {
-    let (mut completed_entry, mut generator) = service
+    let (completed_entry, generator) = service
         .db()
         .catalog()
         .abandon_active_generator_entry(&slug_or_id, req.notes.as_deref())
         .await?;
-    let completed_title_plain = strip_inline_math_delimiters(&completed_entry.title);
-    sanitize_catalog_creators(&mut completed_entry);
-    sanitize_generator_plain_fields(&mut generator);
-    Ok(Json(GeneratorAdvanceResponse { completed_entry, completed_title_plain, generator }))
+    Ok(Json(build_generator_advance_response(completed_entry, generator)))
 }
 
 #[cfg(test)]

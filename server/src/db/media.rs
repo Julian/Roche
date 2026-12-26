@@ -38,6 +38,40 @@ pub struct NewMediaSpec<'a> {
     pub duration: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnclosureKind {
+    Audio,
+    Video,
+}
+
+impl EnclosureKind {
+    #[must_use]
+    pub const fn media_type(self) -> MediaType {
+        match self {
+            Self::Audio => MediaType::Audio,
+            Self::Video => MediaType::Video,
+        }
+    }
+
+    #[must_use]
+    pub fn deterministic_id(self, entry_id: &str) -> String {
+        match self {
+            Self::Audio => deterministic_enclosure_media_id(entry_id),
+            Self::Video => deterministic_video_enclosure_media_id(entry_id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EnclosureSpec<'a> {
+    pub entry_id: &'a str,
+    pub kind: EnclosureKind,
+    pub remote_url: Option<&'a str>,
+    pub file_size: Option<i64>,
+    pub duration: Option<i64>,
+    pub created_at: UtcDateTime,
+}
+
 impl<'a> MediaRepo<'a> {
     #[must_use]
     pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
@@ -125,24 +159,18 @@ impl<'a> MediaRepo<'a> {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn upsert_enclosure_media_in_tx(
+    pub(crate) async fn upsert_enclosure_media_in_tx(
         conn: &mut SqliteConnection,
-        enc_id: &str,
-        entry_id: &str,
-        media_type: MediaType,
-        remote_url: Option<&str>,
-        file_size: Option<i64>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
+        spec: &EnclosureSpec<'_>,
         overwrite: bool,
     ) -> std::result::Result<(), sqlx::Error> {
-        let clean_url = remote_url.map(str::trim).filter(|s| !s.is_empty());
-        let clean_size = file_size.filter(|&s| s > 0);
-        let clean_dur = duration.filter(|&d| d > 0);
+        let clean_url = spec.remote_url.map(str::trim).filter(|s| !s.is_empty());
+        let clean_size = spec.file_size.filter(|&s| s > 0);
+        let clean_dur = spec.duration.filter(|&d| d > 0);
         if clean_url.is_none() && clean_size.is_none() && clean_dur.is_none() {
             return Ok(());
         }
+        let enc_id = spec.kind.deterministic_id(spec.entry_id);
         let sql = if overwrite {
             "INSERT INTO entry_media (id, entry_id, media_type, remote_url, local_path, file_size, duration, created_at)
              VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
@@ -159,121 +187,16 @@ impl<'a> MediaRepo<'a> {
                  duration = COALESCE(entry_media.duration, excluded.duration)"
         };
         sqlx::query(sql)
-            .bind(enc_id)
-            .bind(entry_id)
-            .bind(media_type)
+            .bind(&enc_id)
+            .bind(spec.entry_id)
+            .bind(spec.kind.media_type())
             .bind(clean_url)
             .bind(clean_size)
             .bind(clean_dur)
-            .bind(created_at)
+            .bind(spec.created_at)
             .execute(&mut *conn)
             .await?;
         Ok(())
-    }
-
-    pub(crate) async fn upsert_audio_enclosure_in_tx(
-        conn: &mut SqliteConnection,
-        entry_id: &str,
-        audio_url: Option<&str>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        Self::upsert_audio_enclosure_with_size_in_tx(
-            conn, entry_id, audio_url, None, duration, created_at,
-        )
-        .await
-    }
-
-    pub(crate) async fn upsert_audio_enclosure_with_size_in_tx(
-        conn: &mut SqliteConnection,
-        entry_id: &str,
-        audio_url: Option<&str>,
-        file_size: Option<i64>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let enc_id = deterministic_enclosure_media_id(entry_id);
-        Self::upsert_enclosure_media_in_tx(
-            conn,
-            &enc_id,
-            entry_id,
-            MediaType::Audio,
-            audio_url,
-            file_size,
-            duration,
-            created_at,
-            false,
-        )
-        .await
-    }
-
-    pub(crate) async fn upsert_audio_enclosure_overwrite_with_size_in_tx(
-        conn: &mut SqliteConnection,
-        entry_id: &str,
-        audio_url: Option<&str>,
-        file_size: Option<i64>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let enc_id = deterministic_enclosure_media_id(entry_id);
-        Self::upsert_enclosure_media_in_tx(
-            conn,
-            &enc_id,
-            entry_id,
-            MediaType::Audio,
-            audio_url,
-            file_size,
-            duration,
-            created_at,
-            true,
-        )
-        .await
-    }
-
-    pub(crate) async fn upsert_video_enclosure_in_tx(
-        conn: &mut SqliteConnection,
-        entry_id: &str,
-        video_url: Option<&str>,
-        file_size: Option<i64>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let enc_id = deterministic_video_enclosure_media_id(entry_id);
-        Self::upsert_enclosure_media_in_tx(
-            conn,
-            &enc_id,
-            entry_id,
-            MediaType::Video,
-            video_url,
-            file_size,
-            duration,
-            created_at,
-            false,
-        )
-        .await
-    }
-
-    pub(crate) async fn upsert_video_enclosure_overwrite_in_tx(
-        conn: &mut SqliteConnection,
-        entry_id: &str,
-        video_url: Option<&str>,
-        file_size: Option<i64>,
-        duration: Option<i64>,
-        created_at: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let enc_id = deterministic_video_enclosure_media_id(entry_id);
-        Self::upsert_enclosure_media_in_tx(
-            conn,
-            &enc_id,
-            entry_id,
-            MediaType::Video,
-            video_url,
-            file_size,
-            duration,
-            created_at,
-            true,
-        )
-        .await
     }
 
     pub async fn has_duration(&self, entry_id: &str) -> Result<bool> {

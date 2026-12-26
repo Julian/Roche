@@ -537,42 +537,16 @@ impl CatalogRepo<'_> {
         F: FnMut(usize, &CatalogBatchResult),
     {
         let mut summary = CatalogBatchStreamResult { dry_run, ..Default::default() };
+        let mut dry_run_ctx = if dry_run {
+            let now = crate::util::clock::now_utc();
+            let tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+            Some((tx, BatchTxCache::default(), now))
+        } else {
+            None
+        };
+
         let mut line = String::new();
         let mut line_num = 0usize;
-
-        if dry_run {
-            let now = crate::util::clock::now_utc();
-            let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-            let mut cache = BatchTxCache::default();
-            loop {
-                line.clear();
-                let bytes = reader.read_line(&mut line).await.map_err(|err| {
-                    DbError::InvalidInput(format!("Failed reading NDJSON stream: {err}"))
-                })?;
-                if bytes == 0 {
-                    break;
-                }
-                line_num += 1;
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let batch: CatalogBatchInput = serde_json::from_str(trimmed).map_err(|err| {
-                    DbError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
-                })?;
-                validate_batch_limits(&batch).map_err(|err| prefix_line_error(line_num, err))?;
-                cache.engaged_consumed_entries.clear();
-                let mut res = Self::apply_batch_in_tx(&mut tx, &batch, now, &mut cache)
-                    .await
-                    .map_err(|err| prefix_line_error(line_num, err))?;
-                res.dry_run = true;
-                summary.accumulate(&res);
-                on_batch(summary.batches_processed, &res);
-            }
-            tx.rollback().await?;
-            return Ok(summary);
-        }
-
         loop {
             line.clear();
             let bytes = reader.read_line(&mut line).await.map_err(|err| {
@@ -589,17 +563,30 @@ impl CatalogRepo<'_> {
             let batch: CatalogBatchInput = serde_json::from_str(trimmed).map_err(|err| {
                 DbError::InvalidInput(format!("Invalid NDJSON on line {line_num}: {err}"))
             })?;
-            if batch.dry_run {
-                return Err(DbError::InvalidInput(format!(
-                    "NDJSON line {line_num} sets dry_run=true during live apply; pass --dry-run instead"
-                )));
-            }
-            let res =
-                self.apply_batch(&batch).await.map_err(|err| prefix_line_error(line_num, err))?;
+
+            let res = if let Some((ref mut tx, ref mut cache, now)) = dry_run_ctx {
+                validate_batch_limits(&batch).map_err(|err| prefix_line_error(line_num, err))?;
+                cache.engaged_consumed_entries.clear();
+                let mut res = Self::apply_batch_in_tx(tx, &batch, now, cache)
+                    .await
+                    .map_err(|err| prefix_line_error(line_num, err))?;
+                res.dry_run = true;
+                res
+            } else {
+                if batch.dry_run {
+                    return Err(DbError::InvalidInput(format!(
+                        "NDJSON line {line_num} sets dry_run=true during live apply; pass --dry-run instead"
+                    )));
+                }
+                self.apply_batch(&batch).await.map_err(|err| prefix_line_error(line_num, err))?
+            };
             summary.accumulate(&res);
             on_batch(summary.batches_processed, &res);
         }
 
+        if let Some((tx, _, _)) = dry_run_ctx {
+            tx.rollback().await?;
+        }
         Ok(summary)
     }
 

@@ -8106,13 +8106,17 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
 
     {
         let mut tx = crate::db::begin_write(db.pool(), &db.write_lock).await.unwrap();
-        crate::db::MediaRepo::upsert_video_enclosure_in_tx(
+        crate::db::MediaRepo::upsert_enclosure_media_in_tx(
             tx.conn(),
-            &local_ep_id,
-            Some("https://cdn.remap.example.com/ep1.mp4"),
-            Some(50_000_000),
-            Some(600),
-            UtcDateTime::now(),
+            &crate::db::media::EnclosureSpec {
+                entry_id: &local_ep_id,
+                kind: crate::db::media::EnclosureKind::Video,
+                remote_url: Some("https://cdn.remap.example.com/ep1.mp4"),
+                file_size: Some(50_000_000),
+                duration: Some(600),
+                created_at: UtcDateTime::now(),
+            },
+            false,
         )
         .await
         .unwrap();

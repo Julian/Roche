@@ -47,10 +47,17 @@ use crate::{
             self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
             EntryStateUpsert, resolve_dedup_entry_id,
         },
+        media::{EnclosureKind, EnclosureSpec},
     },
     domain::{ProgressSource, READER_AUTO_READ_THRESHOLD},
     util::{clock::now_utc, media_urls::extract_arxiv_id},
 };
+
+#[derive(Clone, Copy)]
+enum DeleteDetachScope {
+    WantAndStarred,
+    UpNextAndTags { detach_tags: bool },
+}
 
 /// Returns whether reaching `progress` from `progress_source` should automatically mark
 /// the entry **Finished** (logging `'consumed'` and clearing it from New / Want queues).
@@ -313,12 +320,17 @@ impl ItemRepo<'_> {
         )
         .await?;
 
-        MediaRepo::upsert_audio_enclosure_in_tx(
+        MediaRepo::upsert_enclosure_media_in_tx(
             tx.conn(),
-            &final_item_id,
-            input.audio_url,
-            clean_duration,
-            now,
+            &EnclosureSpec {
+                entry_id: &final_item_id,
+                kind: EnclosureKind::Audio,
+                remote_url: input.audio_url,
+                file_size: None,
+                duration: clean_duration,
+                created_at: now,
+            },
+            false,
         )
         .await?;
 
@@ -604,6 +616,53 @@ impl ItemRepo<'_> {
         Ok(Some(logged))
     }
 
+    async fn reset_reader_item_to_unread_in_tx(
+        tx: &mut WriteTx<'_>,
+        id: &str,
+        requeue_non_feed: bool,
+        now: UtcDateTime,
+    ) -> Result<bool> {
+        let has_feed = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM collection_entries ce
+             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+             WHERE ce.entry_id = ? LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await?
+        .is_some();
+
+        let status_patch =
+            if has_feed || requeue_non_feed { Some(ItemStatus::Unread) } else { None };
+        let found = Self::update_in_tx(
+            tx,
+            id,
+            status_patch,
+            None,
+            Some(0.0),
+            ReadAtPatch::MarkUnread,
+            None,
+            now,
+            false,
+        )
+        .await?;
+        if !found {
+            return Ok(false);
+        }
+
+        if !has_feed && requeue_non_feed {
+            let entry_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await?
+                .unwrap_or(EntryKind::Article);
+            let want_col_id =
+                entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now).await?;
+            set_collection_flag_membership_in_tx(tx, &want_col_id, id, true, now).await?;
+        }
+        Ok(true)
+    }
+
     /// Atomically undoes reader completion in a single SQLite write transaction:
     /// deletes `consumed` diary logs on `id` AND any live linked siblings (recording sync
     /// tombstones) and resets `progress = 0.0` / `read_at = NULL`.
@@ -621,31 +680,7 @@ impl ItemRepo<'_> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let has_feed = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM collection_entries ce
-             JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-             WHERE ce.entry_id = ? LIMIT 1",
-        )
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        .is_some();
-
-        let status_patch =
-            if has_feed || requeue_non_feed { Some(ItemStatus::Unread) } else { None };
-        let found = Self::update_in_tx(
-            &mut tx,
-            id,
-            status_patch,
-            None,
-            Some(0.0),
-            ReadAtPatch::MarkUnread,
-            None,
-            now,
-            false,
-        )
-        .await?;
-        if !found {
+        if !Self::reset_reader_item_to_unread_in_tx(&mut tx, id, requeue_non_feed, now).await? {
             return Ok(false);
         }
 
@@ -662,17 +697,6 @@ impl ItemRepo<'_> {
         // consumed logs were cleared, regardless of `requeue_non_feed`.
         restore_dismissed_linked_siblings_in_tx(&mut tx, &sibling_ids, &cleared_siblings, now)
             .await?;
-        if !has_feed && requeue_non_feed {
-            let entry_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-                .bind(id)
-                .fetch_optional(tx.conn())
-                .await?
-                .unwrap_or(EntryKind::Article);
-            let want_col_id =
-                entries_core::resolve_default_want_collection_id_in_tx(&mut tx, entry_kind, now)
-                    .await?;
-            set_collection_flag_membership_in_tx(&mut tx, &want_col_id, id, true, now).await?;
-        }
         tx.commit().await?;
         Ok(true)
     }
@@ -696,48 +720,10 @@ impl ItemRepo<'_> {
             return Ok(false);
         }
 
-        if !has_remaining_consumed {
-            let has_feed = sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM collection_entries ce
-                 JOIN feed_sources fs ON fs.collection_id = ce.collection_id
-                 WHERE ce.entry_id = ? LIMIT 1",
-            )
-            .bind(id)
-            .fetch_optional(tx.conn())
-            .await?
-            .is_some();
-
-            let status_patch =
-                if has_feed || requeue_non_feed { Some(ItemStatus::Unread) } else { None };
-            let found = Self::update_in_tx(
-                &mut tx,
-                id,
-                status_patch,
-                None,
-                Some(0.0),
-                ReadAtPatch::MarkUnread,
-                None,
-                now,
-                false,
-            )
-            .await?;
-            if !found {
-                return Ok(false);
-            }
-
-            if !has_feed && requeue_non_feed {
-                let entry_kind: EntryKind =
-                    sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-                        .bind(id)
-                        .fetch_optional(tx.conn())
-                        .await?
-                        .unwrap_or(EntryKind::Article);
-                let want_col_id = entries_core::resolve_default_want_collection_id_in_tx(
-                    &mut tx, entry_kind, now,
-                )
-                .await?;
-                set_collection_flag_membership_in_tx(&mut tx, &want_col_id, id, true, now).await?;
-            }
+        if !has_remaining_consumed
+            && !Self::reset_reader_item_to_unread_in_tx(&mut tx, id, requeue_non_feed, now).await?
+        {
+            return Ok(false);
         }
 
         tx.commit().await?;
@@ -1077,95 +1063,56 @@ impl ItemRepo<'_> {
         Ok(preserved.is_some())
     }
 
-    async fn detach_want_and_starred_for_delete_in_tx(
-        tx: &mut WriteTx<'_>,
+    fn append_delete_detach_filter(
+        qb: &mut QueryBuilder<Sqlite>,
         item_id: &str,
-        now: UtcDateTime,
-        sync_hlc: Option<&str>,
-    ) -> std::result::Result<(), sqlx::Error> {
-        if let Some(tomb_hlc) = sync_hlc {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT ce.collection_id, ce.hlc
-                 FROM collection_entries ce
-                 LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-                 WHERE ce.entry_id = ?
-                   AND (cs.collection_role = 'want' OR ce.collection_id IN (?, ?))",
-            )
-            .bind(item_id)
-            .bind(STARRED_COLLECTION_ID)
-            .bind(WANT_TO_READ_COLLECTION_ID)
-            .fetch_all(tx.conn())
-            .await?;
-            for (col_id, row_hlc) in rows {
-                if compare_hlc(&row_hlc, tomb_hlc).is_le() {
-                    sqlx::query(
-                        "DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
-                    )
-                    .bind(&col_id)
-                    .bind(item_id)
-                    .execute(tx.conn())
-                    .await?;
+        scope: DeleteDetachScope,
+        is_sync: bool,
+    ) {
+        qb.push(" WHERE entry_id = ").push_bind(item_id).push(" AND (");
+        match scope {
+            DeleteDetachScope::WantAndStarred => {
+                if is_sync {
+                    qb.push("collection_id IN (")
+                        .push_bind(STARRED_COLLECTION_ID)
+                        .push(", ")
+                        .push_bind(WANT_TO_READ_COLLECTION_ID)
+                        .push(")");
+                } else {
+                    qb.push("collection_id = ").push_bind(STARRED_COLLECTION_ID);
+                }
+                qb.push(
+                    " OR collection_id IN (
+                         SELECT collection_id FROM collection_specs WHERE collection_role = 'want'
+                     )",
+                );
+            }
+            DeleteDetachScope::UpNextAndTags { detach_tags } => {
+                qb.push("collection_id = ").push_bind(UP_NEXT_COLLECTION_ID);
+                if detach_tags {
+                    qb.push(
+                        " OR collection_id IN (
+                             SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
+                         )",
+                    );
                 }
             }
-            return Ok(());
         }
-
-        let detached_item_cols: Vec<String> = sqlx::query_scalar(
-            "SELECT ce.collection_id
-             FROM collection_entries ce
-             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-             WHERE ce.entry_id = ?
-               AND (cs.collection_role = 'want' OR ce.collection_id = ?)",
-        )
-        .bind(item_id)
-        .bind(STARRED_COLLECTION_ID)
-        .fetch_all(tx.conn())
-        .await?;
-        sqlx::query(
-            "DELETE FROM collection_entries
-             WHERE entry_id = ?
-               AND (
-                   collection_id = ?
-                   OR collection_id IN (
-                       SELECT collection_id FROM collection_specs WHERE collection_role = 'want'
-                   )
-               )",
-        )
-        .bind(item_id)
-        .bind(STARRED_COLLECTION_ID)
-        .execute(tx.conn())
-        .await?;
-        for col_id in detached_item_cols {
-            let nat_key = collection_entry_natural_key(&col_id, item_id);
-            SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
-                .await?;
-        }
-        Ok(())
+        qb.push(")");
     }
 
-    async fn detach_up_next_and_tags_for_delete_in_tx(
+    async fn detach_collections_for_delete_in_tx(
         tx: &mut WriteTx<'_>,
         item_id: &str,
-        detach_tags: bool,
+        scope: DeleteDetachScope,
         now: UtcDateTime,
         sync_hlc: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         if let Some(tomb_hlc) = sync_hlc {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT collection_id, hlc FROM collection_entries
-                 WHERE entry_id = ?
-                   AND (
-                       collection_id = ?
-                       OR (? AND collection_id IN (
-                           SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
-                       ))
-                   )",
-            )
-            .bind(item_id)
-            .bind(UP_NEXT_COLLECTION_ID)
-            .bind(detach_tags)
-            .fetch_all(tx.conn())
-            .await?;
+            let mut qb =
+                QueryBuilder::<Sqlite>::new("SELECT collection_id, hlc FROM collection_entries");
+            Self::append_delete_detach_filter(&mut qb, item_id, scope, true);
+            let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(tx.conn()).await?;
             for (col_id, row_hlc) in rows {
                 if compare_hlc(&row_hlc, tomb_hlc).is_le() {
                     sqlx::query(
@@ -1180,36 +1127,10 @@ impl ItemRepo<'_> {
             return Ok(());
         }
 
-        let detached_cols: Vec<String> = sqlx::query_scalar(
-            "SELECT collection_id FROM collection_entries
-             WHERE entry_id = ?
-               AND (
-                   collection_id = ?
-                   OR (? AND collection_id IN (
-                       SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
-                   ))
-               )",
-        )
-        .bind(item_id)
-        .bind(UP_NEXT_COLLECTION_ID)
-        .bind(detach_tags)
-        .fetch_all(tx.conn())
-        .await?;
-        sqlx::query(
-            "DELETE FROM collection_entries
-             WHERE entry_id = ?
-               AND (
-                   collection_id = ?
-                   OR (? AND collection_id IN (
-                       SELECT collection_id FROM collection_specs WHERE collection_role = 'tag'
-                   ))
-               )",
-        )
-        .bind(item_id)
-        .bind(UP_NEXT_COLLECTION_ID)
-        .bind(detach_tags)
-        .execute(tx.conn())
-        .await?;
+        let mut qb = QueryBuilder::<Sqlite>::new("DELETE FROM collection_entries");
+        Self::append_delete_detach_filter(&mut qb, item_id, scope, false);
+        qb.push(" RETURNING collection_id");
+        let detached_cols: Vec<String> = qb.build_query_scalar().fetch_all(tx.conn()).await?;
         for col_id in detached_cols {
             let nat_key = collection_entry_natural_key(&col_id, item_id);
             SyncRepo::record_tombstone(tx, ActivityEntityType::CollectionEntry, &nat_key, now)
@@ -1317,10 +1238,10 @@ impl ItemRepo<'_> {
                 .await?;
         }
 
-        Self::detach_up_next_and_tags_for_delete_in_tx(
+        Self::detach_collections_for_delete_in_tx(
             tx,
             item_id,
-            !keep_readable_content,
+            DeleteDetachScope::UpNextAndTags { detach_tags: !keep_readable_content },
             now,
             sync_hlc,
         )
@@ -1351,7 +1272,14 @@ impl ItemRepo<'_> {
         }
 
         if detach_want_queues {
-            Self::detach_want_and_starred_for_delete_in_tx(tx, item_id, now, sync_hlc).await?;
+            Self::detach_collections_for_delete_in_tx(
+                tx,
+                item_id,
+                DeleteDetachScope::WantAndStarred,
+                now,
+                sync_hlc,
+            )
+            .await?;
         }
 
         let has_newer_up_next = if let Some((tomb_hlc, _)) = sync_tomb {

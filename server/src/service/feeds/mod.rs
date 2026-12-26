@@ -406,24 +406,7 @@ impl FeedService<'_> {
                     .await
                     .map_err(|err| map_poll_error(err, "feed"))
                 },
-                |outcome| async move {
-                    FeedIngester::ingest_items_concurrently_for_feed(
-                        &ctx,
-                        &outcome.inserted,
-                        outcome.fetch_full_content,
-                    )
-                    .await;
-                    if !outcome.inserted.is_empty() {
-                        let inserted_ids: Vec<String> =
-                            outcome.inserted.iter().map(|(eid, _)| eid.clone()).collect();
-                        crate::service::auto_link_after_feed_poll(
-                            ctx.db,
-                            &outcome.feed_id,
-                            &inserted_ids,
-                        )
-                        .await;
-                    }
-                },
+                |outcome| Self::ingest_feed_outcome(self.service.clone(), outcome),
             )
             .await?;
 

@@ -507,25 +507,7 @@ impl CatalogRepo<'_> {
         .await?;
 
         for (col_id, enabled) in affected {
-            let next_id = if enabled {
-                Self::draw_random_remaining_in_tx(tx.conn(), &col_id).await?
-            } else {
-                None
-            };
-            let next_drawn = next_id.as_ref().map(|_| now);
-            let gen_hlc = tx.next_hlc().await?;
-            sqlx::query(
-                "UPDATE collection_generators
-                 SET current_entry_id = ?, drawn_at = ?, updated_at = ?, hlc = ?
-                 WHERE collection_id = ?",
-            )
-            .bind(next_id.as_deref())
-            .bind(next_drawn)
-            .bind(now)
-            .bind(&gen_hlc)
-            .bind(&col_id)
-            .execute(tx.conn())
-            .await?;
+            Self::redraw_and_update_generator_in_tx(tx, &col_id, enabled, now).await?;
         }
         Ok(())
     }
@@ -547,10 +529,18 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let Some(enabled) = enabled_opt else {
-            return Ok(());
-        };
+        if let Some(enabled) = enabled_opt {
+            Self::redraw_and_update_generator_in_tx(tx, collection_id, enabled, now).await?;
+        }
+        Ok(())
+    }
 
+    async fn redraw_and_update_generator_in_tx(
+        tx: &mut WriteTx<'_>,
+        collection_id: &str,
+        enabled: bool,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let next_id = if enabled {
             Self::draw_random_remaining_in_tx(tx.conn(), collection_id).await?
         } else {

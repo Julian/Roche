@@ -19,6 +19,7 @@ use crate::{
     db::{
         DbError, DbResult, MediaRepo, WriteTx,
         entries_core::{self, EntryStateUpsert},
+        media::{EnclosureKind, EnclosureSpec},
         sync::SyncRepo,
     },
     domain::{ActivityEntityType, CollectionRole, InboxState},
@@ -319,12 +320,17 @@ impl CatalogRepo<'_> {
             for (media_type, remote_url, duration) in dup_remote_media {
                 match media_type.as_str() {
                     "audio" => {
-                        MediaRepo::upsert_audio_enclosure_in_tx(
+                        MediaRepo::upsert_enclosure_media_in_tx(
                             tx.conn(),
-                            canon_resolved,
-                            remote_url.as_deref(),
-                            duration,
-                            now,
+                            &EnclosureSpec {
+                                entry_id: canon_resolved,
+                                kind: EnclosureKind::Audio,
+                                remote_url: remote_url.as_deref(),
+                                file_size: None,
+                                duration,
+                                created_at: now,
+                            },
+                            false,
                         )
                         .await?;
                     }

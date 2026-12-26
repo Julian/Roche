@@ -713,6 +713,35 @@ impl CatalogRepo<'_> {
         Ok(())
     }
 
+    async fn hydrate_diary_log_views(
+        mut tx: crate::db::ReadTx<'_>,
+        log_rows: Vec<ConsumptionLogRow>,
+    ) -> DbResult<Vec<ConsumptionLogView>> {
+        let unique_entry_ids: Vec<String> = log_rows
+            .iter()
+            .map(|r| r.entry_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let entry_map = Self::load_entries_by_ids_in_tx(tx.conn(), &unique_entry_ids).await?;
+        tx.commit().await?;
+
+        let mut out = Vec::with_capacity(log_rows.len());
+        for row in log_rows {
+            if let Some(entry) = entry_map.get(&row.entry_id) {
+                out.push(ConsumptionLogView {
+                    id: row.id,
+                    entry: entry.clone(),
+                    ts: row.ts,
+                    status: row.status,
+                    notes: row.notes,
+                    created_at: row.created_at,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn list_diary(&self, query: DiaryQuery) -> DbResult<Vec<ConsumptionLogView>> {
         let cap = i64::try_from(query.limit.clamp(1, 2_000)).unwrap_or(200);
         let skip = i64::try_from(query.offset).unwrap_or(0).max(0);
@@ -759,29 +788,7 @@ impl CatalogRepo<'_> {
 
         let mut tx = crate::db::begin_read(self.pool).await?;
         let log_rows: Vec<ConsumptionLogRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
-        let unique_entry_ids: Vec<String> = log_rows
-            .iter()
-            .map(|r| r.entry_id.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let entry_map = Self::load_entries_by_ids_in_tx(tx.conn(), &unique_entry_ids).await?;
-        tx.commit().await?;
-
-        let mut out = Vec::with_capacity(log_rows.len());
-        for row in log_rows {
-            if let Some(entry) = entry_map.get(&row.entry_id) {
-                out.push(ConsumptionLogView {
-                    id: row.id,
-                    entry: entry.clone(),
-                    ts: row.ts,
-                    status: row.status,
-                    notes: row.notes,
-                    created_at: row.created_at,
-                });
-            }
-        }
-        Ok(out)
+        Self::hydrate_diary_log_views(tx, log_rows).await
     }
 
     /// Lists non-merged, diary-visible entries whose latest `consumption_log` status is `started`
@@ -965,30 +972,7 @@ impl CatalogRepo<'_> {
         .push_bind(cap);
 
         let log_rows: Vec<ConsumptionLogRow> = qb.build_query_as().fetch_all(tx.conn()).await?;
-
-        let unique_entry_ids: Vec<String> = log_rows
-            .iter()
-            .map(|r| r.entry_id.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let entry_map = Self::load_entries_by_ids_in_tx(tx.conn(), &unique_entry_ids).await?;
-        tx.commit().await?;
-
-        let mut out = Vec::with_capacity(log_rows.len());
-        for row in log_rows {
-            if let Some(entry) = entry_map.get(&row.entry_id) {
-                out.push(ConsumptionLogView {
-                    id: row.id,
-                    entry: entry.clone(),
-                    ts: row.ts,
-                    status: row.status,
-                    notes: row.notes,
-                    created_at: row.created_at,
-                });
-            }
-        }
-        Ok(out)
+        Self::hydrate_diary_log_views(tx, log_rows).await
     }
 
     /// Returns exact `(year, count)` totals for the specified status and kind filter.
