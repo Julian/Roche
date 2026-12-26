@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use roche_core::{
     UtcDateTime,
@@ -1441,14 +1441,129 @@ impl<'a> SimulcastRepo<'a> {
     /// Rewrites `entry_links` and `feed_links` referencing `dup_resolved` onto `canon_resolved`
     /// during [`CatalogRepo::fold_live_duplicate_in_tx`], canonicalizing pairs, dropping
     /// self-loops, and resolving collisions via LWW HLC (preferring `'rejected'` on equal HLC).
-    #[allow(clippy::too_many_lines)]
     pub(crate) async fn rewrite_links_for_merged_entry_in_tx(
         tx: &mut WriteTx<'_>,
         dup_resolved: &str,
         canon_resolved: &str,
         now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
-        // 1. Rewrite `entry_links`
+        Self::rewrite_entry_links_for_merge_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        Self::rewrite_feed_links_for_merge_in_tx(tx, dup_resolved, canon_resolved, now).await
+    }
+
+    fn fold_rewritten_link_pairs<R, S>(
+        rows: Vec<R>,
+        mut extract: impl FnMut(R) -> Option<((String, String), UtcDateTime, S)>,
+        mut merge: impl FnMut(&str, &str, &S, &S) -> S,
+    ) -> BTreeMap<(String, String), (UtcDateTime, S)> {
+        let mut merged_by_pair: BTreeMap<(String, String), (UtcDateTime, S)> = BTreeMap::new();
+        for row in rows {
+            let Some((pair, created_at, snap)) = extract(row) else {
+                continue;
+            };
+            if let Some((created, cur)) = merged_by_pair.get_mut(&pair) {
+                *created = (*created).min(created_at);
+                *cur = merge(&pair.0, &pair.1, cur, &snap);
+            } else {
+                merged_by_pair.insert(pair, (created_at, snap));
+            }
+        }
+        merged_by_pair
+    }
+
+    async fn write_rewritten_link_row_in_tx<'t, O, E>(
+        tx: &mut WriteTx<'_>,
+        sql: (&'static str, &'static str),
+        pair: (&'t str, &'t str),
+        created_at: Option<UtcDateTime>,
+        fields: (LinkStatus, O, E, UtcDateTime, &'t str),
+    ) -> std::result::Result<(), sqlx::Error>
+    where
+        O: 't + Send + Sync + sqlx::Type<Sqlite> + sqlx::Encode<'t, Sqlite>,
+        E: 't + Send + Sync + sqlx::Type<Sqlite> + sqlx::Encode<'t, Sqlite>,
+    {
+        let (insert_sql, update_sql) = sql;
+        let (first_id, second_id) = pair;
+        let (status, origin, extra, updated_at, raw_hlc) = fields;
+        let trimmed = raw_hlc.trim();
+        let preserved_hlc =
+            if trimmed.is_empty() { tx.next_hlc().await? } else { trimmed.to_owned() };
+        if let Some(created_at) = created_at {
+            sqlx::query(insert_sql)
+                .bind(first_id)
+                .bind(second_id)
+                .bind(status)
+                .bind(origin)
+                .bind(extra)
+                .bind(created_at)
+                .bind(updated_at)
+                .bind(preserved_hlc)
+                .execute(tx.conn())
+                .await?;
+        } else {
+            sqlx::query(update_sql)
+                .bind(status)
+                .bind(origin)
+                .bind(extra)
+                .bind(updated_at)
+                .bind(preserved_hlc)
+                .bind(first_id)
+                .bind(second_id)
+                .execute(tx.conn())
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn remap_feed_link_for_merge(
+        row: FeedLink,
+        dup_resolved: &str,
+        canon_resolved: &str,
+    ) -> Option<((String, String), UtcDateTime, FeedLinkMergeSnapshot)> {
+        let raw_first = if row.feed_a_id == dup_resolved { canon_resolved } else { &row.feed_a_id };
+        let raw_second =
+            if row.feed_b_id == dup_resolved { canon_resolved } else { &row.feed_b_id };
+        let (first_id, second_id) = canonical_link_pair(raw_first, raw_second)?;
+        let remapped_static = row
+            .static_video_feed_id
+            .as_deref()
+            .map(|s| if s == dup_resolved { canon_resolved } else { s });
+        let clean_static = sanitize_static_video_feed_id(remapped_static, &first_id, &second_id);
+        let snap = FeedLinkMergeSnapshot {
+            status: row.status,
+            origin: row.origin,
+            static_video_feed_id: clean_static,
+            updated_at: row.updated_at,
+            hlc: row.hlc,
+        };
+        Some(((first_id, second_id), row.created_at, snap))
+    }
+
+    fn entry_link_snapshot(row: EntryLink) -> EntryLinkMergeSnapshot {
+        EntryLinkMergeSnapshot {
+            status: row.status,
+            origin: row.origin,
+            confidence: row.confidence,
+            updated_at: row.updated_at,
+            hlc: row.hlc,
+        }
+    }
+
+    async fn rewrite_entry_links_for_merge_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
+        const WRITE_SQL: (&str, &str) = (
+            "INSERT INTO entry_links
+             (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "UPDATE entry_links
+             SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
+             WHERE entry_a_id = ? AND entry_b_id = ?",
+        );
+
         let dup_entry_links: Vec<EntryLink> = sqlx::query_as(
             "SELECT entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc
              FROM entry_links
@@ -1459,120 +1574,86 @@ impl<'a> SimulcastRepo<'a> {
         .fetch_all(tx.conn())
         .await?;
 
-        if !dup_entry_links.is_empty() {
-            sqlx::query("DELETE FROM entry_links WHERE entry_a_id = ? OR entry_b_id = ?")
-                .bind(dup_resolved)
-                .bind(dup_resolved)
-                .execute(tx.conn())
-                .await?;
-
-            // Deduplicate rewritten target edges in case multiple rows collapsed onto the same pair.
-            let mut merged_by_pair: HashMap<
-                (String, String),
-                (UtcDateTime, EntryLinkMergeSnapshot),
-            > = HashMap::new();
-            for row in dup_entry_links {
-                let other_id = if row.entry_a_id == dup_resolved {
-                    row.entry_b_id.as_str()
-                } else {
-                    row.entry_a_id.as_str()
-                };
-                let Some((first_id, second_id)) = canonical_link_pair(canon_resolved, other_id)
-                else {
-                    continue;
-                };
-                let snap = EntryLinkMergeSnapshot {
-                    status: row.status,
-                    origin: row.origin,
-                    confidence: row.confidence,
-                    updated_at: row.updated_at,
-                    hlc: row.hlc,
-                };
-                merged_by_pair
-                    .entry((first_id, second_id))
-                    .and_modify(|(created, cur)| {
-                        *created = (*created).min(row.created_at);
-                        let outcome = resolve_merged_entry_link(Some(cur), &snap, now, true);
-                        *cur = outcome.state;
-                    })
-                    .or_insert((row.created_at, snap));
-            }
-
-            let mut sorted_pairs: Vec<((String, String), (UtcDateTime, EntryLinkMergeSnapshot))> =
-                merged_by_pair.into_iter().collect();
-            sorted_pairs.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
-
-            for ((first_id, second_id), (created_at, incoming_snap)) in sorted_pairs {
-                let existing: Option<EntryLink> = sqlx::query_as(
-                    "SELECT entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc
-                     FROM entry_links
-                     WHERE entry_a_id = ? AND entry_b_id = ?",
-                )
-                .bind(&first_id)
-                .bind(&second_id)
-                .fetch_optional(tx.conn())
-                .await?;
-
-                match existing {
-                    None => {
-                        let preserved_hlc = if incoming_snap.hlc.trim().is_empty() {
-                            tx.next_hlc().await?
-                        } else {
-                            incoming_snap.hlc.trim().to_owned()
-                        };
-                        sqlx::query(
-                            "INSERT INTO entry_links
-                             (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        )
-                        .bind(&first_id)
-                        .bind(&second_id)
-                        .bind(incoming_snap.status)
-                        .bind(incoming_snap.origin)
-                        .bind(sanitize_link_confidence(incoming_snap.confidence))
-                        .bind(created_at)
-                        .bind(incoming_snap.updated_at)
-                        .bind(&preserved_hlc)
-                        .execute(tx.conn())
-                        .await?;
-                    }
-                    Some(ex) => {
-                        let ex_snap = EntryLinkMergeSnapshot {
-                            status: ex.status,
-                            origin: ex.origin,
-                            confidence: ex.confidence,
-                            updated_at: ex.updated_at,
-                            hlc: ex.hlc,
-                        };
-                        let outcome =
-                            resolve_merged_entry_link(Some(&ex_snap), &incoming_snap, now, true);
-                        if outcome.changed {
-                            let preserved_hlc = if outcome.state.hlc.trim().is_empty() {
-                                tx.next_hlc().await?
-                            } else {
-                                outcome.state.hlc.trim().to_owned()
-                            };
-                            sqlx::query(
-                                "UPDATE entry_links
-                                 SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
-                                 WHERE entry_a_id = ? AND entry_b_id = ?",
-                            )
-                            .bind(outcome.state.status)
-                            .bind(outcome.state.origin)
-                            .bind(outcome.state.confidence)
-                            .bind(outcome.state.updated_at)
-                            .bind(&preserved_hlc)
-                            .bind(&first_id)
-                            .bind(&second_id)
-                            .execute(tx.conn())
-                            .await?;
-                        }
-                    }
-                }
-            }
+        if dup_entry_links.is_empty() {
+            return Ok(());
         }
 
-        // 2. Rewrite `feed_links`
+        sqlx::query("DELETE FROM entry_links WHERE entry_a_id = ? OR entry_b_id = ?")
+            .bind(dup_resolved)
+            .bind(dup_resolved)
+            .execute(tx.conn())
+            .await?;
+
+        let merged_by_pair = Self::fold_rewritten_link_pairs(
+            dup_entry_links,
+            |row| {
+                let other_id =
+                    if row.entry_a_id == dup_resolved { &row.entry_b_id } else { &row.entry_a_id };
+                let pair = canonical_link_pair(canon_resolved, other_id)?;
+                let created_at = row.created_at;
+                Some((pair, created_at, Self::entry_link_snapshot(row)))
+            },
+            |_, _, cur, snap| resolve_merged_entry_link(Some(cur), snap, now, true).state,
+        );
+
+        for ((first_id, second_id), (created_at, incoming_snap)) in merged_by_pair {
+            let existing: Option<EntryLink> = sqlx::query_as(
+                "SELECT entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc
+                 FROM entry_links
+                 WHERE entry_a_id = ? AND entry_b_id = ?",
+            )
+            .bind(&first_id)
+            .bind(&second_id)
+            .fetch_optional(tx.conn())
+            .await?;
+
+            let (write_created, state) = match existing {
+                None => (
+                    Some(created_at),
+                    EntryLinkMergeSnapshot {
+                        confidence: sanitize_link_confidence(incoming_snap.confidence),
+                        ..incoming_snap
+                    },
+                ),
+                Some(ex) => {
+                    let ex_snap = Self::entry_link_snapshot(ex);
+                    let outcome =
+                        resolve_merged_entry_link(Some(&ex_snap), &incoming_snap, now, true);
+                    if !outcome.changed {
+                        continue;
+                    }
+                    (None, outcome.state)
+                }
+            };
+
+            Self::write_rewritten_link_row_in_tx(
+                tx,
+                WRITE_SQL,
+                (&first_id, &second_id),
+                write_created,
+                (state.status, state.origin, state.confidence, state.updated_at, &state.hlc),
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    async fn rewrite_feed_links_for_merge_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
+        const WRITE_SQL: (&str, &str) = (
+            "INSERT INTO feed_links
+             (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "UPDATE feed_links
+             SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
+             WHERE feed_a_id = ? AND feed_b_id = ?",
+        );
+
         let dup_feed_links: Vec<FeedLink> = sqlx::query_as(
             "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc
              FROM feed_links
@@ -1584,156 +1665,89 @@ impl<'a> SimulcastRepo<'a> {
         .fetch_all(tx.conn())
         .await?;
 
-        if !dup_feed_links.is_empty() {
-            sqlx::query(
-                "DELETE FROM feed_links
-                 WHERE feed_a_id = ? OR feed_b_id = ? OR static_video_feed_id = ?",
+        if dup_feed_links.is_empty() {
+            return Ok(());
+        }
+
+        sqlx::query(
+            "DELETE FROM feed_links
+             WHERE feed_a_id = ? OR feed_b_id = ? OR static_video_feed_id = ?",
+        )
+        .bind(dup_resolved)
+        .bind(dup_resolved)
+        .bind(dup_resolved)
+        .execute(tx.conn())
+        .await?;
+
+        let merged_by_pair = Self::fold_rewritten_link_pairs(
+            dup_feed_links,
+            |row| Self::remap_feed_link_for_merge(row, dup_resolved, canon_resolved),
+            |first_id, second_id, cur, snap| {
+                resolve_merged_feed_link(Some(cur), snap, first_id, second_id, now, true).state
+            },
+        );
+
+        for ((first_id, second_id), (created_at, incoming_snap)) in merged_by_pair {
+            let valid_feed_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM feed_sources WHERE collection_id IN (?, ?)",
             )
-            .bind(dup_resolved)
-            .bind(dup_resolved)
-            .bind(dup_resolved)
-            .execute(tx.conn())
+            .bind(&first_id)
+            .bind(&second_id)
+            .fetch_one(tx.conn())
+            .await?;
+            if valid_feed_count != 2 {
+                continue;
+            }
+
+            let existing: Option<FeedLink> = sqlx::query_as(
+                "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc
+                 FROM feed_links
+                 WHERE feed_a_id = ? AND feed_b_id = ?",
+            )
+            .bind(&first_id)
+            .bind(&second_id)
+            .fetch_optional(tx.conn())
             .await?;
 
-            let mut merged_by_pair: HashMap<
-                (String, String),
-                (UtcDateTime, FeedLinkMergeSnapshot),
-            > = HashMap::new();
-            for row in dup_feed_links {
-                let raw_first = if row.feed_a_id == dup_resolved {
-                    canon_resolved
-                } else {
-                    row.feed_a_id.as_str()
-                };
-                let raw_second = if row.feed_b_id == dup_resolved {
-                    canon_resolved
-                } else {
-                    row.feed_b_id.as_str()
-                };
-                let Some((first_id, second_id)) = canonical_link_pair(raw_first, raw_second) else {
-                    continue;
-                };
-                let remapped_static = row
-                    .static_video_feed_id
-                    .map(|s| if s == dup_resolved { canon_resolved.to_owned() } else { s });
-                let clean_static = sanitize_static_video_feed_id(
-                    remapped_static.as_deref(),
-                    &first_id,
-                    &second_id,
-                );
-                let snap = FeedLinkMergeSnapshot {
-                    status: row.status,
-                    origin: row.origin,
-                    static_video_feed_id: clean_static,
-                    updated_at: row.updated_at,
-                    hlc: row.hlc,
-                };
-                merged_by_pair
-                    .entry((first_id.clone(), second_id.clone()))
-                    .and_modify(|(created, cur)| {
-                        *created = (*created).min(row.created_at);
-                        let outcome = resolve_merged_feed_link(
-                            Some(cur),
-                            &snap,
-                            &first_id,
-                            &second_id,
-                            now,
-                            true,
-                        );
-                        *cur = outcome.state;
-                    })
-                    .or_insert((row.created_at, snap));
-            }
-
-            let mut sorted_pairs: Vec<((String, String), (UtcDateTime, FeedLinkMergeSnapshot))> =
-                merged_by_pair.into_iter().collect();
-            sorted_pairs.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
-
-            for ((first_id, second_id), (created_at, incoming_snap)) in sorted_pairs {
-                let valid_feed_count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM feed_sources WHERE collection_id IN (?, ?)",
-                )
-                .bind(&first_id)
-                .bind(&second_id)
-                .fetch_one(tx.conn())
-                .await?;
-                if valid_feed_count != 2 {
-                    continue;
-                }
-
-                let existing: Option<FeedLink> = sqlx::query_as(
-                    "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc
-                     FROM feed_links
-                     WHERE feed_a_id = ? AND feed_b_id = ?",
-                )
-                .bind(&first_id)
-                .bind(&second_id)
-                .fetch_optional(tx.conn())
-                .await?;
-
-                match existing {
-                    None => {
-                        let preserved_hlc = if incoming_snap.hlc.trim().is_empty() {
-                            tx.next_hlc().await?
-                        } else {
-                            incoming_snap.hlc.trim().to_owned()
-                        };
-                        sqlx::query(
-                            "INSERT INTO feed_links
-                             (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        )
-                        .bind(&first_id)
-                        .bind(&second_id)
-                        .bind(incoming_snap.status)
-                        .bind(incoming_snap.origin)
-                        .bind(incoming_snap.static_video_feed_id.as_deref())
-                        .bind(created_at)
-                        .bind(incoming_snap.updated_at)
-                        .bind(&preserved_hlc)
-                        .execute(tx.conn())
-                        .await?;
+            let (write_created, state) = match existing {
+                None => (Some(created_at), incoming_snap),
+                Some(ex) => {
+                    let ex_snap = FeedLinkMergeSnapshot {
+                        status: ex.status,
+                        origin: ex.origin,
+                        static_video_feed_id: ex.static_video_feed_id,
+                        updated_at: ex.updated_at,
+                        hlc: ex.hlc,
+                    };
+                    let outcome = resolve_merged_feed_link(
+                        Some(&ex_snap),
+                        &incoming_snap,
+                        &first_id,
+                        &second_id,
+                        now,
+                        true,
+                    );
+                    if !outcome.changed {
+                        continue;
                     }
-                    Some(ex) => {
-                        let ex_snap = FeedLinkMergeSnapshot {
-                            status: ex.status,
-                            origin: ex.origin,
-                            static_video_feed_id: ex.static_video_feed_id,
-                            updated_at: ex.updated_at,
-                            hlc: ex.hlc,
-                        };
-                        let outcome = resolve_merged_feed_link(
-                            Some(&ex_snap),
-                            &incoming_snap,
-                            &first_id,
-                            &second_id,
-                            now,
-                            true,
-                        );
-                        if outcome.changed {
-                            let preserved_hlc = if outcome.state.hlc.trim().is_empty() {
-                                tx.next_hlc().await?
-                            } else {
-                                outcome.state.hlc.trim().to_owned()
-                            };
-                            sqlx::query(
-                                "UPDATE feed_links
-                                 SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
-                                 WHERE feed_a_id = ? AND feed_b_id = ?",
-                            )
-                            .bind(outcome.state.status)
-                            .bind(outcome.state.origin)
-                            .bind(outcome.state.static_video_feed_id.as_deref())
-                            .bind(outcome.state.updated_at)
-                            .bind(&preserved_hlc)
-                            .bind(&first_id)
-                            .bind(&second_id)
-                            .execute(tx.conn())
-                            .await?;
-                        }
-                    }
+                    (None, outcome.state)
                 }
-            }
+            };
+
+            Self::write_rewritten_link_row_in_tx(
+                tx,
+                WRITE_SQL,
+                (&first_id, &second_id),
+                write_created,
+                (
+                    state.status,
+                    state.origin,
+                    state.static_video_feed_id.as_deref(),
+                    state.updated_at,
+                    &state.hlc,
+                ),
+            )
+            .await?;
         }
 
         Ok(())

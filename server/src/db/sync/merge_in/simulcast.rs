@@ -10,19 +10,24 @@ use roche_core::{
         sanitize_link_confidence, sanitize_static_video_feed_id,
     },
 };
-use sqlx::SqliteConnection;
+use sqlx::{Encode, Sqlite, SqliteConnection, Type};
 
 use super::{
     super::{
         SyncRepo,
         models::{SyncEntryLinkRecord, SyncFeedLinkRecord},
     },
-    MergeContext,
+    CleanEchoSkipSet, EchoKeySet, MergeContext,
 };
 use crate::db::{
     DbResult as Result, EntryKind,
     query_util::{fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
 };
+
+struct CachedLink<S> {
+    snapshot: S,
+    sync_seq: i64,
+}
 
 #[derive(sqlx::FromRow)]
 struct ExistingFeedLinkRow {
@@ -32,6 +37,19 @@ struct ExistingFeedLinkRow {
     updated_at: UtcDateTime,
     hlc: String,
     sync_seq: i64,
+}
+
+impl From<ExistingFeedLinkRow> for CachedLink<FeedLinkMergeSnapshot> {
+    fn from(r: ExistingFeedLinkRow) -> Self {
+        let snapshot = FeedLinkMergeSnapshot {
+            status: r.status,
+            origin: r.origin,
+            static_video_feed_id: r.static_video_feed_id,
+            updated_at: r.updated_at,
+            hlc: r.hlc,
+        };
+        Self { snapshot, sync_seq: r.sync_seq }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -44,8 +62,228 @@ struct ExistingEntryLinkRow {
     sync_seq: i64,
 }
 
+impl From<ExistingEntryLinkRow> for CachedLink<EntryLinkMergeSnapshot> {
+    fn from(r: ExistingEntryLinkRow) -> Self {
+        let snapshot = EntryLinkMergeSnapshot {
+            status: r.status,
+            origin: r.origin,
+            confidence: r.confidence,
+            updated_at: r.updated_at,
+            hlc: r.hlc,
+        };
+        Self { snapshot, sync_seq: r.sync_seq }
+    }
+}
+
+struct PreparedLinkMeta {
+    key: (String, String),
+    safe_created: UtcDateTime,
+    safe_updated: UtcDateTime,
+    resolved_hlc: String,
+    base_exact: bool,
+}
+
+type ResolveLinkFn<S> = fn(Option<&S>, &S, (&str, &str), UtcDateTime) -> (S, bool, bool);
+
+struct LinkTableOps<S, O, E> {
+    select_sql: &'static str,
+    insert_sql: &'static str,
+    update_sql: &'static str,
+    echo: fn(&mut CleanEchoSkipSet) -> &mut EchoKeySet<(String, String)>,
+    fields: for<'s> fn(&'s S) -> (LinkStatus, O, &'s E, UtcDateTime, &'s str),
+    resolve: ResolveLinkFn<S>,
+}
+
+const FEED_LINK_OPS: LinkTableOps<FeedLinkMergeSnapshot, FeedLinkOrigin, Option<String>> =
+    LinkTableOps {
+        select_sql: "SELECT status, origin, static_video_feed_id, updated_at, hlc, sync_seq
+                     FROM feed_links WHERE feed_a_id = ? AND feed_b_id = ?",
+        insert_sql: "INSERT INTO feed_links
+                     (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        update_sql: "UPDATE feed_links
+                     SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
+                     WHERE feed_a_id = ? AND feed_b_id = ?",
+        echo: |s| &mut s.feed_links,
+        fields: |st| (st.status, st.origin, &st.static_video_feed_id, st.updated_at, &st.hlc),
+        resolve: |ex, inc, (a, b), now| {
+            let o = resolve_merged_feed_link(ex, inc, a, b, now, true);
+            (o.state, o.changed, o.incoming_won)
+        },
+    };
+
+const ENTRY_LINK_OPS: LinkTableOps<EntryLinkMergeSnapshot, EntryLinkOrigin, Option<f64>> =
+    LinkTableOps {
+        select_sql: "SELECT status, origin, confidence, updated_at, hlc, sync_seq
+                     FROM entry_links WHERE entry_a_id = ? AND entry_b_id = ?",
+        insert_sql: "INSERT INTO entry_links
+                     (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        update_sql: "UPDATE entry_links
+                     SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
+                     WHERE entry_a_id = ? AND entry_b_id = ?",
+        echo: |s| &mut s.entry_links,
+        fields: |st| (st.status, st.origin, &st.confidence, st.updated_at, &st.hlc),
+        resolve: |ex, inc, _, now| {
+            let o = resolve_merged_entry_link(ex, inc, now, true);
+            (o.state, o.changed, o.incoming_won)
+        },
+    };
+
+struct IncomingLink<S> {
+    key: (String, String),
+    safe_created: UtcDateTime,
+    input_exact: bool,
+    inc_snap: S,
+}
+
+async fn resolve_live_endpoint_ids_in_tx<'a>(
+    conn: &mut SqliteConnection,
+    ctx: &mut MergeContext<'_>,
+    endpoints: impl Iterator<Item = [&'a str; 2]> + Clone + Send,
+    extra_ids: impl Iterator<Item = &'a str>,
+) -> Result<Vec<String>> {
+    let (pair_min, _) = endpoints.size_hint();
+    let (extra_min, extra_max) = extra_ids.size_hint();
+    let mut raw_ids: Vec<String> =
+        Vec::with_capacity(pair_min * 2 + extra_max.unwrap_or(extra_min));
+    for pair in endpoints.clone() {
+        raw_ids.push(pair[0].to_owned());
+        raw_ids.push(pair[1].to_owned());
+    }
+    for extra in extra_ids {
+        raw_ids.push(extra.to_owned());
+    }
+    ctx.id_resolver.prefetch_live_ids_in_tx(conn, &raw_ids).await?;
+
+    let mut resolved_ids: Vec<String> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for pair in endpoints {
+        for raw_id in pair {
+            if let Some(live_id) = ctx.id_resolver.resolve_live_in_tx(conn, raw_id).await?
+                && seen_ids.insert(live_id.clone())
+            {
+                resolved_ids.push(live_id);
+            }
+        }
+    }
+    Ok(resolved_ids)
+}
+
+async fn prepare_incoming_link_meta_in_tx(
+    conn: &mut SqliteConnection,
+    ctx: &mut MergeContext<'_>,
+    valid_ids: &HashSet<String>,
+    raw_pair: (&str, &str),
+    timestamps: (UtcDateTime, UtcDateTime),
+    raw_hlc: &str,
+) -> Result<Option<PreparedLinkMeta>> {
+    let Some(resolved_first) = ctx.id_resolver.resolve_live_in_tx(conn, raw_pair.0).await? else {
+        return Ok(None);
+    };
+    let Some(resolved_second) = ctx.id_resolver.resolve_live_in_tx(conn, raw_pair.1).await? else {
+        return Ok(None);
+    };
+    if !valid_ids.contains(&resolved_first) || !valid_ids.contains(&resolved_second) {
+        return Ok(None);
+    }
+    let Some(key) = canonical_link_pair(&resolved_first, &resolved_second) else {
+        return Ok(None);
+    };
+
+    let (raw_created, raw_updated) = timestamps;
+    let safe_created = clamp_incoming_timestamp(raw_created, ctx.now);
+    let safe_updated = clamp_incoming_timestamp(raw_updated, ctx.now);
+    let resolved_hlc = resolve_or_synthesize_hlc(raw_hlc, Some(safe_updated), ctx.now, ctx.peer_id);
+    let base_exact = raw_pair.0 == key.0
+        && raw_pair.1 == key.1
+        && safe_created == raw_created
+        && safe_updated == raw_updated
+        && !raw_hlc.trim().is_empty()
+        && resolved_hlc == raw_hlc.trim();
+
+    Ok(Some(PreparedLinkMeta { key, safe_created, safe_updated, resolved_hlc, base_exact }))
+}
+
+async fn merge_link_record_in_tx<R, S, O, E>(
+    conn: &mut SqliteConnection,
+    ctx: &mut MergeContext<'_>,
+    cache: &mut HashMap<(String, String), Option<CachedLink<S>>>,
+    ops: &LinkTableOps<S, O, E>,
+    incoming: IncomingLink<S>,
+) -> Result<()>
+where
+    R: for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> + Into<CachedLink<S>> + Send + Unpin,
+    S: PartialEq + Send + Sync,
+    O: Send + Sync + Type<Sqlite> + for<'q> Encode<'q, Sqlite>,
+    E: Send + Sync + Type<Sqlite> + for<'q> Encode<'q, Sqlite>,
+{
+    if !cache.contains_key(&incoming.key) {
+        let row: Option<R> = sqlx::query_as(ops.select_sql)
+            .bind(&incoming.key.0)
+            .bind(&incoming.key.1)
+            .fetch_optional(&mut *conn)
+            .await?;
+        cache.insert(incoming.key.clone(), row.map(Into::into));
+    }
+
+    let existing = cache.get(&incoming.key).and_then(Option::as_ref);
+    let existing_seq = existing.map(|ex| ex.sync_seq);
+    let (state, changed, incoming_won) = (ops.resolve)(
+        existing.map(|ex| &ex.snapshot),
+        &incoming.inc_snap,
+        (&incoming.key.0, &incoming.key.1),
+        ctx.now,
+    );
+    let write_created = match existing_seq {
+        None => Some(incoming.safe_created),
+        Some(_) if changed => None,
+        Some(seq) => {
+            if seq > ctx.since_seq || !incoming_won {
+                ctx.echo(|s| (ops.echo)(s).taint(incoming.key));
+            }
+            return Ok(());
+        }
+    };
+
+    let (status, origin, extra, updated_at, hlc) = (ops.fields)(&state);
+    if let Some(created_at) = write_created {
+        sqlx::query(ops.insert_sql)
+            .bind(&incoming.key.0)
+            .bind(&incoming.key.1)
+            .bind(status)
+            .bind(origin)
+            .bind(extra)
+            .bind(created_at)
+            .bind(updated_at)
+            .bind(hlc)
+            .execute(&mut *conn)
+            .await?;
+    } else {
+        sqlx::query(ops.update_sql)
+            .bind(status)
+            .bind(origin)
+            .bind(extra)
+            .bind(updated_at)
+            .bind(hlc)
+            .bind(&incoming.key.0)
+            .bind(&incoming.key.1)
+            .execute(&mut *conn)
+            .await?;
+    }
+
+    let is_clean = incoming.input_exact
+        && (write_created.is_some() || incoming_won)
+        && state == incoming.inc_snap;
+    ctx.echo(|s| (ops.echo)(s).record(incoming.key.clone(), is_clean));
+    cache.insert(
+        incoming.key,
+        Some(CachedLink { snapshot: state, sync_seq: ctx.since_seq.saturating_add(1) }),
+    );
+    Ok(())
+}
+
 impl SyncRepo<'_> {
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn merge_incoming_feed_links_in_tx(
         conn: &mut SqliteConnection,
         feed_links: &[SyncFeedLinkRecord],
@@ -54,210 +292,73 @@ impl SyncRepo<'_> {
         if feed_links.is_empty() {
             return Ok(());
         }
-
-        let mut raw_ids: Vec<String> = Vec::with_capacity(feed_links.len() * 3);
-        for rec in feed_links {
-            raw_ids.push(rec.feed_a_id.clone());
-            raw_ids.push(rec.feed_b_id.clone());
-            if let Some(ref sv) = rec.static_video_feed_id {
-                raw_ids.push(sv.clone());
-            }
+        let resolved_ids = resolve_live_endpoint_ids_in_tx(
+            conn,
+            ctx,
+            feed_links.iter().map(|r| [r.feed_a_id.as_str(), r.feed_b_id.as_str()]),
+            feed_links.iter().filter_map(|r| r.static_video_feed_id.as_deref()),
+        )
+        .await?;
+        if resolved_ids.is_empty() {
+            return Ok(());
         }
-        ctx.id_resolver.prefetch_live_ids_in_tx(conn, &raw_ids).await?;
+        let valid_feed_ids: HashSet<String> = fetch_chunked_scalar_by_ids::<String, _>(
+            conn,
+            &resolved_ids,
+            "SELECT collection_id FROM feed_sources WHERE collection_id IN (",
+            ")",
+        )
+        .await?
+        .into_iter()
+        .collect();
 
-        let mut resolved_feed_ids: Vec<String> = Vec::new();
-        let mut seen_feed_ids: HashSet<String> = HashSet::new();
+        let mut cache = HashMap::new();
         for rec in feed_links {
-            if let Some(a) = ctx.id_resolver.resolve_live_in_tx(conn, &rec.feed_a_id).await?
-                && seen_feed_ids.insert(a.clone())
-            {
-                resolved_feed_ids.push(a);
-            }
-            if let Some(b) = ctx.id_resolver.resolve_live_in_tx(conn, &rec.feed_b_id).await?
-                && seen_feed_ids.insert(b.clone())
-            {
-                resolved_feed_ids.push(b);
-            }
-        }
-        let valid_feed_ids: HashSet<String> = if resolved_feed_ids.is_empty() {
-            HashSet::new()
-        } else {
-            fetch_chunked_scalar_by_ids::<String, _>(
+            let Some(meta) = prepare_incoming_link_meta_in_tx(
                 conn,
-                &resolved_feed_ids,
-                "SELECT collection_id FROM feed_sources WHERE collection_id IN (",
-                ")",
+                ctx,
+                &valid_feed_ids,
+                (&rec.feed_a_id, &rec.feed_b_id),
+                (rec.created_at, rec.updated_at),
+                &rec.hlc,
             )
             .await?
-            .into_iter()
-            .collect()
-        };
-
-        let mut existing_cache: HashMap<(String, String), Option<ExistingFeedLinkRow>> =
-            HashMap::new();
-
-        for rec in feed_links {
-            let Some(resolved_first) =
-                ctx.id_resolver.resolve_live_in_tx(conn, &rec.feed_a_id).await?
             else {
                 continue;
             };
-            let Some(resolved_second) =
-                ctx.id_resolver.resolve_live_in_tx(conn, &rec.feed_b_id).await?
-            else {
-                continue;
-            };
-            if !valid_feed_ids.contains(&resolved_first)
-                || !valid_feed_ids.contains(&resolved_second)
-            {
-                continue;
-            }
-            let Some((first_id, second_id)) =
-                canonical_link_pair(&resolved_first, &resolved_second)
-            else {
-                continue;
-            };
-
             let resolved_static = match rec.static_video_feed_id.as_deref() {
-                Some(raw_sv) if !raw_sv.trim().is_empty() => {
-                    ctx.id_resolver.resolve_live_in_tx(conn, raw_sv).await?
+                Some(raw) if !raw.trim().is_empty() => {
+                    ctx.id_resolver.resolve_live_in_tx(conn, raw).await?
                 }
                 _ => None,
             };
             let clean_static =
-                sanitize_static_video_feed_id(resolved_static.as_deref(), &first_id, &second_id);
-            let safe_created = clamp_incoming_timestamp(rec.created_at, ctx.now);
-            let safe_updated = clamp_incoming_timestamp(rec.updated_at, ctx.now);
-            let resolved_hlc =
-                resolve_or_synthesize_hlc(&rec.hlc, Some(safe_updated), ctx.now, ctx.peer_id);
-
-            let input_exact = rec.feed_a_id == first_id
-                && rec.feed_b_id == second_id
-                && rec.static_video_feed_id == clean_static
-                && safe_created == rec.created_at
-                && safe_updated == rec.updated_at
-                && !rec.hlc.trim().is_empty()
-                && resolved_hlc == rec.hlc.trim();
-
-            let key = (first_id.clone(), second_id.clone());
-            if !existing_cache.contains_key(&key) {
-                let row: Option<ExistingFeedLinkRow> = sqlx::query_as(
-                    "SELECT status, origin, static_video_feed_id, updated_at, hlc, sync_seq
-                     FROM feed_links
-                     WHERE feed_a_id = ? AND feed_b_id = ?",
-                )
-                .bind(&first_id)
-                .bind(&second_id)
-                .fetch_optional(&mut *conn)
-                .await?;
-                existing_cache.insert(key.clone(), row);
-            }
-
+                sanitize_static_video_feed_id(resolved_static.as_deref(), &meta.key.0, &meta.key.1);
+            let input_exact = meta.base_exact && rec.static_video_feed_id == clean_static;
             let inc_snap = FeedLinkMergeSnapshot {
                 status: rec.status,
                 origin: rec.origin,
                 static_video_feed_id: clean_static,
-                updated_at: safe_updated,
-                hlc: resolved_hlc,
+                updated_at: meta.safe_updated,
+                hlc: meta.resolved_hlc,
             };
-
-            let existing_opt = existing_cache.get(&key).and_then(Option::as_ref);
-            let existing_snap = existing_opt.map(|ex| FeedLinkMergeSnapshot {
-                status: ex.status,
-                origin: ex.origin,
-                static_video_feed_id: ex.static_video_feed_id.clone(),
-                updated_at: ex.updated_at,
-                hlc: ex.hlc.clone(),
-            });
-            let existing_sync_seq = existing_opt.map_or(0, |ex| ex.sync_seq);
-
-            let outcome = resolve_merged_feed_link(
-                existing_snap.as_ref(),
-                &inc_snap,
-                &first_id,
-                &second_id,
-                ctx.now,
-                true,
-            );
-
-            match existing_snap {
-                None => {
-                    sqlx::query(
-                        "INSERT INTO feed_links
-                         (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(&first_id)
-                    .bind(&second_id)
-                    .bind(outcome.state.status)
-                    .bind(outcome.state.origin)
-                    .bind(outcome.state.static_video_feed_id.as_deref())
-                    .bind(safe_created)
-                    .bind(outcome.state.updated_at)
-                    .bind(&outcome.state.hlc)
-                    .execute(&mut *conn)
-                    .await?;
-
-                    let is_clean = input_exact && outcome.state == inc_snap;
-                    ctx.echo(|s| {
-                        s.feed_links.record((first_id.clone(), second_id.clone()), is_clean);
-                    });
-                    existing_cache.insert(
-                        key,
-                        Some(ExistingFeedLinkRow {
-                            status: outcome.state.status,
-                            origin: outcome.state.origin,
-                            static_video_feed_id: outcome.state.static_video_feed_id,
-                            updated_at: outcome.state.updated_at,
-                            hlc: outcome.state.hlc,
-                            sync_seq: ctx.since_seq.saturating_add(1),
-                        }),
-                    );
-                }
-                Some(_) => {
-                    if outcome.changed {
-                        sqlx::query(
-                            "UPDATE feed_links
-                             SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
-                             WHERE feed_a_id = ? AND feed_b_id = ?",
-                        )
-                        .bind(outcome.state.status)
-                        .bind(outcome.state.origin)
-                        .bind(outcome.state.static_video_feed_id.as_deref())
-                        .bind(outcome.state.updated_at)
-                        .bind(&outcome.state.hlc)
-                        .bind(&first_id)
-                        .bind(&second_id)
-                        .execute(&mut *conn)
-                        .await?;
-
-                        let is_clean =
-                            input_exact && outcome.incoming_won && outcome.state == inc_snap;
-                        ctx.echo(|s| {
-                            s.feed_links.record((first_id.clone(), second_id.clone()), is_clean);
-                        });
-                        existing_cache.insert(
-                            key,
-                            Some(ExistingFeedLinkRow {
-                                status: outcome.state.status,
-                                origin: outcome.state.origin,
-                                static_video_feed_id: outcome.state.static_video_feed_id,
-                                updated_at: outcome.state.updated_at,
-                                hlc: outcome.state.hlc,
-                                sync_seq: ctx.since_seq.saturating_add(1),
-                            }),
-                        );
-                    } else if existing_sync_seq > ctx.since_seq || !outcome.incoming_won {
-                        ctx.echo(|s| s.feed_links.taint((first_id.clone(), second_id.clone())));
-                    }
-                }
-            }
+            merge_link_record_in_tx::<ExistingFeedLinkRow, _, _, _>(
+                conn,
+                ctx,
+                &mut cache,
+                &FEED_LINK_OPS,
+                IncomingLink {
+                    key: meta.key,
+                    safe_created: meta.safe_created,
+                    input_exact,
+                    inc_snap,
+                },
+            )
+            .await?;
         }
-
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn merge_incoming_entry_links_in_tx(
         conn: &mut SqliteConnection,
         entry_links: &[SyncEntryLinkRecord],
@@ -266,191 +367,64 @@ impl SyncRepo<'_> {
         if entry_links.is_empty() {
             return Ok(());
         }
-
-        let mut raw_ids: Vec<String> = Vec::with_capacity(entry_links.len() * 2);
-        for rec in entry_links {
-            raw_ids.push(rec.entry_a_id.clone());
-            raw_ids.push(rec.entry_b_id.clone());
+        let resolved_ids = resolve_live_endpoint_ids_in_tx(
+            conn,
+            ctx,
+            entry_links.iter().map(|r| [r.entry_a_id.as_str(), r.entry_b_id.as_str()]),
+            std::iter::empty(),
+        )
+        .await?;
+        if resolved_ids.is_empty() {
+            return Ok(());
         }
-        ctx.id_resolver.prefetch_live_ids_in_tx(conn, &raw_ids).await?;
+        let valid_entry_ids: HashSet<String> = fetch_chunked_by_ids::<(String, EntryKind), _>(
+            conn,
+            &resolved_ids,
+            "SELECT id, kind FROM entries WHERE merged_into_id IS NULL AND id IN (",
+            ")",
+        )
+        .await?
+        .into_iter()
+        .filter_map(|(id, kind)| kind.is_reader_openable().then_some(id))
+        .collect();
 
-        let mut resolved_entry_ids: Vec<String> = Vec::new();
-        let mut seen_entry_ids: HashSet<String> = HashSet::new();
+        let mut cache = HashMap::new();
         for rec in entry_links {
-            if let Some(a) = ctx.id_resolver.resolve_live_in_tx(conn, &rec.entry_a_id).await?
-                && seen_entry_ids.insert(a.clone())
-            {
-                resolved_entry_ids.push(a);
-            }
-            if let Some(b) = ctx.id_resolver.resolve_live_in_tx(conn, &rec.entry_b_id).await?
-                && seen_entry_ids.insert(b.clone())
-            {
-                resolved_entry_ids.push(b);
-            }
-        }
-        let valid_reader_entry_ids: HashSet<String> = if resolved_entry_ids.is_empty() {
-            HashSet::new()
-        } else {
-            fetch_chunked_by_ids::<(String, EntryKind), _>(
+            let Some(meta) = prepare_incoming_link_meta_in_tx(
                 conn,
-                &resolved_entry_ids,
-                "SELECT id, kind FROM entries WHERE merged_into_id IS NULL AND id IN (",
-                ")",
+                ctx,
+                &valid_entry_ids,
+                (&rec.entry_a_id, &rec.entry_b_id),
+                (rec.created_at, rec.updated_at),
+                &rec.hlc,
             )
             .await?
-            .into_iter()
-            .filter_map(|(id, kind)| kind.is_reader_openable().then_some(id))
-            .collect()
-        };
-
-        let mut existing_cache: HashMap<(String, String), Option<ExistingEntryLinkRow>> =
-            HashMap::new();
-
-        for rec in entry_links {
-            let Some(resolved_first) =
-                ctx.id_resolver.resolve_live_in_tx(conn, &rec.entry_a_id).await?
             else {
                 continue;
             };
-            let Some(resolved_second) =
-                ctx.id_resolver.resolve_live_in_tx(conn, &rec.entry_b_id).await?
-            else {
-                continue;
-            };
-            if !valid_reader_entry_ids.contains(&resolved_first)
-                || !valid_reader_entry_ids.contains(&resolved_second)
-            {
-                continue;
-            }
-            let Some((first_id, second_id)) =
-                canonical_link_pair(&resolved_first, &resolved_second)
-            else {
-                continue;
-            };
-
             let clean_conf = sanitize_link_confidence(rec.confidence);
-            let safe_created = clamp_incoming_timestamp(rec.created_at, ctx.now);
-            let safe_updated = clamp_incoming_timestamp(rec.updated_at, ctx.now);
-            let resolved_hlc =
-                resolve_or_synthesize_hlc(&rec.hlc, Some(safe_updated), ctx.now, ctx.peer_id);
-
-            let input_exact = rec.entry_a_id == first_id
-                && rec.entry_b_id == second_id
-                && opt_f64_bits_eq(rec.confidence, clean_conf)
-                && safe_created == rec.created_at
-                && safe_updated == rec.updated_at
-                && !rec.hlc.trim().is_empty()
-                && resolved_hlc == rec.hlc.trim();
-
-            let key = (first_id.clone(), second_id.clone());
-            if !existing_cache.contains_key(&key) {
-                let row: Option<ExistingEntryLinkRow> = sqlx::query_as(
-                    "SELECT status, origin, confidence, updated_at, hlc, sync_seq
-                     FROM entry_links
-                     WHERE entry_a_id = ? AND entry_b_id = ?",
-                )
-                .bind(&first_id)
-                .bind(&second_id)
-                .fetch_optional(&mut *conn)
-                .await?;
-                existing_cache.insert(key.clone(), row);
-            }
-
+            let input_exact = meta.base_exact && opt_f64_bits_eq(rec.confidence, clean_conf);
             let inc_snap = EntryLinkMergeSnapshot {
                 status: rec.status,
                 origin: rec.origin,
                 confidence: clean_conf,
-                updated_at: safe_updated,
-                hlc: resolved_hlc,
+                updated_at: meta.safe_updated,
+                hlc: meta.resolved_hlc,
             };
-
-            let existing_opt = existing_cache.get(&key).and_then(Option::as_ref);
-            let existing_snap = existing_opt.map(|ex| EntryLinkMergeSnapshot {
-                status: ex.status,
-                origin: ex.origin,
-                confidence: ex.confidence,
-                updated_at: ex.updated_at,
-                hlc: ex.hlc.clone(),
-            });
-            let existing_sync_seq = existing_opt.map_or(0, |ex| ex.sync_seq);
-
-            let outcome =
-                resolve_merged_entry_link(existing_snap.as_ref(), &inc_snap, ctx.now, true);
-
-            match existing_snap {
-                None => {
-                    sqlx::query(
-                        "INSERT INTO entry_links
-                         (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(&first_id)
-                    .bind(&second_id)
-                    .bind(outcome.state.status)
-                    .bind(outcome.state.origin)
-                    .bind(outcome.state.confidence)
-                    .bind(safe_created)
-                    .bind(outcome.state.updated_at)
-                    .bind(&outcome.state.hlc)
-                    .execute(&mut *conn)
-                    .await?;
-
-                    let is_clean = input_exact && outcome.state == inc_snap;
-                    ctx.echo(|s| {
-                        s.entry_links.record((first_id.clone(), second_id.clone()), is_clean);
-                    });
-                    existing_cache.insert(
-                        key,
-                        Some(ExistingEntryLinkRow {
-                            status: outcome.state.status,
-                            origin: outcome.state.origin,
-                            confidence: outcome.state.confidence,
-                            updated_at: outcome.state.updated_at,
-                            hlc: outcome.state.hlc,
-                            sync_seq: ctx.since_seq.saturating_add(1),
-                        }),
-                    );
-                }
-                Some(_) => {
-                    if outcome.changed {
-                        sqlx::query(
-                            "UPDATE entry_links
-                             SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
-                             WHERE entry_a_id = ? AND entry_b_id = ?",
-                        )
-                        .bind(outcome.state.status)
-                        .bind(outcome.state.origin)
-                        .bind(outcome.state.confidence)
-                        .bind(outcome.state.updated_at)
-                        .bind(&outcome.state.hlc)
-                        .bind(&first_id)
-                        .bind(&second_id)
-                        .execute(&mut *conn)
-                        .await?;
-
-                        let is_clean =
-                            input_exact && outcome.incoming_won && outcome.state == inc_snap;
-                        ctx.echo(|s| {
-                            s.entry_links.record((first_id.clone(), second_id.clone()), is_clean);
-                        });
-                        existing_cache.insert(
-                            key,
-                            Some(ExistingEntryLinkRow {
-                                status: outcome.state.status,
-                                origin: outcome.state.origin,
-                                confidence: outcome.state.confidence,
-                                updated_at: outcome.state.updated_at,
-                                hlc: outcome.state.hlc,
-                                sync_seq: ctx.since_seq.saturating_add(1),
-                            }),
-                        );
-                    } else if existing_sync_seq > ctx.since_seq || !outcome.incoming_won {
-                        ctx.echo(|s| s.entry_links.taint((first_id.clone(), second_id.clone())));
-                    }
-                }
-            }
+            merge_link_record_in_tx::<ExistingEntryLinkRow, _, _, _>(
+                conn,
+                ctx,
+                &mut cache,
+                &ENTRY_LINK_OPS,
+                IncomingLink {
+                    key: meta.key,
+                    safe_created: meta.safe_created,
+                    input_exact,
+                    inc_snap,
+                },
+            )
+            .await?;
         }
-
         Ok(())
     }
 }

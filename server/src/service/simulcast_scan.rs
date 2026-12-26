@@ -462,6 +462,39 @@ async fn extract_cross_link_urls_batch(
     .await
 }
 
+/// Resolves extracted canonical URL keys into deduplicated cross-feed target entry indices,
+/// returning an empty `Vec` if no targets match or if the source references more than
+/// [`TIER1_MAX_CROSS_LINKS_PER_ENTRY`] distinct targets (roundup / newsletter linkdump guardrail).
+fn collect_matched_targets_within_hub_cap(
+    src: &EntryMatchCandidate,
+    extracted_keys: &[String],
+    target_entries: &[HydratedScanEntry],
+    url_key_to_targets: &HashMap<String, Vec<usize>>,
+) -> Vec<usize> {
+    let mut matched_targets: Vec<usize> = Vec::new();
+    let mut distinct_target_ids: HashSet<&str> = HashSet::new();
+    let mut seen_feed_target: HashSet<(&str, &str)> = HashSet::new();
+    for key in extracted_keys {
+        if let Some(target_indices) = url_key_to_targets.get(key) {
+            for &tgt_idx in target_indices {
+                let tgt_cand = &target_entries[tgt_idx].candidate;
+                if tgt_cand.id != src.id
+                    && tgt_cand.feed_id != src.feed_id
+                    && seen_feed_target.insert((tgt_cand.feed_id.as_str(), tgt_cand.id.as_str()))
+                {
+                    distinct_target_ids.insert(tgt_cand.id.as_str());
+                    if distinct_target_ids.len() > TIER1_MAX_CROSS_LINKS_PER_ENTRY {
+                        return Vec::new();
+                    }
+                    matched_targets.push(tgt_idx);
+                }
+            }
+        }
+    }
+
+    matched_targets
+}
+
 async fn run_tier1_cross_link_scan(
     db: &Db,
     entries: &[HydratedScanEntry],
@@ -495,31 +528,12 @@ async fn run_tier1_cross_link_scan(
 
         for (src_idx, extracted_keys) in extracted_batch {
             let src = &entries[src_idx];
-            let mut matched_targets: Vec<usize> = Vec::new();
-            let mut distinct_target_ids: HashSet<&str> = HashSet::new();
-            let mut seen_feed_target: HashSet<(&str, &str)> = HashSet::new();
-            for key in &extracted_keys {
-                if let Some(target_indices) = url_key_to_entries.get(key) {
-                    for &tgt_idx in target_indices {
-                        let tgt_cand = &entries[tgt_idx].candidate;
-                        if tgt_cand.id != src.candidate.id
-                            && tgt_cand.feed_id != src.candidate.feed_id
-                            && seen_feed_target
-                                .insert((tgt_cand.feed_id.as_str(), tgt_cand.id.as_str()))
-                        {
-                            distinct_target_ids.insert(tgt_cand.id.as_str());
-                            matched_targets.push(tgt_idx);
-                        }
-                    }
-                }
-            }
-
-            // Roundup / newsletter linkdump guardrail: skip all Tier-1 links from hub posts.
-            if distinct_target_ids.is_empty()
-                || distinct_target_ids.len() > TIER1_MAX_CROSS_LINKS_PER_ENTRY
-            {
-                continue;
-            }
+            let matched_targets = collect_matched_targets_within_hub_cap(
+                &src.candidate,
+                &extracted_keys,
+                entries,
+                url_key_to_entries,
+            );
 
             for tgt_idx in matched_targets {
                 let tgt = &entries[tgt_idx];
@@ -917,7 +931,56 @@ pub async fn auto_link_after_feed_poll(db: &Db, feed_id: &str, inserted_entry_id
     }
 }
 
-#[allow(clippy::too_many_lines)]
+struct Tier1LinkCandidate {
+    src_id: String,
+    tgt_id: String,
+    src_feed_id: String,
+    tgt_feed_id: String,
+    confidence: f64,
+}
+
+/// Validates, canonicalizes, and deduplicates incremental Tier-1 cross-link candidates while
+/// tallying per-feed-pair observed cross-link counts.
+struct Tier1CandidateCollector<'a> {
+    existing_entry_pairs: &'a HashSet<(String, String)>,
+    seen_candidate_pairs: HashSet<(String, String)>,
+    observed_cross_links: HashMap<(String, String), usize>,
+    candidates: Vec<Tier1LinkCandidate>,
+}
+
+impl<'a> Tier1CandidateCollector<'a> {
+    fn new(
+        existing_entry_pairs: &'a HashSet<(String, String)>,
+        observed_cross_links: HashMap<(String, String), usize>,
+    ) -> Self {
+        Self {
+            existing_entry_pairs,
+            seen_candidate_pairs: HashSet::new(),
+            observed_cross_links,
+            candidates: Vec::new(),
+        }
+    }
+
+    fn record_if_valid(&mut self, src: &EntryMatchCandidate, tgt: &EntryMatchCandidate) {
+        if let Some(confidence) = validate_tier1_cross_link_pair(src, tgt)
+            && let Some(ep) = canonical_link_pair(&src.id, &tgt.id)
+            && !self.existing_entry_pairs.contains(&ep)
+            && self.seen_candidate_pairs.insert(ep)
+        {
+            if let Some(fp) = canonical_link_pair(&src.feed_id, &tgt.feed_id) {
+                *self.observed_cross_links.entry(fp).or_insert(0) += 1;
+            }
+            self.candidates.push(Tier1LinkCandidate {
+                src_id: src.id.clone(),
+                tgt_id: tgt.id.clone(),
+                src_feed_id: src.feed_id.clone(),
+                tgt_feed_id: tgt.feed_id.clone(),
+                confidence,
+            });
+        }
+    }
+}
+
 async fn auto_link_after_feed_poll_inner(
     db: &Db,
     feed_id: &str,
@@ -934,109 +997,37 @@ async fn auto_link_after_feed_poll_inner(
     let rejected_feed_pairs: HashSet<(String, String)> =
         existing_feed_pairs.difference(&active_feed_links).cloned().collect();
     let (mut existing_entry_pairs, _) = load_existing_entry_link_pairs(db).await?;
-    let mut observed_cross_links = load_existing_cross_feed_entry_link_counts(db).await?;
+    let initial_observed = load_existing_cross_feed_entry_link_counts(db).await?;
 
-    // Load metadata + HTML for the newly inserted entries only.
+    // Load metadata for the newly inserted entries only.
     let new_entries = load_entries_by_ids(db, inserted_entry_ids, feed_id, polled_feed).await?;
     if new_entries.is_empty() {
         return Ok(());
     }
-    let new_ids: Vec<String> = new_entries.iter().map(|e| e.candidate.id.clone()).collect();
-    let html_map = load_content_html_chunk(db, &new_ids).await?;
 
-    // Collect validated Tier-1 candidates (outgoing + incoming) before checking feed eligibility.
-    let mut tier1_candidates: Vec<(String, String, String, String, f64)> = Vec::new();
-    let mut seen_candidate_pairs: HashSet<(String, String)> = HashSet::new();
-
-    // 1a. Outgoing Tier-1 cross-links from newly inserted entries -> indexed `entries(url_match_key)` lookup.
-    let all_new_indices: Vec<usize> = (0..new_entries.len()).collect();
-    let per_entry_keys = extract_cross_link_urls_batch(
-        &new_entries,
-        &all_new_indices,
-        &html_map,
-        &blocked_exact_keys,
-        None,
-    )
-    .await?;
-    let mut all_extracted_keys: HashSet<String> = HashSet::new();
-    for (_, keys) in &per_entry_keys {
-        for k in keys {
-            all_extracted_keys.insert(k.clone());
-        }
-    }
-
-    if !all_extracted_keys.is_empty() {
-        let key_list: Vec<String> = all_extracted_keys.into_iter().collect();
-        let target_rows =
-            load_entries_by_url_match_keys(db, &key_list, feed_id, &feed_by_id).await?;
-        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
-        for (idx, tgt) in target_rows.iter().enumerate() {
-            if let Some(ref k) = tgt.url_match_key {
-                by_key.entry(k.clone()).or_default().push(idx);
-            }
-        }
-        for (src_idx, keys) in per_entry_keys {
-            let src = &new_entries[src_idx];
-            let mut matched: Vec<usize> = Vec::new();
-            let mut distinct_target_ids: HashSet<&str> = HashSet::new();
-            let mut seen_feed_target: HashSet<(&str, &str)> = HashSet::new();
-            for k in &keys {
-                if let Some(indices) = by_key.get(k) {
-                    for &tidx in indices {
-                        let tgt_cand = &target_rows[tidx].candidate;
-                        if tgt_cand.id != src.candidate.id
-                            && seen_feed_target
-                                .insert((tgt_cand.feed_id.as_str(), tgt_cand.id.as_str()))
-                        {
-                            distinct_target_ids.insert(tgt_cand.id.as_str());
-                            matched.push(tidx);
-                        }
-                    }
-                }
-            }
-            if distinct_target_ids.is_empty()
-                || distinct_target_ids.len() > TIER1_MAX_CROSS_LINKS_PER_ENTRY
-            {
-                continue;
-            }
-            for tidx in matched {
-                let tgt = &target_rows[tidx];
-                if let Some(conf) = validate_tier1_cross_link_pair(&src.candidate, &tgt.candidate)
-                    && let Some(ep) = canonical_link_pair(&src.candidate.id, &tgt.candidate.id)
-                    && !existing_entry_pairs.contains(&ep)
-                    && seen_candidate_pairs.insert(ep)
-                {
-                    if let Some(fp) =
-                        canonical_link_pair(&src.candidate.feed_id, &tgt.candidate.feed_id)
-                    {
-                        *observed_cross_links.entry(fp).or_insert(0) += 1;
-                    }
-                    tier1_candidates.push((
-                        src.candidate.id.clone(),
-                        tgt.candidate.id.clone(),
-                        src.candidate.feed_id.clone(),
-                        tgt.candidate.feed_id.clone(),
-                        conf,
-                    ));
-                }
-            }
-        }
-    }
-
-    // 1b. Incoming Tier-1 cross-links: existing recent cross-type entries linking to the newly
-    //     inserted entries (bounded window & single-pass O(H) extraction offloaded to blocking pool).
-    collect_recent_referrers_to_new_entries(
-        db,
-        &new_entries,
-        polled_feed,
-        &feed_by_id,
-        &blocked_exact_keys,
-        &existing_entry_pairs,
-        &mut seen_candidate_pairs,
-        &mut observed_cross_links,
-        &mut tier1_candidates,
-    )
-    .await?;
+    // 1. Collect validated Tier-1 candidates (outgoing + incoming) before checking feed eligibility.
+    let (observed_cross_links, tier1_candidates) = {
+        let mut collector = Tier1CandidateCollector::new(&existing_entry_pairs, initial_observed);
+        collect_outgoing_tier1_links(
+            db,
+            &new_entries,
+            feed_id,
+            &feed_by_id,
+            &blocked_exact_keys,
+            &mut collector,
+        )
+        .await?;
+        collect_recent_referrers_to_new_entries(
+            db,
+            &new_entries,
+            polled_feed,
+            &feed_by_id,
+            &blocked_exact_keys,
+            &mut collector,
+        )
+        .await?;
+        (collector.observed_cross_links, collector.candidates)
+    };
 
     // 2. Discover & persist any newly qualified auto `feed_links` involving `feed_id`.
     let discovery = discover_feed_links(&feeds, &observed_cross_links, &existing_feed_pairs);
@@ -1055,11 +1046,13 @@ async fn auto_link_after_feed_poll_inner(
     }
 
     // 2b. Commit eligible Tier-1 entry links (respecting rejected feed pairs & corroboration).
-    for (src_id, tgt_id, src_fid, tgt_fid, conf) in tier1_candidates {
-        let Some(fp) = canonical_link_pair(&src_fid, &tgt_fid) else {
+    for cand in tier1_candidates {
+        let Some(fp) = canonical_link_pair(&cand.src_feed_id, &cand.tgt_feed_id) else {
             continue;
         };
-        let (Some(&fa), Some(&fb)) = (feed_by_id.get(&src_fid), feed_by_id.get(&tgt_fid)) else {
+        let (Some(&fa), Some(&fb)) =
+            (feed_by_id.get(&cand.src_feed_id), feed_by_id.get(&cand.tgt_feed_id))
+        else {
             continue;
         };
         let obs = observed_cross_links.get(&fp).copied().unwrap_or(0);
@@ -1071,16 +1064,90 @@ async fn auto_link_after_feed_poll_inner(
             obs,
         ) && db
             .simulcast()
-            .link_entries(&src_id, &tgt_id, EntryLinkOrigin::AutoUrl, Some(conf))
+            .link_entries(
+                &cand.src_id,
+                &cand.tgt_id,
+                EntryLinkOrigin::AutoUrl,
+                Some(cand.confidence),
+            )
             .await
             .is_ok()
-            && let Some(ep) = canonical_link_pair(&src_id, &tgt_id)
+            && let Some(ep) = canonical_link_pair(&cand.src_id, &cand.tgt_id)
         {
             existing_entry_pairs.insert(ep);
         }
     }
 
     // 3. Tier-2 structured matching against every active linked partner feed within publish window.
+    match_polled_entries_tier2(
+        db,
+        feed_id,
+        new_entries,
+        active_feed_links,
+        &feed_by_id,
+        &mut existing_entry_pairs,
+    )
+    .await
+}
+
+async fn collect_outgoing_tier1_links(
+    db: &Db,
+    new_entries: &[HydratedScanEntry],
+    feed_id: &str,
+    feed_by_id: &HashMap<String, &FeedMatchCandidate>,
+    blocked_exact_keys: &Arc<HashSet<String>>,
+    collector: &mut Tier1CandidateCollector<'_>,
+) -> DbResult<()> {
+    let new_ids: Vec<String> = new_entries.iter().map(|e| e.candidate.id.clone()).collect();
+    let html_map = load_content_html_chunk(db, &new_ids).await?;
+    let all_new_indices: Vec<usize> = (0..new_entries.len()).collect();
+    let per_entry_keys = extract_cross_link_urls_batch(
+        new_entries,
+        &all_new_indices,
+        &html_map,
+        blocked_exact_keys,
+        None,
+    )
+    .await?;
+
+    let mut all_extracted_keys: HashSet<String> = HashSet::new();
+    for (_, keys) in &per_entry_keys {
+        for k in keys {
+            all_extracted_keys.insert(k.clone());
+        }
+    }
+    if all_extracted_keys.is_empty() {
+        return Ok(());
+    }
+
+    let key_list: Vec<String> = all_extracted_keys.into_iter().collect();
+    let target_rows = load_entries_by_url_match_keys(db, &key_list, feed_id, feed_by_id).await?;
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, tgt) in target_rows.iter().enumerate() {
+        if let Some(ref k) = tgt.url_match_key {
+            by_key.entry(k.clone()).or_default().push(idx);
+        }
+    }
+
+    for (src_idx, keys) in per_entry_keys {
+        let src = &new_entries[src_idx];
+        let matched =
+            collect_matched_targets_within_hub_cap(&src.candidate, &keys, &target_rows, &by_key);
+        for tidx in matched {
+            collector.record_if_valid(&src.candidate, &target_rows[tidx].candidate);
+        }
+    }
+    Ok(())
+}
+
+async fn match_polled_entries_tier2(
+    db: &Db,
+    feed_id: &str,
+    new_entries: Vec<HydratedScanEntry>,
+    active_feed_links: HashSet<(String, String)>,
+    feed_by_id: &HashMap<String, &FeedMatchCandidate>,
+    existing_entry_pairs: &mut HashSet<(String, String)>,
+) -> DbResult<()> {
     let mut partner_ids: Vec<String> = active_feed_links
         .into_iter()
         .filter_map(|(fa, fb)| {
@@ -1103,7 +1170,7 @@ async fn auto_link_after_feed_poll_inner(
         compute_padded_date_window(min_sec, max_sec, TIER2_EXTENDED_DATE_DIFF_SECS);
 
     let partner_entries =
-        load_scan_entries_for_feeds(db, &feed_by_id, Some(&partner_ids), window_start, window_end)
+        load_scan_entries_for_feeds(db, feed_by_id, Some(&partner_ids), window_start, window_end)
             .await?;
     if partner_entries.is_empty() {
         return Ok(());
@@ -1207,17 +1274,13 @@ fn compute_clamped_incoming_window(
     Some((win_start, win_end))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn collect_recent_referrers_to_new_entries(
     db: &Db,
     new_entries: &[HydratedScanEntry],
     polled_feed: &FeedMatchCandidate,
     feed_by_id: &HashMap<String, &FeedMatchCandidate>,
     blocked_exact_keys: &Arc<HashSet<String>>,
-    existing_entry_pairs: &HashSet<(String, String)>,
-    seen_candidate_pairs: &mut HashSet<(String, String)>,
-    observed_cross_links: &mut HashMap<(String, String), usize>,
-    out_candidates: &mut Vec<(String, String, String, String, f64)>,
+    collector: &mut Tier1CandidateCollector<'_>,
 ) -> DbResult<()> {
     let mut new_by_key: HashMap<String, usize> = HashMap::new();
     for (idx, entry) in new_entries.iter().enumerate() {
@@ -1295,25 +1358,7 @@ async fn collect_recent_referrers_to_new_entries(
         }
         for key in &keys {
             if let Some(&new_idx) = new_by_key.get(key) {
-                let tgt = &new_entries[new_idx];
-                if let Some(conf) = validate_tier1_cross_link_pair(&src.candidate, &tgt.candidate)
-                    && let Some(ep) = canonical_link_pair(&src.candidate.id, &tgt.candidate.id)
-                    && !existing_entry_pairs.contains(&ep)
-                    && seen_candidate_pairs.insert(ep)
-                {
-                    if let Some(fp) =
-                        canonical_link_pair(&src.candidate.feed_id, &tgt.candidate.feed_id)
-                    {
-                        *observed_cross_links.entry(fp).or_insert(0) += 1;
-                    }
-                    out_candidates.push((
-                        src.candidate.id.clone(),
-                        tgt.candidate.id.clone(),
-                        src.candidate.feed_id.clone(),
-                        tgt.candidate.feed_id.clone(),
-                        conf,
-                    ));
-                }
+                collector.record_if_valid(&src.candidate, &new_entries[new_idx].candidate);
             }
         }
     }
