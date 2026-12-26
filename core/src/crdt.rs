@@ -1317,6 +1317,25 @@ pub fn merge_entry_metadata_json(
     }
 }
 
+/// Like [`merge_entry_metadata_json`], accepting optional raw JSON text for `incoming_json`
+/// and normalizing blank `existing_json` to `"{}"`.
+#[must_use]
+pub fn merge_entry_metadata_json_str(
+    existing_json: &str,
+    incoming_json: Option<&str>,
+    inc_newer: bool,
+) -> String {
+    let fallback = match existing_json.trim() {
+        "" => "{}",
+        trimmed => trimmed,
+    };
+    let incoming_val = incoming_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    merge_entry_metadata_json(fallback, incoming_val.as_ref(), inc_newer)
+}
+
 /// Picks the longer non-blank string between `existing` and `incoming`.
 #[must_use]
 pub fn pick_richer_text<'a>(
@@ -1605,6 +1624,28 @@ mod tests {
         // Even with inc_newer = true, lower edited_hlc does NOT overwrite higher edited_hlc
         let merged_ba = merge_entry_metadata_json(&stamped_b, Some(&inc_a), true);
         assert_eq!(extract_entry_edited_hlc(&merged_ba).as_deref(), Some(h2));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_merge_entry_metadata_json_str_handles_valid_blank_malformed_and_non_object() {
+        let merged = merge_entry_metadata_json_str(
+            "   ",
+            Some(r#"{"want_notes":"read next","video_url":"http://127.0.0.1/ssrf.mp4"}"#),
+            false,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(parsed["want_notes"], "read next");
+        assert!(parsed.get("video_url").is_none());
+
+        assert_eq!(merge_entry_metadata_json_str("   ", None, true), "{}");
+        assert_eq!(merge_entry_metadata_json_str("   ", Some("   "), true), "{}");
+        assert_eq!(
+            merge_entry_metadata_json_str(r#"{"a":1}"#, Some("{bad json"), true),
+            r#"{"a":1}"#
+        );
+        assert_eq!(merge_entry_metadata_json_str(r#"{"a":1}"#, Some("[1,2]"), true), r#"{"a":1}"#);
+        assert_eq!(merge_entry_metadata_json_str(r#"{"a":1}"#, Some("null"), true), r#"{"a":1}"#);
     }
 
     #[test]

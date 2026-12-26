@@ -15,7 +15,7 @@ use roche_core::{
         MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
         ResolvedConsumptionLogId, canonicalize_comparison_ordering, extract_entry_edited_hlc,
         is_editable_ident_scheme, is_entry_user_edited, is_pure_inbox_record,
-        is_reserved_sync_ident_scheme, merge_entry_metadata_json,
+        is_reserved_sync_ident_scheme, merge_entry_metadata_json_str,
         merge_entry_state_for_duplicate_fold, normalize_incoming_board_item_state,
         normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
         resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
@@ -595,16 +595,7 @@ pub fn metadata_merge_entry_json(
     incoming_json: Option<String>,
     incoming_wins: bool,
 ) -> String {
-    let fallback = match existing_json.trim() {
-        "" => "{}",
-        trimmed => trimmed,
-    };
-    let incoming_val = incoming_json
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
-    merge_entry_metadata_json(fallback, incoming_val.as_ref(), incoming_wins)
+    merge_entry_metadata_json_str(&existing_json, incoming_json.as_deref(), incoming_wins)
 }
 
 #[uniffi::export]
@@ -967,8 +958,10 @@ mod tests {
             metadata_extract_edited_hlc(merged_meta.clone()).as_deref(),
             Some("001780316000000-0000-peer-b")
         );
-        let merged_val: serde_json::Value = serde_json::from_str(&merged_meta).unwrap();
-        assert_eq!(merged_val["want_notes"], "read next");
+        assert!(
+            merged_meta.contains(r#""want_notes":"read next""#),
+            "unexpected merged metadata: {merged_meta}"
+        );
         assert_eq!(metadata_merge_entry_json(s("  "), None, true), "{}");
     }
 

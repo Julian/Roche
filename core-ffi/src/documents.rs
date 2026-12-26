@@ -118,7 +118,7 @@ mod tests {
         let subsec_date =
             doc_parse_publication_date("2024-06-15T12:34:56.789Z".to_owned()).unwrap();
         assert_eq!(
-            subsec_date.published_at.map(roche_core::format_utc_datetime_secs).as_deref(),
+            subsec_date.published_at.map(roche_core::UtcDateTime::to_rfc3339_secs).as_deref(),
             Some("2024-06-15T12:34:56Z")
         );
 

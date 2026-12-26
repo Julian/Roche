@@ -54,7 +54,7 @@ impl UtcDateTime {
     pub const MAX: Self = Self(Timestamp::MAX);
 
     /// Start of Common Era (`0001-01-01T00:00:00Z`).
-    pub const YEAR_1: Self = Self(Timestamp::constant(-62_135_596_800, 0));
+    pub(crate) const YEAR_1: Self = Self(Timestamp::constant(-62_135_596_800, 0));
 
     /// Returns the current system clock instant in UTC.
     #[must_use]
@@ -95,7 +95,7 @@ impl UtcDateTime {
 
     /// Constructs a UTC timestamp from civil components interpreted at a fixed UTC offset in seconds.
     #[must_use]
-    pub fn from_ymd_hms_with_offset(
+    pub(crate) fn from_ymd_hms_with_offset(
         year: i32,
         month: u32,
         day: u32,
@@ -115,28 +115,6 @@ impl UtcDateTime {
         Self::from_civil_with_offset(dt, offset_secs)
     }
 
-    /// Constructs a UTC timestamp from a civil [`Date`] and UTC `hour:minute:second`.
-    #[must_use]
-    pub fn from_date_hms(date: Date, hour: u32, minute: u32, second: u32) -> Option<Self> {
-        Self::from_date_hms_with_offset(date, hour, minute, second, 0)
-    }
-
-    /// Constructs a UTC timestamp from a civil [`Date`], `hour:minute:second`, and fixed UTC offset.
-    #[must_use]
-    pub fn from_date_hms_with_offset(
-        date: Date,
-        hour: u32,
-        minute: u32,
-        second: u32,
-        offset_secs: i32,
-    ) -> Option<Self> {
-        let h = i8::try_from(hour).ok()?;
-        let min = i8::try_from(minute).ok()?;
-        let s = i8::try_from(second).ok()?;
-        let time = civil::Time::new(h, min, s, 0).ok()?;
-        Self::from_civil_with_offset(date.to_datetime(time), offset_secs)
-    }
-
     /// Converts a civil [`civil::DateTime`] assumed to be in UTC into a [`UtcDateTime`].
     #[must_use]
     pub fn from_utc_datetime(dt: civil::DateTime) -> Option<Self> {
@@ -145,7 +123,7 @@ impl UtcDateTime {
 
     /// Converts a civil [`civil::DateTime`] at `offset_secs` east of UTC into a [`UtcDateTime`].
     #[must_use]
-    pub fn from_civil_with_offset(dt: civil::DateTime, offset_secs: i32) -> Option<Self> {
+    pub(crate) fn from_civil_with_offset(dt: civil::DateTime, offset_secs: i32) -> Option<Self> {
         let offset = Offset::from_seconds(offset_secs).ok()?;
         offset.to_timestamp(dt).ok().map(Self)
     }
@@ -166,7 +144,7 @@ impl UtcDateTime {
 
     /// Converts this UTC instant into a civil [`civil::DateTime`] at UTC (`+00:00`).
     #[must_use]
-    pub fn to_utc_datetime(self) -> civil::DateTime {
+    fn to_utc_datetime(self) -> civil::DateTime {
         Offset::UTC.to_datetime(self.0)
     }
 
@@ -298,7 +276,7 @@ impl UtcDateTime {
     /// than silently coercing them to `-0000` per RFC 2822 §4.3 so callers with extended zone
     /// tables can handle them accurately and reject bogus inputs.
     #[must_use]
-    pub fn parse_rfc2822_strict(raw: &str) -> Option<Self> {
+    pub(crate) fn parse_rfc2822_strict(raw: &str) -> Option<Self> {
         if !has_known_rfc2822_zone(raw) {
             return None;
         }
@@ -315,7 +293,8 @@ impl UtcDateTime {
         if let Ok(ts) = Self::parse_rfc3339(trimmed) {
             return Some(ts);
         }
-        parse_ymd_date(trimmed).and_then(|date| Self::from_date_hms(date, 0, 0, 0))
+        parse_ymd_date(trimmed)
+            .and_then(|date| Self::from_utc_datetime(date.to_datetime(civil::Time::MIN)))
     }
 
     /// Formats as RFC 3339 UTC with `+00:00` and `AutoSi` fractional precision (0, 3, 6, or 9
@@ -357,14 +336,6 @@ impl UtcDateTime {
     }
 }
 
-/// Formats a UTC timestamp into canonical whole-second RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`) so
-/// SQLite ASCII lexicographical ordering stays monotonic across Rust and Android.
-#[cfg(any(feature = "uniffi", test))]
-#[must_use]
-pub fn format_utc_datetime_secs(dt: UtcDateTime) -> String {
-    dt.to_rfc3339_secs()
-}
-
 /// Returns a [`SignedDuration`] corresponding to `days` whole 24-hour days, saturating on overflow.
 #[must_use]
 pub const fn duration_days(days: i64) -> SignedDuration {
@@ -379,7 +350,7 @@ pub fn days_between_dates(later: Date, earlier: Date) -> i64 {
 
 /// Parses a strict `YYYY-MM-DD` civil calendar date.
 #[must_use]
-pub fn parse_ymd_date(raw: &str) -> Option<Date> {
+fn parse_ymd_date(raw: &str) -> Option<Date> {
     let bytes = raw.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'
@@ -401,7 +372,8 @@ pub fn parse_ymd_date(raw: &str) -> Option<Date> {
 /// - Space-separated with `Z` or numeric offset (e.g. `2026-01-01 00:00:00+00:00`, `2026-01-01 00:00:00Z`)
 /// - Space-separated or `T`-separated without timezone, treated as UTC (e.g. SQLite `CURRENT_TIMESTAMP`
 ///   `2026-01-01 00:00:00`, `2026-01-01 00:00:00.123`, `2026-01-01 00:00`)
-pub fn parse_sqlite_datetime_text(raw: &str) -> Result<UtcDateTime, String> {
+#[cfg(any(feature = "sqlx", test))]
+fn parse_sqlite_datetime_text(raw: &str) -> Result<UtcDateTime, String> {
     let trimmed = raw.trim();
     let pieces =
         TEMPORAL_PARSER.parse_pieces(trimmed).map_err(|_| format!("invalid datetime: {raw}"))?;

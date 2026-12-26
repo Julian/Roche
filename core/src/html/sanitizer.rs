@@ -23,7 +23,7 @@ use crate::{
     media_urls::{is_youtube_any_host, resolve_and_validate_thumbnail_url},
     url_guard::{
         decode_percent_utf8, resolve_public_url, resolve_url_against_base,
-        sanitize_public_http_href, validate_public_url,
+        sanitize_public_http_href, starts_with_http_scheme_ci, validate_public_url,
     },
 };
 
@@ -856,7 +856,7 @@ impl HtmlSanitizer {
             }
             "citation_author" => {
                 let clean = normalize_plain_text(content);
-                if !clean.is_empty() && !is_http_or_https_url(&clean) {
+                if !clean.is_empty() && !starts_with_http_scheme_ci(&clean) {
                     acc.citation_authors.push(clean);
                 }
             }
@@ -1067,19 +1067,14 @@ struct JsonLdMetadata {
     isbn: Option<String>,
 }
 
-fn is_http_or_https_url(raw: &str) -> bool {
-    raw.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
-        || raw.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
-}
-
 fn clean_video_channel_name(raw: &str) -> Option<String> {
     let clean = normalize_plain_text(raw);
-    (!clean.is_empty() && !is_http_or_https_url(&clean)).then_some(clean)
+    (!clean.is_empty() && !starts_with_http_scheme_ci(&clean)).then_some(clean)
 }
 
 fn collect_split_or_raw_author(raw: &str, out: &mut Vec<String>) {
     let clean = normalize_plain_text(raw);
-    if clean.is_empty() || is_http_or_https_url(&clean) {
+    if clean.is_empty() || starts_with_http_scheme_ci(&clean) {
         return;
     }
     let parsed = split_author_names(&clean);
@@ -1142,7 +1137,7 @@ fn collect_jsonld_authors(val: &serde_json::Value, out: &mut Vec<String>) {
     match val {
         serde_json::Value::String(s) => {
             let clean = normalize_plain_text(s);
-            if !clean.is_empty() && !is_http_or_https_url(&clean) {
+            if !clean.is_empty() && !starts_with_http_scheme_ci(&clean) {
                 out.extend(split_author_names(&clean));
             }
         }

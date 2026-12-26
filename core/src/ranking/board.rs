@@ -17,7 +17,6 @@ pub struct RankBoardRow {
     /// One-based standard competition (`1224`) rank.
     pub display_rank: usize,
     pub bucket_index: usize,
-    pub index_in_bucket: usize,
     pub bucket_size: usize,
     pub is_tied_with_above: bool,
     pub is_selected: bool,
@@ -111,7 +110,6 @@ impl RankBoard {
                     flat_index: flat_idx,
                     display_rank,
                     bucket_index: b_idx,
-                    index_in_bucket: i_idx,
                     bucket_size: b_len,
                     is_tied_with_above: i_idx > 0,
                     is_selected: id == &self.selected_id,

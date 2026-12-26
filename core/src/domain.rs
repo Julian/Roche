@@ -661,7 +661,8 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
-    pub const ALL: [Self; 15] = [
+    #[cfg(test)]
+    const ALL: [Self; 15] = [
         Self::Article,
         Self::Paper,
         Self::Video,

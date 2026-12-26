@@ -15,6 +15,7 @@ use crate::{
         is_valid_youtube_handle, is_youtube_any_host, is_youtube_host,
     },
     simulcast::{EntryLinkOrigin, canonical_link_pair, sanitize_link_confidence},
+    url_guard::starts_with_http_scheme_ci,
 };
 
 /// Maximum distinct cross-feed target entries a single entry may reference via Tier-1 URL links
@@ -991,11 +992,6 @@ fn find_ascii_ci(haystack: &[u8], start: usize, needle_lower: &[u8]) -> Option<u
         i += 1;
     }
     None
-}
-
-fn starts_with_http_scheme_ci(trimmed: &str) -> bool {
-    trimmed.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
-        || trimmed.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
 
 fn scan_plain_http_urls(text: &str, out: &mut Vec<String>) {

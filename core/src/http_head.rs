@@ -12,7 +12,7 @@ const PDF_MAGIC_MAX_LEADING_OFFSET: usize = 1_024;
 /// Returns `true` when `bytes` begins with a `UTF-16` BOM (`FF FE` or `FE FF`, excluding `UTF-32`
 /// BOMs `FF FE 00 00` / `00 00 FE FF`) or BOM-less alternating-NUL `UTF-16` ASCII pairs.
 #[must_use]
-pub fn is_likely_utf16_text(bytes: &[u8]) -> bool {
+fn is_likely_utf16_text(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
     {
         return false;

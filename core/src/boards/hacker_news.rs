@@ -40,7 +40,7 @@ impl HackerNewsSection {
     }
 
     #[must_use]
-    pub const fn source_url(self) -> &'static str {
+    pub(super) const fn source_url(self) -> &'static str {
         match self {
             Self::Top => "https://news.ycombinator.com/",
             Self::Best => "https://news.ycombinator.com/best",
@@ -62,7 +62,7 @@ impl HackerNewsSection {
     }
 
     #[must_use]
-    pub const fn default_title(self) -> &'static str {
+    pub(super) const fn default_title(self) -> &'static str {
         match self {
             Self::Top => "Hacker News",
             Self::Best => "Hacker News · Best",
@@ -73,7 +73,7 @@ impl HackerNewsSection {
     }
 
     #[must_use]
-    pub const fn default_order_mode(self) -> BoardOrderMode {
+    pub(super) const fn default_order_mode(self) -> BoardOrderMode {
         match self {
             Self::New => BoardOrderMode::Chronological,
             Self::Top | Self::Best | Self::Ask | Self::Show => BoardOrderMode::Ranked,
@@ -229,13 +229,6 @@ pub fn hn_item_api_url(id: u64) -> String {
     format!("https://hacker-news.firebaseio.com/v0/item/{id}.json")
 }
 
-/// Extracts a normalized display domain (lowercase, trailing dot and leading `www.` stripped)
-/// from an HTTP(S) URL.
-#[must_use]
-fn extract_domain(raw_url: &str) -> Option<String> {
-    extract_clean_domain_opt(raw_url)
-}
-
 /// Parses a Hacker News Firebase stories endpoint JSON array (`[42123456, ...]`), filtering out
 /// zero values and preserving first-occurrence order.
 pub fn parse_hn_story_ids(json: &str) -> Result<Vec<u64>> {
@@ -350,7 +343,7 @@ pub fn parse_hn_item_json_with_fallback(
             return Ok(None);
         };
         let canonical = canonical_arxiv_abstract_url(&parsed).unwrap_or(parsed);
-        let domain = extract_domain(canonical.as_str());
+        let domain = extract_clean_domain_opt(canonical.as_str());
         (canonical, domain)
     } else {
         let Ok(parsed_disc) = parse_public_url(&discussion_url) else {
@@ -521,15 +514,15 @@ mod tests {
     #[test]
     fn test_extract_domain() {
         assert_eq!(
-            extract_domain("https://www.rust-lang.org/learn").as_deref(),
+            extract_clean_domain_opt("https://www.rust-lang.org/learn").as_deref(),
             Some("rust-lang.org")
         );
         assert_eq!(
-            extract_domain("https://Blog.Example.COM./post").as_deref(),
+            extract_clean_domain_opt("https://Blog.Example.COM./post").as_deref(),
             Some("blog.example.com")
         );
-        assert_eq!(extract_domain("https://www.com/").as_deref(), Some("www.com"));
-        assert_eq!(extract_domain("not-a-url"), None);
+        assert_eq!(extract_clean_domain_opt("https://www.com/").as_deref(), Some("www.com"));
+        assert_eq!(extract_clean_domain_opt("not-a-url"), None);
     }
 
     #[test]

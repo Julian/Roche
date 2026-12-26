@@ -18,7 +18,7 @@ pub mod hrw;
 pub mod html;
 pub mod html_escape;
 pub mod http_body;
-pub mod http_head;
+mod http_head;
 pub mod identity;
 pub mod identity_norm;
 pub mod lounge;
@@ -35,8 +35,6 @@ pub mod url_guard;
 pub mod xml_util;
 
 pub use time::UtcDateTime;
-#[cfg(any(feature = "uniffi", test))]
-pub use time::format_utc_datetime_secs;
 
 #[cfg(feature = "uniffi")]
 use url::Url;
@@ -53,7 +51,7 @@ uniffi::custom_type!(Url, String, {
 
 #[cfg(feature = "uniffi")]
 uniffi::custom_type!(UtcDateTime, String, {
-    lower: |dt: UtcDateTime| format_utc_datetime_secs(dt),
+    lower: |dt: UtcDateTime| dt.to_rfc3339_secs(),
     try_lift: |s: String| UtcDateTime::parse_rfc3339(&s).map_err(anyhow::Error::from),
 });
 
@@ -62,12 +60,12 @@ mod utc_datetime_wire_tests {
     use super::*;
 
     #[test]
-    fn format_utc_datetime_secs_drops_subseconds_for_lexicographical_order() {
+    fn to_rfc3339_secs_drops_subseconds_for_lexicographical_order() {
         let whole = UtcDateTime::parse_rfc3339("2026-01-01T00:00:00Z").expect("valid rfc3339");
         let subsec = UtcDateTime::parse_rfc3339("2026-01-01T00:00:00.500Z").expect("valid rfc3339");
-        assert_eq!(format_utc_datetime_secs(whole), "2026-01-01T00:00:00Z");
-        assert_eq!(format_utc_datetime_secs(subsec), "2026-01-01T00:00:00Z");
-        assert!(format_utc_datetime_secs(whole) <= format_utc_datetime_secs(subsec));
+        assert_eq!(whole.to_rfc3339_secs(), "2026-01-01T00:00:00Z");
+        assert_eq!(subsec.to_rfc3339_secs(), "2026-01-01T00:00:00Z");
+        assert!(whole.to_rfc3339_secs() <= subsec.to_rfc3339_secs());
         #[cfg(feature = "uniffi")]
         {
             let buf = <UtcDateTime as uniffi::Lower<crate::UniFfiTag>>::lower(subsec);

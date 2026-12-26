@@ -10,7 +10,7 @@ use roche_core::{
         YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
         build_youtube_browse_continuation_url, build_youtube_browse_post_body,
         clean_non_placeholder_title, count_antennapod_queue_changes, discover_feed_metadata,
-        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_value,
+        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_json_str,
         extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
         format_plain_text_description_html, is_placeholder_feed_title,
         is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
@@ -19,10 +19,9 @@ use roche_core::{
         merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
         parse_feed_xml, parse_youtube_browse_continuation_with_options,
         parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_fields, validate_antennapod_db_header,
+        sanitize_entry_metadata_podcast_json_str, validate_antennapod_db_header,
     },
 };
-use serde_json::Value;
 use url::Url;
 
 const MAX_OPML_INPUT_BYTES: usize = 10 * 1024 * 1024;
@@ -101,25 +100,13 @@ pub fn podcast_parse_show_notes_chapters(raw_html_or_text: String) -> Vec<Podcas
 #[uniffi::export]
 #[must_use]
 pub fn podcast_extract_metadata_chapters(metadata_json: String) -> Vec<PodcastChapter> {
-    let Ok(val) = serde_json::from_str::<Value>(&metadata_json) else {
-        return Vec::new();
-    };
-    extract_podcast_metadata_from_value(Some(&val)).chapters
+    extract_podcast_metadata_from_json_str(&metadata_json).chapters
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn podcast_sanitize_metadata_json(raw_json: String) -> Option<String> {
-    let trimmed = raw_json.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut val = serde_json::from_str::<Value>(trimmed).ok()?;
-    if !val.is_object() {
-        return None;
-    }
-    sanitize_entry_metadata_podcast_fields(&mut val);
-    Some(val.to_string())
+    sanitize_entry_metadata_podcast_json_str(&raw_json)
 }
 
 #[uniffi::export]

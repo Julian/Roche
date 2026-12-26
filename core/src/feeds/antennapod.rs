@@ -6,7 +6,7 @@ use url::Url;
 
 use super::podcast::{
     PodcastChapter, PodcastEpisodeMeta, merge_podcast_metadata_json_with_progress,
-    normalize_podcast_chapters,
+    normalize_podcast_chapters, sanitize_mime_opt,
 };
 use crate::{
     domain::{
@@ -70,7 +70,6 @@ const ANTENNAPOD_VOLUME_MEDIUM_BOOST: i64 = 4;
 const ANTENNAPOD_VOLUME_HEAVY_BOOST: i64 = 5;
 const ANTENNAPOD_READ_NEW: i64 = -1;
 const ANTENNAPOD_READ_PLAYED: i64 = 1;
-const MAX_MIME_TYPE_LEN: usize = 128;
 
 /// Summary returned by both dry-run preview and committed `AntennaPod` `.db` imports.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,14 +494,6 @@ pub enum MappedAntennaPodEpisodeOutcome {
     Skip { reason: String },
 }
 
-fn sanitize_mime(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    if trimmed.chars().count() > MAX_MIME_TYPE_LEN || trimmed.chars().any(char::is_control) {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
 fn valid_epoch_ms(ms: Option<i64>) -> Option<i64> {
     ms.filter(|m| (1..=MAX_VALID_EPOCH_MS).contains(m))
 }
@@ -542,7 +533,7 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
         clean_opt_str(raw.item_identifier.as_deref()).filter(|g| g.len() <= MAX_FEED_GUID_LEN);
     let published_at_ms = valid_epoch_ms(raw.pub_date_ms);
 
-    let enclosure_mime_type = sanitize_mime(raw.media_mime_type.as_deref());
+    let enclosure_mime_type = sanitize_mime_opt(raw.media_mime_type.as_deref());
     let file_size = raw.media_filesize.filter(|&n| n > 0);
     let duration_secs = ms_to_duration_secs(raw.media_duration_ms);
 
@@ -624,7 +615,9 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
         podcastindex_transcript_url: clean_opt_str(raw.podcastindex_transcript_url.as_deref())
             .and_then(|u| parse_public_url(&u).ok())
             .map(String::from),
-        podcastindex_transcript_type: sanitize_mime(raw.podcastindex_transcript_type.as_deref()),
+        podcastindex_transcript_type: sanitize_mime_opt(
+            raw.podcastindex_transcript_type.as_deref(),
+        ),
         enclosure_mime_type,
         enclosure_file_size: file_size,
         video_url: video_url.clone(),

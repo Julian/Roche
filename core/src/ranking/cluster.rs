@@ -23,7 +23,7 @@ impl ClusterRng {
     }
 
     #[must_use]
-    pub fn from_system_time() -> Self {
+    pub(super) fn from_system_time() -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(1);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
             let low = d.as_nanos() & u128::from(u64::MAX);

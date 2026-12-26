@@ -1,46 +1,43 @@
 use std::cmp::Ordering;
 
+const LEADING_ARTICLES: [&[u8]; 3] = [b"the ", b"an ", b"a "];
+
+fn strip_leading_sort_article_with<'a>(
+    trimmed: &'a str,
+    trim_rest: impl FnOnce(&'a str) -> &'a str,
+) -> &'a str {
+    let bytes = trimmed.as_bytes();
+    let Some(after_article) = LEADING_ARTICLES.into_iter().find_map(|prefix| {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            .then(|| &trimmed[prefix.len()..])
+    }) else {
+        return trimmed;
+    };
+    let rest = trim_rest(after_article);
+    if rest.is_empty() { trimmed } else { rest }
+}
+
 /// Strips a single leading English article (`"the "`, `"an "`, or `"a "`) from a trimmed title.
 ///
 /// Case-insensitive; trims any spaces immediately following the article and returns the trimmed
 /// original title unchanged when stripping would leave an empty string.
 #[must_use]
 pub fn strip_leading_sort_article(title: &str) -> &str {
-    let trimmed = title.trim();
-    let bytes = trimmed.as_bytes();
-    let rest = if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"the ") {
-        trimmed[4..].trim_start()
-    } else if bytes.len() >= 3 && bytes[..3].eq_ignore_ascii_case(b"an ") {
-        trimmed[3..].trim_start()
-    } else if bytes.len() >= 2 && bytes[..2].eq_ignore_ascii_case(b"a ") {
-        trimmed[2..].trim_start()
-    } else {
-        return trimmed;
-    };
-    if rest.is_empty() { trimmed } else { rest }
+    strip_leading_sort_article_with(title.trim(), str::trim_start)
 }
 
 /// Strips a single leading English article using `SQLite`'s ASCII-space `TRIM`/`LTRIM` semantics
 /// so Rust comparisons match `SQLite` keyset pagination and `ORDER BY` expressions identically.
 #[must_use]
-pub fn strip_leading_sort_article_sqlite(title: &str) -> &str {
-    let trimmed = title.trim_matches(' ');
-    let bytes = trimmed.as_bytes();
-    let rest = if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"the ") {
-        trimmed[4..].trim_start_matches(' ')
-    } else if bytes.len() >= 3 && bytes[..3].eq_ignore_ascii_case(b"an ") {
-        trimmed[3..].trim_start_matches(' ')
-    } else if bytes.len() >= 2 && bytes[..2].eq_ignore_ascii_case(b"a ") {
-        trimmed[2..].trim_start_matches(' ')
-    } else {
-        return trimmed;
-    };
-    if rest.is_empty() { trimmed } else { rest }
+pub(crate) fn strip_leading_sort_article_sqlite(title: &str) -> &str {
+    strip_leading_sort_article_with(title.trim_matches(' '), |s| s.trim_start_matches(' '))
 }
 
 /// Computes the lowercased article-ignoring primary sort key for `title`.
 #[must_use]
-pub fn sort_title_key(title: &str) -> String {
+pub(crate) fn sort_title_key(title: &str) -> String {
     strip_leading_sort_article(title).to_lowercase()
 }
 

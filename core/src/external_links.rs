@@ -8,7 +8,7 @@ use crate::{
     media_urls::{
         is_arxiv_host, is_valid_youtube_channel_id, is_valid_youtube_video_id, is_youtube_host,
     },
-    url_guard::parse_public_url,
+    url_guard::{parse_public_url, strip_http_scheme_ci},
 };
 
 pub const EXTERNAL_ID_DISPLAY_ORDER: [&str; 24] = [
@@ -102,9 +102,7 @@ pub fn validate_branded_https_url_for_scheme(scheme: &str, raw_url: &str) -> Opt
 }
 
 fn is_http_url(v: &str) -> bool {
-    let lower = v.to_ascii_lowercase();
-    (lower.starts_with("http://") && v.len() > "http://".len())
-        || (lower.starts_with("https://") && v.len() > "https://".len())
+    strip_http_scheme_ci(v).is_some_and(|rest| !rest.is_empty())
 }
 
 fn is_disallowed_uri_scheme(v: &str) -> bool {

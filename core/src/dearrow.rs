@@ -11,24 +11,22 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::media_urls::{
-    is_youtu_be_host, is_youtube_nocookie_host, is_youtube_web_host, youtube_thumbnail_url,
-};
+use crate::media_urls::{extract_youtube_video_id_with, youtube_thumbnail_url_for_video_id};
 
 /// Canonical `YouTube` video ID length accepted by `DeArrow` APIs.
-pub const DEARROW_VIDEO_ID_LEN: usize = 11;
+const DEARROW_VIDEO_ID_LEN: usize = 11;
 
 /// Number of lowercase SHA-256 hex characters sent to `/api/branding/{prefix}`.
-pub const DEARROW_HASH_PREFIX_LEN: usize = 4;
+const DEARROW_HASH_PREFIX_LEN: usize = 4;
 
 /// Maximum number of video IDs accepted in one server batch request.
 pub const MAX_DEARROW_BATCH_VIDEO_IDS: usize = 100;
 
 /// Public `DeArrow` / `SponsorBlock` hash-prefix branding endpoint base URL.
-pub const DEARROW_BRANDING_API_BASE: &str = "https://sponsor.ajay.app/api/branding";
+const DEARROW_BRANDING_API_BASE: &str = "https://sponsor.ajay.app/api/branding";
 
 /// Public `DeArrow` thumbnail frame service endpoint URL.
-pub const DEARROW_THUMBNAIL_API_BASE: &str = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail";
+const DEARROW_THUMBNAIL_API_BASE: &str = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail";
 
 const MAX_TITLE_CHARS: usize = 512;
 const MAX_VIDEO_DURATION_SECS: f64 = 7.0 * 86_400.0;
@@ -121,35 +119,7 @@ fn parse_youtube_url_lenient(raw_url: &str) -> Option<Url> {
 #[must_use]
 pub fn extract_dearrow_video_id(raw_url: &str) -> Option<String> {
     let parsed = parse_youtube_url_lenient(raw_url)?;
-    let host = parsed.host_str()?;
-    if is_youtu_be_host(Some(host)) {
-        let first = parsed.path_segments()?.next()?;
-        return is_valid_dearrow_video_id(first).then(|| first.to_owned());
-    }
-    if !(is_youtube_web_host(Some(host)) || is_youtube_nocookie_host(Some(host))) {
-        return None;
-    }
-    if parsed.path().eq_ignore_ascii_case("/watch") {
-        for (key, value) in parsed.query_pairs() {
-            if key == "v" && is_valid_dearrow_video_id(&value) {
-                return Some(value.into_owned());
-            }
-        }
-        return None;
-    }
-    let mut segments = parsed.path_segments()?;
-    let prefix = segments.next()?;
-    if prefix.eq_ignore_ascii_case("shorts")
-        || prefix.eq_ignore_ascii_case("embed")
-        || prefix.eq_ignore_ascii_case("v")
-        || prefix.eq_ignore_ascii_case("live")
-    {
-        let candidate = segments.next()?;
-        if is_valid_dearrow_video_id(candidate) {
-            return Some(candidate.to_owned());
-        }
-    }
-    None
+    extract_youtube_video_id_with(&parsed, is_valid_dearrow_video_id)
 }
 
 /// Computes the 4-character lowercase SHA-256 hex prefix used by `DeArrow`'s
@@ -166,7 +136,7 @@ pub fn dearrow_hash_prefix(video_id: &str) -> Option<String> {
 
 /// Returns `true` when `prefix` is a valid 4-character lowercase hexadecimal hash prefix.
 #[must_use]
-pub fn is_valid_dearrow_hash_prefix(prefix: &str) -> bool {
+fn is_valid_dearrow_hash_prefix(prefix: &str) -> bool {
     prefix.len() == DEARROW_HASH_PREFIX_LEN
         && prefix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -302,7 +272,7 @@ const fn is_bidi_or_bom_control(ch: char) -> bool {
 /// Handles word-start escapes such as `>iPhone`, `(>macOS)`, and `>iOS/>iPadOS` while preserving
 /// comparison and math operators (`>=`, `>$1000`, `>10`).
 #[must_use]
-pub fn clean_dearrow_crowdsourced_title(raw: &str) -> String {
+fn clean_dearrow_crowdsourced_title(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut prev_space = true;
     for ch in raw.chars() {
@@ -900,19 +870,6 @@ pub fn format_dearrow_fallback_title(raw_title: &str) -> String {
     out
 }
 
-fn default_youtube_fallback_thumb(
-    video_id: &str,
-    original_thumbnail_url: Option<&str>,
-) -> Option<String> {
-    original_thumbnail_url.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).or_else(
-        || {
-            Url::parse(&format!("https://www.youtube.com/watch?v={video_id}"))
-                .ok()
-                .and_then(|u| youtube_thumbnail_url(&u))
-        },
-    )
-}
-
 /// Resolves the final display title and primary/fallback thumbnail URLs for a `YouTube` video.
 ///
 /// - When `branding_loaded` is `false` (lookup still in flight), returns the original title and
@@ -929,13 +886,14 @@ pub fn resolve_dearrow_presentation(
     show_original: bool,
 ) -> DeArrowPresentation {
     let trimmed_id = video_id.trim();
-    let fallback_thumb = if is_valid_dearrow_video_id(trimmed_id) {
-        default_youtube_fallback_thumb(trimmed_id, original_thumbnail_url)
-    } else {
-        original_thumbnail_url.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
-    };
+    let is_valid_id = is_valid_dearrow_video_id(trimmed_id);
+    let fallback_thumb = original_thumbnail_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| is_valid_id.then(|| youtube_thumbnail_url_for_video_id(trimmed_id)));
 
-    if !is_valid_dearrow_video_id(trimmed_id) || !branding_loaded {
+    if !is_valid_id || !branding_loaded {
         return DeArrowPresentation {
             video_id: trimmed_id.to_owned(),
             display_title: original_title.to_owned(),

@@ -8,7 +8,10 @@ use crate::{
         dom::{parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
     },
-    url_guard::{MAX_SYNC_URL_LEN, has_ascii_control_byte, parse_public_url, resolve_public_url},
+    url_guard::{
+        MAX_SYNC_URL_LEN, has_ascii_control_byte, parse_public_url, resolve_public_url,
+        starts_with_http_scheme_ci,
+    },
 };
 
 pub use crate::html::extract_preview_thumbnail_from_html;
@@ -42,9 +45,7 @@ pub fn is_valid_arxiv_id(candidate: &str) -> bool {
 #[must_use]
 pub fn extract_arxiv_id(url_or_id: &str) -> Option<String> {
     let trimmed = url_or_id.trim();
-    let is_http = trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-    if is_http {
+    if starts_with_http_scheme_ci(trimmed) {
         let parsed = Url::parse(trimmed).ok()?;
         if !is_arxiv_host(parsed.host_str()) {
             return None;
@@ -148,7 +149,7 @@ pub(crate) fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
     Url::parse(&format!("https://arxiv.org/pdf/{arxiv_id}.pdf")).ok()
 }
 
-pub(crate) fn is_youtube_web_host(host: Option<&str>) -> bool {
+fn is_youtube_web_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube.com")
@@ -161,7 +162,7 @@ pub(crate) fn is_youtube_web_host(host: Option<&str>) -> bool {
 /// Returns `true` for privacy-enhanced `YouTube` embed hosts (`youtube-nocookie.com` and
 /// `www.youtube-nocookie.com`).
 #[must_use]
-pub(crate) fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
+fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtube-nocookie.com")
@@ -170,7 +171,7 @@ pub(crate) fn is_youtube_nocookie_host(host: Option<&str>) -> bool {
 }
 
 #[must_use]
-pub(crate) fn is_youtu_be_host(host: Option<&str>) -> bool {
+fn is_youtu_be_host(host: Option<&str>) -> bool {
     host.is_some_and(|raw| {
         let trimmed = raw.trim_end_matches('.');
         trimmed.eq_ignore_ascii_case("youtu.be") || trimmed.eq_ignore_ascii_case("www.youtu.be")
@@ -462,8 +463,15 @@ pub(crate) fn youtube_feed_url_for_playlist_id(playlist_id: &str) -> Result<Url>
     parse_public_url(&format!("https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"))
 }
 
+/// Extracts a `YouTube` video ID from `url` using caller-supplied ID validation `is_valid`.
+///
+/// Supports `watch` (scanning all `v=` query pairs for the first match satisfying `is_valid`),
+/// `shorts`, `embed`, `v`, `live`, and `youtu.be` URLs across `http` and `https`.
 #[must_use]
-pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
+pub(crate) fn extract_youtube_video_id_with(
+    url: &Url,
+    is_valid: impl Fn(&str) -> bool,
+) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
@@ -471,7 +479,7 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
     if is_youtube_web_host(Some(host)) || is_youtube_nocookie_host(Some(host)) {
         if url.path().eq_ignore_ascii_case("/watch") {
             for (key, value) in url.query_pairs() {
-                if key == "v" && is_valid_youtube_video_id(&value) {
+                if key == "v" && is_valid(&value) {
                     return Some(value.into_owned());
                 }
             }
@@ -482,18 +490,23 @@ pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
                 || prefix.eq_ignore_ascii_case("v")
                 || prefix.eq_ignore_ascii_case("live"))
             && let Some(candidate) = segments.next()
-            && is_valid_youtube_video_id(candidate)
+            && is_valid(candidate)
         {
-            return Some(candidate.to_string());
+            return Some(candidate.to_owned());
         }
     } else if is_youtu_be_host(Some(host))
         && let Some(mut segments) = url.path_segments()
         && let Some(candidate) = segments.next()
-        && is_valid_youtube_video_id(candidate)
+        && is_valid(candidate)
     {
-        return Some(candidate.to_string());
+        return Some(candidate.to_owned());
     }
     None
+}
+
+#[must_use]
+pub fn extract_youtube_video_id(url: &Url) -> Option<String> {
+    extract_youtube_video_id_with(url, is_valid_youtube_video_id)
 }
 
 #[must_use]
@@ -502,9 +515,15 @@ pub fn canonical_youtube_watch_url(url: &Url) -> Option<Url> {
     Url::parse(&format!("https://www.youtube.com/watch?v={video_id}")).ok()
 }
 
+/// Returns the deterministic `YouTube` `hqdefault.jpg` thumbnail URL for a validated `video_id`.
+#[must_use]
+pub(crate) fn youtube_thumbnail_url_for_video_id(video_id: &str) -> String {
+    format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+}
+
 #[must_use]
 pub fn youtube_thumbnail_url(url: &Url) -> Option<String> {
-    extract_youtube_video_id(url).map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+    extract_youtube_video_id(url).map(|vid| youtube_thumbnail_url_for_video_id(&vid))
 }
 
 /// Parses `raw_url` and returns the deterministic `YouTube` `hqdefault.jpg` thumbnail URL when it
@@ -581,7 +600,7 @@ pub(crate) fn is_tracking_image_url(raw_url: &str) -> bool {
 
 /// Returns `true` when `raw_url` points to a known WordPress/Twemoji inline emoji asset.
 #[must_use]
-pub fn is_emoji_image_url(raw_url: &str) -> bool {
+pub(crate) fn is_emoji_image_url(raw_url: &str) -> bool {
     let lower = raw_url.to_ascii_lowercase();
     EMOJI_IMAGE_URL_MARKERS.iter().any(|marker| lower.contains(marker))
 }

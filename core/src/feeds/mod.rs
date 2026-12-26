@@ -37,9 +37,10 @@ pub use html_discovery::{
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
-    backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_value,
-    merge_podcast_metadata_json, parse_chapters_from_episode_notes,
-    sanitize_entry_metadata_podcast_fields,
+    backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_json_str,
+    extract_podcast_metadata_from_value, merge_podcast_metadata_json,
+    parse_chapters_from_episode_notes, sanitize_entry_metadata_podcast_fields,
+    sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::matches_podcast_episode_filter;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -65,7 +66,7 @@ use crate::{
         is_valid_youtube_channel_id, is_valid_youtube_handle, is_youtube_feed_url, is_youtube_host,
         youtube_feed_url_for_channel_id, youtube_feed_url_for_playlist_id,
     },
-    url_guard::parse_public_url,
+    url_guard::{parse_public_url, starts_with_http_scheme_ci},
 };
 
 pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
@@ -311,8 +312,7 @@ pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
     if is_valid_youtube_channel_id(trimmed) && feed_yt_channel.as_deref() == Some(trimmed) {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if starts_with_http_scheme_ci(trimmed) {
         let canon_title = canonicalize_sync_url(trimmed);
         let canon_feed = canonicalize_sync_url(clean_feed_url);
         if !canon_title.is_empty()

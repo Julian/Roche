@@ -23,6 +23,7 @@ use crate::{
     document_meta::collapse_whitespace,
     media_urls::{
         is_valid_youtube_video_id, is_youtube_any_host, resolve_and_validate_thumbnail_url,
+        youtube_thumbnail_url_for_video_id,
     },
     url_guard::resolve_url_against_base,
 };
@@ -778,7 +779,7 @@ fn recognize_lite_youtube(el: &DomElement, base_url: Option<&Url>) -> Option<Rec
     let poster_url = el
         .attr("poster")
         .and_then(|raw| resolve_and_validate_thumbnail_url(raw, base_url))
-        .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
+        .or_else(|| Some(youtube_thumbnail_url_for_video_id(video_id)));
     let title = extract_clean_video_embed_title(el);
     Some(RecognizedVideoEmbed {
         watch_url: format!("https://www.youtube.com/watch?v={video_id}"),
@@ -840,7 +841,7 @@ fn recognize_video_iframe_url(
         {
             return Some(RecognizedVideoEmbed {
                 watch_url: format!("https://www.youtube.com/watch?v={candidate}"),
-                poster_url: Some(format!("https://i.ytimg.com/vi/{candidate}/hqdefault.jpg")),
+                poster_url: Some(youtube_thumbnail_url_for_video_id(candidate)),
                 provider_label: "YouTube",
                 title,
             });

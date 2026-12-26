@@ -36,6 +36,27 @@ fn is_strict_decimal_ipv4(raw_host: &str) -> bool {
     single_dot_trimmed.parse::<Ipv4Addr>().is_ok()
 }
 
+/// Strips a leading ASCII case-insensitive `https://` or `http://` prefix from `raw`, returning
+/// the remainder after `://` without allocating or trimming whitespace.
+#[must_use]
+pub(crate) fn strip_http_scheme_ci(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        Some(&raw[8..])
+    } else if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        Some(&raw[7..])
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `raw` starts with an ASCII case-insensitive `http://` or `https://`
+/// prefix, without allocating or trimming whitespace.
+#[must_use]
+pub(crate) fn starts_with_http_scheme_ci(raw: &str) -> bool {
+    strip_http_scheme_ci(raw).is_some()
+}
+
 /// Validates strict raw HTTP(S) URL syntax before WHATWG parsing and returns the raw host slice.
 ///
 /// Rejects ASCII control characters (`\t`, `\r`, `\n`, etc.), missing or malformed `://`,
@@ -44,11 +65,7 @@ fn extract_strict_http_raw_host(trimmed: &str) -> std::result::Result<&str, Ssrf
     if has_ascii_control_byte(trimmed) {
         return Err(SsrfBlockedError("URL must not contain control characters".to_owned()));
     }
-    let after_scheme = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
-        &trimmed[8..]
-    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
-        &trimmed[7..]
-    } else {
+    let Some(after_scheme) = strip_http_scheme_ci(trimmed) else {
         return Err(SsrfBlockedError("URL scheme must be http or https".to_owned()));
     };
     if after_scheme.is_empty() || after_scheme.starts_with(['/', '\\']) {

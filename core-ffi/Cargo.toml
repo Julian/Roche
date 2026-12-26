@@ -21,7 +21,6 @@ bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 roche-core = { version = "0.1.0", path = "../core", features = ["uniffi"] }
-serde_json = "1"
 thiserror = "2"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
 url = "2"

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     media_urls::{self, resolve_and_validate_thumbnail_url},
-    url_guard::parse_public_url,
+    url_guard::{parse_public_url, starts_with_http_scheme_ci},
 };
 
 const MAX_RELATIVE_TIME_UNITS: i64 = 100_000;
@@ -868,9 +868,7 @@ fn extract_continuation_token(cont_renderer: &Value) -> Option<&str> {
 
 fn is_non_video_nav_url(nav_url: &str) -> bool {
     let trimmed = nav_url.trim();
-    let is_http = trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-    let lower_path = if is_http {
+    let lower_path = if starts_with_http_scheme_ci(trimmed) {
         Url::parse(trimmed).map_or_else(|_| String::new(), |u| u.path().to_ascii_lowercase())
     } else {
         trimmed.to_ascii_lowercase()
@@ -885,7 +883,7 @@ fn extract_video_id_from_nav_url(nav_url: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let parsed = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let parsed = if starts_with_http_scheme_ci(trimmed) {
         Url::parse(trimmed).ok()?
     } else {
         let base = Url::parse("https://www.youtube.com/").ok()?;

@@ -94,19 +94,12 @@ fn sanitize_public_url_opt(raw: Option<&str>) -> Option<String> {
 /// Validates and trims a podcast MIME type string, rejecting empty values, control characters,
 /// and strings longer than 128 characters.
 #[must_use]
-fn sanitize_mime_type(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > MAX_MIME_TYPE_LEN
-        || trimmed.chars().any(char::is_control)
-    {
+pub(super) fn sanitize_mime_opt(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.chars().count() > MAX_MIME_TYPE_LEN || trimmed.chars().any(char::is_control) {
         return None;
     }
     Some(trimmed.to_owned())
-}
-
-fn sanitize_mime_opt(raw: Option<&str>) -> Option<String> {
-    raw.and_then(sanitize_mime_type)
 }
 
 fn sanitize_chapter_title(raw: &str) -> Option<String> {
@@ -627,6 +620,17 @@ pub fn extract_podcast_metadata_from_value(val: Option<&Value>) -> PodcastEpisod
     }
 }
 
+/// Extracts structured podcast metadata from a raw `entries.metadata_json` JSON string.
+///
+/// Returns [`PodcastEpisodeMeta::default`] when `raw_json` is blank or malformed JSON.
+#[must_use]
+pub fn extract_podcast_metadata_from_json_str(raw_json: &str) -> PodcastEpisodeMeta {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return PodcastEpisodeMeta::default();
+    };
+    extract_podcast_metadata_from_value(Some(&val))
+}
+
 fn sanitize_json_key(
     obj: &mut Map<String, Value>,
     key: &str,
@@ -690,6 +694,24 @@ pub fn sanitize_entry_metadata_podcast_fields(val: &mut Value) {
             obj.remove("chapters");
         }
     }
+}
+
+/// Parses `raw_json` as a JSON object, sanitizes podcast metadata fields in place via
+/// [`sanitize_entry_metadata_podcast_fields`], and returns the serialized JSON string.
+///
+/// Returns `None` if `raw_json` is blank, malformed JSON, or not a JSON object.
+#[must_use]
+pub fn sanitize_entry_metadata_podcast_json_str(raw_json: &str) -> Option<String> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut val = serde_json::from_str::<Value>(trimmed).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    sanitize_entry_metadata_podcast_fields(&mut val);
+    Some(val.to_string())
 }
 
 #[cfg(test)]
@@ -991,5 +1013,35 @@ mod tests {
         );
         assert_eq!(json_chapters.len(), 1);
         assert_eq!(json_chapters[0].title, "Nature — Intro");
+    }
+
+    #[test]
+    fn test_podcast_metadata_json_str_helpers_handle_valid_blank_malformed_and_non_object() {
+        let valid = r#"{"chapters":[{"title":"Intro","start_ms":0}],"enclosure_mime_type":"audio/mpeg","podcastindex_transcript_url":"http://127.0.0.1/bad.vtt","podcastindex_transcript_type":"text/vtt","keep":1}"#;
+        let extracted = extract_podcast_metadata_from_json_str(valid);
+        assert_eq!(extracted.chapters.len(), 1);
+        assert_eq!(extracted.chapters[0].title, "Intro");
+        assert_eq!(extracted.enclosure_mime_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(extracted.podcastindex_transcript_url, None);
+
+        let sanitized_str = sanitize_entry_metadata_podcast_json_str(valid).unwrap();
+        let sanitized: Value = serde_json::from_str(&sanitized_str).unwrap();
+        assert_eq!(sanitized["keep"], 1);
+        assert_eq!(sanitized["enclosure_mime_type"], "audio/mpeg");
+        assert!(sanitized.get("podcastindex_transcript_url").is_none());
+        assert!(sanitized.get("podcastindex_transcript_type").is_none());
+
+        for invalid in ["", "   ", "{not json", "[]", "null", "42", "\"text\""] {
+            assert_eq!(
+                extract_podcast_metadata_from_json_str(invalid),
+                PodcastEpisodeMeta::default(),
+                "expected default for {invalid:?}"
+            );
+            assert_eq!(
+                sanitize_entry_metadata_podcast_json_str(invalid),
+                None,
+                "expected None for {invalid:?}"
+            );
+        }
     }
 }

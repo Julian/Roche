@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(video_snap.title.as_deref(), Some("Essence of Linear Algebra"));
         assert_eq!(video_snap.authors, vec!["3Blue1Brown"]);
         assert_eq!(
-            video_snap.published_at.map(roche_core::format_utc_datetime_secs).as_deref(),
+            video_snap.published_at.map(roche_core::UtcDateTime::to_rfc3339_secs).as_deref(),
             Some("2024-06-15T12:00:00Z")
         );
         // Sub-second HTML publication dates must lower over UniFFI as whole seconds.
@@ -165,7 +165,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            subsec_snap.published_at.map(roche_core::format_utc_datetime_secs).as_deref(),
+            subsec_snap.published_at.map(roche_core::UtcDateTime::to_rfc3339_secs).as_deref(),
             Some("2024-06-15T12:34:56Z")
         );
         assert_eq!(video_snap.release_year, Some(2024));

@@ -80,6 +80,47 @@ fn to_usize(value: u32) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
+fn to_usize_saturating(value: u32) -> usize {
+    to_usize(value).unwrap_or(usize::MAX)
+}
+
+impl From<FfiEpComponentDims> for (usize, usize) {
+    fn from(dims: FfiEpComponentDims) -> Self {
+        (to_usize_saturating(dims.item_count), to_usize_saturating(dims.pair_count))
+    }
+}
+
+impl From<EpComponent> for FfiEpComponent {
+    fn from(comp: EpComponent) -> Self {
+        Self {
+            items: comp.items,
+            pairs: comp
+                .pairs
+                .into_iter()
+                .map(|(winner_idx, loser_idx)| FfiEpPair {
+                    winner_idx: to_u32_saturating(winner_idx),
+                    loser_idx: to_u32_saturating(loser_idx),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<FfiEpComponent> for EpComponent {
+    fn from(component: FfiEpComponent) -> Self {
+        Self {
+            items: component.items,
+            pairs: component
+                .pairs
+                .into_iter()
+                .map(|pair| {
+                    (to_usize_saturating(pair.winner_idx), to_usize_saturating(pair.loser_idx))
+                })
+                .collect(),
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn ranking_validate_ordering(ordering: Vec<Vec<String>>) -> Result<(), RankingError> {
     validate_ordering(&ordering).map_err(|reason| RankingError::InvalidOrdering { reason })
@@ -91,52 +132,19 @@ pub fn ranking_extract_ep_components(
     item_ids: Vec<String>,
     orderings: Vec<Vec<Vec<String>>>,
 ) -> Vec<FfiEpComponent> {
-    extract_ep_components(&item_ids, &orderings)
-        .into_iter()
-        .map(|comp| FfiEpComponent {
-            items: comp.items,
-            pairs: comp
-                .pairs
-                .into_iter()
-                .map(|(winner_idx, loser_idx)| FfiEpPair {
-                    winner_idx: to_u32_saturating(winner_idx),
-                    loser_idx: to_u32_saturating(loser_idx),
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-fn ffi_component_to_core(component: FfiEpComponent) -> Option<EpComponent> {
-    let mut pairs = Vec::with_capacity(component.pairs.len());
-    for pair in component.pairs {
-        pairs.push((to_usize(pair.winner_idx)?, to_usize(pair.loser_idx)?));
-    }
-    Some(EpComponent { items: component.items, pairs })
+    extract_ep_components(&item_ids, &orderings).into_iter().map(FfiEpComponent::from).collect()
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn ranking_solve_ep_component(component: FfiEpComponent) -> Option<Vec<Score>> {
-    let core_component = ffi_component_to_core(component)?;
-    solve_ep_component(&core_component)
+    solve_ep_component(&EpComponent::from(component))
 }
 
 #[uniffi::export]
 #[must_use]
 pub fn ranking_ep_component_digest(component: FfiEpComponent) -> Vec<u8> {
-    let pairs = component
-        .pairs
-        .into_iter()
-        .map(|pair| {
-            (
-                to_usize(pair.winner_idx).unwrap_or(usize::MAX),
-                to_usize(pair.loser_idx).unwrap_or(usize::MAX),
-            )
-        })
-        .collect();
-    let core_component = EpComponent { items: component.items, pairs };
-    ep_component_digest(&core_component).to_vec()
+    ep_component_digest(&EpComponent::from(component)).to_vec()
 }
 
 #[uniffi::export]
@@ -158,10 +166,7 @@ pub fn ranking_decode_ep_component_scores(
 #[uniffi::export]
 #[must_use]
 pub fn ranking_should_offload_ep_components(components: Vec<FfiEpComponentDims>) -> bool {
-    let dims = components.into_iter().map(|c| {
-        (to_usize(c.item_count).unwrap_or(usize::MAX), to_usize(c.pair_count).unwrap_or(usize::MAX))
-    });
-    should_offload_ep_components(dims)
+    should_offload_ep_components(components.into_iter().map(Into::into))
 }
 
 #[uniffi::export]
@@ -170,17 +175,8 @@ pub fn ranking_partition_ep_lpt_buckets(
     components: Vec<FfiEpComponentDims>,
     worker_count: u32,
 ) -> Vec<Vec<u32>> {
-    let dims: Vec<(usize, usize)> = components
-        .into_iter()
-        .map(|c| {
-            (
-                to_usize(c.item_count).unwrap_or(usize::MAX),
-                to_usize(c.pair_count).unwrap_or(usize::MAX),
-            )
-        })
-        .collect();
-    let workers = to_usize(worker_count).unwrap_or(usize::MAX);
-    partition_ep_lpt_buckets(&dims, workers)
+    let dims: Vec<(usize, usize)> = components.into_iter().map(Into::into).collect();
+    partition_ep_lpt_buckets(&dims, to_usize_saturating(worker_count))
         .into_iter()
         .map(|bucket| bucket.into_iter().map(to_u32_saturating).collect())
         .collect()
@@ -242,7 +238,7 @@ pub fn ranking_select_cluster_prioritized(
     options: ClusterSelectOptions,
     seed: Option<u64>,
 ) -> SelectedCluster {
-    let cap = to_usize(max_k).unwrap_or(usize::MAX);
+    let cap = to_usize_saturating(max_k);
     select_cluster_with_seed(
         &scores,
         &item_ids,
@@ -275,24 +271,28 @@ pub fn rank_board_rows(buckets: Vec<Vec<String>>) -> Vec<FfiRankBoardRow> {
     RankBoard::from_buckets(buckets).flat_rows().into_iter().map(FfiRankBoardRow::from).collect()
 }
 
-#[uniffi::export]
-#[must_use]
-pub fn rank_board_move_up(buckets: Vec<Vec<String>>, entry_id: String) -> Vec<Vec<String>> {
+fn mutate_selected_board_entry(
+    buckets: Vec<Vec<String>>,
+    entry_id: &str,
+    op: impl FnOnce(&mut RankBoard),
+) -> Vec<Vec<String>> {
     let mut board = RankBoard::from_buckets(buckets);
-    if board.select_entry_id(&entry_id) {
-        board.move_up();
+    if board.select_entry_id(entry_id) {
+        op(&mut board);
     }
     board.to_ordering()
 }
 
 #[uniffi::export]
 #[must_use]
+pub fn rank_board_move_up(buckets: Vec<Vec<String>>, entry_id: String) -> Vec<Vec<String>> {
+    mutate_selected_board_entry(buckets, &entry_id, RankBoard::move_up)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn rank_board_move_down(buckets: Vec<Vec<String>>, entry_id: String) -> Vec<Vec<String>> {
-    let mut board = RankBoard::from_buckets(buckets);
-    if board.select_entry_id(&entry_id) {
-        board.move_down();
-    }
-    board.to_ordering()
+    mutate_selected_board_entry(buckets, &entry_id, RankBoard::move_down)
 }
 
 #[uniffi::export]
@@ -301,11 +301,7 @@ pub fn rank_board_toggle_tie_with_above(
     buckets: Vec<Vec<String>>,
     entry_id: String,
 ) -> Vec<Vec<String>> {
-    let mut board = RankBoard::from_buckets(buckets);
-    if board.select_entry_id(&entry_id) {
-        board.toggle_tie_with_above();
-    }
-    board.to_ordering()
+    mutate_selected_board_entry(buckets, &entry_id, RankBoard::toggle_tie_with_above)
 }
 
 #[uniffi::export]
