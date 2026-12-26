@@ -1,5 +1,6 @@
 package com.grayvines.roche.core
 
+import uniffi.roche_core.ClassifiedCatalogUrl
 import uniffi.roche_core.EntryIdentifier
 import uniffi.roche_core_ffi.catalogChooseDeterministicEntryId
 import uniffi.roche_core_ffi.catalogDeriveCollectionIdentity
@@ -66,28 +67,8 @@ internal const val SCHEME_MUSICBRAINZ_RECORDING = "musicbrainz_recording"
 internal const val CATALOG_YEAR_MIN = 1000
 internal const val CATALOG_YEAR_MAX = 2100
 
-internal data class ClassifiedCatalogUrl(
-    val schemeKey: String,
-    val sourceLabel: String,
-    val isEnglishWikipedia: Boolean,
-    val inferredKindWire: String?,
-    val identifierScheme: String?,
-    val identifierValue: String?,
-    val wikipediaSlugTitle: String?,
-)
-
 internal fun classifyCatalogUrl(rawUrl: String): ClassifiedCatalogUrl? =
-    externalClassifyCatalogUrl(rawUrl)?.let { c ->
-        ClassifiedCatalogUrl(
-            schemeKey = c.schemeKey,
-            sourceLabel = c.sourceLabel,
-            isEnglishWikipedia = c.isEnglishWikipedia,
-            inferredKindWire = c.inferredKind,
-            identifierScheme = c.identifierScheme,
-            identifierValue = c.identifierValue,
-            wikipediaSlugTitle = c.wikipediaSlugTitle,
-        )
-    }
+    externalClassifyCatalogUrl(rawUrl)
 
 internal fun parseCreatorsCsv(raw: String): List<String> =
     raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()

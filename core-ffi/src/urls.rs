@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use roche_core::{
     boards::extract_hn_item_id,
-    catalog_url::classify_catalog_url as core_classify_catalog_url,
+    catalog_url::{ClassifiedCatalogUrl, classify_catalog_url as core_classify_catalog_url},
     classify::{
         extract_host_title, has_pdf_magic_header, infer_content_type_str, infer_feed_type_str,
         is_arxiv_paper_url_str, is_arxiv_url_str, is_direct_audio_url_str, is_direct_feed_url,
@@ -450,29 +450,10 @@ pub fn external_identifier_display_label(scheme: String) -> String {
     core_external_identifier_display_label(&scheme)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiClassifiedCatalogUrl {
-    pub scheme_key: String,
-    pub source_label: String,
-    pub is_english_wikipedia: bool,
-    pub inferred_kind: Option<String>,
-    pub identifier_scheme: Option<String>,
-    pub identifier_value: Option<String>,
-    pub wikipedia_slug_title: Option<String>,
-}
-
 #[uniffi::export]
 #[must_use]
-pub fn external_classify_catalog_url(raw_url: String) -> Option<FfiClassifiedCatalogUrl> {
-    core_classify_catalog_url(&raw_url).map(|c| FfiClassifiedCatalogUrl {
-        scheme_key: c.scheme_key,
-        source_label: c.source_label,
-        is_english_wikipedia: c.is_english_wikipedia,
-        inferred_kind: c.inferred_kind.map(|k| k.as_str().to_owned()),
-        identifier_scheme: c.identifier_scheme,
-        identifier_value: c.identifier_value,
-        wikipedia_slug_title: c.wikipedia_slug_title,
-    })
+pub fn external_classify_catalog_url(raw_url: String) -> Option<ClassifiedCatalogUrl> {
+    core_classify_catalog_url(&raw_url)
 }
 
 #[uniffi::export]
@@ -619,6 +600,15 @@ mod tests {
             Some("https://www.imdb.com/title/tt0079944/")
         );
         assert_eq!(external_identifier_display_label(s("hacker-news")), "Hacker News");
+        let classified = external_classify_catalog_url(s(
+            "https://www.goodreads.com/book/show/50202953-piranesi",
+        ))
+        .unwrap();
+        assert_eq!(classified.scheme_key, "goodreads");
+        assert_eq!(classified.inferred_kind, Some(EntryKind::Book));
+        assert_eq!(classified.identifier_scheme.as_deref(), Some("goodreads"));
+        assert_eq!(classified.identifier_value.as_deref(), Some("50202953-piranesi"));
+        assert!(external_classify_catalog_url(s("https://blog.example.com/post")).is_none());
         assert_eq!(
             external_canonical_arxiv_abstract_url(s("https://arxiv.org/pdf/2301.07041v2.PDF"))
                 .as_deref(),

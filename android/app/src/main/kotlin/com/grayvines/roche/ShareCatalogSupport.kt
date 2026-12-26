@@ -3,7 +3,6 @@ package com.grayvines.roche
 import android.content.Intent
 import com.grayvines.roche.core.CATALOG_YEAR_MAX
 import com.grayvines.roche.core.CATALOG_YEAR_MIN
-import com.grayvines.roche.core.ClassifiedCatalogUrl
 import com.grayvines.roche.core.SCHEME_AMAZON_MUSIC
 import com.grayvines.roche.core.SCHEME_APPLE_MUSIC
 import com.grayvines.roche.core.SCHEME_ARXIV
@@ -49,7 +48,9 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.inferContentType
+import com.grayvines.roche.model.toEntryKind
 import java.util.Locale
+import uniffi.roche_core.ClassifiedCatalogUrl
 
 internal data class ShareCatalogUrlAnalysis(
     val normalizedUrl: String,
@@ -290,7 +291,7 @@ private fun buildClassifiedAnalysis(
     }
     val suffixes = SITE_TITLE_SUFFIXES[classified.schemeKey].orEmpty()
     val cleanedTitle = cleanTitle?.let { stripSiteTitleSuffixes(it, suffixes) }
-    val inferredKind = classified.inferredKindWire?.let(EntryKind::fromWireValueOrNull)
+    val inferredKind = classified.inferredKind?.toEntryKind()
     return ShareCatalogUrlAnalysis(
         normalizedUrl = cleanUrl,
         sourceLabel = classified.sourceLabel,

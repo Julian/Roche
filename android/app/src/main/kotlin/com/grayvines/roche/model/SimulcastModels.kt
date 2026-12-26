@@ -81,27 +81,46 @@ enum class EntryLinkOrigin(val wireValue: String) {
     }
 }
 
-private val ENTRY_KIND_TO_CORE_MAP: Map<EntryKind, CoreEntryKind> =
-    mapOf(
-        EntryKind.ARTICLE to CoreEntryKind.ARTICLE,
-        EntryKind.PAPER to CoreEntryKind.PAPER,
-        EntryKind.VIDEO to CoreEntryKind.VIDEO,
-        EntryKind.PODCAST_EPISODE to CoreEntryKind.PODCAST_EPISODE,
-        EntryKind.SONG to CoreEntryKind.SONG,
-        EntryKind.MOVIE to CoreEntryKind.MOVIE,
-        EntryKind.BOOK to CoreEntryKind.BOOK,
-        EntryKind.GAME to CoreEntryKind.GAME,
-        EntryKind.ALBUM to CoreEntryKind.ALBUM,
-        EntryKind.TV to CoreEntryKind.TV,
-        EntryKind.ARTIST to CoreEntryKind.ARTIST,
-        EntryKind.PODCAST to CoreEntryKind.PODCAST,
-        EntryKind.PUBLICATION to CoreEntryKind.PUBLICATION,
-        EntryKind.CHANNEL to CoreEntryKind.CHANNEL,
-        EntryKind.COLLECTION to CoreEntryKind.COLLECTION,
-    )
-
+// Exhaustive 1:1 mapping over all 15 EntryKind variants exceeds detekt's default CC threshold (14).
+@Suppress("CyclomaticComplexMethod")
 internal fun EntryKind.toCoreKind(): CoreEntryKind =
-    ENTRY_KIND_TO_CORE_MAP[this] ?: CoreEntryKind.ARTICLE
+    when (this) {
+        EntryKind.ARTICLE -> CoreEntryKind.ARTICLE
+        EntryKind.PAPER -> CoreEntryKind.PAPER
+        EntryKind.VIDEO -> CoreEntryKind.VIDEO
+        EntryKind.PODCAST_EPISODE -> CoreEntryKind.PODCAST_EPISODE
+        EntryKind.SONG -> CoreEntryKind.SONG
+        EntryKind.MOVIE -> CoreEntryKind.MOVIE
+        EntryKind.BOOK -> CoreEntryKind.BOOK
+        EntryKind.GAME -> CoreEntryKind.GAME
+        EntryKind.ALBUM -> CoreEntryKind.ALBUM
+        EntryKind.TV -> CoreEntryKind.TV
+        EntryKind.ARTIST -> CoreEntryKind.ARTIST
+        EntryKind.PODCAST -> CoreEntryKind.PODCAST
+        EntryKind.PUBLICATION -> CoreEntryKind.PUBLICATION
+        EntryKind.CHANNEL -> CoreEntryKind.CHANNEL
+        EntryKind.COLLECTION -> CoreEntryKind.COLLECTION
+    }
+
+@Suppress("CyclomaticComplexMethod")
+internal fun CoreEntryKind.toEntryKind(): EntryKind =
+    when (this) {
+        CoreEntryKind.ARTICLE -> EntryKind.ARTICLE
+        CoreEntryKind.PAPER -> EntryKind.PAPER
+        CoreEntryKind.VIDEO -> EntryKind.VIDEO
+        CoreEntryKind.PODCAST_EPISODE -> EntryKind.PODCAST_EPISODE
+        CoreEntryKind.SONG -> EntryKind.SONG
+        CoreEntryKind.MOVIE -> EntryKind.MOVIE
+        CoreEntryKind.BOOK -> EntryKind.BOOK
+        CoreEntryKind.GAME -> EntryKind.GAME
+        CoreEntryKind.ALBUM -> EntryKind.ALBUM
+        CoreEntryKind.TV -> EntryKind.TV
+        CoreEntryKind.ARTIST -> EntryKind.ARTIST
+        CoreEntryKind.PODCAST -> EntryKind.PODCAST
+        CoreEntryKind.PUBLICATION -> EntryKind.PUBLICATION
+        CoreEntryKind.CHANNEL -> EntryKind.CHANNEL
+        CoreEntryKind.COLLECTION -> EntryKind.COLLECTION
+    }
 
 internal fun EntryKind.isSimulcastLinkable(): Boolean =
     this == EntryKind.ARTICLE ||
