@@ -41,8 +41,6 @@ private data class RankedFeedMatch(
     val tier: Int,
 )
 
-internal data class MatchedFeedIds(val perTermFeedIds: List<Set<String>> = emptyList())
-
 private val FEED_BROWSE_COMPARATOR: Comparator<FeedItem> =
     compareByDescending<FeedItem> { it.isActive }
         .thenBy(SORT_TITLE_COMPARATOR) { stripInlineMathDelimiters(it.title) }
@@ -80,16 +78,16 @@ internal fun searchAndRankFeeds(feeds: List<FeedItem>, rawQuery: String): List<F
 internal fun findMatchingFeedIdsByTitle(
     feeds: List<FeedRow>,
     rawTokens: List<String>,
-): MatchedFeedIds {
+): List<Set<String>> {
     val foldedTokens = rawTokens.map(::normalizeForSearchFolded)
     if (foldedTokens.isEmpty() || feeds.isEmpty()) {
-        return MatchedFeedIds(perTermFeedIds = List(foldedTokens.size) { emptySet() })
+        return List(foldedTokens.size) { emptySet() }
     }
     val perTermSets = List(foldedTokens.size) { HashSet<String>() }
     for (feed in feeds) {
         recordFeedTitleMatches(feed, foldedTokens, perTermSets)
     }
-    return MatchedFeedIds(perTermFeedIds = perTermSets)
+    return perTermSets
 }
 
 private fun recordFeedTitleMatches(

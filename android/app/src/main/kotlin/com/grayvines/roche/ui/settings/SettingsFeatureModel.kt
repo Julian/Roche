@@ -17,7 +17,6 @@ import com.grayvines.roche.model.applyViewModeChange
 import com.grayvines.roche.model.withViewModeOverride
 import com.grayvines.roche.model.withoutViewModeOverride
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.SettingsNavKey
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
 import com.grayvines.roche.ui.shell.formatErrorDetail
@@ -45,7 +44,6 @@ data class SettingsUiState(
     val totalStarredCount: Int = 0,
     val inProgressCount: Int = 0,
     val offlineEntryCount: Int = 0,
-    val activeSubpage: SettingsNavKey? = null,
 )
 
 internal class SettingsFeatureModel(

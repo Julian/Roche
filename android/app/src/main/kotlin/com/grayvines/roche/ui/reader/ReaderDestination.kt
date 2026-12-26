@@ -10,7 +10,6 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
-import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.shell.MainAction
 import kotlinx.coroutines.flow.StateFlow
@@ -112,13 +111,6 @@ internal fun ReaderUiState.resolveActivePlayerFeed(activeAudioEntryId: String?):
 
 internal fun ReaderUiState.isEntryInAudioUpNext(entryId: String): Boolean =
     entryId in audioQueueEntryIds
-
-internal fun ReaderUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
-    findNextQueuedAudioEntry(
-        entriesById = entryById,
-        queueItemIds = audioQueueEntryIds,
-        excludeEntryId = activeAudioEntryId,
-    ) ?: queueEntries.firstOrNull { it.id != activeAudioEntryId }
 
 internal fun InboxEntry.mergeReaderContent(full: ReaderItemContent?): InboxEntry {
     if (full == null) return this

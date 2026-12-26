@@ -597,29 +597,23 @@ class AudioPodcastDecouplingTest {
 
         assertEquals(
             listOf("e-art", "e-narrated"),
-            filterInboxEntries(
-                    all,
-                    InboxFilter.UNREAD,
-                    formatFilter = InboxFormatFilter.ARTICLES,
-                )
+            all.filter {
+                    matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.ARTICLES)
+                }
                 .map(InboxEntry::id),
         )
         assertEquals(
             listOf("e-pod"),
-            filterInboxEntries(
-                    all,
-                    InboxFilter.UNREAD,
-                    formatFilter = InboxFormatFilter.PODCASTS,
-                )
+            all.filter {
+                    matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.PODCASTS)
+                }
                 .map(InboxEntry::id),
         )
         assertEquals(
             listOf("e-narrated", "e-pod", "e-mp3"),
-            filterInboxEntries(
-                    all,
-                    InboxFilter.UNREAD,
-                    formatFilter = InboxFormatFilter.AUDIO,
-                )
+            all.filter {
+                    matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.AUDIO)
+                }
                 .map(InboxEntry::id),
         )
 

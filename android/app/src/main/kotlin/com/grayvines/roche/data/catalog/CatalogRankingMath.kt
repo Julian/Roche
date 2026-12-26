@@ -18,12 +18,6 @@ internal data class ComparedMemberStub(
     val title: String,
 )
 
-internal data class ComparedBands(
-    val bandAbove: List<CatalogEntryItem> = emptyList(),
-    val bandZeroCompared: List<CatalogEntryItem> = emptyList(),
-    val bandBelow: List<CatalogEntryItem> = emptyList(),
-)
-
 internal data class ComparedStubBands(
     val bandAbove: List<ComparedMemberStub> = emptyList(),
     val bandZeroCompared: List<ComparedMemberStub> = emptyList(),
@@ -106,32 +100,8 @@ internal fun computeGlobalTierIndex(
 }
 
 /**
- * Splits a collection's compared entries into three ordered bands around the uncompared `mean =
- * 0.0` tie-group (`bandAbove`, `bandZeroCompared`, `bandBelow`) matching
- * [sortEntriesByScoreAndTitle].
- */
-internal fun splitComparedBands(
-    comparedEntries: List<CatalogEntryItem>,
-    scores: Map<String, EpRankingEngine.Score>,
-    hasUncomparedEntries: Boolean,
-): ComparedBands {
-    val bands =
-        splitIntoComparedBands(
-            items = comparedEntries,
-            scores = scores,
-            hasUncomparedEntries = hasUncomparedEntries,
-            idOf = CatalogEntryItem::id,
-            titleOf = CatalogEntryItem::title,
-        )
-    return ComparedBands(
-        bandAbove = bands.bandAbove,
-        bandZeroCompared = bands.bandZeroCompared,
-        bandBelow = bands.bandBelow,
-    )
-}
-
-/**
- * Lightweight equivalent of [splitComparedBands] operating directly on [ComparedMemberStub]s so
+ * Splits a collection's compared [ComparedMemberStub]s into three ordered bands around the
+ * uncompared `mean = 0.0` tie-group (`bandAbove`, `bandZeroCompared`, `bandBelow`) so
  * [BandedRankingEngine] defers full entry + identifier hydration to the rendered page slice.
  */
 internal fun splitComparedStubBands(
@@ -139,41 +109,19 @@ internal fun splitComparedStubBands(
     scores: Map<String, EpRankingEngine.Score>,
     hasUncomparedEntries: Boolean,
 ): ComparedStubBands {
-    val bands =
-        splitIntoComparedBands(
-            items = comparedStubs,
-            scores = scores,
-            hasUncomparedEntries = hasUncomparedEntries,
-            idOf = ComparedMemberStub::id,
-            titleOf = ComparedMemberStub::title,
+    if (comparedStubs.isEmpty()) return ComparedStubBands()
+    val refs =
+        buildRankableRefs(
+            comparedStubs,
+            scores,
+            ComparedMemberStub::id,
+            ComparedMemberStub::title,
         )
-    return ComparedStubBands(
-        bandAbove = bands.bandAbove,
-        bandZeroCompared = bands.bandZeroCompared,
-        bandBelow = bands.bandBelow,
-    )
-}
-
-private data class PartitionedBands<T>(
-    val bandAbove: List<T> = emptyList(),
-    val bandZeroCompared: List<T> = emptyList(),
-    val bandBelow: List<T> = emptyList(),
-)
-
-private fun <T : Any> splitIntoComparedBands(
-    items: List<T>,
-    scores: Map<String, EpRankingEngine.Score>,
-    hasUncomparedEntries: Boolean,
-    idOf: (T) -> String,
-    titleOf: (T) -> String,
-): PartitionedBands<T> {
-    if (items.isEmpty()) return PartitionedBands()
-    val refs = buildRankableRefs(items, scores, idOf, titleOf)
     val split = rankingSplitComparedBandIndices(items = refs, hasUncompared = hasUncomparedEntries)
-    return PartitionedBands(
-        bandAbove = split.above.mapNotNull { items.getOrNull(it.toInt()) },
-        bandZeroCompared = split.zeroCompared.mapNotNull { items.getOrNull(it.toInt()) },
-        bandBelow = split.below.mapNotNull { items.getOrNull(it.toInt()) },
+    return ComparedStubBands(
+        bandAbove = split.above.mapNotNull { comparedStubs.getOrNull(it.toInt()) },
+        bandZeroCompared = split.zeroCompared.mapNotNull { comparedStubs.getOrNull(it.toInt()) },
+        bandBelow = split.below.mapNotNull { comparedStubs.getOrNull(it.toInt()) },
     )
 }
 

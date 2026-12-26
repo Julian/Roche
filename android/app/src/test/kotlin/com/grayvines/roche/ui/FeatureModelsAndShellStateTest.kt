@@ -26,7 +26,6 @@ import com.grayvines.roche.ui.catalog.MusicLaunchEffect
 import com.grayvines.roche.ui.catalog.musicResolveKey
 import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
 import com.grayvines.roche.ui.inbox.resolveInboxRowLayout
-import com.grayvines.roche.ui.inbox.resolveVisible
 import com.grayvines.roche.ui.settings.SettingsUiState
 import com.grayvines.roche.ui.settings.resolveSyncHealthPresentation
 import com.grayvines.roche.ui.shell.InboxUiState
@@ -37,6 +36,8 @@ import com.grayvines.roche.ui.shell.SettingsNavKey
 import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
+import com.grayvines.roche.ui.shell.catalogDetailEntryId
+import com.grayvines.roche.ui.shell.catalogDetailStack
 import com.grayvines.roche.ui.shell.entriesForScope
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.shell.reduceUiAction
@@ -119,13 +120,21 @@ class FeatureModelsAndShellStateTest {
         assertEquals(listOf("e1", "e2"), buckets.unscopedEntries.map { it.id })
         assertEquals(listOf("e1", "e3"), buckets.entriesByFeedId["f1"]?.map { it.id })
         assertEquals(listOf("e1", "e3"), buckets.entriesByTag["systems"]?.map { it.id })
+        val scopedState =
+            InboxUiState(
+                allEntries = listOf(e1, e2, e3),
+                unscopedInboxEntries = buckets.unscopedEntries,
+                entriesByFeedId = buckets.entriesByFeedId,
+                entriesByTag = buckets.entriesByTag,
+                hasPrecomputedBuckets = true,
+            )
         assertEquals(
             listOf("e1", "e3"),
-            buckets.resolveVisible(selectedFeedId = "f2", selectedTag = "SYSTEMS").map { it.id },
+            scopedState.entriesForScope(feedId = "f2", tag = "SYSTEMS").map { it.id },
         )
         assertEquals(
             listOf("e2"),
-            buckets.resolveVisible(selectedFeedId = "f2", selectedTag = null).map { it.id },
+            scopedState.entriesForScope(feedId = "f2", tag = null).map { it.id },
         )
     }
 
@@ -442,13 +451,13 @@ class FeatureModelsAndShellStateTest {
                 reduceUiAction(TransientUiState(), MainAction.OpenCatalogDetailSheet("alb-1")),
                 MainAction.OpenCatalogDetailSheet("artist-1"),
             )
-        assertEquals(listOf("alb-1", "artist-1"), stacked.catalogDetailStack)
-        assertEquals("artist-1", stacked.catalogDetailEntryId)
+        assertEquals(listOf("alb-1", "artist-1"), stacked.activeModal.catalogDetailStack)
+        assertEquals("artist-1", stacked.activeModal.catalogDetailEntryId)
         val popped = reduceUiAction(stacked, MainAction.PopCatalogDetailSheet)
-        assertEquals(listOf("alb-1"), popped.catalogDetailStack)
+        assertEquals(listOf("alb-1"), popped.activeModal.catalogDetailStack)
         val closed = reduceUiAction(popped, MainAction.CloseCatalogDetailSheet)
-        assertTrue(closed.catalogDetailStack.isEmpty())
-        assertNull(closed.catalogDetailEntryId)
+        assertTrue(closed.activeModal.catalogDetailStack.isEmpty())
+        assertNull(closed.activeModal.catalogDetailEntryId)
         shellJob.cancel()
     }
 

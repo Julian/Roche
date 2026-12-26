@@ -58,7 +58,8 @@ class ReaderHtmlMathAndSnippetTest {
     fun `reader HTML preprocessor renders inline and block Presentation MathML cleanly`() {
         val inlineHtml =
             "<p>Value <math><mfrac><msup><mi>x</mi><mn>2</mn></msup><mn>2</mn></mfrac></math> here.</p>"
-        val blocks = parseHtmlArticleBlocks(inlineHtml, baseUrl = "https://example.org/paper")
+        val blocks =
+            parseHtmlArticleDocument(inlineHtml, baseUrl = "https://example.org/paper").blocks
         val paragraph = blocks.filterIsInstance<ArticleBlock.Paragraph>().single()
         assertFalse("x22" in paragraph.html, "MathML should not crush to x22: ${paragraph.html}")
         assertFalse("<math" in paragraph.html, "MathML tag should be rendered: ${paragraph.html}")
@@ -72,7 +73,8 @@ class ReaderHtmlMathAndSnippetTest {
                 """<msup><mi>c</mi><mn>2</mn></msup></mrow>""" +
                 """<annotation encoding="application/x-tex">E = mc^2</annotation>""" +
                 "</semantics></math><p>After</p>"
-        val blockResult = parseHtmlArticleBlocks(blockHtml, baseUrl = "https://example.org/paper")
+        val blockResult =
+            parseHtmlArticleDocument(blockHtml, baseUrl = "https://example.org/paper").blocks
         val paragraphs = blockResult.filterIsInstance<ArticleBlock.Paragraph>()
         assertEquals(3, paragraphs.size)
         val eqHtml = paragraphs[1].html
@@ -85,7 +87,8 @@ class ReaderHtmlMathAndSnippetTest {
             "<p>Check <math><mi>x</mi><mo>&lt;</mo><mi>y</mi><mo>&amp;</mo><mi>z</mi><mo>&gt;</mo><mn>0</mn>" +
                 "<mtext>&lt;script&gt;alert(1)&lt;/script&gt;</mtext></math></p>"
         val escapedParagraph =
-            parseHtmlArticleBlocks(escapedMath, baseUrl = "https://example.org/paper")
+            parseHtmlArticleDocument(escapedMath, baseUrl = "https://example.org/paper")
+                .blocks
                 .filterIsInstance<ArticleBlock.Paragraph>()
                 .single()
         assertFalse(
@@ -102,50 +105,56 @@ class ReaderHtmlMathAndSnippetTest {
     @Test
     fun `duplicate heading removal strips inline tags and math`() {
         val blocksPlainMatchItalic =
-            parseHtmlArticleBlocks(
-                rawHtml = "<h1>Review of Nature</h1><p>Body paragraph.</p>",
-                articleTitle = "Review of <i>Nature</i>",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = "<h1>Review of Nature</h1><p>Body paragraph.</p>",
+                    articleTitle = "Review of <i>Nature</i>",
+                )
+                .blocks
         assertEquals(1, blocksPlainMatchItalic.size)
         assertTrue(blocksPlainMatchItalic.single() is ArticleBlock.Paragraph)
 
         val blocksPlainMatchSub =
-            parseHtmlArticleBlocks(
-                rawHtml = "<h1>H2O</h1><p>Water details.</p>",
-                articleTitle = "H<sub>2</sub>O",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = "<h1>H2O</h1><p>Water details.</p>",
+                    articleTitle = "H<sub>2</sub>O",
+                )
+                .blocks
         assertEquals(1, blocksPlainMatchSub.size)
         assertTrue(blocksPlainMatchSub.single() is ArticleBlock.Paragraph)
 
         val blocksPlainMatchMath =
-            parseHtmlArticleBlocks(
-                rawHtml = "<h1>On o(n log n)</h1><p>Proof.</p>",
-                articleTitle = """On ${'$'}o(n \log n)${'$'}""",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = "<h1>On o(n log n)</h1><p>Proof.</p>",
+                    articleTitle = """On ${'$'}o(n \log n)${'$'}""",
+                )
+                .blocks
         assertEquals(1, blocksPlainMatchMath.size)
         assertTrue(blocksPlainMatchMath.single() is ArticleBlock.Paragraph)
 
         val blocksItalic =
-            parseHtmlArticleBlocks(
-                rawHtml = "<h1>Review of <em>Nature</em></h1><p>Body paragraph.</p>",
-                articleTitle = "Review of <i>Nature</i>",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = "<h1>Review of <em>Nature</em></h1><p>Body paragraph.</p>",
+                    articleTitle = "Review of <i>Nature</i>",
+                )
+                .blocks
         assertEquals(1, blocksItalic.size)
         assertTrue(blocksItalic.single() is ArticleBlock.Paragraph)
 
         val blocksSub =
-            parseHtmlArticleBlocks(
-                rawHtml = "<h1>H<sub>2</sub>O Properties</h1><p>Water details.</p>",
-                articleTitle = "H<sub>2</sub>O Properties",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = "<h1>H<sub>2</sub>O Properties</h1><p>Water details.</p>",
+                    articleTitle = "H<sub>2</sub>O Properties",
+                )
+                .blocks
         assertEquals(1, blocksSub.size)
         assertTrue(blocksSub.single() is ArticleBlock.Paragraph)
 
         val blocksMath =
-            parseHtmlArticleBlocks(
-                rawHtml = """<h1>On ${'$'}o(n \log n)${'$'}</h1><p>Proof.</p>""",
-                articleTitle = """On ${'$'}o(n \log n)${'$'}""",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = """<h1>On ${'$'}o(n \log n)${'$'}</h1><p>Proof.</p>""",
+                    articleTitle = """On ${'$'}o(n \log n)${'$'}""",
+                )
+                .blocks
         assertEquals(1, blocksMath.size)
         assertTrue(blocksMath.single() is ArticleBlock.Paragraph)
     }

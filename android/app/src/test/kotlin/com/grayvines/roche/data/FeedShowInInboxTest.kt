@@ -230,11 +230,13 @@ class FeedShowInInboxTest {
                 seedVisibleHiddenAndMultiFeedGraph(dao)
 
                 val inboxSnapshots =
-                    env.repository.inbox.archiveBatchWithSnapshots(
-                        entryIds = emptyList(),
-                        feedId = null,
-                        allUnread = true,
-                    )
+                    env.repository.inbox
+                        .archiveBatchWithOutcome(
+                            entryIds = emptyList(),
+                            feedId = null,
+                            allUnread = true,
+                        )
+                        .snapshots
                 assertEquals(
                     setOf(ITEM_VISIBLE_ID, ITEM_MULTI_ID),
                     inboxSnapshots.map { it.itemId }.toSet(),
@@ -244,11 +246,13 @@ class FeedShowInInboxTest {
                 assertEquals("unread", dao.getItemById(ITEM_HIDDEN_ID)!!.status)
 
                 val feedScopedSnapshots =
-                    env.repository.inbox.archiveBatchWithSnapshots(
-                        entryIds = emptyList(),
-                        feedId = FEED_HIDDEN_ID,
-                        allUnread = false,
-                    )
+                    env.repository.inbox
+                        .archiveBatchWithOutcome(
+                            entryIds = emptyList(),
+                            feedId = FEED_HIDDEN_ID,
+                            allUnread = false,
+                        )
+                        .snapshots
                 assertEquals(listOf(ITEM_HIDDEN_ID), feedScopedSnapshots.map { it.itemId })
                 assertEquals("archived", dao.getItemById(ITEM_HIDDEN_ID)!!.status)
 
@@ -256,11 +260,13 @@ class FeedShowInInboxTest {
                 assertEquals("unread", dao.getItemById(ITEM_HIDDEN_ID)!!.status)
 
                 val explicitSnapshots =
-                    env.repository.inbox.archiveBatchWithSnapshots(
-                        entryIds = listOf(ITEM_HIDDEN_ID),
-                        feedId = null,
-                        allUnread = false,
-                    )
+                    env.repository.inbox
+                        .archiveBatchWithOutcome(
+                            entryIds = listOf(ITEM_HIDDEN_ID),
+                            feedId = null,
+                            allUnread = false,
+                        )
+                        .snapshots
                 assertEquals(listOf(ITEM_HIDDEN_ID), explicitSnapshots.map { it.itemId })
                 assertEquals("archived", dao.getItemById(ITEM_HIDDEN_ID)!!.status)
             } finally {
@@ -558,12 +564,13 @@ class FeedShowInInboxTest {
         assertTrue(multiEntry.feedShowsInInbox)
         assertTrue(multiEntry.visibleInFeedInbox)
 
-        val unscopedFiltered = filterInboxEntries(snap.entries, InboxFilter.UNREAD)
+        val unscopedFiltered =
+            snap.entries.filter { matchesScope(it, InboxFilter.UNREAD, null, null) }
         assertEquals(setOf(ITEM_VISIBLE_ID, ITEM_MULTI_ID), unscopedFiltered.map { it.id }.toSet())
         val hiddenFeedFiltered =
-            filterInboxEntries(snap.entries, InboxFilter.UNREAD, selectedFeedId = FEED_HIDDEN_ID)
+            snap.entries.filter { matchesScope(it, InboxFilter.UNREAD, null, FEED_HIDDEN_ID) }
         assertEquals(setOf(ITEM_HIDDEN_ID, ITEM_MULTI_ID), hiddenFeedFiltered.map { it.id }.toSet())
-        val tagFiltered = filterInboxEntries(snap.entries, InboxFilter.UNREAD, selectedTag = "tech")
+        val tagFiltered = snap.entries.filter { matchesScope(it, InboxFilter.UNREAD, "tech", null) }
         assertEquals(setOf(ITEM_VISIBLE_ID, ITEM_HIDDEN_ID), tagFiltered.map { it.id }.toSet())
 
         val buckets = buildInboxScopeBuckets(snap.entries, InboxFilter.UNREAD)

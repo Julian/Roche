@@ -98,24 +98,6 @@ object EpRankingEngine {
         return out
     }
 
-    fun selectCluster(
-        scores: Map<String, Score>,
-        itemIds: List<String>,
-        maxK: Int = MAX_K_DEFAULT,
-        forceRandomSeed: Boolean = false,
-        seedPool: Collection<String>? = null,
-        random: Random = Random.Default,
-    ): List<String> =
-        selectClusterPrioritized(
-                scores = scores,
-                itemIds = itemIds,
-                maxK = maxK,
-                forceRandomSeed = forceRandomSeed,
-                seedPool = seedPool,
-                random = random,
-            )
-            .orderedIds
-
     fun selectClusterPrioritized(
         scores: Map<String, Score>,
         itemIds: List<String>,

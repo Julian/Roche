@@ -7,7 +7,7 @@ import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.extractVideoDurationFromHtml
-import com.grayvines.roche.data.feeds.upsertPolledFeedItems
+import com.grayvines.roche.data.feeds.upsertPolledFeedBatch
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -59,14 +59,15 @@ class YoutubeReviewFixesTest {
             assertEquals(1, dao.getItemsForFeed(feedId, feedUrl).size)
 
             val directCount =
-                upsertPolledFeedItems(
-                    dao = dao,
-                    feed = feedRow,
-                    candidates = listOf(buildNonYoutubeShortCandidate()),
-                    nowIso = "2026-06-02T10:00:00Z",
-                    markDirty = true,
-                    nodeId = "peer-1",
-                )
+                upsertPolledFeedBatch(
+                        dao = dao,
+                        feed = feedRow,
+                        candidates = listOf(buildNonYoutubeShortCandidate()),
+                        nowIso = "2026-06-02T10:00:00Z",
+                        markDirty = true,
+                        nodeId = "peer-1",
+                    )
+                    .newCount
             assertEquals(1, directCount)
             assertEquals(2, dao.getItemsForFeed(feedId, feedUrl).size)
         } finally {

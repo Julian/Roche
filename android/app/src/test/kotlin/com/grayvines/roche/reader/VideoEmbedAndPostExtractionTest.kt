@@ -58,12 +58,13 @@ class VideoEmbedAndPostExtractionTest {
     }
 
     @Test
-    fun `parseHtmlArticleBlocks parses video-embed figure into clickable video ImageBlock`() {
+    fun `parseHtmlArticleDocument parses video-embed figure into clickable video ImageBlock`() {
         val blocks =
-            parseHtmlArticleBlocks(
-                VIDEO_EMBED_FIGURE_FIXTURE,
-                "https://kottke.org/26/12/0050065-pulled-samples",
-            )
+            parseHtmlArticleDocument(
+                    VIDEO_EMBED_FIGURE_FIXTURE,
+                    "https://kottke.org/26/12/0050065-pulled-samples",
+                )
+                .blocks
         val imageBlock = blocks.filterIsInstance<ArticleBlock.ImageBlock>().single()
         assertEquals("https://i.ytimg.com/vi/vYV02ObXmlA/oardefault.jpg", imageBlock.url)
         assertEquals("https://www.youtube.com/watch?v=vYV02ObXmlA", imageBlock.linkUrl)
@@ -114,7 +115,7 @@ class VideoEmbedAndPostExtractionTest {
     }
 
     @Test
-    fun `parseHtmlArticleBlocks preserves inline latex and emoji img classes and strips hidden images`() {
+    fun `parseHtmlArticleDocument preserves inline latex and emoji img classes and strips hidden images`() {
         val raw =
             """<p>Solve <img class="latex" src="https://blog.example.org/math/eq1.png" alt="x^2 + 1">.</p>""" +
                 """<p>Hi <img class="wp-smiley" src="https://blog.example.org/assets/smile.png" alt="🙂"> """ +
@@ -122,7 +123,7 @@ class VideoEmbedAndPostExtractionTest {
                 """<p><img class="hidden" src="https://blog.example.org/secret1.png" alt="h1">""" +
                 """<img style="display:none" src="https://blog.example.org/secret2.png" alt="h2"></p>"""
 
-        val blocks = parseHtmlArticleBlocks(raw, "https://blog.example.org/posts/math")
+        val blocks = parseHtmlArticleDocument(raw, "https://blog.example.org/posts/math").blocks
         assertTrue(blocks.filterIsInstance<ArticleBlock.ImageBlock>().isEmpty(), "blocks=$blocks")
         assertEquals(2, blocks.size, "blocks=$blocks")
         assertEquals(

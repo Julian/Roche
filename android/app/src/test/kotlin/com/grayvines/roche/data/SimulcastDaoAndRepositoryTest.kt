@@ -477,7 +477,10 @@ class SimulcastDaoAndRepositoryTest {
                 assertEquals(FEED_POD, created.feedAId)
                 assertEquals(FEED_YT, created.feedBId)
                 assertEquals(FEED_YT, created.staticVideoFeedId)
-                assertEquals(1, env.repository.simulcast.listFeedLinks().size)
+                assertEquals(
+                    1,
+                    env.repository.simulcast.loadFeedLinksOverview(emptyList()).links.size,
+                )
 
                 // B1: Updating feed_sources via upsertFeedSource / upsertFeed /
                 // updateFeedShowInInboxGraph MUST NOT cascade-delete or null out feed_links!

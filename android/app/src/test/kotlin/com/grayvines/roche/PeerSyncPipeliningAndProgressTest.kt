@@ -833,7 +833,7 @@ class PeerSyncPipeliningAndProgressTest {
         }
 
     @Test
-    fun `concurrent cancelActiveSync and markSyncCancelling against withSyncIndicator exit never wedges CANCELLING`() =
+    fun `concurrent cancelActiveSync calls against withSyncIndicator exit never wedge CANCELLING`() =
         runTest {
             val repo =
                 mockRepository(
@@ -847,10 +847,10 @@ class PeerSyncPipeliningAndProgressTest {
                 repeat(150) {
                     val worker = launch { repo.sync.withSyncIndicator { yield() } }
                     val canceller = launch { repo.sync.cancelActiveSync() }
-                    val marker = launch { repo.sync.markSyncCancelling() }
+                    val secondCanceller = launch { repo.sync.cancelActiveSync() }
                     worker.join()
                     canceller.join()
-                    marker.join()
+                    secondCanceller.join()
                     assertFalse(repo.sync.isSyncActive.value)
                     assertEquals(SyncProgressState.Idle, repo.sync.syncProgress.value)
                 }

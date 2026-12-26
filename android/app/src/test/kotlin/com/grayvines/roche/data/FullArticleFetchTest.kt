@@ -16,7 +16,7 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
-import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.media.fetchFullArticleOnDevice
 import java.io.File
@@ -293,10 +293,11 @@ class FullArticleFetchTest {
             )
             assertTrue(repo.feeds.setFeedFetchFullContent(feedId, true).isSuccess)
             val req =
-                buildPeerSyncRequest(
-                    dao = dao,
-                    config = PeerSyncRequestConfig(peerId = "phone-1", deviceName = "Phone"),
-                )
+                buildTrackedPeerSyncRequest(
+                        dao = dao,
+                        config = PeerSyncRequestConfig(peerId = "phone-1", deviceName = "Phone"),
+                    )
+                    .request
             val exported = req.entries.single { it.id == feedId }.feedSource!!
             assertTrue(exported.fetchFullContent)
 

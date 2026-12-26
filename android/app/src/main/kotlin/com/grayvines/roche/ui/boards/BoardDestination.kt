@@ -20,8 +20,6 @@ data class BoardsUiState(
     val creatingBoardKeys: Set<String> = emptySet(),
     val refreshingBoardIds: Set<String> = emptySet(),
     val paginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
-    val selectedReaderBoardId: String? = null,
-    val selectedReaderExternalId: String? = null,
     val readerState: BoardReaderUiState? = null,
     val retainedBoardReader: RetainedBoardReaderEntry? = null,
     val isManualRefreshing: Boolean = false,

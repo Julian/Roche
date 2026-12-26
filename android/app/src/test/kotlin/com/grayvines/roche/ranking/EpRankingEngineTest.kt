@@ -70,7 +70,7 @@ class EpRankingEngineTest {
     }
 
     @Test
-    fun `selectCluster terminates focused ranking when seed has no confusable neighbors`() {
+    fun `selectClusterPrioritized terminates focused ranking when seed has no confusable neighbors`() {
         val items = listOf("a", "b", "c")
         val scores =
             mapOf(
@@ -79,14 +79,15 @@ class EpRankingEngineTest {
                 "c" to EpRankingEngine.Score(mean = -5.0, variance = 0.1),
             )
         val cluster =
-            EpRankingEngine.selectCluster(
-                scores = scores,
-                itemIds = items,
-                maxK = 5,
-                forceRandomSeed = false,
-                seedPool = listOf("a"),
-                random = Random(42),
-            )
+            EpRankingEngine.selectClusterPrioritized(
+                    scores = scores,
+                    itemIds = items,
+                    maxK = 5,
+                    forceRandomSeed = false,
+                    seedPool = listOf("a"),
+                    random = Random(42),
+                )
+                .orderedIds
         assertEquals(listOf("a"), cluster)
     }
 

@@ -37,6 +37,7 @@ import com.grayvines.roche.ui.shell.popActionForTopKey
 import com.grayvines.roche.ui.shell.resolveBarTab
 import com.grayvines.roche.ui.shell.resolveInitialBackStack
 import com.grayvines.roche.ui.shell.scopeOriginTab
+import com.grayvines.roche.ui.shell.selectedBoardReader
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedReaderEntryId
 import com.grayvines.roche.ui.shell.selectedTag
@@ -259,7 +260,6 @@ class RocheNavigationTest {
             seedNavFeedItem(env, "entry-1")
             val inboxJob = backgroundScope.launch { vm.inboxState.collect {} }
             val shellJob = backgroundScope.launch { vm.shellState.collect {} }
-            val settingsJob = backgroundScope.launch { vm.settingsState.collect {} }
             vm.inboxState.first { it.allEntries.size == 1 }
 
             vm.dispatch(MainAction.OpenSearch)
@@ -277,10 +277,7 @@ class RocheNavigationTest {
 
             vm.dispatch(MainAction.SelectTab(AppTab.SETTINGS))
             vm.dispatch(MainAction.OpenSettingsSubpage(SettingsNavKey.Server))
-            assertEquals(
-                SettingsNavKey.Server,
-                vm.settingsState.first { it.activeSubpage == SettingsNavKey.Server }.activeSubpage,
-            )
+            assertEquals(SettingsNavKey.Server, vm.navBackStack.value.activeSettingsSubpage)
             assertEquals(
                 SettingsNavKey.Server,
                 vm.shellState
@@ -288,11 +285,13 @@ class RocheNavigationTest {
                     .activeSettingsSubpage,
             )
             vm.dispatch(MainAction.ResetSettingsToHub)
-            assertNull(vm.settingsState.first { it.activeSubpage == null }.activeSubpage)
+            assertNull(vm.navBackStack.value.activeSettingsSubpage)
+            assertNull(
+                vm.shellState.first { it.activeSettingsSubpage == null }.activeSettingsSubpage
+            )
 
             inboxJob.cancel()
             shellJob.cancel()
-            settingsJob.cancel()
         }
     }
 
@@ -311,7 +310,11 @@ class RocheNavigationTest {
 
             val liveItem = vm.boardsState.value.boardItemsByBoardId["board-1"]!!.first()
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
-            vm.boardsState.first { it.selectedReaderBoardId == "board-1" }
+            vm.boardsState.first { it.readerState?.boardId == "board-1" }
+            assertEquals(
+                RocheNavKey.BoardReader("board-1", "story-1"),
+                vm.navBackStack.value.selectedBoardReader,
+            )
             vm.dispatch(
                 MainAction.DismissBoardItem(
                     "board-1",
@@ -321,19 +324,19 @@ class RocheNavigationTest {
                 )
             )
             val afterDismiss =
-                vm.boardsState.first {
-                    it.selectedReaderBoardId == null && it.retainedBoardReader != null
-                }
+                vm.boardsState.first { it.readerState == null && it.retainedBoardReader != null }
+            assertNull(vm.navBackStack.value.selectedBoardReader)
             assertEquals(
                 RocheNavKey.BoardReader("board-1", "story-1"),
                 afterDismiss.retainedBoardReader?.key,
             )
 
             vm.dispatch(MainAction.OpenBoardReader("board-1", "story-1", liveItem))
-            vm.boardsState.first { it.selectedReaderBoardId == "board-1" }
+            vm.boardsState.first { it.readerState?.boardId == "board-1" }
             vm.dispatch(MainAction.DeleteBoard("board-1"))
             val afterDelete = vm.boardsState.first { it.boards.isEmpty() }
-            assertNull(afterDelete.selectedReaderBoardId)
+            assertNull(afterDelete.readerState)
+            vm.navBackStack.first { it.selectedBoardReader == null }
             assertEquals(
                 RocheNavKey.BoardReader("board-1", "story-1"),
                 afterDelete.retainedBoardReader?.key,

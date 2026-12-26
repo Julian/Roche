@@ -147,26 +147,6 @@ private class PolledUpsertBatch(
     val skipUrlIdentityIds: MutableSet<String> = HashSet(),
 )
 
-internal suspend fun upsertPolledFeedItems(
-    dao: RocheDao,
-    feed: FeedRow,
-    candidates: List<ParsedFeedCandidateItem>,
-    nowIso: String,
-    markDirty: Boolean,
-    nodeId: String,
-    isFirstPoll: Boolean = false,
-): Int =
-    upsertPolledFeedBatch(
-            dao = dao,
-            feed = feed,
-            candidates = candidates,
-            nowIso = nowIso,
-            markDirty = markDirty,
-            nodeId = nodeId,
-            isFirstPoll = isFirstPoll,
-        )
-        .newCount
-
 internal suspend fun upsertPolledFeedBatch(
     dao: RocheDao,
     feed: FeedRow,

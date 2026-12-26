@@ -20,6 +20,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.grayvines.roche.core.copyStreamBounded
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.core.runCatchingIgnoring
@@ -384,7 +385,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val COPY_BUFFER_BYTES = 8 * 1024
 private const val BYTES_PER_MIB = 1024L * 1024L
 private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
 
@@ -402,23 +402,15 @@ internal fun copyBoundedStreamToFile(
     dest: File,
     maxBytes: Long,
 ): Result<File> = runCatching {
-    var total = 0L
-    val buf = ByteArray(COPY_BUFFER_BYTES)
-    dest.outputStream().use { out ->
-        while (true) {
-            val read = input.read(buf)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                val maxMib = maxBytes / BYTES_PER_MIB
-                throw IllegalArgumentException("Backup file exceeds the $maxMib MiB size limit")
-            }
-            out.write(buf, 0, read)
+    val total =
+        dest.outputStream().use { output ->
+            copyStreamBounded(input, output, maxBytes)
+                ?: run {
+                    val maxMib = maxBytes / BYTES_PER_MIB
+                    throw IllegalArgumentException("Backup file exceeds the $maxMib MiB size limit")
+                }
         }
-    }
-    if (total == 0L) {
-        throw IllegalArgumentException("Backup file is empty")
-    }
+    require(total > 0L) { "Backup file is empty" }
     dest
 }
     .onFailure { runCatchingIgnoring { dest.delete() } }

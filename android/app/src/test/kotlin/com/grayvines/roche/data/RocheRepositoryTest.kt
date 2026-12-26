@@ -117,11 +117,7 @@ class RocheRepositoryTest {
         assertEquals(5, snapshot.feeds.size)
         assertEquals(5, snapshot.tags.size)
 
-        val unread =
-            filterInboxEntries(
-                entries = snapshot.entries,
-                filter = InboxFilter.UNREAD,
-            )
+        val unread = snapshot.entries.filter { matchesScope(it, InboxFilter.UNREAD, null, null) }
         assertEquals(5, unread.size)
     }
 
@@ -130,32 +126,23 @@ class RocheRepositoryTest {
         seedTestDatabase()
         val entries = repository.loadTestWorkspaceSnapshot().entries
 
-        val articles =
-            filterInboxEntries(
-                entries,
-                InboxFilter.UNREAD,
-                formatFilter = InboxFormatFilter.ARTICLES,
-            )
+        val articles = entries.filter {
+            matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.ARTICLES)
+        }
         assertTrue(articles.all { it.contentType == ContentType.ARTICLE && !it.isArchived })
         assertTrue(articles.none { it.showsThumbnailPreview })
 
-        val papers =
-            filterInboxEntries(
-                entries,
-                InboxFilter.UNREAD,
-                formatFilter = InboxFormatFilter.PAPERS,
-            )
+        val papers = entries.filter {
+            matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.PAPERS)
+        }
         assertTrue(papers.all { it.contentType == ContentType.PDF && it.showsThumbnailPreview })
 
-        val videos =
-            filterInboxEntries(
-                entries,
-                InboxFilter.UNREAD,
-                formatFilter = InboxFormatFilter.VIDEOS,
-            )
+        val videos = entries.filter {
+            matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.VIDEOS)
+        }
         assertTrue(videos.all { it.contentType == ContentType.VIDEO && it.showsThumbnailPreview })
 
-        val archived = filterInboxEntries(entries, InboxFilter.ARCHIVED)
+        val archived = entries.filter { matchesScope(it, InboxFilter.ARCHIVED, null, null) }
         assertEquals(1, archived.size)
         assertEquals("item-6", archived.first().id)
     }

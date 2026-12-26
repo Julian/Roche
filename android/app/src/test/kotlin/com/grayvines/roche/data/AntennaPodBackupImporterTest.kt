@@ -10,7 +10,6 @@ import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.feedGuidIdentifierValue
 import com.grayvines.roche.data.feeds.InvalidAntennaPodBackupException
-import com.grayvines.roche.data.feeds.commitAntennaPodBackup
 import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
 import com.grayvines.roche.data.local.AudioQueuePlacement
@@ -100,7 +99,12 @@ class AntennaPodBackupImporterTest {
                 assertTrue(preview.warningCount >= 2)
 
                 val committed =
-                    commitAntennaPodBackup(env.database, backupFile, nowMs = FIXED_NOW_MS)
+                    commitAntennaPodBackupWithOutcome(
+                            env.database,
+                            backupFile,
+                            nowMs = FIXED_NOW_MS,
+                        )
+                        .report
                 assertFalse(committed.dryRun)
                 assertEquals(preview.copy(dryRun = false), committed)
 
@@ -327,7 +331,13 @@ class AntennaPodBackupImporterTest {
                     )
                 )
 
-                val report = commitAntennaPodBackup(env.database, backupFile, nowMs = FIXED_NOW_MS)
+                val report =
+                    commitAntennaPodBackupWithOutcome(
+                            env.database,
+                            backupFile,
+                            nowMs = FIXED_NOW_MS,
+                        )
+                        .report
                 assertEquals(1, report.feedsMatched)
                 assertEquals(1, report.feedsUpdated)
 
@@ -359,7 +369,13 @@ class AntennaPodBackupImporterTest {
             val env = TestRocheEnv(tempDir)
             try {
                 val legacyFile = buildLegacyMinimalAntennaPodFixture(File(tempDir, "legacy.db"))
-                val report = commitAntennaPodBackup(env.database, legacyFile, nowMs = FIXED_NOW_MS)
+                val report =
+                    commitAntennaPodBackupWithOutcome(
+                            env.database,
+                            legacyFile,
+                            nowMs = FIXED_NOW_MS,
+                        )
+                        .report
                 assertEquals(1, report.feedsCreated)
                 assertEquals(1, report.episodesCreated)
                 assertEquals(0, report.warningCount)

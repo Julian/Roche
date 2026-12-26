@@ -156,7 +156,7 @@ class BatchDismissSafetyAndPerformanceTest {
                         .isEmpty()
                 )
 
-                // Direct archiveBatchWithSnapshots with ALL IDs still refuses to dismiss protected
+                // Direct archiveBatchWithOutcome with ALL IDs still refuses to dismiss protected
                 // entries.
                 val allSeededIds =
                     listOf(
@@ -175,7 +175,7 @@ class BatchDismissSafetyAndPerformanceTest {
                         "e-pod-started",
                         "e-non-feed-tagged",
                     )
-                val snapshots = env.repository.inbox.archiveBatchWithSnapshots(allSeededIds)
+                val snapshots = env.repository.inbox.archiveBatchWithOutcome(allSeededIds).snapshots
                 assertEquals(
                     setOf("e-plain", "e-low-prog", "e-abandoned-started"),
                     snapshots.map { it.itemId }.toSet(),
@@ -338,11 +338,13 @@ class BatchDismissSafetyAndPerformanceTest {
                 seedBulkFeedEntries(dao, FEED_MAIN, 5, "inprog-", ts, progress = 0.40)
 
                 val snapshots =
-                    env.repository.inbox.archiveBatchWithSnapshots(
-                        entryIds = emptyList(),
-                        feedId = null,
-                        allUnread = true,
-                    )
+                    env.repository.inbox
+                        .archiveBatchWithOutcome(
+                            entryIds = emptyList(),
+                            feedId = null,
+                            allUnread = true,
+                        )
+                        .snapshots
                 assertEquals(600, snapshots.size)
 
                 val dismissedReg = dao.getEntryStateById("reg-0")!!

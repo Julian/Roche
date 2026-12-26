@@ -114,9 +114,10 @@ class RocheDatabaseV24MigrationTest {
     private suspend fun assertMigratedFtsSearchAndMutations(
         dao: com.grayvines.roche.data.local.RocheDao
     ) {
-        val existingMatches = dao.matchItemIdsForFtsToken("\"Discussion\"")
+        val existingMatches = dao.searchEntryFtsSnippets("\"Discussion\"").map { it.entryId }
         assertTrue("e-disc" in existingMatches)
-        val contentMatches = dao.matchItemIdsForFtsToken("\"UniqueBodyTokenV23\"")
+        val contentMatches =
+            dao.searchContentFtsSnippets("\"UniqueBodyTokenV23\"").map { it.entryId }
         assertTrue("e-disc" in contentMatches)
 
         dao.upsertEntry(
@@ -141,8 +142,14 @@ class RocheDatabaseV24MigrationTest {
             )
         )
         assertTrue(dao.getEntryById("e-post-mig")?.hasDiscussions == true)
-        assertTrue("e-post-mig" in dao.matchItemIdsForFtsToken("\"PostMigrationTitleToken\""))
-        assertTrue("e-post-mig" in dao.matchItemIdsForFtsToken("\"PostMigrationBodyToken\""))
+        assertTrue(
+            "e-post-mig" in
+                dao.searchEntryFtsSnippets("\"PostMigrationTitleToken\"").map { it.entryId }
+        )
+        assertTrue(
+            "e-post-mig" in
+                dao.searchContentFtsSnippets("\"PostMigrationBodyToken\"").map { it.entryId }
+        )
     }
 
     private fun assertColumnOrdersV24(conn: SQLiteConnection) {

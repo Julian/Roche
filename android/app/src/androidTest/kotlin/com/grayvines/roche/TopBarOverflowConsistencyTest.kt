@@ -234,8 +234,6 @@ class TopBarOverflowConsistencyTest {
                                     boards = listOf(board),
                                     boardItemsByBoardId = mapOf(board.id to listOf(story)),
                                     selectedBoardId = board.id,
-                                    selectedReaderBoardId = board.id,
-                                    selectedReaderExternalId = story.externalId,
                                     readerState = readerState,
                                 ),
                         ),
@@ -289,8 +287,6 @@ class TopBarOverflowConsistencyTest {
                                     boards = listOf(board),
                                     boardItemsByBoardId = mapOf(board.id to listOf(story)),
                                     selectedBoardId = board.id,
-                                    selectedReaderBoardId = board.id,
-                                    selectedReaderExternalId = story.externalId,
                                 ),
                             modalState =
                                 ModalUiState(

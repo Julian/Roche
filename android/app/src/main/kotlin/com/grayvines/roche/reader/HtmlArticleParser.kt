@@ -78,18 +78,6 @@ internal fun parseHtmlArticleDocument(
         )
         .toAndroid()
 
-internal fun parseHtmlArticleBlocks(
-    rawHtml: String,
-    baseUrl: String? = null,
-    articleTitle: String? = null,
-): List<ArticleBlock> =
-    parseHtmlArticleDocument(
-            rawHtml = rawHtml,
-            baseUrl = baseUrl,
-            articleTitle = articleTitle,
-        )
-        .blocks
-
 internal fun prepareInlineHtmlForCompose(
     htmlFragment: String,
     baseUrl: String? = null,

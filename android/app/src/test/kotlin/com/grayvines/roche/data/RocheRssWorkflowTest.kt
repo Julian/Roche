@@ -32,7 +32,7 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.extractInboxSnippet
-import com.grayvines.roche.reader.parseHtmlArticleBlocks
+import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.ui.shell.MainViewModel
 import java.io.File
@@ -87,7 +87,7 @@ class RocheRssWorkflowTest {
     private suspend fun seedDatabase() = testEnv.seedDefaultData()
 
     @Test
-    fun `hydrateItemContentIfNeeded archiveBatchWithSnapshots OpmlImportExport and HtmlArticleBlocks work end to end`() =
+    fun `hydrateItemContentIfNeeded archiveBatchWithOutcome OpmlImportExport and HtmlArticleBlocks work end to end`() =
         runTest {
             seedDatabase()
             settings.update {
@@ -115,10 +115,11 @@ class RocheRssWorkflowTest {
             // 2. Structured HTML parser extracts Heading, CodeBlock, Blockquote, ListBlock, and
             // Paragraph (and strips nested <p> inside blockquote and li)
             val parsedBlocks =
-                parseHtmlArticleBlocks(
-                    hydrated.contentHtml!! +
-                        "<blockquote><p>Quote</p></blockquote><ul><li><p>Item A</p></li></ul><hr/>"
-                )
+                parseHtmlArticleDocument(
+                        hydrated.contentHtml!! +
+                            "<blockquote><p>Quote</p></blockquote><ul><li><p>Item A</p></li></ul><hr/>"
+                    )
+                    .blocks
             assertEquals(6, parsedBlocks.size)
             assertTrue(parsedBlocks[0] is ArticleBlock.Heading)
             assertEquals("fn main() <T> {}", (parsedBlocks[1] as ArticleBlock.CodeBlock).code)
@@ -130,10 +131,11 @@ class RocheRssWorkflowTest {
             // sync, while protecting in-progress item-1 (readProgress = 0.35)
             val archivedCount =
                 batchRepo.inbox
-                    .archiveBatchWithSnapshots(
+                    .archiveBatchWithOutcome(
                         entryIds = listOf("item-1", "item-2", "item-3"),
                         allUnread = false,
                     )
+                    .snapshots
                     .size
             assertEquals(2, archivedCount)
             assertEquals("unread", database.dao().getEntryStateById("item-1")?.inboxState)
@@ -155,7 +157,7 @@ class RocheRssWorkflowTest {
         }
 
     @Test
-    fun `parseHtmlArticleBlocks extracts inline figures and paragraph images and skips tracking pixels`() {
+    fun `parseHtmlArticleDocument extracts inline figures and paragraph images and skips tracking pixels`() {
         val html =
             """<figure><img src="/static/images/circus.jpg" alt="Circus show" width="1024" height="579">""" +
                 """<figcaption>The Halloween <a href="https://dark.ronacher.eu">circus</a> show.</figcaption></figure>""" +
@@ -165,10 +167,11 @@ class RocheRssWorkflowTest {
                 """<img src="https://example.com/icon.svg">Visible paragraph</p>"""
 
         val blocks =
-            parseHtmlArticleBlocks(
-                rawHtml = html,
-                baseUrl = "https://dark.ronacher.eu/2026/10/31/golden-age/",
-            )
+            parseHtmlArticleDocument(
+                    rawHtml = html,
+                    baseUrl = "https://dark.ronacher.eu/2026/10/31/golden-age/",
+                )
+                .blocks
 
         assertEquals(4, blocks.size)
         val figImg = blocks[0] as ArticleBlock.ImageBlock
@@ -193,7 +196,7 @@ class RocheRssWorkflowTest {
     }
 
     @Test
-    fun `parseHtmlArticleBlocks separates blockquote attribution from quote body`() {
+    fun `parseHtmlArticleDocument separates blockquote attribution from quote body`() {
         val html =
             "<blockquote>\n" +
                 "<p>We mathematicians need to put far greater effort into communicating " +
@@ -206,7 +209,7 @@ class RocheRssWorkflowTest {
                 """<blockquote><p>“Every child comes with the message that God is not yet discouraged of man.”</p><p>— Rabindranath Tagore</p></blockquote>""" +
                 """<blockquote><p>I watched <cite>Voyager</cite> last night.</p></blockquote>"""
 
-        val blocks = parseHtmlArticleBlocks(rawHtml = html)
+        val blocks = parseHtmlArticleDocument(rawHtml = html).blocks
         assertEquals(4, blocks.size)
 
         val xenaQuote = blocks[0] as ArticleBlock.Blockquote
@@ -250,7 +253,7 @@ class RocheRssWorkflowTest {
                 "<table><thead><tr><th>Name</th><th>Score</th></tr></thead>" +
                 "<tbody><tr><td>Alice</td><td>99</td></tr></tbody></table>"
 
-        val richBlocks = parseHtmlArticleBlocks(rawHtml = richHtml)
+        val richBlocks = parseHtmlArticleDocument(rawHtml = richHtml).blocks
         assertEquals(5, richBlocks.size)
         assertEquals(
             "Assume <i>p</i> ≥ 17 and smile 😛.",
@@ -288,7 +291,7 @@ class RocheRssWorkflowTest {
                 "<ul><b><li>Bold item</li></b></ul>" +
                 "<dl><dt>Term</dt><dd>Definition</dd></dl>" +
                 "<blockquote><p>Before code</p><pre><code>val a = 1</code></pre><p>After code</p><cite>Author</cite></blockquote>"
-        val edgeBlocks = parseHtmlArticleBlocks(rawHtml = edgeHtml)
+        val edgeBlocks = parseHtmlArticleDocument(rawHtml = edgeHtml).blocks
         assertEquals(6, edgeBlocks.size)
         assertEquals(
             """Check out <a href="https://example.com">this tool</a> to run.""",
@@ -334,7 +337,10 @@ class RocheRssWorkflowTest {
                     )
                     .copy(feedId = "feed-arxiv-cs-lg")
             database.dao().upsertItem(localEntity, markDirty = true)
-            assertEquals(1, batchRepo.inbox.archiveBatchWithSnapshots(listOf(localEntity.id)).size)
+            assertEquals(
+                1,
+                batchRepo.inbox.archiveBatchWithOutcome(listOf(localEntity.id)).snapshots.size,
+            )
             assertEquals(
                 "dismissed",
                 database.dao().getEntryStateById(localEntity.id)?.inboxState,
@@ -872,10 +878,9 @@ class RocheRssWorkflowTest {
 
                 // Unscoped Inbox filter excludes manual Want-to-Read items
                 val inboxVisible =
-                    filterInboxEntries(
-                        entries = snap.entries,
-                        filter = com.grayvines.roche.model.InboxFilter.ALL,
-                    )
+                    snap.entries.filter {
+                        matchesScope(it, com.grayvines.roche.model.InboxFilter.ALL, null, null)
+                    }
                 assertTrue(inboxVisible.isEmpty())
                 val wantQueue = snap.catalog.wantQueues.first { it.slug == WANT_TO_READ_SLUG }
                 assertEquals(2, wantQueue.entryCount)

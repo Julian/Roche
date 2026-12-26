@@ -464,48 +464,6 @@ interface InboxDao {
     suspend fun getFallbackFeedTitleRows(): List<EntryFallbackFeedTitleRow>
 
     @Query(
-        "SELECT e.id FROM entries e " +
-            "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
-            "WHERE $IS_LIVE_ITEM_WHERE " +
-            "AND entries_fts MATCH :tokenMatchQuery " +
-            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC " +
-            "LIMIT :limit"
-    )
-    suspend fun matchItemIdsByEntryFts(
-        tokenMatchQuery: String,
-        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
-    ): List<String>
-
-    @Query(
-        "SELECT ec.entryId FROM entry_content ec " +
-            "LEFT JOIN entry_state es ON es.entryId = ec.entryId " +
-            "INNER JOIN entries e ON e.id = ec.entryId " +
-            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
-            "WHERE e.mergedIntoId IS NULL " +
-            "AND COALESCE(es.inboxState, 'none') != 'deleted' " +
-            "AND entry_content_fts MATCH :tokenMatchQuery " +
-            "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC " +
-            "LIMIT :limit"
-    )
-    suspend fun matchItemIdsByContentFts(
-        tokenMatchQuery: String,
-        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
-    ): List<String>
-
-    @Transaction
-    suspend fun matchItemIdsForFtsToken(
-        tokenMatchQuery: String,
-        limit: Int = DEFAULT_FTS_TOKEN_ID_LIMIT,
-    ): List<String> {
-        val merged = LinkedHashSet<String>()
-        merged.addAll(matchItemIdsByEntryFts(tokenMatchQuery, limit))
-        merged.addAll(matchItemIdsByContentFts(tokenMatchQuery, limit))
-        return merged.toList()
-    }
-
-    @Query(
         "SELECT e.id AS entryId, " +
             "snippet(entries_fts, -1, '', '', '…', 14) AS excerpt " +
             "FROM entries e " +

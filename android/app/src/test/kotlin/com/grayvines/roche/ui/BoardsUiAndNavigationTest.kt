@@ -788,9 +788,9 @@ class BoardsViewModelIntegrationTest {
                 MainAction.DismissBoardItem("board-hn", story1.externalId, story1.title, true)
             )
             vm.shellState.first { it.undoEvent?.kind is UndoActionKind.RestoreBoardDismiss }
-            val afterDismiss =
-                vm.boardsState.first { state -> state.selectedReaderExternalId == null }
+            val afterDismiss = vm.boardsState.first { state -> state.readerState == null }
             assertNull(afterDismiss.readerState)
+            assertNull(vm.boardsFeature.state.value.selectedReaderExternalId)
             boardsJob.cancel()
             starredJob.cancel()
             shellJob.cancel()

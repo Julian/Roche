@@ -22,14 +22,11 @@ internal class OfflineMediaDownloader(
     private val serverApi: RocheServerApi,
     private val publicWebFetcher: PublicWebFetcher,
     private val layout: MediaStorageLayout,
-    private val isServerReachable: (String) -> Boolean,
+    private val canUseServer: (String, String) -> Boolean,
     private val onServerTransportFailure: () -> Unit,
     private val evictItemFiles: suspend (String) -> Unit,
 ) {
     private val imageLocks = KeyedMutexMap()
-
-    private fun canUseServer(serverUrl: String, token: String): Boolean =
-        serverUrl.isNotBlank() && token.isNotBlank() && isServerReachable(serverUrl)
 
     internal suspend fun cacheItemMediaBestEffort(
         serverUrl: String,

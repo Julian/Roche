@@ -163,22 +163,12 @@ internal constructor(
             updated
         }
 
-    suspend fun listFeedLinks(): List<FeedLinkView> =
-        withContext(dispatchers.default) {
-            database.inReadTx { dao.listActiveFeedLinkViews().map(::toFeedLinkViewFromRow) }
-        }
-
     suspend fun loadFeedLinksOverview(feeds: List<FeedItem>): FeedLinksOverviewState =
         withContext(dispatchers.default) {
             database.inReadTx { loadFeedLinksOverviewFromDao(dao, feeds) }
         }
 
-    suspend fun applyDiscoveredAutoFeedLinks(feeds: List<FeedItem>): Int =
-        withContext(dispatchers.default) {
-            applyDiscoveredAutoFeedLinksDetailed(feeds).createdCount
-        }
-
-    private suspend fun applyDiscoveredAutoFeedLinksDetailed(
+    private suspend fun applyDiscoveredAutoFeedLinks(
         feeds: List<FeedItem>
     ): LocalAutoFeedLinkResult {
         val nodeId = localPeerIdProvider()
@@ -207,7 +197,7 @@ internal constructor(
             runSimulcastScanWithFallback(
                 feeds = resolvedFeeds,
                 serverBridge = bridge,
-                applyLocalAutoLinks = ::applyDiscoveredAutoFeedLinksDetailed,
+                applyLocalAutoLinks = ::applyDiscoveredAutoFeedLinks,
             )
         }
 

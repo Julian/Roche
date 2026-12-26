@@ -41,7 +41,7 @@ import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.PeerSyncJobTracker
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.PeerSyncScheduler
-import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.isAllowedSharedContentUri
 import com.grayvines.roche.model.ConsumptionStatus
@@ -360,10 +360,11 @@ class DataSyncRemediationTest {
 
             // Outgoing sync includes collection_generator tombstone
             val outgoing =
-                buildPeerSyncRequest(
-                    dao = dao,
-                    config = PeerSyncRequestConfig("android-peer-1", "P", sinceSeq = 1L),
-                )
+                buildTrackedPeerSyncRequest(
+                        dao = dao,
+                        config = PeerSyncRequestConfig("android-peer-1", "P", sinceSeq = 1L),
+                    )
+                    .request
             assertTrue(
                 outgoing.tombstones.any {
                     it.entityType == TOMBSTONE_ENTITY_COLLECTION_GENERATOR &&

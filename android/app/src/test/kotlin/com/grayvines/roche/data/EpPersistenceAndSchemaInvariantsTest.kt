@@ -190,10 +190,15 @@ class EpPersistenceAndSchemaInvariantsTest {
                         duration = null,
                     )
                 )
-                val hits = dao.matchItemIdsForFtsToken("\"DeepFtsToken77\"*", limit = 20)
+                val hits =
+                    dao.searchContentFtsSnippets("\"DeepFtsToken77\"*", limit = 20).map {
+                        it.entryId
+                    }
                 assertEquals(listOf("fts-deep"), hits)
                 dao.deleteEntryCascade("fts-deep")
-                assertTrue(dao.matchItemIdsForFtsToken("\"DeepFtsToken77\"*", limit = 20).isEmpty())
+                assertTrue(
+                    dao.searchContentFtsSnippets("\"DeepFtsToken77\"*", limit = 20).isEmpty()
+                )
             } finally {
                 db.close()
             }

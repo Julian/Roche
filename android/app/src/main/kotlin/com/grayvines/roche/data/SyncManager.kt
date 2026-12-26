@@ -165,8 +165,6 @@ internal constructor(
         return cancelledActive || cancelledDebounced
     }
 
-    internal fun markSyncCancelling() = indicator.markCancelling()
-
     internal fun isServerInBackoff(): Boolean = serverConnectivity.isServerInBackoff()
 
     internal fun resetServerBackoff() = serverConnectivity.resetBackoff()
@@ -298,7 +296,7 @@ internal constructor(
                 ranServerSync = true
                 val syncResult =
                     peerSyncCoordinator(currentTier, runToken, currentSettings.serverUrl)
-                        .syncAndCooperativePollDetailed(
+                        .syncAndCooperativePoll(
                             currentSettings = currentSettings,
                             includeCooperativePoll = includeCooperativePoll,
                             includeItemCount = includeItemCount,
@@ -634,7 +632,7 @@ internal constructor(
         runToken: Long?,
     ): Boolean = runSuspendCatching {
         peerSyncCoordinator(currentTier, runToken, currentSettings.serverUrl)
-            .syncAndCooperativePollDetailed(
+            .syncAndCooperativePoll(
                 currentSettings = currentSettings,
                 initialWeightOverride = measuredWeight,
                 includeCooperativePoll = false,
@@ -831,7 +829,7 @@ private class SyncFallbackRunner(
         val serverResult = runSuspendCatching {
             val outcome =
                 createCoordinator(currentTier, runToken, currentSettings.serverUrl)
-                    .syncAndCooperativePollDetailed(
+                    .syncAndCooperativePoll(
                         currentSettings = currentSettings,
                         includeCooperativePoll = includeCooperativePoll,
                         includeItemCount = true,
@@ -970,17 +968,6 @@ private class SyncIndicatorController {
 
     fun progressUpdater(token: Long): (SyncProgressState) -> Unit = { state ->
         updateProgress(token, state)
-    }
-
-    fun markCancelling() {
-        synchronized(lock) {
-            if (activeSyncCount > 0) {
-                if (currentRunningToken != NO_RUN_TOKEN) {
-                    cancelledRunToken = currentRunningToken
-                }
-                transitionToCancellingLocked()
-            }
-        }
     }
 
     fun cancelActiveSync(onBeforeJobCancel: () -> Unit = {}): Boolean {

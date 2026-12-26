@@ -268,8 +268,9 @@ class UiResponsivenessAndOptimisticTriageTest {
                             state.boardItemsByBoardId["board-resp"]?.firstOrNull {
                                 it.externalId == story.externalId
                             }
-                        item?.isDismissed == true && state.selectedReaderExternalId == null
+                        item?.isDismissed == true && state.readerState == null
                     }
+                assertNull(vm.boardsFeature.state.value.selectedReaderExternalId)
                 assertEquals(listOf("resp-2"), optInbox.visibleEntries.map { it.id })
                 assertEquals(0, optBoards.boards.first { it.id == "board-resp" }.visibleItemCount)
                 assertNull(vm.transientState.value.activeModal)

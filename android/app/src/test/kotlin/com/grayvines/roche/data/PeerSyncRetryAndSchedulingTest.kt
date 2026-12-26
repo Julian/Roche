@@ -411,13 +411,13 @@ class PeerSyncRetryAndSchedulingTest {
                 HttpResponse(statusCode = 200, body = okRetrySyncJson(syncSeq = 13L))
             }
             val withoutCount =
-                coordinator.syncAndCooperativePollDetailed(
+                coordinator.syncAndCooperativePoll(
                     currentSettings = env.settings.settings.first(),
                     includeCooperativePoll = false,
                     includeItemCount = false,
                 )
             val withCount =
-                coordinator.syncAndCooperativePollDetailed(
+                coordinator.syncAndCooperativePoll(
                     currentSettings = env.settings.settings.first(),
                     includeCooperativePoll = false,
                     includeItemCount = true,

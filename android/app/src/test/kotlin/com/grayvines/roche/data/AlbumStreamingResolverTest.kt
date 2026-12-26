@@ -16,7 +16,7 @@ import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
-import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import java.io.File
@@ -274,10 +274,11 @@ private suspend fun assertResolvedSyncAndIdempotency(
     assertEquals("https://en.wikipedia.org/wiki/In_the_Wee_Small_Hours", active.wikipediaUrl)
 
     val outgoing =
-        buildPeerSyncRequest(
-            db.dao(),
-            PeerSyncRequestConfig(peerId = "test-peer", deviceName = "Test", sinceSeq = 0L),
-        )
+        buildTrackedPeerSyncRequest(
+                db.dao(),
+                PeerSyncRequestConfig(peerId = "test-peer", deviceName = "Test", sinceSeq = 0L),
+            )
+            .request
     val syncedEntry = checkNotNull(outgoing.entries.firstOrNull { it.id == active.entryId })
     val ytValues =
         syncedEntry.identifiers.filter { it.scheme == "youtube_music" }.map { it.value }.toSet()

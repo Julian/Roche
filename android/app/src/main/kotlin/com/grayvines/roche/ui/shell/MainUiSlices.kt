@@ -109,7 +109,6 @@ data class InboxUiState(
     val entriesByTag: Map<String, List<InboxEntry>> = emptyMap(),
     val hasPrecomputedBuckets: Boolean = false,
     val entryById: Map<String, InboxEntry> = allEntries.associateBy { it.id },
-    val readableEntryIds: Set<String> = entryById.keys,
     val feeds: List<FeedItem> = emptyList(),
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
@@ -156,8 +155,7 @@ data class QueueUiState(
     val isInitialLoading: Boolean = true,
     val entryById: Map<String, InboxEntry> = emptyMap(),
     val audioQueueEntryIds: List<String> = emptyList(),
-    val queueEntries: List<InboxEntry> =
-        computeQueueEntries(entryById.values.toList(), audioQueueEntryIds),
+    val queueEntries: List<InboxEntry> = computeQueueEntriesById(entryById, audioQueueEntryIds),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val inProgressItems: List<InProgressItem> =
         computeInProgressItems(entryById.values.toList(), catalog.activeStartedEntries),
@@ -465,13 +463,6 @@ internal fun InboxUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String
         queueItemIds = audioQueueEntryIds,
         excludeEntryId = activeAudioEntryId,
     )
-
-internal fun QueueUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
-    findNextQueuedAudioEntry(
-        entriesById = entryById,
-        queueItemIds = audioQueueEntryIds,
-        excludeEntryId = activeAudioEntryId,
-    ) ?: queueEntries.firstOrNull { it.id != activeAudioEntryId }
 
 internal fun StarredUiState.resolveNextQueuedAudioEntry(activeAudioEntryId: String?): InboxEntry? =
     findNextQueuedAudioEntry(

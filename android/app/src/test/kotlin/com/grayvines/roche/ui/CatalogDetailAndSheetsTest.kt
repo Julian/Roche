@@ -10,6 +10,8 @@ import com.grayvines.roche.ui.settings.DockSlotBounds
 import com.grayvines.roche.ui.settings.resolveHoveredDockSlot
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.TransientUiState
+import com.grayvines.roche.ui.shell.catalogDetailEntryId
+import com.grayvines.roche.ui.shell.editingCatalogEntryId
 import com.grayvines.roche.ui.shell.quickLog
 import com.grayvines.roche.ui.shell.reduceUiAction
 import java.io.File
@@ -50,7 +52,7 @@ class CatalogDetailAndSheetsTest {
     @Test
     fun `catalog detail sheet reducer and open action routing handle media vs reader entries`() {
         val opened = reduceUiAction(TransientUiState(), MainAction.OpenCatalogDetailSheet("alb-1"))
-        assertEquals("alb-1", opened.catalogDetailEntryId)
+        assertEquals("alb-1", opened.activeModal.catalogDetailEntryId)
 
         val prefilled =
             reduceUiAction(
@@ -62,7 +64,7 @@ class CatalogDetailAndSheetsTest {
                     prefillReleaseYear = 2011,
                 ),
             )
-        assertNull(prefilled.catalogDetailEntryId)
+        assertNull(prefilled.activeModal.catalogDetailEntryId)
         val quickLog = prefilled.activeModal.quickLog
         assertNotNull(quickLog)
         assertEquals(EntryKind.ALBUM, quickLog?.prefillKind)
@@ -74,9 +76,9 @@ class CatalogDetailAndSheetsTest {
         assertNull(closedQuick.activeModal.quickLog)
 
         val openedEdit = reduceUiAction(closedQuick, MainAction.OpenEditEntrySheet("paper-1"))
-        assertEquals("paper-1", openedEdit.editingCatalogEntryId)
+        assertEquals("paper-1", openedEdit.activeModal.editingCatalogEntryId)
         val closedEdit = reduceUiAction(openedEdit, MainAction.CloseEditEntrySheet)
-        assertNull(closedEdit.editingCatalogEntryId)
+        assertNull(closedEdit.activeModal.editingCatalogEntryId)
 
         var target = ""
         resolveCatalogEntryOpenAction(

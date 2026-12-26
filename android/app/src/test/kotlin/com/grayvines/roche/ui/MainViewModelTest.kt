@@ -48,9 +48,9 @@ import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.ui.feeds.FeedSortOrder
@@ -61,7 +61,6 @@ import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.reader.resolveActivePlayerEntry
 import com.grayvines.roche.ui.reader.resolveActivePlayerFeed
-import com.grayvines.roche.ui.reader.resolveNextQueuedAudioEntry
 import com.grayvines.roche.ui.settings.buildPeerMeshHealthSummary
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
@@ -69,7 +68,6 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.addUrlOrFeed
 import com.grayvines.roche.ui.shell.entryContextId
 import com.grayvines.roche.ui.shell.feedContextId
-import com.grayvines.roche.ui.shell.resolveNextQueuedAudioEntry
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -891,7 +889,15 @@ class MainViewModelTest {
             viewModel.dispatch(MainAction.AddToQueue("ep-2"))
             val queuedState = viewModel.queueState.first { it.queueEntries.size == 2 }
             assertEquals(listOf("ep-1", "ep-2"), queuedState.queueEntries.map { it.id })
-            assertEquals("ep-1", queuedState.resolveNextQueuedAudioEntry(null)?.id)
+            assertEquals(
+                "ep-1",
+                findNextQueuedAudioEntry(
+                        queuedState.entryById,
+                        queuedState.audioQueueEntryIds,
+                        excludeEntryId = null,
+                    )
+                    ?.id,
+            )
 
             // Play ep-1: applies podcast customPlaybackSpeed (2.65x), parses chapters, sets
             // next queued audio to ep-2
@@ -902,7 +908,16 @@ class MainViewModelTest {
             assertEquals(2.65f, playingEp1Player.playbackSpeed, 1e-3f)
             assertEquals(3, playingEp1Player.chapters.size)
             assertEquals("Tokio Internals", playingEp1Player.chapters[1].title)
-            assertEquals("ep-2", viewModel.queueState.value.resolveNextQueuedAudioEntry("ep-1")?.id)
+            val currentQueue = viewModel.queueState.value
+            assertEquals(
+                "ep-2",
+                findNextQueuedAudioEntry(
+                        currentQueue.entryById,
+                        currentQueue.audioQueueEntryIds,
+                        excludeEntryId = "ep-1",
+                    )
+                    ?.id,
+            )
 
             // Seek ep-1 to 25%, then SkipToNextQueuedAudio: must NOT archive ep-1 or mark its
             // progress 1.0; rotates ep-1 behind ep-2 and starts ep-2; ep-1 stays in In Progress
@@ -1154,11 +1169,12 @@ class MainViewModelTest {
             assertNull(resolveSafeAnchorHref("/relative/only", null))
 
             val blocks =
-                parseHtmlArticleBlocks(
-                    rawHtml =
-                        """<p>Read <a href="/archive">the archive</a> or <a href="javascript:void(0)">bad link</a>.</p>""",
-                    baseUrl = "https://blog.example.com/entry/1",
-                )
+                parseHtmlArticleDocument(
+                        rawHtml =
+                            """<p>Read <a href="/archive">the archive</a> or <a href="javascript:void(0)">bad link</a>.</p>""",
+                        baseUrl = "https://blog.example.com/entry/1",
+                    )
+                    .blocks
             val paragraphHtml = (blocks.single() as ArticleBlock.Paragraph).html
             assertTrue("""href="https://blog.example.com/archive"""" in paragraphHtml)
             assertFalse("javascript:" in paragraphHtml)
@@ -1658,9 +1674,15 @@ class MainViewModelTest {
                         !it.isBuffering &&
                         it.hasNextQueuedAudio
                 }
+                val firstQueue = firstVm.queueState.value
                 assertEquals(
                     "ep-shared-2",
-                    firstVm.queueState.value.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
+                    findNextQueuedAudioEntry(
+                            firstQueue.entryById,
+                            firstQueue.audioQueueEntryIds,
+                            excludeEntryId = "ep-shared-1",
+                        )
+                        ?.id,
                 )
                 sharedController.cancelAutoTickerForTest()
 
@@ -1696,7 +1718,12 @@ class MainViewModelTest {
                 assertEquals(18_000L, secondVm.playerState.value.positionMs)
                 assertEquals(
                     "ep-shared-2",
-                    liveReader.resolveNextQueuedAudioEntry("ep-shared-1")?.id,
+                    findNextQueuedAudioEntry(
+                            liveReader.entryById,
+                            liveReader.audioQueueEntryIds,
+                            excludeEntryId = "ep-shared-1",
+                        )
+                        ?.id,
                 )
 
                 shellJob2.cancel()

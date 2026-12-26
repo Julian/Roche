@@ -39,7 +39,6 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.ArticleBlockCache
 import com.grayvines.roche.reader.applyMarkBackgroundHex
-import com.grayvines.roche.reader.parseHtmlArticleBlocks
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.reader.sanitizeRocheHtml
@@ -115,45 +114,49 @@ internal class ReaderPipelineAndMediaTest {
     fun `table parser caps extreme row and column counts and visible html helper handles entities`() {
         val wideRow = (1..40).joinToString("") { "<td>c$it</td>" }
         val manyRows = (1..250).joinToString("") { "<tr>$wideRow</tr>" }
-        val blocks = parseHtmlArticleBlocks("<table><tbody>$manyRows</tbody></table>")
+        val blocks = parseHtmlArticleDocument("<table><tbody>$manyRows</tbody></table>").blocks
         val table = blocks.single() as ArticleBlock.TableBlock
 
         assertEquals(200, table.rows.size)
         assertEquals(24, table.rows.first().size)
         assertEquals(24, table.columnMaxChars.size)
 
-        assertTrue(parseHtmlArticleBlocks("").isEmpty())
-        assertTrue(parseHtmlArticleBlocks("<p><br/><br/></p>").isEmpty())
+        assertTrue(parseHtmlArticleDocument("").blocks.isEmpty())
+        assertTrue(parseHtmlArticleDocument("<p><br/><br/></p>").blocks.isEmpty())
         assertTrue(
-            parseHtmlArticleBlocks("<p><em>&nbsp;&#160;&#xA0;&#0160;&#32;&#x20;&ensp;</em></p>")
+            parseHtmlArticleDocument("<p><em>&nbsp;&#160;&#xA0;&#0160;&#32;&#x20;&ensp;</em></p>")
+                .blocks
                 .isEmpty()
         )
         assertTrue(
-            parseHtmlArticleBlocks("""<p><a title="1 > 0" href="https://example.com"></a></p>""")
+            parseHtmlArticleDocument("""<p><a title="1 > 0" href="https://example.com"></a></p>""")
+                .blocks
                 .isEmpty()
         )
-        assertTrue(parseHtmlArticleBlocks("<em").isEmpty())
-        assertEquals(1, parseHtmlArticleBlocks("< 5 <em></em>").size)
-        assertEquals(1, parseHtmlArticleBlocks("<p><strong>&amp;</strong></p>").size)
-        assertEquals(1, parseHtmlArticleBlocks("<p><tt>a</tt></p>").size)
+        assertTrue(parseHtmlArticleDocument("<em").blocks.isEmpty())
+        assertEquals(1, parseHtmlArticleDocument("< 5 <em></em>").blocks.size)
+        assertEquals(1, parseHtmlArticleDocument("<p><strong>&amp;</strong></p>").blocks.size)
+        assertEquals(1, parseHtmlArticleDocument("<p><tt>a</tt></p>").blocks.size)
 
         // Multi-paragraph & figure-containing cells measure normalized line lengths
         val normalizedTable =
-            parseHtmlArticleBlocks(
+            parseHtmlArticleDocument(
                     "<table><tbody><tr>" +
                         "<td><p>First</p><p>Second</p></td>" +
                         "<td><figure><figcaption>Very long stripped caption</figcaption></figure>OK</td>" +
                         "</tr></tbody></table>"
                 )
+                .blocks
                 .single() as ArticleBlock.TableBlock
         assertEquals(listOf(6, 2), normalizedTable.columnMaxChars)
 
         // Inline image captions precompute plain text in the background pass
         val figureBlock =
-            parseHtmlArticleBlocks(
+            parseHtmlArticleDocument(
                     """<figure><img src="https://example.com/chart.png" alt="Chart">""" +
                         """<figcaption>Figure <em>1</em>: Growth</figcaption></figure>"""
                 )
+                .blocks
                 .single() as ArticleBlock.ImageBlock
         assertEquals("Figure 1: Growth", figureBlock.captionPlainText)
     }

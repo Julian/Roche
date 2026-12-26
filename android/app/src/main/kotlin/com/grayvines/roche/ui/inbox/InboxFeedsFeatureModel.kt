@@ -25,16 +25,6 @@ internal data class InboxScopeBuckets(
     val entriesByTag: Map<String, List<InboxEntry>> = emptyMap(),
 )
 
-internal fun InboxScopeBuckets.resolveVisible(
-    selectedFeedId: String?,
-    selectedTag: String?,
-): List<InboxEntry> =
-    when {
-        selectedTag != null -> entriesByTag[selectedTag.lowercase(Locale.US)].orEmpty()
-        selectedFeedId != null -> entriesByFeedId[selectedFeedId].orEmpty()
-        else -> unscopedEntries
-    }
-
 internal data class FeedProjections(
     val activeFeeds: List<FeedItem> = emptyList(),
     val archivedFeeds: List<FeedItem> = emptyList(),

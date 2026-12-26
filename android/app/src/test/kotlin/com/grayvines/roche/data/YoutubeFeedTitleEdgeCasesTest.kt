@@ -18,7 +18,7 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
-import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import java.io.File
 import java.time.Instant
@@ -327,10 +327,11 @@ class YoutubeFeedTitleEdgeCasesTest {
                 )
             )
             val outgoing =
-                buildPeerSyncRequest(
-                    dao = dao,
-                    config = PeerSyncRequestConfig(peerId = "phone-1", deviceName = "Pixel"),
-                )
+                buildTrackedPeerSyncRequest(
+                        dao = dao,
+                        config = PeerSyncRequestConfig(peerId = "phone-1", deviceName = "Pixel"),
+                    )
+                    .request
             val sentFeed = outgoing.entries.single { it.id == ytFeedId }
             assertNull(sentFeed.feedSource!!.feedTitle)
         } finally {

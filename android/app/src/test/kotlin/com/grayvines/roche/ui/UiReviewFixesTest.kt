@@ -34,7 +34,7 @@ import com.grayvines.roche.playback.buildMedia3Metadata
 import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.parseChaptersFromEpisodeNotes
 import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.parseHtmlArticleBlocks
+import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.ui.player.computeSliderThumbCenterX
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
@@ -352,14 +352,15 @@ class UiReviewFixesTest {
     }
 
     @Test
-    fun `parseHtmlArticleBlocks renders latex alt via roche-core and strips noscript template object embed`() {
+    fun `parseHtmlArticleDocument renders latex alt via roche-core and strips noscript template object embed`() {
         val latexBlocks =
-            parseHtmlArticleBlocks(
-                """<p><img class="latex" src="https://example.com/eq1.png" """ +
-                    """alt="\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)"></p>""" +
-                    """<p><img class="latex" src="https://example.com/eq2.png" alt="a &lt; b &amp; c &gt; d"></p>""",
-                "https://example.com",
-            )
+            parseHtmlArticleDocument(
+                    """<p><img class="latex" src="https://example.com/eq1.png" """ +
+                        """alt="\left( \int_0^1 x^\top \alpha \le \textbf{M} \in \mathbb{R} \right)"></p>""" +
+                        """<p><img class="latex" src="https://example.com/eq2.png" alt="a &lt; b &amp; c &gt; d"></p>""",
+                    "https://example.com",
+                )
+                .blocks
         val latex = (latexBlocks[0] as ArticleBlock.Paragraph).html
         assertEquals(
             "(∫<sub>0</sub><sup>1</sup><i>x</i><sup>⊤</sup><i>α</i> ≤ <b>M</b> ∈ ℝ)",
@@ -375,14 +376,15 @@ class UiReviewFixesTest {
         )
 
         val cleanedBlocks =
-            parseHtmlArticleBlocks(
-                "<p>Visible</p>" +
-                    "<noscript><p>Hidden noscript</p></noscript>" +
-                    "<template><p>Hidden template</p></template>" +
-                    "<object data='x'>Hidden object</object>" +
-                    "<embed src='y'/>",
-                "https://example.com",
-            )
+            parseHtmlArticleDocument(
+                    "<p>Visible</p>" +
+                        "<noscript><p>Hidden noscript</p></noscript>" +
+                        "<template><p>Hidden template</p></template>" +
+                        "<object data='x'>Hidden object</object>" +
+                        "<embed src='y'/>",
+                    "https://example.com",
+                )
+                .blocks
         val text =
             cleanedBlocks.filterIsInstance<ArticleBlock.Paragraph>().joinToString(" ") { it.html }
         assertTrue("Visible" in text)

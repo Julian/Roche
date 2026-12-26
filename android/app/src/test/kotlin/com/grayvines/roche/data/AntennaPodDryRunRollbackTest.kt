@@ -6,7 +6,6 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.feedNaturalKey
-import com.grayvines.roche.data.feeds.commitAntennaPodBackup
 import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
 import com.grayvines.roche.data.local.AudioQueuePlacement
@@ -265,7 +264,8 @@ class AntennaPodDryRunRollbackTest {
             assertEquals(1, env.repository.domainStreams.feedsLoadCount.get())
 
             // Confirm the live collectors DO receive invalidation immediately on real commit.
-            val committed = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+            val committed =
+                commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS).report
             assertEquals(preview.copy(dryRun = false), committed)
             val committedStamp =
                 withContext(Dispatchers.Default) {
@@ -304,7 +304,9 @@ class AntennaPodDryRunRollbackTest {
                 assertEquals(3, preview.queueItemsRestored)
                 assertEquals(before, snapshotRoomDbState(dao))
 
-                val committed = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+                val committed =
+                    commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
+                        .report
                 assertEquals(preview.copy(dryRun = false), committed)
             } finally {
                 env.close()

@@ -9,7 +9,7 @@ import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.boards.resolveDedupEntryIdInDao
 import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
-import com.grayvines.roche.data.feeds.upsertPolledFeedItems
+import com.grayvines.roche.data.feeds.upsertPolledFeedBatch
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
 import com.grayvines.roche.data.local.CollectionEntryEntity
@@ -440,14 +440,15 @@ class BoardFeedSyncEdgeCasesTest {
     }
 
     private suspend fun pollOne(dao: RocheDao, feed: FeedRow, title: String, url: String): Int =
-        upsertPolledFeedItems(
-            dao = dao,
-            feed = feed,
-            candidates = listOf(sampleCandidate(title, url)),
-            nowIso = NOW_ISO,
-            markDirty = true,
-            nodeId = "test",
-        )
+        upsertPolledFeedBatch(
+                dao = dao,
+                feed = feed,
+                candidates = listOf(sampleCandidate(title, url)),
+                nowIso = NOW_ISO,
+                markDirty = true,
+                nodeId = "test",
+            )
+            .newCount
 
     private suspend fun seedFeed(dao: RocheDao, id: String, url: String, title: String): FeedRow {
         val row = FeedRow(id = id, url = url, title = title, feedType = "rss")

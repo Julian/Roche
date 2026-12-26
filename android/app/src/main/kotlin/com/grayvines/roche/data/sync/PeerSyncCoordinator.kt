@@ -199,24 +199,6 @@ internal class PeerSyncCoordinator(
         includeCooperativePoll: Boolean = true,
         allowReconcile: Boolean = true,
         includeItemCount: Boolean = false,
-    ): Int? =
-        syncAndCooperativePollDetailed(
-                currentSettings = currentSettings,
-                initialWeightOverride = initialWeightOverride,
-                sinceSeqOverride = sinceSeqOverride,
-                includeCooperativePoll = includeCooperativePoll,
-                allowReconcile = allowReconcile,
-                includeItemCount = includeItemCount,
-            )
-            ?.itemCount
-
-    internal suspend fun syncAndCooperativePollDetailed(
-        currentSettings: Settings,
-        initialWeightOverride: Double? = null,
-        sinceSeqOverride: Long? = null,
-        includeCooperativePoll: Boolean = true,
-        allowReconcile: Boolean = true,
-        includeItemCount: Boolean = false,
     ): SyncAndPollResult? =
         withContext(Dispatchers.Default) {
             syncAndPollInternal(

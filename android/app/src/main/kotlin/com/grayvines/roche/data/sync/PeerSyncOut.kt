@@ -264,11 +264,6 @@ private data class SelectedBoardStates(
     val deferredKeys: Set<Pair<String, String>>,
 )
 
-internal suspend fun buildPeerSyncRequest(
-    dao: RocheDao,
-    config: PeerSyncRequestConfig,
-): PeerSyncRequestDto = buildTrackedPeerSyncRequest(dao, config).request
-
 internal suspend fun buildTrackedPeerSyncRequest(
     dao: RocheDao,
     config: PeerSyncRequestConfig,

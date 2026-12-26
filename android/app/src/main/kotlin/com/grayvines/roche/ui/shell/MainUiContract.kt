@@ -882,18 +882,6 @@ internal data class TransientUiState(
     val statusBanner: String? = null,
     val messageSequence: Long = 0L,
 ) {
-    val catalogDetailStack: List<String>
-        get() = activeModal.catalogDetailStack
-
-    val catalogDetailEntryId: String?
-        get() = activeModal.catalogDetailEntryId
-
-    val editingCatalogEntryId: String?
-        get() = activeModal.editingCatalogEntryId
-
-    val catalogEntryContextEntryId: String?
-        get() = activeModal.catalogEntryContextEntryId
-
     val isFeedLinksBusy: Boolean
         get() = isScanningSimulcasts || isMutatingFeedLinks
 
@@ -931,14 +919,6 @@ internal fun resolveEffectiveInboxFormatFilter(
         activeFormatFilter
     }
 
-internal fun computeQueueEntries(
-    allEntries: List<InboxEntry>,
-    queueItemIds: List<String>,
-): List<InboxEntry> {
-    if (queueItemIds.isEmpty() || allEntries.isEmpty()) return emptyList()
-    return computeQueueEntriesById(allEntries.associateBy { it.id }, queueItemIds)
-}
-
 internal fun computeQueueEntriesById(
     entryById: Map<String, InboxEntry>,
     queueItemIds: List<String>,
@@ -954,12 +934,6 @@ internal fun computeActiveFeeds(feeds: List<FeedItem>): List<FeedItem> =
 
 internal fun computeArchivedFeeds(feeds: List<FeedItem>): List<FeedItem> =
     if (feeds.isEmpty()) emptyList() else feeds.filter { it.isArchived }
-
-internal fun computeStarredEntries(allEntries: List<InboxEntry>): List<InboxEntry> =
-    if (allEntries.isEmpty()) emptyList() else allEntries.filter { it.isFavorite }
-
-internal fun computeOfflineEntries(allEntries: List<InboxEntry>): List<InboxEntry> =
-    if (allEntries.isEmpty()) emptyList() else allEntries.filter { it.isCachedOffline }
 
 internal fun entryCountNoun(count: Int): String = if (count == 1) "entry" else "entries"
 

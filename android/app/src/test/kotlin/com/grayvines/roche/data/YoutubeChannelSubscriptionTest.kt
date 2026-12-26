@@ -26,7 +26,7 @@ import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.YOUTUBE_CONSENT_COOKIE
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
-import com.grayvines.roche.data.sync.buildPeerSyncRequest
+import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.FeedType
 import java.io.File
@@ -321,10 +321,11 @@ class YoutubeChannelSubscriptionTest {
                 hlcOverride = baseHlc,
             )
             val outgoing =
-                buildPeerSyncRequest(
-                    dao,
-                    PeerSyncRequestConfig(peerId = "peer-a", deviceName = "A"),
-                )
+                buildTrackedPeerSyncRequest(
+                        dao,
+                        PeerSyncRequestConfig(peerId = "peer-a", deviceName = "A"),
+                    )
+                    .request
             assertTrue(outgoing.entries.first { it.id == feedId }.feedSource!!.includeShorts)
 
             reconcilePeerSyncResponse(

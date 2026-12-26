@@ -134,14 +134,6 @@ internal data class AntennaPodCommitOutcome(
     val mutated: Boolean,
 )
 
-internal suspend fun commitAntennaPodBackup(
-    database: RocheDatabase,
-    backupFile: File,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-    nowMs: Long = System.currentTimeMillis(),
-): AntennaPodImportReport =
-    commitAntennaPodBackupWithOutcome(database, backupFile, nodeId, nowMs).report
-
 internal suspend fun commitAntennaPodBackupWithOutcome(
     database: RocheDatabase,
     backupFile: File,

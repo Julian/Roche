@@ -144,8 +144,6 @@ internal class BoardsDestinationController(
             creatingBoardKeys = boards.creatingBoardKeys,
             refreshingBoardIds = boards.refreshingBoardIds,
             paginationByBoardId = effectivePagination,
-            selectedReaderBoardId = effectiveBoardReader?.boardId,
-            selectedReaderExternalId = effectiveBoardReader?.externalId,
             readerState = activeReader,
             retainedBoardReader = effectiveRetained,
             isManualRefreshing = isManualRefreshing,

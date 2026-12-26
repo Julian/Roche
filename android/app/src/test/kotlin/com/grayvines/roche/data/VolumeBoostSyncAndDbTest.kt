@@ -6,7 +6,7 @@ import androidx.sqlite.execSQL
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.deterministicFeedId
-import com.grayvines.roche.data.feeds.commitAntennaPodBackup
+import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.local.ConfiguredBundledSQLiteDriver
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.MIGRATION_24_25
@@ -252,7 +252,7 @@ class VolumeBoostSyncAndDbTest {
                     markDirty = false,
                 )
 
-                val report = commitAntennaPodBackup(managed.database, backupFile)
+                val report = commitAntennaPodBackupWithOutcome(managed.database, backupFile).report
                 assertEquals(5, report.feedsCreated)
                 assertEquals(1, report.feedsMatched)
 

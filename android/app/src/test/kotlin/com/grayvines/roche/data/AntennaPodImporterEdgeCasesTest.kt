@@ -18,7 +18,6 @@ import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.data.feeds.InvalidAntennaPodBackupException
 import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_CHAPTERS_PER_ITEM
 import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
-import com.grayvines.roche.data.feeds.commitAntennaPodBackup
 import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
 import com.grayvines.roche.data.feeds.upsertPolledFeedBatch
@@ -101,7 +100,9 @@ class AntennaPodImporterEdgeCasesTest {
                     )
                 )
 
-                val report = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+                val report =
+                    commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
+                        .report
                 assertEquals(1, report.feedsCreated)
                 assertEquals(1, report.episodesCreated)
                 assertNull(dao.getTombstone(TOMBSTONE_ENTITY_FEED, feedNaturalKey(feedUrl)))
@@ -157,7 +158,8 @@ class AntennaPodImporterEdgeCasesTest {
             )
             assertFalse(dao.getEntryById(epId)!!.isLocalDirty)
 
-            val report = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+            val report =
+                commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS).report
             assertEquals(1, report.episodesUpdated)
             val entry = dao.getEntryById(epId)!!
             assertTrue(entry.isLocalDirty)
@@ -225,7 +227,9 @@ class AntennaPodImporterEdgeCasesTest {
                 // Only ep105 + ep701 should be restored (ep102 dismissed, ep104 finished)
                 assertEquals(2, preview.queueItemsRestored)
 
-                val committed = commitAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
+                val committed =
+                    commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
+                        .report
                 assertEquals(2, committed.queueItemsRestored)
                 val finalQueue = env.repository.audioQueue.getQueueEntryIds()
                 assertFalse(ep102Id in finalQueue)
@@ -295,7 +299,9 @@ class AntennaPodImporterEdgeCasesTest {
                 assertTrue(!shmFile.exists() || shmFile.delete())
                 assertTrue(!walFile.exists() || walFile.delete())
 
-                val report = commitAntennaPodBackup(env.database, walDbFile, nowMs = FIXED_NOW_MS)
+                val report =
+                    commitAntennaPodBackupWithOutcome(env.database, walDbFile, nowMs = FIXED_NOW_MS)
+                        .report
                 assertEquals(1, report.feedsCreated)
                 assertEquals(1, report.episodesCreated)
                 assertEquals(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, report.chaptersImported)
@@ -376,7 +382,13 @@ class AntennaPodImporterEdgeCasesTest {
                     conn.close()
                 }
 
-                val report = commitAntennaPodBackup(env.database, backupFile, nowMs = FIXED_NOW_MS)
+                val report =
+                    commitAntennaPodBackupWithOutcome(
+                            env.database,
+                            backupFile,
+                            nowMs = FIXED_NOW_MS,
+                        )
+                        .report
                 assertEquals(0, report.episodesCreated)
                 assertEquals(1, report.episodesUpdated)
                 assertEquals(0.5, dao.getEntryStateById(existingId)!!.progress, 1e-4)

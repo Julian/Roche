@@ -7,21 +7,6 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 
-internal fun filterInboxEntries(
-    entries: List<InboxEntry>,
-    filter: InboxFilter,
-    searchQuery: String = "",
-    selectedTag: String? = null,
-    selectedFeedId: String? = null,
-    formatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
-): List<InboxEntry> {
-    val normalizedQuery = searchQuery.trim().lowercase()
-    return entries.filter { entry ->
-        matchesScope(entry, filter, selectedTag, selectedFeedId, formatFilter) &&
-            matchesSearchQuery(entry, normalizedQuery)
-    }
-}
-
 internal fun matchesScope(
     entry: InboxEntry,
     filter: InboxFilter,

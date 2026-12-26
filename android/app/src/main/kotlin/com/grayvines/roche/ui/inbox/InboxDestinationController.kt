@@ -792,7 +792,6 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             entriesByTag = retained.byTag,
             hasPrecomputedBuckets = true,
             entryById = effectiveById,
-            readableEntryIds = effectiveById.keys,
             feeds = data.feeds,
             tags = data.tags,
             audioQueueEntryIds = data.audioQueueEntryIds,

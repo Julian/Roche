@@ -44,8 +44,6 @@ import com.grayvines.roche.ui.shell.OfflineUiState
 import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.StarredUiState
-import com.grayvines.roche.ui.shell.computeOfflineEntries
-import com.grayvines.roche.ui.shell.computeStarredEntries
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Before
@@ -377,7 +375,7 @@ class AccessibilityTest {
             offlineState =
                 OfflineUiState(
                     isInitialLoading = false,
-                    offlineEntries = computeOfflineEntries(fx.entries),
+                    offlineEntries = fx.entries.filter { it.isCachedOffline },
                     entryById = fx.entryById,
                     settings = fx.settings,
                 ),
@@ -426,7 +424,7 @@ class AccessibilityTest {
         fun toStarredUiState(): StarredUiState =
             StarredUiState(
                 isInitialLoading = false,
-                starredEntries = computeStarredEntries(entries),
+                starredEntries = entries.filter { it.isFavorite },
                 entryById = entryById,
                 audioQueueEntryIds = audioQueueIds,
                 catalog = catalog,

@@ -124,9 +124,9 @@ class FeedLinkDiscoveryTest {
                 assertFalse(setOf(FEED_ABOUT_POD, FEED_ABOUT_YT) in suggestedPairs)
                 assertTrue(setOf(FEED_BTB_POD, FEED_BTB_YT) in suggestedPairs)
 
-                // applyDiscoveredAutoFeedLinks must skip rejected aboutlogic and only apply BTB.
+                // Local scanSimulcasts must skip rejected aboutlogic and only apply BTB.
                 val mutationsBefore = mutations.get()
-                val created = repo.applyDiscoveredAutoFeedLinks(feeds)
+                val created = repo.scanSimulcasts(feeds).feedLinksCreated
                 assertEquals(1, created)
                 assertEquals(mutationsBefore + 1, mutations.get())
 
@@ -151,35 +151,33 @@ class FeedLinkDiscoveryTest {
         }
 
     @Test
-    fun `applyDiscoveredAutoFeedLinks persists auto links idempotently and populates overview`() =
-        runTest {
-            withDiscoveryDb { db, repo, mutations ->
-                val feeds = seedDiscoveryFeedCatalog(db.dao())
+    fun `scanSimulcasts persists local auto links idempotently and populates overview`() = runTest {
+        withDiscoveryDb { db, repo, mutations ->
+            val feeds = seedDiscoveryFeedCatalog(db.dao())
 
-                val createdFirst = repo.applyDiscoveredAutoFeedLinks(feeds)
-                assertEquals(2, createdFirst)
-                assertEquals(1, mutations.get())
+            val createdFirst = repo.scanSimulcasts(feeds).feedLinksCreated
+            assertEquals(2, createdFirst)
+            assertEquals(1, mutations.get())
 
-                val createdSecond = repo.applyDiscoveredAutoFeedLinks(feeds)
-                assertEquals(0, createdSecond)
-                assertEquals(1, mutations.get())
+            val createdSecond = repo.scanSimulcasts(feeds).feedLinksCreated
+            assertEquals(0, createdSecond)
+            assertEquals(1, mutations.get())
 
-                val overview = repo.loadFeedLinksOverview(feeds)
-                assertEquals(2, overview.links.size)
-                assertTrue(overview.links.all { it.origin == FeedLinkOrigin.AUTO })
-                val aboutLink =
-                    overview.links.first {
-                        setOf(it.feedAId, it.feedBId) == setOf(FEED_ABOUT_POD, FEED_ABOUT_YT)
-                    }
-                assertEquals(FEED_ABOUT_YT, aboutLink.youtubeFeedId)
-                assertFalse(aboutLink.isStaticVideoEnabled)
-                // Active links no longer appear in suggestions.
-                val suggestedPairs =
-                    overview.suggestions.map { setOf(it.feedAId, it.feedBId) }.toSet()
-                assertFalse(setOf(FEED_ABOUT_POD, FEED_ABOUT_YT) in suggestedPairs)
-                assertFalse(setOf(FEED_BTB_POD, FEED_BTB_YT) in suggestedPairs)
-            }
+            val overview = repo.loadFeedLinksOverview(feeds)
+            assertEquals(2, overview.links.size)
+            assertTrue(overview.links.all { it.origin == FeedLinkOrigin.AUTO })
+            val aboutLink =
+                overview.links.first {
+                    setOf(it.feedAId, it.feedBId) == setOf(FEED_ABOUT_POD, FEED_ABOUT_YT)
+                }
+            assertEquals(FEED_ABOUT_YT, aboutLink.youtubeFeedId)
+            assertFalse(aboutLink.isStaticVideoEnabled)
+            // Active links no longer appear in suggestions.
+            val suggestedPairs = overview.suggestions.map { setOf(it.feedAId, it.feedBId) }.toSet()
+            assertFalse(setOf(FEED_ABOUT_POD, FEED_ABOUT_YT) in suggestedPairs)
+            assertFalse(setOf(FEED_BTB_POD, FEED_BTB_YT) in suggestedPairs)
         }
+    }
 
     @Test
     fun `updateFeedLinkStaticVideo toggles staticVideoFeedId and marks row dirty`() = runTest {

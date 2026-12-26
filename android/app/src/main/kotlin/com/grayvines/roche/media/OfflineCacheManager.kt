@@ -64,7 +64,7 @@ internal class OfflineCacheManager(
             serverApi = serverApi,
             publicWebFetcher = publicWebFetcher,
             layout = layout,
-            isServerReachable = isServerReachable,
+            canUseServer = ::canUseServer,
             onServerTransportFailure = onServerTransportFailure,
             evictItemFiles = ::evictCachedItemFilesLocked,
         )

@@ -4,10 +4,12 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 private const val READ_BUFFER_CHARS = 8_192
+private const val STREAM_COPY_BUFFER_BYTES = 16 * 1024
 internal const val DEFAULT_MAX_BOUNDED_TEXT_CHARS = 64 * 1024 * 1024
 private val UNSAFE_FILENAME_REGEX = Regex("""[^a-zA-Z0-9_-]""")
 
@@ -31,6 +33,32 @@ internal fun readBoundedText(
         }
         builder.toString()
     }
+
+/**
+ * Copies [input] into [output] up to [maxBytes], returning the number of bytes copied or `null` if
+ * the stream exceeds [maxBytes]. Does not close [input] or [output].
+ */
+internal fun copyStreamBounded(
+    input: InputStream,
+    output: OutputStream,
+    maxBytes: Long,
+): Long? {
+    if (maxBytes < 0L) return null
+    var totalBytes = 0L
+    val buffer = ByteArray(STREAM_COPY_BUFFER_BYTES)
+    var read = input.read(buffer)
+    while (read != -1) {
+        if (read > 0) {
+            if (read > maxBytes - totalBytes) {
+                return null
+            }
+            totalBytes += read
+            output.write(buffer, 0, read)
+        }
+        read = input.read(buffer)
+    }
+    return totalBytes
+}
 
 /**
  * Atomically replaces [targetFile] with [tempFile], falling back to a non-atomic replace when the

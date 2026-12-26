@@ -2,8 +2,8 @@ package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.WantQueueSort
-import com.grayvines.roche.data.filterInboxEntries
 import com.grayvines.roche.data.matchesInboxFilter
+import com.grayvines.roche.data.matchesScope
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.BoardAdapterType
@@ -71,22 +71,28 @@ class UxConsistencyTest {
 
         assertEquals(
             listOf("v-new"),
-            filterInboxEntries(all, InboxFilter.UNREAD, formatFilter = InboxFormatFilter.VIDEOS)
+            all.filter {
+                    matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.VIDEOS)
+                }
                 .map(InboxEntry::id),
         )
         assertEquals(
             listOf("p-done"),
-            filterInboxEntries(all, InboxFilter.FINISHED, formatFilter = InboxFormatFilter.PAPERS)
+            all.filter {
+                    matchesScope(it, InboxFilter.FINISHED, null, null, InboxFormatFilter.PAPERS)
+                }
                 .map(InboxEntry::id),
         )
         assertEquals(
             listOf("pod-dis"),
-            filterInboxEntries(all, InboxFilter.ARCHIVED, formatFilter = InboxFormatFilter.PODCASTS)
+            all.filter {
+                    matchesScope(it, InboxFilter.ARCHIVED, null, null, InboxFormatFilter.PODCASTS)
+                }
                 .map(InboxEntry::id),
         )
         assertEquals(
             listOf("pod-dis"),
-            filterInboxEntries(all, InboxFilter.ALL, formatFilter = InboxFormatFilter.AUDIO)
+            all.filter { matchesScope(it, InboxFilter.ALL, null, null, InboxFormatFilter.AUDIO) }
                 .map(InboxEntry::id),
         )
         assertTrue(matchesInboxFilter(newVideo, InboxFilter.UNREAD, InboxFormatFilter.VIDEOS))

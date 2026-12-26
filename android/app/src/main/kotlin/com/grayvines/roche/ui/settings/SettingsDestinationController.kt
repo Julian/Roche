@@ -7,8 +7,6 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.ui.shell.DestinationUiEnv
-import com.grayvines.roche.ui.shell.SettingsNavKey
-import com.grayvines.roche.ui.shell.activeSettingsSubpage
 import com.grayvines.roche.ui.shell.computeActiveFeeds
 import com.grayvines.roche.ui.shell.stateInDestination
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +46,6 @@ internal class SettingsDestinationController(private val env: DestinationUiEnv) 
                 env.transientState
                     .map { it.isSyncing to it.localNetworkTier }
                     .distinctUntilChanged(),
-                env.navBackStack.map { it.activeSettingsSubpage }.distinctUntilChanged(),
                 syncRuntimeFlow,
                 ::assembleState,
             )
@@ -59,7 +56,6 @@ internal class SettingsDestinationController(private val env: DestinationUiEnv) 
                     rawSettings = env.currentRawSettings(),
                     data = env.domainStreams.latestSettings,
                     transientSyncTier = local.isSyncing to local.localNetworkTier,
-                    activeSubpage = env.navBackStack.value.activeSettingsSubpage,
                     syncRuntime =
                         SettingsSyncRuntime(
                             syncStatus = env.inboxFeedsFeature.syncStatus.value,
@@ -73,7 +69,6 @@ internal class SettingsDestinationController(private val env: DestinationUiEnv) 
         rawSettings: Settings,
         data: SettingsDomainData?,
         transientSyncTier: Pair<Boolean, NetworkTier>,
-        activeSubpage: SettingsNavKey?,
         syncRuntime: SettingsSyncRuntime,
     ): SettingsUiState {
         val feeds = data?.feeds.orEmpty()
@@ -97,7 +92,6 @@ internal class SettingsDestinationController(private val env: DestinationUiEnv) 
             totalStarredCount = data?.totalStarredCount ?: 0,
             inProgressCount = data?.inProgressCount ?: 0,
             offlineEntryCount = data?.offlineEntryCount ?: 0,
-            activeSubpage = activeSubpage,
         )
     }
 }

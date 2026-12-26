@@ -9,12 +9,12 @@ import com.grayvines.roche.data.boards.BoardDedupKey
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.loadScopedBoardDedupLookup
 import com.grayvines.roche.data.boards.resolveLinkedEntryId
-import com.grayvines.roche.data.catalog.CatalogEntryItem
+import com.grayvines.roche.data.catalog.ComparedMemberStub
 import com.grayvines.roche.data.catalog.DEFAULT_COLLECTION_PAGE_SIZE
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.computeQuantilesWithUncompared
 import com.grayvines.roche.data.catalog.loadSmallCollectionRanked
-import com.grayvines.roche.data.catalog.splitComparedBands
+import com.grayvines.roche.data.catalog.splitComparedStubBands
 import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
@@ -240,20 +240,9 @@ class CatalogScaleAndOnDemandTest {
             assertEquals(1, settlement.neighbors.count { it.entry.id == "song-ete" })
 
             // Near-zero ascending tie-group parity (counterexample where descending diverged)
-            val items =
+            val stubs =
                 listOf("c00", "c01", "c02").map { id ->
-                    CatalogEntryItem(
-                        id = id,
-                        kind = EntryKind.SONG,
-                        title = id,
-                        creators = emptyList(),
-                        url = null,
-                        publishedAt = null,
-                        releaseYear = null,
-                        summary = null,
-                        thumbnailUrl = null,
-                        identifiers = emptyList(),
-                    )
+                    ComparedMemberStub(id = id, kind = EntryKind.SONG, title = id)
                 }
             val scores =
                 mapOf(
@@ -262,7 +251,7 @@ class CatalogScaleAndOnDemandTest {
                     "c02" to EpRankingEngine.Score(mean = -9.30e-6, variance = 0.5),
                 )
             val quantiles = computeQuantilesWithUncompared(scores, uncomparedCount = 10)
-            val bands = splitComparedBands(items, scores, hasUncomparedEntries = true)
+            val bands = splitComparedStubBands(stubs, scores, hasUncomparedEntries = true)
             for (zeroItem in bands.bandZeroCompared) {
                 assertEquals(quantiles.defaultBucket, quantiles.bucketByComparedId[zeroItem.id])
             }

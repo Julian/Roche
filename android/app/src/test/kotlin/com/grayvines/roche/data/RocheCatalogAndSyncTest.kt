@@ -331,7 +331,7 @@ class RocheCatalogAndSyncTest {
 
             // 3. Dismissing (even at 95% progress) and batch Dismiss NEVER log consumption
             repository.inbox.setArchiveStateWithSnapshot("art-skimmed", archived = true)
-            repository.inbox.archiveBatchWithSnapshots(entryIds = listOf("art-bulk"))
+            repository.inbox.archiveBatchWithOutcome(entryIds = listOf("art-bulk"))
             assertTrue(dao.getConsumptionLogsForEntry("art-skimmed").isEmpty())
             assertTrue(dao.getConsumptionLogsForEntry("art-bulk").isEmpty())
 

@@ -327,7 +327,7 @@ class BatchDismissEdgeCasesAndUiLogicTest {
                 env.repository.simulcast.linkEntries("pod-2", "yt-2")
 
                 val snapshots =
-                    env.repository.inbox.archiveBatchWithSnapshots(listOf("pod-1", "pod-2"))
+                    env.repository.inbox.archiveBatchWithOutcome(listOf("pod-1", "pod-2")).snapshots
                 assertEquals(2, snapshots.size)
 
                 // Mark yt-1 dismissed separately too, and finish yt-2 after dismissal.

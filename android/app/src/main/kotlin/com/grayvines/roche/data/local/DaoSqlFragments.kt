@@ -9,7 +9,6 @@ import com.grayvines.roche.model.IN_PROGRESS_MAX_PROGRESS
 import com.grayvines.roche.model.IN_PROGRESS_MIN_PROGRESS
 
 internal const val DEFAULT_FTS_SEARCH_LIMIT = 150
-internal const val DEFAULT_FTS_TOKEN_ID_LIMIT = 600
 internal const val DEFAULT_EXTRA_SEARCH_LIMIT = 50
 
 internal const val ACTIVE_ENTRY_WHERE = "COALESCE(e.mergedIntoId, '') = ''"
@@ -604,8 +603,6 @@ internal const val INBOX_SEARCH_COLUMNS =
 internal const val INBOX_SELECT_LIST_PREFIX = "$INBOX_LIST_COLUMNS$INBOX_FROM_WHERE"
 
 internal const val INBOX_SELECT_FULL_PREFIX = "$INBOX_FULL_COLUMNS$INBOX_FROM_WHERE"
-
-internal const val INBOX_SELECT_SEARCH_PREFIX = "$INBOX_SEARCH_COLUMNS$INBOX_FROM_WHERE"
 
 private const val ACTIVE_PREVIEW_PREDICATE =
     "(es.inboxState = 'unread' OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NULL))"

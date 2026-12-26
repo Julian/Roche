@@ -410,22 +410,6 @@ internal constructor(
             }
         }
 
-    internal suspend fun archiveBatchWithSnapshots(
-        entryIds: List<String>,
-        feedId: String? = null,
-        allUnread: Boolean = false,
-        olderThanDays: Int? = null,
-        cutoffIso: String? = null,
-    ): List<ArchiveStateSnapshot> =
-        archiveBatchWithOutcome(
-                entryIds = entryIds,
-                feedId = feedId,
-                allUnread = allUnread,
-                olderThanDays = olderThanDays,
-                cutoffIso = cutoffIso,
-            )
-            .snapshots
-
     internal suspend fun archiveBatchWithOutcome(
         entryIds: List<String>,
         feedId: String? = null,
@@ -1310,13 +1294,13 @@ internal suspend fun buildWorkspaceTermMatchSpecs(
     allFeeds: List<FeedRow>,
     rawTokens: List<String>,
 ): List<WorkspaceTermMatchSpec> {
-    val matchedFeeds = findMatchingFeedIdsByTitle(allFeeds, rawTokens)
+    val perTermFeedIds = findMatchingFeedIdsByTitle(allFeeds, rawTokens)
     val perTermTagIds = findMatchingTagIdsPerToken(dao.getAllTags(), rawTokens)
     val perTermFallbackIds =
         findMatchingFallbackEntryIdsPerToken(dao.getFallbackFeedTitleRows(), rawTokens)
     return rawTokens.indices.map { index ->
         val rawToken = rawTokens[index]
-        val feedIds = matchedFeeds.perTermFeedIds[index]
+        val feedIds = perTermFeedIds[index]
         WorkspaceTermMatchSpec(
             ftsClause = buildFtsClauseForRawToken(rawToken),
             diaryFtsClause = buildScopedDiaryFtsClauseForRawToken(rawToken),

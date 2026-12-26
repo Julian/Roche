@@ -21,6 +21,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
+import com.grayvines.roche.ui.shell.catalogEntryContextEntryId
 import com.grayvines.roche.ui.shell.catalogEntryContextTarget
 import com.grayvines.roche.ui.shell.clearCatalogContextIfMatching
 import com.grayvines.roche.ui.shell.clearCatalogEntryContext
@@ -97,7 +98,7 @@ class CatalogEntryContextAndMoveTest {
         val opened =
             reduceUiAction(TransientUiState(), MainAction.OpenCatalogEntryContextSheet(target))
         assertEquals(ActiveModalSheet.CatalogEntryContext(target), opened.activeModal)
-        assertEquals("book-dune", opened.catalogEntryContextEntryId)
+        assertEquals("book-dune", opened.activeModal.catalogEntryContextEntryId)
 
         assertNull(opened.activeModal.clearForRemovedEntries(setOf("book-dune"), false))
         assertEquals(
