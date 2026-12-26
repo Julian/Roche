@@ -24,7 +24,7 @@ use crate::{
     },
     db::{CatalogEntry, CollectionSummary, ComparisonRecord},
     ranking::{MAX_FOCUSED_ROUNDS, MAX_K_DEFAULT, MIN_K},
-    service::{RankedEntryRow, RocheService},
+    service::{RankSessionRequest, RankedEntryRow, RocheService},
 };
 
 const RANK_K_COOKIE_NAME: &str = "roche_rank_k";
@@ -263,16 +263,18 @@ pub(in crate::api) async fn rank_session_get(
     let mut session = service
         .catalog()
         .prepare_rank_session(
-            &slug,
-            q.want,
-            focus_clean,
-            q.done,
-            q.random == Some(1),
-            effective_max_rounds,
-            round,
-            skip_count,
-            effective_k,
-            &excluded_tokens,
+            &RankSessionRequest {
+                slug_or_id: &slug,
+                want: q.want,
+                focus_id: focus_clean,
+                done: q.done,
+                random: q.random == Some(1),
+                max_rounds: effective_max_rounds,
+                round,
+                skip_count,
+                effective_k,
+                excluded_tokens: Some(&excluded_tokens),
+            },
             short_cluster_token_slice,
             |cand_ids| is_cluster_ids_covered(cand_ids, &covered_sets),
         )

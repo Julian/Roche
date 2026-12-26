@@ -29,7 +29,8 @@ use crate::{
     db::Feed,
     domain::{FeedType, PodcastFeedSettingsPatch},
     service::{
-        FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService, UpdateFeedInput,
+        CreateFeedInput, FeedBackfillOptions, FeedBackfillResult, FeedService, RocheService,
+        UpdateFeedInput,
     },
 };
 
@@ -126,14 +127,16 @@ pub(super) async fn feeds_create(
     let feed = service
         .feeds()
         .create(
-            req.feed_type,
             source,
-            req.title.as_deref(),
-            req.description.as_deref(),
-            req.include_shorts,
-            req.fetch_full_content,
-            req.show_in_inbox,
-            podcast_settings,
+            CreateFeedInput {
+                feed_type: req.feed_type,
+                title: req.title.as_deref(),
+                description: req.description.as_deref(),
+                include_shorts: req.include_shorts,
+                fetch_full_content: req.fetch_full_content,
+                show_in_inbox: req.show_in_inbox,
+                podcast_settings,
+            },
         )
         .await?;
     if q.background {

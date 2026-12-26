@@ -2529,16 +2529,10 @@ Second paragraph.</media:description>
             db.feeds()
                 .update_with_options(
                     &feed.id,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(true),
-                    None,
-                    None,
-                    None,
-                    None,
+                    crate::db::UpdateFeedParams {
+                        include_shorts: Some(true),
+                        ..crate::db::UpdateFeedParams::default()
+                    },
                 )
                 .await
                 .unwrap()

@@ -722,7 +722,15 @@ impl CatalogRepo<'_> {
             (enriched, kind, title.to_owned())
         };
 
-        let entry_id = Self::upsert_entry_in_tx(&mut tx, &upsert_input, kind, &title, now).await?;
+        let (entry_id, _) = Self::upsert_entry_in_tx(
+            &mut tx,
+            &upsert_input,
+            kind,
+            &title,
+            now,
+            super::UpsertEntryTxOptions::default(),
+        )
+        .await?;
         let persisted_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
             .bind(&entry_id)
             .fetch_one(tx.conn())

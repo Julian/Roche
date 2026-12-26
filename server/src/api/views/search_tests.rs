@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     db::{
         ContentType, CreateFeedParams, Db, FeedType, ItemFilter, ManualItemInput, NewItem,
-        SortOrder, UpsertEntryInput,
+        SortOrder, UpdateFeedParams, UpsertEntryInput,
     },
     domain::{ConsumptionStatus, EntryKind, ItemSortField},
     ingest::OfflineFeedFetcher,
@@ -856,7 +856,13 @@ async fn search_rich_queues_diary_and_list_detail_api_hydrate_feeds_security_and
         )
         .await
         .unwrap();
-    db.feeds().update(&paused_yt.id, None, None, Some(false), None, None).await.unwrap();
+    db.feeds()
+        .update_with_options(
+            &paused_yt.id,
+            UpdateFeedParams { is_active: Some(false), ..UpdateFeedParams::default() },
+        )
+        .await
+        .unwrap();
 
     let manual_pod = db
         .catalog()

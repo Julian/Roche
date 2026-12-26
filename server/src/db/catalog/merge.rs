@@ -149,7 +149,6 @@ impl CatalogRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) async fn fold_live_duplicate_in_tx(
         tx: &mut WriteTx<'_>,
         dup_resolved: &str,
@@ -168,7 +167,68 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        // Backfill missing metadata onto canonical from duplicate
+        let meta_changed =
+            Self::backfill_metadata_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+
+        // Remove duplicate manual collection spec if present (identifiers re-point below)
+        sqlx::query!(
+            "DELETE FROM collection_specs
+             WHERE collection_id = ?
+               AND rule_json IS NULL
+               AND collection_role IN ('list', 'want')",
+            dup_resolved,
+        )
+        .execute(tx.conn())
+        .await?;
+
+        // Re-point all identifiers (preserving multi-valued schemes such as syndicated URLs)
+        sqlx::query!(
+            "UPDATE OR IGNORE entry_identifiers SET entry_id = ? WHERE entry_id = ?",
+            canon_resolved,
+            dup_resolved,
+        )
+        .execute(tx.conn())
+        .await?;
+        sqlx::query!("DELETE FROM entry_identifiers WHERE entry_id = ?", dup_resolved)
+            .execute(tx.conn())
+            .await?;
+
+        Self::migrate_media_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        Self::migrate_content_for_fold_in_tx(tx, dup_resolved, canon_resolved, meta_changed, now)
+            .await?;
+        Self::migrate_state_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        Self::migrate_collections_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        Self::migrate_consumption_logs_for_fold_in_tx(tx, dup_resolved, canon_resolved, now)
+            .await?;
+        Self::migrate_comparisons_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        Self::migrate_generators_for_fold_in_tx(tx, dup_resolved, canon_resolved, now).await?;
+        crate::db::SimulcastRepo::rewrite_links_for_merged_entry_in_tx(
+            tx,
+            dup_resolved,
+            canon_resolved,
+            now,
+        )
+        .await?;
+
+        // Mark duplicate as merged tombstone (`entries_fts_au` removes it from FTS automatically)
+        let dup_tomb_hlc = tx.next_hlc().await?;
+        sqlx::query("UPDATE entries SET merged_into_id = ?, updated_at = ?, hlc = ? WHERE id = ?")
+            .bind(canon_resolved)
+            .bind(now)
+            .bind(&dup_tomb_hlc)
+            .bind(dup_resolved)
+            .execute(tx.conn())
+            .await?;
+
+        Ok(())
+    }
+
+    async fn backfill_metadata_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<bool, sqlx::Error> {
         let dup_row: RawEntryRow =
             sqlx::query_as(concat!("SELECT ", raw_entry_columns!(), " FROM entries WHERE id = ?"))
                 .bind(dup_resolved)
@@ -238,30 +298,15 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        // Remove duplicate manual collection spec if present (identifiers re-point below)
-        sqlx::query!(
-            "DELETE FROM collection_specs
-             WHERE collection_id = ?
-               AND rule_json IS NULL
-               AND collection_role IN ('list', 'want')",
-            dup_resolved,
-        )
-        .execute(tx.conn())
-        .await?;
+        Ok(meta_changed)
+    }
 
-        // Re-point all identifiers (preserving multi-valued schemes such as syndicated URLs)
-        sqlx::query!(
-            "UPDATE OR IGNORE entry_identifiers SET entry_id = ? WHERE entry_id = ?",
-            canon_resolved,
-            dup_resolved,
-        )
-        .execute(tx.conn())
-        .await?;
-        sqlx::query!("DELETE FROM entry_identifiers WHERE entry_id = ?", dup_resolved)
-            .execute(tx.conn())
-            .await?;
-
-        // Migrate `entry_media` (remote audio enclosures, video metadata, and downloaded local files)
+    async fn migrate_media_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let dup_remote_media: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
             "SELECT media_type, remote_url, duration
              FROM entry_media
@@ -317,8 +362,16 @@ impl CatalogRepo<'_> {
         )
         .execute(tx.conn())
         .await?;
+        Ok(())
+    }
 
-        // Merge reader content & state if present
+    async fn migrate_content_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        meta_changed: bool,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let dup_content =
             crate::db::content_codec::select_entry_content_in_tx(tx.conn(), dup_resolved).await?;
         if let Some((dup_html, dup_ct)) = dup_content {
@@ -342,7 +395,15 @@ impl CatalogRepo<'_> {
                 .execute(tx.conn())
                 .await?;
         }
+        Ok(())
+    }
 
+    async fn migrate_state_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let dup_state = sqlx::query!(
             r#"SELECT inbox_state as "inbox_state!",
                       read_at as "read_at?: UtcDateTime",
@@ -403,8 +464,15 @@ impl CatalogRepo<'_> {
                 .execute(tx.conn())
                 .await?;
         }
+        Ok(())
+    }
 
-        // Move collection memberships (both as member and as parent collection)
+    async fn migrate_collections_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         Self::migrate_duplicate_member_collections_in_tx(tx, dup_resolved, canon_resolved).await?;
         sqlx::query!("DELETE FROM collection_entries WHERE entry_id = ?", dup_resolved)
             .execute(tx.conn())
@@ -427,8 +495,15 @@ impl CatalogRepo<'_> {
         sqlx::query!("DELETE FROM collection_entries WHERE collection_id = ?", dup_resolved)
             .execute(tx.conn())
             .await?;
+        Ok(())
+    }
 
-        // Canonicalize auto-completion consumption_log ID if present, then re-point manual logs
+    async fn migrate_consumption_logs_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let dup_auto_id = deterministic_auto_consumption_log_id(dup_resolved);
         let canon_auto_id = deterministic_auto_consumption_log_id(canon_resolved);
         let dup_auto_row = sqlx::query!(
@@ -472,7 +547,15 @@ impl CatalogRepo<'_> {
         .bind(dup_resolved)
         .execute(tx.conn())
         .await?;
+        Ok(())
+    }
 
+    async fn migrate_comparisons_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         // Rewrite comparisons involving `dup_resolved` (in ordering OR scope_collection_id)
         // using new deterministic comparison IDs + causal HLC so additive peer sync converges!
         let comp_rows: Vec<(String, UtcDateTime, Option<String>, String)> = sqlx::query_as(
@@ -529,8 +612,15 @@ impl CatalogRepo<'_> {
                 .await?;
             }
         }
+        Ok(())
+    }
 
-        // Update active generator pointer if needed
+    async fn migrate_generators_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        dup_resolved: &str,
+        canon_resolved: &str,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
         let gen_ptr_hlc = tx.next_hlc().await?;
         sqlx::query(
             "UPDATE collection_generators
@@ -544,7 +634,6 @@ impl CatalogRepo<'_> {
         .execute(tx.conn())
         .await?;
 
-        // Migrate or delete any `collection_generators` row owned by `dup_resolved`
         let dup_gen: Option<(bool, Option<String>, Option<UtcDateTime>)> = sqlx::query_as(
             "SELECT enabled, current_entry_id, drawn_at
              FROM collection_generators
@@ -554,116 +643,112 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        if let Some((dup_enabled, mut dup_cur_entry, mut dup_drawn_at)) = dup_gen {
-            let canon_spec: Option<(CollectionRole, Option<String>)> = sqlx::query_as(
-                "SELECT collection_role, rule_json FROM collection_specs WHERE collection_id = ?",
-            )
-            .bind(canon_resolved)
-            .fetch_optional(tx.conn())
-            .await?;
-            let canon_eligible = canon_spec.is_some_and(|(role, rule_json)| {
-                Self::is_generator_eligible(
-                    canon_resolved,
-                    role,
-                    is_dynamic_rule(rule_json.as_deref()),
-                )
-            });
-            let canon_gen_exists: Option<i64> =
-                sqlx::query_scalar("SELECT 1 FROM collection_generators WHERE collection_id = ?")
-                    .bind(canon_resolved)
-                    .fetch_optional(tx.conn())
-                    .await?;
+        let Some((dup_enabled, dup_cur_entry, dup_drawn_at)) = dup_gen else {
+            return Ok(());
+        };
 
-            sqlx::query("DELETE FROM collection_generators WHERE collection_id = ?")
-                .bind(dup_resolved)
-                .execute(tx.conn())
-                .await?;
-
-            if canon_eligible && canon_gen_exists.is_none() {
-                if let Some(ref cur_id) = dup_cur_entry {
-                    let in_pool: Option<i64> = sqlx::query_scalar(
-                        "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
-                    )
-                    .bind(canon_resolved)
-                    .bind(cur_id)
-                    .fetch_optional(tx.conn())
-                    .await?;
-                    if in_pool.is_none() || Self::is_entry_terminal_in_tx(tx.conn(), cur_id).await?
-                    {
-                        dup_cur_entry = None;
-                        dup_drawn_at = None;
-                    }
-                }
-                if dup_enabled && dup_cur_entry.is_none() {
-                    dup_cur_entry =
-                        Self::draw_random_remaining_in_tx(tx.conn(), canon_resolved).await?;
-                    dup_drawn_at = dup_cur_entry.as_ref().map(|_| now);
-                }
-                SyncRepo::clear_tombstone(
-                    tx.conn(),
-                    ActivityEntityType::CollectionGenerator,
-                    canon_resolved,
-                )
-                .await?;
-                let migrated_gen_hlc = tx.next_hlc().await?;
-                sqlx::query(
-                    "INSERT INTO collection_generators
-                     (collection_id, enabled, current_entry_id, drawn_at, updated_at, hlc)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-                )
-                .bind(canon_resolved)
-                .bind(dup_enabled)
-                .bind(dup_cur_entry.as_deref())
-                .bind(dup_drawn_at)
-                .bind(now)
-                .bind(&migrated_gen_hlc)
-                .execute(tx.conn())
-                .await?;
-            } else {
-                SyncRepo::record_tombstone(
-                    tx,
-                    ActivityEntityType::CollectionGenerator,
-                    dup_resolved,
-                    now,
-                )
-                .await?;
-                // Ensure canonical's existing generator HLC strictly exceeds `dup_resolved`'s
-                // tombstone HLC via the next causal HLC tick (same ms, counter + 1).
-                if canon_gen_exists.is_some() {
-                    let bump_hlc = tx.next_hlc().await?;
-                    sqlx::query(
-                        "UPDATE collection_generators
-                         SET updated_at = ?, hlc = ?
-                         WHERE collection_id = ?",
-                    )
-                    .bind(now)
-                    .bind(&bump_hlc)
-                    .bind(canon_resolved)
-                    .execute(tx.conn())
-                    .await?;
-                }
-            }
-        }
-
-        // Rewrite non-destructive simulcast links (`entry_links` and `feed_links`) onto canonical
-        crate::db::SimulcastRepo::rewrite_links_for_merged_entry_in_tx(
-            tx,
-            dup_resolved,
-            canon_resolved,
-            now,
+        let canon_spec: Option<(CollectionRole, Option<String>)> = sqlx::query_as(
+            "SELECT collection_role, rule_json FROM collection_specs WHERE collection_id = ?",
         )
+        .bind(canon_resolved)
+        .fetch_optional(tx.conn())
         .await?;
+        let canon_eligible = canon_spec.is_some_and(|(role, rule_json)| {
+            Self::is_generator_eligible(canon_resolved, role, is_dynamic_rule(rule_json.as_deref()))
+        });
+        let canon_gen_exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM collection_generators WHERE collection_id = ?")
+                .bind(canon_resolved)
+                .fetch_optional(tx.conn())
+                .await?;
 
-        // Mark duplicate as merged tombstone (`entries_fts_au` removes it from FTS automatically)
-        let dup_tomb_hlc = tx.next_hlc().await?;
-        sqlx::query("UPDATE entries SET merged_into_id = ?, updated_at = ?, hlc = ? WHERE id = ?")
-            .bind(canon_resolved)
-            .bind(now)
-            .bind(&dup_tomb_hlc)
+        sqlx::query("DELETE FROM collection_generators WHERE collection_id = ?")
             .bind(dup_resolved)
             .execute(tx.conn())
             .await?;
 
+        if canon_eligible && canon_gen_exists.is_none() {
+            Self::transfer_owned_generator_for_fold_in_tx(
+                tx,
+                canon_resolved,
+                dup_enabled,
+                dup_cur_entry,
+                dup_drawn_at,
+                now,
+            )
+            .await?;
+        } else {
+            SyncRepo::record_tombstone(
+                tx,
+                ActivityEntityType::CollectionGenerator,
+                dup_resolved,
+                now,
+            )
+            .await?;
+            // Ensure canonical's existing generator HLC strictly exceeds `dup_resolved`'s
+            // tombstone HLC via the next causal HLC tick (same ms, counter + 1).
+            if canon_gen_exists.is_some() {
+                let bump_hlc = tx.next_hlc().await?;
+                sqlx::query(
+                    "UPDATE collection_generators
+                     SET updated_at = ?, hlc = ?
+                     WHERE collection_id = ?",
+                )
+                .bind(now)
+                .bind(&bump_hlc)
+                .bind(canon_resolved)
+                .execute(tx.conn())
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn transfer_owned_generator_for_fold_in_tx(
+        tx: &mut WriteTx<'_>,
+        canon_resolved: &str,
+        enabled: bool,
+        mut current_entry_id: Option<String>,
+        mut drawn_at: Option<UtcDateTime>,
+        now: UtcDateTime,
+    ) -> std::result::Result<(), sqlx::Error> {
+        if let Some(ref cur_id) = current_entry_id {
+            let in_pool: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+            )
+            .bind(canon_resolved)
+            .bind(cur_id)
+            .fetch_optional(tx.conn())
+            .await?;
+            if in_pool.is_none() || Self::is_entry_terminal_in_tx(tx.conn(), cur_id).await? {
+                current_entry_id = None;
+                drawn_at = None;
+            }
+        }
+        if enabled && current_entry_id.is_none() {
+            current_entry_id = Self::draw_random_remaining_in_tx(tx.conn(), canon_resolved).await?;
+            drawn_at = current_entry_id.as_ref().map(|_| now);
+        }
+        SyncRepo::clear_tombstone(
+            tx.conn(),
+            ActivityEntityType::CollectionGenerator,
+            canon_resolved,
+        )
+        .await?;
+        let migrated_gen_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "INSERT INTO collection_generators
+             (collection_id, enabled, current_entry_id, drawn_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(canon_resolved)
+        .bind(enabled)
+        .bind(current_entry_id.as_deref())
+        .bind(drawn_at)
+        .bind(now)
+        .bind(&migrated_gen_hlc)
+        .execute(tx.conn())
+        .await?;
         Ok(())
     }
 

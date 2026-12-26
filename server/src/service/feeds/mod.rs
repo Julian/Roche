@@ -14,7 +14,7 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    db::{CreateFeedParams, Feed},
+    db::{CreateFeedParams, Feed, UpdateFeedParams},
     domain::{FeedType, PodcastFeedSettingsPatch},
     feeds::{FeedSource, is_placeholder_feed_title, is_url_placeholder_feed_title},
     ingest::{FeedIngester, PollOutcome},
@@ -22,6 +22,17 @@ use crate::{
 };
 
 pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
+
+#[derive(Debug, Default, Clone)]
+pub struct CreateFeedInput<'a> {
+    pub feed_type: FeedType,
+    pub title: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub include_shorts: Option<bool>,
+    pub fetch_full_content: Option<bool>,
+    pub show_in_inbox: Option<bool>,
+    pub podcast_settings: Option<PodcastFeedSettingsPatch>,
+}
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "UpdateFeedRequest"))]
@@ -140,18 +151,20 @@ impl FeedService<'_> {
             .map_err(|err| map_source_url_error(&err, "Invalid feed URL", "Invalid feed URL"))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
-        feed_type: FeedType,
         source: FeedSource,
-        title: Option<&str>,
-        description: Option<&str>,
-        include_shorts: Option<bool>,
-        fetch_full_content: Option<bool>,
-        show_in_inbox: Option<bool>,
-        podcast_settings: Option<PodcastFeedSettingsPatch>,
+        input: CreateFeedInput<'_>,
     ) -> Result<Feed, AppError> {
+        let CreateFeedInput {
+            feed_type,
+            title,
+            description,
+            include_shorts,
+            fetch_full_content,
+            show_in_inbox,
+            podcast_settings,
+        } = input;
         let validated_podcast_settings = podcast_settings
             .map(PodcastFeedSettingsPatch::validate_and_normalize)
             .transpose()
@@ -312,16 +325,18 @@ impl FeedService<'_> {
         if !repo
             .update_with_options(
                 id,
-                effective_title,
-                poll_interval,
-                is_active,
-                feed_type,
-                validated_url.as_ref(),
-                include_shorts,
-                fetch_full_content,
-                show_in_inbox,
-                discovered_avatar.as_deref(),
-                validated_podcast_settings.as_ref(),
+                UpdateFeedParams {
+                    title: effective_title,
+                    poll_interval,
+                    is_active,
+                    feed_type,
+                    url: validated_url.as_ref(),
+                    include_shorts,
+                    fetch_full_content,
+                    show_in_inbox,
+                    thumbnail_url: discovered_avatar.as_deref(),
+                    podcast_settings: validated_podcast_settings.as_ref(),
+                },
             )
             .await?
         {

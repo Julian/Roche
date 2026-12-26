@@ -878,19 +878,14 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
     assert_eq!(cache.component_solve_count(), 1);
 
     // 2. Preparing an `artists` rank session solves ONLY the artist component (2 total solves).
-    let empty_excluded = HashSet::new();
     let sess1 = svc
         .prepare_rank_session(
-            "artists",
-            false,
-            None,
-            false,
-            false,
-            5,
-            0,
-            0,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "artists",
+                max_rounds: 5,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -908,16 +903,13 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
         .unwrap();
     let sess2 = svc
         .prepare_rank_session(
-            "artists",
-            false,
-            None,
-            false,
-            false,
-            5,
-            1,
-            0,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "artists",
+                max_rounds: 5,
+                round: 1,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -935,16 +927,12 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
     assert!(svc.repo().delete_comparison(&new_comp.id).await.unwrap());
     let sess3 = svc
         .prepare_rank_session(
-            "artists",
-            false,
-            None,
-            false,
-            false,
-            5,
-            0,
-            0,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "artists",
+                max_rounds: 5,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -979,21 +967,17 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     svc.append_comparison(None, &[vec![ids[0].clone()], vec![ids[4].clone()]], None).await.unwrap();
 
     let full = svc.get_ranked_collection("books", false).await.unwrap();
-    let empty_excluded = HashSet::new();
 
     for expected_row in &full.rows {
         let sess = svc
             .prepare_rank_session(
-                "books",
-                false,
-                Some(&expected_row.entry.id),
-                false,
-                false,
-                5,
-                0,
-                0,
-                5,
-                &empty_excluded,
+                &RankSessionRequest {
+                    slug_or_id: "books",
+                    focus_id: Some(&expected_row.entry.id),
+                    max_rounds: 5,
+                    effective_k: 5,
+                    ..RankSessionRequest::default()
+                },
                 |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
                 |_| false,
             )
@@ -1014,16 +998,13 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     // Missing focus ID reports `focus_missing = true` and yields an empty settled cluster.
     let missing = svc
         .prepare_rank_session(
-            "books",
-            false,
-            Some("nonexistent-entry-id"),
-            false,
-            false,
-            5,
-            0,
-            0,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "books",
+                focus_id: Some("nonexistent-entry-id"),
+                max_rounds: 5,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -1036,16 +1017,14 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     // Large `skip` in random mode saturates safely without overflowing.
     let random_max_skip = svc
         .prepare_rank_session(
-            "books",
-            false,
-            None,
-            false,
-            true,
-            5,
-            0,
-            usize::MAX,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "books",
+                random: true,
+                max_rounds: 5,
+                skip_count: usize::MAX,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -1058,16 +1037,13 @@ async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     let fresh_svc = CatalogService::with_cache(&db, &fresh_cache);
     let done_sess = fresh_svc
         .prepare_rank_session(
-            "books",
-            false,
-            None,
-            true,
-            false,
-            5,
-            0,
-            0,
-            5,
-            &empty_excluded,
+            &RankSessionRequest {
+                slug_or_id: "books",
+                done: true,
+                max_rounds: 5,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
             |id| id.char_indices().nth(8).map_or(id, |(idx, _)| &id[..idx]),
             |_| false,
         )
@@ -2128,16 +2104,13 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
 
     let session = svc
         .prepare_rank_session(
-            "albums",
-            false,
-            Some(&unstarted.id),
-            false,
-            false,
-            3,
-            0,
-            0,
-            3,
-            &HashSet::new(),
+            &RankSessionRequest {
+                slug_or_id: "albums",
+                focus_id: Some(&unstarted.id),
+                max_rounds: 3,
+                effective_k: 3,
+                ..RankSessionRequest::default()
+            },
             |s| s,
             |_| false,
         )

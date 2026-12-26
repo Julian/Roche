@@ -2887,14 +2887,17 @@ impl SyncRepo<'_> {
             parent_collection_id: None,
             parent_position: None,
         };
-        let (created_id, db_created) = CatalogRepo::upsert_entry_with_created_in_tx(
+        let (created_id, db_created) = CatalogRepo::upsert_entry_in_tx(
             tx,
             &upsert_input,
             params.target.target_kind,
             params.target.final_title,
             params.clamped_updated,
-            params.clamped_created,
-            Some(params.target.entry_hlc),
+            crate::db::UpsertEntryTxOptions {
+                explicit_created_at: params.clamped_created,
+                explicit_hlc: Some(params.target.entry_hlc),
+                ..crate::db::UpsertEntryTxOptions::default()
+            },
         )
         .await?;
         let omit_shared_url_ident = entries_core::should_preserve_omitted_url_identity(

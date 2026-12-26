@@ -18,7 +18,7 @@ mod tests;
 #[cfg(test)]
 pub use collections::derive_manual_collection_slug_and_id;
 pub use consumption::{SyncedConsumptionLog, remove_from_want_queues_in_tx};
-pub use entries::CatalogSearchOptions;
+pub use entries::{CatalogSearchOptions, UpsertEntryTxOptions};
 pub use models::{
     ActiveStartedEntry, BatchCollectionInput, CatalogBatchInput, CatalogBatchResult, CatalogEntry,
     CollectionGeneratorState, CollectionSummary, ComparedMemberStub, ComparisonRecord,

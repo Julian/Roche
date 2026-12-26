@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     db::{Board, BoardItemState},
-    service::{BoardItemsPage, CreateBoardInput, RocheService},
+    service::{BoardItemsPage, CreateBoardInput, ListBoardItemsParams, RocheService},
 };
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +72,19 @@ pub(super) struct BoardItemsQuery {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     live_offset: Option<usize>,
+}
+
+impl From<BoardItemsQuery> for ListBoardItemsParams {
+    fn from(q: BoardItemsQuery) -> Self {
+        Self {
+            page: q.page,
+            per_page: q.per_page,
+            include_dismissed: q.include_dismissed.unwrap_or(false),
+            dismissed_only: q.dismissed_only.unwrap_or(false),
+            live_more: q.live_more.unwrap_or(false),
+            live_offset: q.live_offset,
+        }
+    }
 }
 
 pub(super) async fn boards_list(
@@ -146,18 +159,7 @@ pub(super) async fn boards_items(
     ProblemPath(id): ProblemPath<String>,
     ProblemQuery(query): ProblemQuery<BoardItemsQuery>,
 ) -> Result<Json<BoardItemsPagePayload>, ApiError> {
-    let mut page = service
-        .boards()
-        .list_items(
-            &id,
-            query.page,
-            query.per_page,
-            query.include_dismissed.unwrap_or(false),
-            query.dismissed_only.unwrap_or(false),
-            query.live_more.unwrap_or(false),
-            query.live_offset,
-        )
-        .await?;
+    let mut page = service.boards().list_items(&id, query.into()).await?;
     let board_title_plain = strip_inline_math_delimiters(&page.board.title);
     let title_plain = render_title_plain_map(
         page.items.iter().map(|i| (i.external_id.as_str(), i.title.as_str())),

@@ -167,7 +167,15 @@ impl CatalogRepo<'_> {
         let now = now_utc();
         let event_ts = ts.unwrap_or(now);
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let entry_id = Self::upsert_entry_in_tx(&mut tx, input, kind, title, now).await?;
+        let (entry_id, _) = Self::upsert_entry_in_tx(
+            &mut tx,
+            input,
+            kind,
+            title,
+            now,
+            super::UpsertEntryTxOptions::default(),
+        )
+        .await?;
         let (log_id, canon_id) =
             Self::log_consumption_in_tx(&mut tx, &entry_id, status, notes, event_ts, now).await?;
         tx.commit().await?;

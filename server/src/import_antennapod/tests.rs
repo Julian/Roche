@@ -516,16 +516,10 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     db.feeds()
         .update_with_options(
             &f1.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&custom_patch),
+            crate::db::UpdateFeedParams {
+                podcast_settings: Some(&custom_patch),
+                ..crate::db::UpdateFeedParams::default()
+            },
         )
         .await
         .unwrap();

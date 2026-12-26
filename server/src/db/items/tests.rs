@@ -1459,16 +1459,10 @@ async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed()
         db.feeds()
             .update_with_options(
                 &hidden_feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
+                crate::db::UpdateFeedParams {
+                    show_in_inbox: Some(true),
+                    ..crate::db::UpdateFeedParams::default()
+                },
             )
             .await
             .unwrap()

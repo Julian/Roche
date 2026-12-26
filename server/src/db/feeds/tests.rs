@@ -4,7 +4,7 @@ use url::Url;
 use crate::{
     db::{
         ConsumptionStatus, ContentType, CreateFeedParams, Db, EntryKind, FeedType, NewItem,
-        PollBatch, PollItemCandidate,
+        PollBatch, PollItemCandidate, UpdateFeedParams,
     },
     domain::OpmlOutline,
 };
@@ -294,6 +294,23 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
     let feed =
         db.feeds().create(FeedType::Rss, &feed_url, Some("Hybrid Feed"), None).await.unwrap();
 
+    let mk_item =
+        |title: &str, url: &str, audio: Option<(&str, i64)>, ct: ContentType| PollItemCandidate {
+            title: title.to_owned(),
+            url: Url::parse(url).unwrap(),
+            guid: None,
+            creators: Vec::new(),
+            published_at: None,
+            summary: title.to_owned(),
+            content_html: Some(format!("<p>{title}</p>")),
+            thumbnail_url: None,
+            audio_url: audio.map(|(u, _)| u.to_owned()),
+            video_url: None,
+            duration: audio.map(|(_, d)| d),
+            podcast_meta: None,
+            content_type: ct,
+            has_shared_url: false,
+        };
     let batch = PollBatch {
         title: Some("Hybrid Feed".to_owned()),
         description: None,
@@ -301,54 +318,19 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
         site_url: None,
         feed_thumbnail_url: None,
         items: vec![
-            PollItemCandidate {
-                title: "Plain Text".to_owned(),
-                url: Url::parse("https://hybrid.example.com/text").unwrap(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: "Text".to_owned(),
-                content_html: Some("<p>Text</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: None,
-                video_url: None,
-                duration: None,
-                podcast_meta: None,
-                content_type: ContentType::Article,
-                has_shared_url: false,
-            },
-            PollItemCandidate {
-                title: "Narrated Essay".to_owned(),
-                url: Url::parse("https://hybrid.example.com/audio-post").unwrap(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: "Narrated".to_owned(),
-                content_html: Some("<p>Narrated</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: Some("https://cdn.hybrid.example.com/post.mp3".to_owned()),
-                video_url: None,
-                duration: Some(1200),
-                podcast_meta: None,
-                content_type: ContentType::Article,
-                has_shared_url: false,
-            },
-            PollItemCandidate {
-                title: "Video With Audio Track".to_owned(),
-                url: Url::parse("https://youtube.com/watch?v=abc123def45").unwrap(),
-                guid: None,
-                creators: Vec::new(),
-                published_at: None,
-                summary: "Video".to_owned(),
-                content_html: Some("<p>Video</p>".to_owned()),
-                thumbnail_url: None,
-                audio_url: Some("https://cdn.hybrid.example.com/video-audio.mp3".to_owned()),
-                video_url: None,
-                duration: Some(600),
-                podcast_meta: None,
-                content_type: ContentType::Video,
-                has_shared_url: false,
-            },
+            mk_item("Plain Text", "https://hybrid.example.com/text", None, ContentType::Article),
+            mk_item(
+                "Narrated Essay",
+                "https://hybrid.example.com/audio-post",
+                Some(("https://cdn.hybrid.example.com/post.mp3", 1200)),
+                ContentType::Article,
+            ),
+            mk_item(
+                "Video With Audio Track",
+                "https://youtube.com/watch?v=abc123def45",
+                Some(("https://cdn.hybrid.example.com/video-audio.mp3", 600)),
+                ContentType::Video,
+            ),
         ],
     };
     let inserted = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap();
@@ -358,7 +340,16 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
 
     // Toggle RSS -> Podcast
     assert!(
-        db.feeds().update(&feed.id, None, None, None, Some(FeedType::Podcast), None).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams {
+                    feed_type: Some(FeedType::Podcast),
+                    ..UpdateFeedParams::default()
+                },
+            )
+            .await
+            .unwrap()
     );
     assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().feed_type, FeedType::Podcast);
     assert_eq!(db.catalog().get_entry(&feed.id).await.unwrap().unwrap().kind, EntryKind::Podcast);
@@ -380,7 +371,13 @@ async fn test_toggle_feed_type_rss_podcast_reclassifies_audio_items_only() {
 
     // Toggle Podcast -> RSS: preserves audio_url + duration while reverting to Article
     assert!(
-        db.feeds().update(&feed.id, None, None, None, Some(FeedType::Rss), None).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { feed_type: Some(FeedType::Rss), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
     );
     assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().feed_type, FeedType::Rss);
     assert_eq!(
@@ -542,7 +539,15 @@ async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_
     );
 
     // Update feed URL: preserves collection_id, clears poll state & error, updates identifier, migrates tombstone.
-    assert!(db.feeds().update(&feed.id, None, None, None, None, Some(&new_url)).await.unwrap());
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { url: Some(&new_url), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
+    );
     let updated = db.feeds().get(&feed.id).await.unwrap().unwrap();
     assert_eq!(updated.id, feed.id);
     assert_eq!(updated.url, new_url);
@@ -575,7 +580,10 @@ async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_
     // Updating other_feed to new_url fails with DbError::Conflict.
     let conflict = db
         .feeds()
-        .update(&other_feed.id, None, None, None, None, Some(&new_url))
+        .update_with_options(
+            &other_feed.id,
+            UpdateFeedParams { url: Some(&new_url), ..UpdateFeedParams::default() },
+        )
         .await
         .unwrap_err();
     assert!(matches!(conflict, crate::db::DbError::Conflict(_)));
@@ -910,16 +918,7 @@ async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist
         .feeds()
         .update_with_options(
             &created.id,
-            None,
-            None,
-            None,
-            None,
-            Some(&second_channel_url),
-            None,
-            None,
-            None,
-            None,
-            None,
+            UpdateFeedParams { url: Some(&second_channel_url), ..UpdateFeedParams::default() },
         )
         .await
         .unwrap();
@@ -940,16 +939,7 @@ async fn test_feed_thumbnail_url_returned_and_cleared_on_url_change_and_playlist
         .feeds()
         .update_with_options(
             &created.id,
-            None,
-            None,
-            None,
-            None,
-            Some(&playlist_url),
-            None,
-            None,
-            None,
-            None,
-            None,
+            UpdateFeedParams { url: Some(&playlist_url), ..UpdateFeedParams::default() },
         )
         .await
         .unwrap();
@@ -1199,7 +1189,15 @@ async fn test_update_url_change_and_placeholder_healing_edge_cases() {
         .execute(db.pool())
         .await
         .unwrap();
-    assert!(db.feeds().update(&feed.id, None, None, None, None, Some(&new_url)).await.unwrap());
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { url: Some(&new_url), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
+    );
     let after_url_change = db.feeds().get(&feed.id).await.unwrap().unwrap();
     assert_eq!(after_url_change.url, new_url);
     assert_eq!(after_url_change.title, None);
@@ -1213,7 +1211,13 @@ async fn test_update_url_change_and_placeholder_healing_edge_cases() {
 
     // 2. Updating a feed with a URL-placeholder title does not lock the URL into feed_title
     assert!(
-        db.feeds().update(&feed.id, Some(new_url.as_str()), None, None, None, None).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { title: Some(new_url.as_str()), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
     );
     assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().title, None);
 
@@ -1456,7 +1460,13 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
 
     // 4. [B6] Podcast -> RSS demotes video podcast episode; RSS -> Podcast promotes it back
     assert!(
-        db.feeds().update(&vid_feed.id, None, None, None, Some(FeedType::Rss), None).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &vid_feed.id,
+                UpdateFeedParams { feed_type: Some(FeedType::Rss), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
     );
     let demoted = db.items().get(vid_ep_id).await.unwrap().unwrap();
     assert_eq!(demoted.entry_kind, EntryKind::Article);
@@ -1464,7 +1474,13 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
 
     assert!(
         db.feeds()
-            .update(&vid_feed.id, None, None, None, Some(FeedType::Podcast), None)
+            .update_with_options(
+                &vid_feed.id,
+                UpdateFeedParams {
+                    feed_type: Some(FeedType::Podcast),
+                    ..UpdateFeedParams::default()
+                },
+            )
             .await
             .unwrap()
     );
@@ -1558,16 +1574,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
     db.feeds()
         .update_with_options(
             &feed.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&tighten),
+            UpdateFeedParams { podcast_settings: Some(&tighten), ..UpdateFeedParams::default() },
         )
         .await
         .unwrap();
@@ -1601,16 +1608,7 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
     db.feeds()
         .update_with_options(
             &feed.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&relax),
+            UpdateFeedParams { podcast_settings: Some(&relax), ..UpdateFeedParams::default() },
         )
         .await
         .unwrap();
@@ -1676,16 +1674,10 @@ async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap(
     db.feeds()
         .update_with_options(
             &feed.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&bottom_patch),
+            UpdateFeedParams {
+                podcast_settings: Some(&bottom_patch),
+                ..UpdateFeedParams::default()
+            },
         )
         .await
         .unwrap();
@@ -1934,7 +1926,13 @@ async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
     // 5. Updating feed URL clears stale site_url
     let moved_url = Url::parse("https://moved.example.net/atom.xml").unwrap();
     assert!(
-        db.feeds().update(&poll_feed.id, None, None, None, None, Some(&moved_url)).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &poll_feed.id,
+                UpdateFeedParams { url: Some(&moved_url), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
     );
     let moved = db.feeds().get(&poll_feed.id).await.unwrap().unwrap();
     assert_eq!(moved.site_url, None);
@@ -2007,16 +2005,7 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
         db.feeds()
             .update_with_options(
                 &feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
+                UpdateFeedParams { show_in_inbox: Some(true), ..UpdateFeedParams::default() },
             )
             .await
             .unwrap()
@@ -2645,16 +2634,10 @@ async fn test_podcast_volume_boost_crud_check_constraint_and_sync_seq_trigger() 
             db.feeds()
                 .update_with_options(
                     feed_id,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(&patch),
+                    UpdateFeedParams {
+                        podcast_settings: Some(&patch),
+                        ..UpdateFeedParams::default()
+                    },
                 )
                 .await
                 .unwrap()

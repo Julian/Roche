@@ -11,8 +11,8 @@ use crate::{
     db::Feed,
     domain::{FeedType, NewEpisodesAction, PodcastFeedSettingsPatch, VolumeBoost},
     service::{
-        AppError, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
-        FeedService, RocheService,
+        AppError, CreateFeedInput, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport,
+        FeedBackfillOptions, FeedService, RocheService,
     },
     util::terminal::sanitize_terminal_text,
 };
@@ -145,12 +145,15 @@ async fn run_feeds_action_checked(
         } => {
             let collected = collect_feed_sources(sources, file.as_deref()).await?;
             let opts = FeedAddOptions {
-                requested_type: feed_type.map_or_default(FeedType::from),
-                title: title.as_deref(),
-                description: description.as_deref(),
-                include_shorts: include_shorts.then_some(true),
-                fetch_full_content: fetch_full_content.then_some(true),
-                show_in_inbox: hide_from_inbox.then_some(false),
+                input: CreateFeedInput {
+                    feed_type: feed_type.map_or_default(FeedType::from),
+                    title: title.as_deref(),
+                    description: description.as_deref(),
+                    include_shorts: include_shorts.then_some(true),
+                    fetch_full_content: fetch_full_content.then_some(true),
+                    show_in_inbox: hide_from_inbox.then_some(false),
+                    podcast_settings: None,
+                },
                 json,
             };
             run_feeds_add(service, collected, &opts, poll).await
@@ -343,12 +346,7 @@ async fn run_feeds_list(
 }
 
 struct FeedAddOptions<'a> {
-    requested_type: FeedType,
-    title: Option<&'a str>,
-    description: Option<&'a str>,
-    include_shorts: Option<bool>,
-    fetch_full_content: Option<bool>,
-    show_in_inbox: Option<bool>,
+    input: CreateFeedInput<'a>,
     json: bool,
 }
 
@@ -372,20 +370,7 @@ async fn add_single_feed_source(
         }
     };
 
-    match service
-        .feeds()
-        .create(
-            opts.requested_type,
-            parsed,
-            opts.title,
-            opts.description,
-            opts.include_shorts,
-            opts.fetch_full_content,
-            opts.show_in_inbox,
-            None,
-        )
-        .await
-    {
+    match service.feeds().create(parsed, opts.input.clone()).await {
         Ok(feed) => {
             if !opts.json {
                 let display =
@@ -449,7 +434,7 @@ async fn run_feeds_add(
     opts: &FeedAddOptions<'_>,
     poll: bool,
 ) -> anyhow::Result<()> {
-    if sources.len() > 1 && (opts.title.is_some() || opts.description.is_some()) {
+    if sources.len() > 1 && (opts.input.title.is_some() || opts.input.description.is_some()) {
         anyhow::bail!("--title and --description can only be used when adding a single feed");
     }
 

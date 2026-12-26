@@ -36,6 +36,106 @@ pub struct CatalogSearchOptions {
     pub exclude_subscribed_feeds: bool,
 }
 
+/// Optional transaction-level overrides for [`CatalogRepo::upsert_entry_in_tx`].
+#[derive(Default)]
+pub struct UpsertEntryTxOptions<'a> {
+    pub explicit_created_at: Option<UtcDateTime>,
+    pub explicit_hlc: Option<&'a str>,
+    pub cache: Option<&'a mut BatchTxCache>,
+}
+
+struct PreparedUpsertEntry<'a> {
+    kind: EntryKind,
+    title: &'a str,
+    clean_creators: Vec<String>,
+    clean_url: Option<&'a str>,
+    omit_shared_url_ident: bool,
+    normalized_idents: Vec<EntryIdentifier>,
+    creators_json: String,
+    metadata_json: String,
+    clean_summary: Option<&'a str>,
+    clean_thumb: Option<&'a str>,
+    effective_release_year: Option<i32>,
+}
+
+fn prepare_upsert_entry<'a>(
+    input: &'a UpsertEntryInput,
+    kind: EntryKind,
+    title: &'a str,
+) -> DbResult<PreparedUpsertEntry<'a>> {
+    let clean_creators: Vec<String> = input
+        .creators
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let clean_url = input.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let omit_shared_url_ident =
+        entries_core::should_preserve_omitted_url_identity(kind, &input.identifiers);
+    let mut normalized_idents: Vec<EntryIdentifier> = Vec::new();
+    let mut seen_idents: HashSet<(String, String)> = HashSet::new();
+    if let Some(u) = clean_url {
+        if !omit_shared_url_ident {
+            let val = normalize_identifier_value(kind, "url", u);
+            if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
+                normalized_idents.push(EntryIdentifier { scheme: "url".to_owned(), value: val });
+            }
+        }
+        if let Some(arxiv_id) = crate::util::media_urls::extract_arxiv_id(u) {
+            let norm_arxiv = normalize_identifier_value(kind, "arxiv", &arxiv_id);
+            if !norm_arxiv.is_empty()
+                && seen_idents.insert(("arxiv".to_owned(), norm_arxiv.clone()))
+            {
+                normalized_idents
+                    .push(EntryIdentifier { scheme: "arxiv".to_owned(), value: norm_arxiv });
+            }
+        }
+    }
+    for ident in &input.identifiers {
+        let scheme = normalize_identifier_scheme(&ident.scheme);
+        if matches!(scheme.as_str(), "slug" | "tag" | "feed_url") {
+            return Err(DbError::InvalidInput(format!(
+                "Identifier scheme '{scheme}' is reserved for internal collections and feeds"
+            )));
+        }
+        let val = normalize_identifier_value(kind, &scheme, &ident.value);
+        if !scheme.is_empty()
+            && !val.is_empty()
+            && seen_idents.insert((scheme.clone(), val.clone()))
+        {
+            normalized_idents.push(EntryIdentifier { scheme, value: val });
+        }
+    }
+
+    let creators_json = serde_json::to_string(&clean_creators).unwrap_or_else(|_| "[]".to_owned());
+    let metadata_json = input
+        .metadata
+        .as_ref()
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_else(|| "{}".to_owned());
+    let clean_summary = input.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let clean_thumb = input.thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let effective_release_year =
+        input.release_year.or_else(|| input.published_at.map(UtcDateTime::year));
+
+    Ok(PreparedUpsertEntry {
+        kind,
+        title,
+        clean_creators,
+        clean_url,
+        omit_shared_url_ident,
+        normalized_idents,
+        creators_json,
+        metadata_json,
+        clean_summary,
+        clean_thumb,
+        effective_release_year,
+    })
+}
+
 /// Controls how [`CatalogRepo::apply_media_art_enrichment_with_policy`] interacts with user-edited
 /// entries (`metadata_json.edited_hlc`) and existing usable artwork URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,7 +734,15 @@ impl CatalogRepo<'_> {
 
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let entry_id = Self::upsert_entry_in_tx(&mut tx, input, kind, title, now).await?;
+        let (entry_id, _) = Self::upsert_entry_in_tx(
+            &mut tx,
+            input,
+            kind,
+            title,
+            now,
+            UpsertEntryTxOptions::default(),
+        )
+        .await?;
         tx.commit().await?;
 
         self.get_entry(&entry_id)
@@ -1395,115 +1503,63 @@ impl CatalogRepo<'_> {
         kind: EntryKind,
         title: &str,
         now: UtcDateTime,
-    ) -> DbResult<String> {
-        let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
-            tx, input, kind, title, now, None, None, None,
-        )
-        .await?;
-        Ok(id)
-    }
-
-    pub(super) async fn upsert_entry_cached_in_tx(
-        tx: &mut WriteTx<'_>,
-        input: &UpsertEntryInput,
-        kind: EntryKind,
-        title: &str,
-        now: UtcDateTime,
-        cache: Option<&mut BatchTxCache>,
-    ) -> DbResult<String> {
-        let (id, _) = Self::upsert_entry_with_created_cached_in_tx(
-            tx, input, kind, title, now, None, None, cache,
-        )
-        .await?;
-        Ok(id)
-    }
-
-    pub(crate) async fn upsert_entry_with_created_in_tx(
-        tx: &mut WriteTx<'_>,
-        input: &UpsertEntryInput,
-        kind: EntryKind,
-        title: &str,
-        now: UtcDateTime,
-        explicit_created_at: Option<UtcDateTime>,
-        explicit_hlc: Option<&str>,
-    ) -> DbResult<(String, bool)> {
-        Self::upsert_entry_with_created_cached_in_tx(
-            tx,
-            input,
-            kind,
-            title,
-            now,
-            explicit_created_at,
-            explicit_hlc,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    pub(super) async fn upsert_entry_with_created_cached_in_tx(
-        tx: &mut WriteTx<'_>,
-        input: &UpsertEntryInput,
-        kind: EntryKind,
-        title: &str,
-        now: UtcDateTime,
-        explicit_created_at: Option<UtcDateTime>,
-        explicit_hlc: Option<&str>,
-        mut cache: Option<&mut BatchTxCache>,
+        opts: UpsertEntryTxOptions<'_>,
     ) -> DbResult<(String, bool)> {
         if kind == EntryKind::Collection {
             return Err(DbError::InvalidInput(
                 "Collections must be created via collection endpoints".to_owned(),
             ));
         }
-        let clean_creators: Vec<String> = input
-            .creators
-            .iter()
-            .map(|c| c.trim())
-            .filter(|c| !c.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        let clean_url =
-            input.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
 
-        let omit_shared_url_ident =
-            entries_core::should_preserve_omitted_url_identity(kind, &input.identifiers);
-        let mut normalized_idents: Vec<EntryIdentifier> = Vec::new();
-        let mut seen_idents: HashSet<(String, String)> = HashSet::new();
-        if let Some(u) = &clean_url {
-            if !omit_shared_url_ident {
-                let val = normalize_identifier_value(kind, "url", u);
-                if !val.is_empty() && seen_idents.insert(("url".to_owned(), val.clone())) {
-                    normalized_idents
-                        .push(EntryIdentifier { scheme: "url".to_owned(), value: val });
-                }
-            }
-            if let Some(arxiv_id) = crate::util::media_urls::extract_arxiv_id(u) {
-                let norm_arxiv = normalize_identifier_value(kind, "arxiv", &arxiv_id);
-                if !norm_arxiv.is_empty()
-                    && seen_idents.insert(("arxiv".to_owned(), norm_arxiv.clone()))
-                {
-                    normalized_idents
-                        .push(EntryIdentifier { scheme: "arxiv".to_owned(), value: norm_arxiv });
-                }
-            }
-        }
-        for ident in &input.identifiers {
-            let scheme = normalize_identifier_scheme(&ident.scheme);
-            if matches!(scheme.as_str(), "slug" | "tag" | "feed_url") {
-                return Err(DbError::InvalidInput(format!(
-                    "Identifier scheme '{scheme}' is reserved for internal collections and feeds"
-                )));
-            }
-            let val = normalize_identifier_value(kind, &scheme, &ident.value);
-            if !scheme.is_empty()
-                && !val.is_empty()
-                && seen_idents.insert((scheme.clone(), val.clone()))
-            {
-                normalized_idents.push(EntryIdentifier { scheme, value: val });
-            }
-        }
+        let prep = prepare_upsert_entry(input, kind, title)?;
+        let matched_id = Self::resolve_upsert_match_in_tx(tx.conn(), input, &prep).await?;
+        let resolved_parent_id = Self::resolve_upsert_parent_collection_in_tx(
+            tx.conn(),
+            input.parent_collection_id.as_deref(),
+        )
+        .await?;
 
+        let (final_id, created) = if let Some(existing_id) = matched_id {
+            Self::update_existing_entry_in_tx(
+                tx,
+                &existing_id,
+                input,
+                &prep,
+                now,
+                opts.explicit_hlc,
+            )
+            .await?;
+            (existing_id, false)
+        } else {
+            Self::insert_or_resolve_deterministic_entry_in_tx(
+                tx,
+                input,
+                &prep,
+                now,
+                opts.explicit_created_at,
+                opts.explicit_hlc,
+            )
+            .await?
+        };
+
+        Self::link_upserted_entry_relations_in_tx(
+            tx,
+            &final_id,
+            &prep,
+            resolved_parent_id.as_deref().map(|id| (id, input.parent_position)),
+            now,
+            opts.cache,
+        )
+        .await?;
+
+        Ok((final_id, created))
+    }
+
+    async fn resolve_upsert_match_in_tx(
+        conn: &mut SqliteConnection,
+        input: &UpsertEntryInput,
+        prep: &PreparedUpsertEntry<'_>,
+    ) -> DbResult<Option<String>> {
         // 1. Check explicit ID (following multi-hop merged_into_id)
         let mut matched_id = if let Some(explicit_id) =
             input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -1513,12 +1569,57 @@ impl CatalogRepo<'_> {
                     "Protected system collection '{explicit_id}' cannot be modified via entry upsert"
                 )));
             }
-            Self::follow_merged_id_in_tx(tx.conn(), explicit_id).await?
+            Self::follow_merged_id_in_tx(conn, explicit_id).await?
         } else {
             None
         };
 
         // 2. Upfront deduplication across all normalized identifiers (walking merged chains).
+        if matched_id.is_none() {
+            matched_id =
+                Self::find_entry_by_identifiers_in_tx(conn, prep.kind, &prep.normalized_idents)
+                    .await?;
+        }
+
+        if let Some(ref existing_id) = matched_id {
+            Self::ensure_upsert_target_mutable_in_tx(conn, existing_id, prep.kind).await?;
+        }
+
+        // 3. Album edition-variant matching (`(artist.casefold(), strip_album_edition_suffix(title).casefold())`)
+        if matched_id.is_none()
+            && prep.kind == EntryKind::Album
+            && let Some(primary_artist) = prep.clean_creators.first()
+        {
+            matched_id = Self::find_album_edition_match_in_tx(
+                conn,
+                prep.title,
+                primary_artist,
+                input.metadata.as_ref(),
+                &prep.normalized_idents,
+            )
+            .await?;
+        }
+
+        // 4. Exact title match for Artists when creators/identifiers are absent
+        if matched_id.is_none() && prep.kind == EntryKind::Artist {
+            matched_id = sqlx::query_scalar!(
+                r#"SELECT id as "id!" FROM entries
+                   WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) = LOWER(?)
+                   LIMIT 1"#,
+                prep.title,
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+        }
+
+        Ok(matched_id)
+    }
+
+    async fn find_entry_by_identifiers_in_tx(
+        conn: &mut SqliteConnection,
+        kind: EntryKind,
+        normalized_idents: &[EntryIdentifier],
+    ) -> DbResult<Option<String>> {
         // Evaluate strong non-URL identifiers (such as `feed_guid`, `doi`, `isbn`) before falling
         // back to `url`, so a GUID-bearing episode never collapses into an older GUID-less entry
         // that happens to share the same show homepage URL.
@@ -1527,404 +1628,417 @@ impl CatalogRepo<'_> {
             .filter(|ident| ident.scheme == roche_core::identity::SCHEME_FEED_GUID)
             .map(|ident| ident.value.as_str())
             .collect();
-        if matched_id.is_none() {
-            let ordered_idents = normalized_idents
-                .iter()
-                .filter(|ident| ident.scheme != "url")
-                .chain(normalized_idents.iter().filter(|ident| ident.scheme == "url"));
-            for ident in ordered_idents {
-                let raw_owner = entries_core::find_entry_id_by_identifier_in_tx(
-                    tx.conn(),
-                    &ident.scheme,
-                    &ident.value,
-                )
-                .await?;
-                if let Some(owner_id) = raw_owner
-                    && let Some(canon_owner) =
-                        Self::follow_merged_id_in_tx(tx.conn(), &owner_id).await?
-                {
-                    if roche_core::identity::is_protected_system_collection_id(&canon_owner) {
-                        continue;
-                    }
-                    // Never collapse distinct feed episodes sharing a homepage/network <link> URL.
-                    if ident.scheme == "url" && !incoming_feed_guids.is_empty() {
-                        let owner_guids: Vec<String> = sqlx::query_scalar(
-                            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?",
-                        )
-                        .bind(&canon_owner)
-                        .bind(roche_core::identity::SCHEME_FEED_GUID)
-                        .fetch_all(tx.conn())
-                        .await?;
-                        if !owner_guids.is_empty()
-                            && owner_guids.iter().all(|g| !incoming_feed_guids.contains(g.as_str()))
-                        {
-                            continue;
-                        }
-                    }
-                    // Avoid colliding a podcast episode with a podcast/feed when both mention feed_url
-                    let owner_kind = sqlx::query_scalar!(
-                        r#"SELECT kind as "kind!: EntryKind" FROM entries WHERE id = ?"#,
-                        &canon_owner,
-                    )
-                    .fetch_optional(tx.conn())
+        let ordered_idents = normalized_idents
+            .iter()
+            .filter(|ident| ident.scheme != "url")
+            .chain(normalized_idents.iter().filter(|ident| ident.scheme == "url"));
+
+        for ident in ordered_idents {
+            let raw_owner =
+                entries_core::find_entry_id_by_identifier_in_tx(conn, &ident.scheme, &ident.value)
                     .await?;
-                    let compatible = match owner_kind {
-                        Some(EntryKind::Collection) => kind == EntryKind::Collection,
-                        Some(ok) if ident.scheme == "feed_url" => ok == kind,
-                        Some(_) => kind != EntryKind::Collection,
-                        None => false,
-                    };
-                    if compatible {
-                        matched_id = Some(canon_owner);
-                        break;
-                    }
-                }
+            let Some(owner_id) = raw_owner else {
+                continue;
+            };
+            let Some(canon_owner) = Self::follow_merged_id_in_tx(conn, &owner_id).await? else {
+                continue;
+            };
+            if roche_core::identity::is_protected_system_collection_id(&canon_owner) {
+                continue;
             }
-        }
-
-        if let Some(ref existing_id) = matched_id {
-            if roche_core::identity::is_protected_system_collection_id(existing_id) {
-                return Err(DbError::Conflict(format!(
-                    "Protected system collection '{existing_id}' cannot be modified via entry upsert"
-                )));
-            }
-            let existing_spec: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT collection_role, rule_json FROM collection_specs WHERE collection_id = ?",
-            )
-            .bind(existing_id)
-            .fetch_optional(tx.conn())
-            .await?;
-            if let Some((role, rule_json)) = existing_spec
-                && (is_dynamic_rule(rule_json.as_deref())
-                    || matches!(role.as_str(), "system" | "feed" | "tag")
-                    || kind != EntryKind::Collection)
-            {
-                return Err(DbError::Conflict(format!(
-                    "Collection '{existing_id}' cannot be modified via entry upsert"
-                )));
-            }
-        }
-
-        // 3. Album edition-variant matching (`(artist.casefold(), strip_album_edition_suffix(title).casefold())`)
-        if matched_id.is_none()
-            && kind == EntryKind::Album
-            && let Some(primary_artist) = clean_creators.first()
-        {
-            let target_artist = primary_artist.to_lowercase();
-            let target_stripped = strip_album_edition_suffix(title).to_lowercase();
-            let target_release_type =
-                infer_album_release_type_from_raw(title, input.metadata.as_ref());
-            let existing_albums: Vec<(String, String, String, String)> =
-                if let Some(upper) = ascii_prefix_upper_bound(&target_stripped) {
-                    // Uses `idx_entries_kind_lower_title_id` (`O(log N)` range seek instead of
-                    // scanning all albums on every insert).
-                    sqlx::query_as(
-                        "SELECT id, title, creators_json, metadata_json
-                         FROM entries
-                         WHERE kind = 'album'
-                           AND merged_into_id IS NULL
-                           AND LOWER(title) >= ?
-                           AND LOWER(title) < ?",
-                    )
-                    .bind(&target_stripped)
-                    .bind(&upper)
-                    .fetch_all(tx.conn())
-                    .await?
-                } else {
-                    let escaped_prefix = crate::db::escape_like_literal(&target_stripped);
-                    let title_like = format!("{escaped_prefix}%");
-                    sqlx::query_as(
-                        "SELECT id, title, creators_json, metadata_json
-                         FROM entries
-                         WHERE kind = 'album'
-                           AND merged_into_id IS NULL
-                           AND LOWER(TRIM(title)) LIKE ? ESCAPE '\\'",
-                    )
-                    .bind(&title_like)
-                    .fetch_all(tx.conn())
-                    .await?
-                };
-            for (cand_id, cand_title, cand_creators_json, cand_metadata_json) in existing_albums {
-                let cand_creators: Vec<String> =
-                    serde_json::from_str(&cand_creators_json).unwrap_or_default();
-                let same_artist = cand_creators
-                    .first()
-                    .map(|a| a.trim())
-                    .filter(|a| !a.is_empty())
-                    .is_some_and(|a| a.to_lowercase() == target_artist);
-                if !same_artist
-                    || strip_album_edition_suffix(&cand_title).to_lowercase() != target_stripped
+            // Never collapse distinct feed episodes sharing a homepage/network <link> URL.
+            if ident.scheme == "url" && !incoming_feed_guids.is_empty() {
+                let owner_guids: Vec<String> = sqlx::query_scalar(
+                    "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?",
+                )
+                .bind(&canon_owner)
+                .bind(roche_core::identity::SCHEME_FEED_GUID)
+                .fetch_all(&mut *conn)
+                .await?;
+                if !owner_guids.is_empty()
+                    && owner_guids.iter().all(|g| !incoming_feed_guids.contains(g.as_str()))
                 {
                     continue;
                 }
-                let cand_meta: Option<serde_json::Value> =
-                    serde_json::from_str(&cand_metadata_json).ok();
-                let cand_release_type =
-                    infer_album_release_type_from_raw(&cand_title, cand_meta.as_ref());
-                if cand_release_type != target_release_type {
-                    continue;
-                }
-                if Self::has_conflicting_streaming_id_in_tx(tx.conn(), &cand_id, &normalized_idents)
-                    .await?
-                {
-                    continue;
-                }
-                matched_id = Some(cand_id);
-                break;
+            }
+            // Avoid colliding a podcast episode with a podcast/feed when both mention feed_url
+            let owner_kind = sqlx::query_scalar!(
+                r#"SELECT kind as "kind!: EntryKind" FROM entries WHERE id = ?"#,
+                &canon_owner,
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            let compatible = match owner_kind {
+                Some(EntryKind::Collection) => kind == EntryKind::Collection,
+                Some(ok) if ident.scheme == "feed_url" => ok == kind,
+                Some(_) => kind != EntryKind::Collection,
+                None => false,
+            };
+            if compatible {
+                return Ok(Some(canon_owner));
             }
         }
 
-        // 4. Exact title match for Artists when creators/identifiers are absent
-        if matched_id.is_none() && kind == EntryKind::Artist {
-            matched_id = sqlx::query_scalar!(
-                r#"SELECT id as "id!" FROM entries
-                   WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) = LOWER(?)
-                   LIMIT 1"#,
-                title,
-            )
-            .fetch_optional(tx.conn())
-            .await?;
-        }
+        Ok(None)
+    }
 
-        // Validate `parent_collection_id` upfront before mutating `entries`
-        let resolved_parent_id = if let Some(parent_id) =
-            input.parent_collection_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    async fn ensure_upsert_target_mutable_in_tx(
+        conn: &mut SqliteConnection,
+        existing_id: &str,
+        kind: EntryKind,
+    ) -> DbResult<()> {
+        if roche_core::identity::is_protected_system_collection_id(existing_id) {
+            return Err(DbError::Conflict(format!(
+                "Protected system collection '{existing_id}' cannot be modified via entry upsert"
+            )));
+        }
+        let existing_spec: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT collection_role, rule_json FROM collection_specs WHERE collection_id = ?",
+        )
+        .bind(existing_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((role, rule_json)) = existing_spec
+            && (is_dynamic_rule(rule_json.as_deref())
+                || matches!(role.as_str(), "system" | "feed" | "tag")
+                || kind != EntryKind::Collection)
         {
-            let canon_parent = Self::follow_merged_id_in_tx(tx.conn(), parent_id)
+            return Err(DbError::Conflict(format!(
+                "Collection '{existing_id}' cannot be modified via entry upsert"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn find_album_edition_match_in_tx(
+        conn: &mut SqliteConnection,
+        title: &str,
+        primary_artist: &str,
+        metadata: Option<&serde_json::Value>,
+        normalized_idents: &[EntryIdentifier],
+    ) -> DbResult<Option<String>> {
+        let target_artist = primary_artist.to_lowercase();
+        let target_stripped = strip_album_edition_suffix(title).to_lowercase();
+        let target_release_type = infer_album_release_type_from_raw(title, metadata);
+        let existing_albums: Vec<(String, String, String, String)> =
+            if let Some(upper) = ascii_prefix_upper_bound(&target_stripped) {
+                // Uses `idx_entries_kind_lower_title_id` (`O(log N)` range seek instead of
+                // scanning all albums on every insert).
+                sqlx::query_as(
+                    "SELECT id, title, creators_json, metadata_json
+                     FROM entries
+                     WHERE kind = 'album'
+                       AND merged_into_id IS NULL
+                       AND LOWER(title) >= ?
+                       AND LOWER(title) < ?",
+                )
+                .bind(&target_stripped)
+                .bind(&upper)
+                .fetch_all(&mut *conn)
                 .await?
-                .ok_or_else(|| DbError::NotFound(format!("Parent collection '{parent_id}'")))?;
-            let spec_row = sqlx::query!(
-                r#"SELECT e.title as "title!",
+            } else {
+                let escaped_prefix = crate::db::escape_like_literal(&target_stripped);
+                let title_like = format!("{escaped_prefix}%");
+                sqlx::query_as(
+                    "SELECT id, title, creators_json, metadata_json
+                     FROM entries
+                     WHERE kind = 'album'
+                       AND merged_into_id IS NULL
+                       AND LOWER(TRIM(title)) LIKE ? ESCAPE '\\'",
+                )
+                .bind(&title_like)
+                .fetch_all(&mut *conn)
+                .await?
+            };
+
+        for (cand_id, cand_title, cand_creators_json, cand_metadata_json) in existing_albums {
+            let cand_creators: Vec<String> =
+                serde_json::from_str(&cand_creators_json).unwrap_or_default();
+            let same_artist = cand_creators
+                .first()
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .is_some_and(|a| a.to_lowercase() == target_artist);
+            if !same_artist
+                || strip_album_edition_suffix(&cand_title).to_lowercase() != target_stripped
+            {
+                continue;
+            }
+            let cand_meta: Option<serde_json::Value> =
+                serde_json::from_str(&cand_metadata_json).ok();
+            let cand_release_type =
+                infer_album_release_type_from_raw(&cand_title, cand_meta.as_ref());
+            if cand_release_type != target_release_type {
+                continue;
+            }
+            if Self::has_conflicting_streaming_id_in_tx(conn, &cand_id, normalized_idents).await? {
+                continue;
+            }
+            return Ok(Some(cand_id));
+        }
+        Ok(None)
+    }
+
+    async fn resolve_upsert_parent_collection_in_tx(
+        conn: &mut SqliteConnection,
+        raw_parent_id: Option<&str>,
+    ) -> DbResult<Option<String>> {
+        let Some(parent_id) = raw_parent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let canon_parent = Self::follow_merged_id_in_tx(conn, parent_id)
+            .await?
+            .ok_or_else(|| DbError::NotFound(format!("Parent collection '{parent_id}'")))?;
+        let spec_row = sqlx::query!(
+            r#"SELECT e.title as "title!",
                           cs.collection_role as "collection_role!: CollectionRole",
                           cs.rule_json as "rule_json?"
                    FROM collection_specs cs
                    JOIN entries e ON e.id = cs.collection_id
                    WHERE cs.collection_id = ?
                    LIMIT 1"#,
-                &canon_parent,
+            &canon_parent,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(spec) = spec_row
+            && let Some(reason) =
+                collection_immutable_reason(spec.collection_role, spec.rule_json.as_deref())
+        {
+            return Err(DbError::ImmutableCollection { title: spec.title, reason });
+        }
+        Ok(Some(canon_parent))
+    }
+
+    async fn update_existing_entry_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing_id: &str,
+        input: &UpsertEntryInput,
+        prep: &PreparedUpsertEntry<'_>,
+        now: UtcDateTime,
+        explicit_hlc: Option<&str>,
+    ) -> DbResult<()> {
+        let clean_existing_title = if prep.kind == EntryKind::Album {
+            let current_title = sqlx::query_scalar!(
+                r#"SELECT title as "title!" FROM entries WHERE id = ?"#,
+                existing_id,
             )
-            .fetch_optional(tx.conn())
+            .fetch_one(tx.conn())
             .await?;
-            if let Some(spec) = spec_row
-                && let Some(reason) =
-                    collection_immutable_reason(spec.collection_role, spec.rule_json.as_deref())
-            {
-                return Err(DbError::ImmutableCollection { title: spec.title, reason });
+            let cur_stripped = strip_album_edition_suffix(&current_title);
+            let inc_stripped = strip_album_edition_suffix(prep.title);
+            if current_title.len() > cur_stripped.len() && prep.title.len() == inc_stripped.len() {
+                Some(prep.title)
+            } else {
+                None
             }
-            Some(canon_parent)
         } else {
             None
         };
 
-        let creators_json =
-            serde_json::to_string(&clean_creators).unwrap_or_else(|_| "[]".to_owned());
-        let metadata_json = input
-            .metadata
-            .as_ref()
-            .filter(|v| v.is_object())
-            .and_then(|v| serde_json::to_string(v).ok())
-            .unwrap_or_else(|| "{}".to_owned());
-        let clean_url_ref = clean_url.as_deref();
-        let clean_summary = input.summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let clean_thumb = input.thumbnail_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let effective_release_year =
-            input.release_year.or_else(|| input.published_at.map(UtcDateTime::year));
+        let update_hlc = match explicit_hlc {
+            Some(h) if !h.is_empty() => h.to_owned(),
+            _ => tx.next_hlc().await?,
+        };
+        let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
+        let clean_url_match_key = (!prep.omit_shared_url_ident)
+            .then(|| prep.clean_url.and_then(roche_core::identity::canonicalize_url_match_key))
+            .flatten();
+        sqlx::query(
+            "UPDATE entries
+             SET title = COALESCE(?, title),
+                 creators_json = CASE WHEN creators_json = '[]' AND ? != '[]' THEN ? ELSE creators_json END,
+                 url = COALESCE(url, ?),
+                 url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
+                 published_at = COALESCE(published_at, ?),
+                 release_year = COALESCE(release_year, ?),
+                 summary = COALESCE(summary, ?),
+                 thumbnail_url = COALESCE(thumbnail_url, ?),
+                 metadata_json = CASE WHEN metadata_json = '{}' AND ? != '{}' THEN ? ELSE metadata_json END,
+                 updated_at = ?,
+                 hlc = CASE
+                     WHEN ? THEN CASE WHEN ? > hlc THEN ? ELSE hlc END
+                     ELSE ?
+                 END
+             WHERE id = ?
+               AND (
+                   (? AND ? > hlc)
+                   OR (? IS NOT NULL AND ? IS NOT title)
+                   OR (creators_json = '[]' AND ? != '[]')
+                   OR (url IS NULL AND ? IS NOT NULL)
+                   OR (published_at IS NULL AND ? IS NOT NULL)
+                   OR (release_year IS NULL AND ? IS NOT NULL)
+                   OR (summary IS NULL AND ? IS NOT NULL)
+                   OR (thumbnail_url IS NULL AND ? IS NOT NULL)
+                   OR (metadata_json = '{}' AND ? != '{}')
+               )",
+        )
+        .bind(clean_existing_title)
+        .bind(&prep.creators_json)
+        .bind(&prep.creators_json)
+        .bind(prep.clean_url)
+        .bind(clean_url_match_key.as_deref())
+        .bind(input.published_at)
+        .bind(prep.effective_release_year)
+        .bind(prep.clean_summary)
+        .bind(prep.clean_thumb)
+        .bind(&prep.metadata_json)
+        .bind(&prep.metadata_json)
+        .bind(now)
+        .bind(use_max_hlc)
+        .bind(&update_hlc)
+        .bind(&update_hlc)
+        .bind(&update_hlc)
+        .bind(existing_id)
+        .bind(use_max_hlc)
+        .bind(&update_hlc)
+        .bind(clean_existing_title)
+        .bind(clean_existing_title)
+        .bind(&prep.creators_json)
+        .bind(prep.clean_url)
+        .bind(input.published_at)
+        .bind(prep.effective_release_year)
+        .bind(prep.clean_summary)
+        .bind(prep.clean_thumb)
+        .bind(&prep.metadata_json)
+        .execute(tx.conn())
+        .await?;
 
-        let (final_id, created) = if let Some(existing_id) = matched_id {
-            let clean_existing_title = if kind == EntryKind::Album {
-                let current_title = sqlx::query_scalar!(
-                    r#"SELECT title as "title!" FROM entries WHERE id = ?"#,
-                    &existing_id,
-                )
+        Self::merge_existing_entry_metadata_in_tx(
+            tx,
+            existing_id,
+            input.metadata.as_ref(),
+            now,
+            explicit_hlc,
+        )
+        .await
+    }
+
+    async fn merge_existing_entry_metadata_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing_id: &str,
+        incoming_metadata: Option<&serde_json::Value>,
+        now: UtcDateTime,
+        explicit_hlc: Option<&str>,
+    ) -> DbResult<()> {
+        let Some(serde_json::Value::Object(inc_map)) = incoming_metadata else {
+            return Ok(());
+        };
+        if inc_map.is_empty() {
+            return Ok(());
+        }
+        let cur_meta_str: String =
+            sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                .bind(existing_id)
                 .fetch_one(tx.conn())
                 .await?;
-                let cur_stripped = strip_album_edition_suffix(&current_title);
-                let inc_stripped = strip_album_edition_suffix(title);
-                if current_title.len() > cur_stripped.len() && title.len() == inc_stripped.len() {
-                    Some(title)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+        let merged_json =
+            roche_core::crdt::merge_entry_metadata_json(&cur_meta_str, incoming_metadata, false);
+        if merged_json == cur_meta_str {
+            return Ok(());
+        }
+        let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
+        let meta_hlc = match explicit_hlc {
+            Some(h) if !h.is_empty() => h.to_owned(),
+            _ => tx.next_hlc().await?,
+        };
+        sqlx::query(
+            "UPDATE entries
+             SET metadata_json = ?,
+                 updated_at = ?,
+                 hlc = CASE WHEN ? THEN CASE WHEN ? > hlc THEN ? ELSE hlc END ELSE ? END
+             WHERE id = ?",
+        )
+        .bind(&merged_json)
+        .bind(now)
+        .bind(use_max_hlc)
+        .bind(&meta_hlc)
+        .bind(&meta_hlc)
+        .bind(&meta_hlc)
+        .bind(existing_id)
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
 
-            let update_hlc = match explicit_hlc {
-                Some(h) if !h.is_empty() => h.to_owned(),
-                _ => tx.next_hlc().await?,
-            };
-            let use_max_hlc = explicit_hlc.is_some_and(|h| !h.is_empty());
-            let clean_url_match_key = (!omit_shared_url_ident)
-                .then(|| clean_url_ref.and_then(roche_core::identity::canonicalize_url_match_key))
-                .flatten();
-            sqlx::query(
-                "UPDATE entries
-                 SET title = COALESCE(?, title),
-                     creators_json = CASE WHEN creators_json = '[]' AND ? != '[]' THEN ? ELSE creators_json END,
-                     url = COALESCE(url, ?),
-                     url_match_key = CASE WHEN url IS NULL THEN ? ELSE url_match_key END,
-                     published_at = COALESCE(published_at, ?),
-                     release_year = COALESCE(release_year, ?),
-                     summary = COALESCE(summary, ?),
-                     thumbnail_url = COALESCE(thumbnail_url, ?),
-                     metadata_json = CASE WHEN metadata_json = '{}' AND ? != '{}' THEN ? ELSE metadata_json END,
-                     updated_at = ?,
-                     hlc = CASE
-                         WHEN ? THEN CASE WHEN ? > hlc THEN ? ELSE hlc END
-                         ELSE ?
-                     END
-                 WHERE id = ?
-                   AND (
-                       (? AND ? > hlc)
-                       OR (? IS NOT NULL AND ? IS NOT title)
-                       OR (creators_json = '[]' AND ? != '[]')
-                       OR (url IS NULL AND ? IS NOT NULL)
-                       OR (published_at IS NULL AND ? IS NOT NULL)
-                       OR (release_year IS NULL AND ? IS NOT NULL)
-                       OR (summary IS NULL AND ? IS NOT NULL)
-                       OR (thumbnail_url IS NULL AND ? IS NOT NULL)
-                       OR (metadata_json = '{}' AND ? != '{}')
-                   )",
-            )
-            .bind(clean_existing_title)
-            .bind(&creators_json)
-            .bind(&creators_json)
-            .bind(clean_url_ref)
-            .bind(clean_url_match_key.as_deref())
-            .bind(input.published_at)
-            .bind(effective_release_year)
-            .bind(clean_summary)
-            .bind(clean_thumb)
-            .bind(&metadata_json)
-            .bind(&metadata_json)
-            .bind(now)
-            .bind(use_max_hlc)
-            .bind(&update_hlc)
-            .bind(&update_hlc)
-            .bind(&update_hlc)
-            .bind(&existing_id)
-            .bind(use_max_hlc)
-            .bind(&update_hlc)
-            .bind(clean_existing_title)
-            .bind(clean_existing_title)
-            .bind(&creators_json)
-            .bind(clean_url_ref)
-            .bind(input.published_at)
-            .bind(effective_release_year)
-            .bind(clean_summary)
-            .bind(clean_thumb)
-            .bind(&metadata_json)
-            .execute(tx.conn())
-            .await?;
-
-            if let Some(serde_json::Value::Object(inc_map)) = &input.metadata
-                && !inc_map.is_empty()
-            {
-                let cur_meta_str: String =
-                    sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
-                        .bind(&existing_id)
-                        .fetch_one(tx.conn())
-                        .await?;
-                let merged_json = roche_core::crdt::merge_entry_metadata_json(
-                    &cur_meta_str,
-                    input.metadata.as_ref(),
-                    false,
-                );
-                if merged_json != cur_meta_str {
-                    let meta_hlc = match explicit_hlc {
-                        Some(h) if !h.is_empty() => h.to_owned(),
-                        _ => tx.next_hlc().await?,
-                    };
-                    sqlx::query(
-                        "UPDATE entries
-                         SET metadata_json = ?,
-                             updated_at = ?,
-                             hlc = CASE WHEN ? THEN CASE WHEN ? > hlc THEN ? ELSE hlc END ELSE ? END
-                         WHERE id = ?",
-                    )
-                    .bind(&merged_json)
-                    .bind(now)
-                    .bind(use_max_hlc)
-                    .bind(&meta_hlc)
-                    .bind(&meta_hlc)
-                    .bind(&meta_hlc)
-                    .bind(&existing_id)
+    async fn insert_or_resolve_deterministic_entry_in_tx(
+        tx: &mut WriteTx<'_>,
+        input: &UpsertEntryInput,
+        prep: &PreparedUpsertEntry<'_>,
+        now: UtcDateTime,
+        explicit_created_at: Option<UtcDateTime>,
+        explicit_hlc: Option<&str>,
+    ) -> DbResult<(String, bool)> {
+        let det_id = choose_deterministic_entry_id(
+            input.id.as_deref(),
+            prep.kind,
+            prep.title,
+            &prep.clean_creators,
+            &prep.normalized_idents,
+        );
+        if let Some(found_det) = Self::follow_merged_id_in_tx(tx.conn(), &det_id).await? {
+            if let Some(h) = explicit_hlc.filter(|s| !s.is_empty()) {
+                sqlx::query("UPDATE entries SET hlc = ? WHERE id = ? AND ? > hlc")
+                    .bind(h)
+                    .bind(&found_det)
+                    .bind(h)
                     .execute(tx.conn())
                     .await?;
-                }
             }
+            return Ok((found_det, false));
+        }
 
-            (existing_id, false)
-        } else {
-            let det_id = choose_deterministic_entry_id(
-                input.id.as_deref(),
-                kind,
-                title,
-                &clean_creators,
-                &normalized_idents,
-            );
-            if let Some(found_det) = Self::follow_merged_id_in_tx(tx.conn(), &det_id).await? {
-                if let Some(h) = explicit_hlc.filter(|s| !s.is_empty()) {
-                    sqlx::query("UPDATE entries SET hlc = ? WHERE id = ? AND ? > hlc")
-                        .bind(h)
-                        .bind(&found_det)
-                        .bind(h)
-                        .execute(tx.conn())
-                        .await?;
-                }
-                (found_det, false)
-            } else {
-                entries_core::insert_entry_row_in_tx(
-                    tx,
-                    &EntryInsertParams {
-                        creators_json: &creators_json,
-                        url: clean_url_ref,
-                        skip_url_match_key: omit_shared_url_ident,
-                        published_at: input.published_at,
-                        release_year: effective_release_year,
-                        summary: clean_summary,
-                        thumbnail_url: clean_thumb,
-                        metadata_json: &metadata_json,
-                        hlc: explicit_hlc,
-                        ..EntryInsertParams::minimal(
-                            &det_id,
-                            kind,
-                            title,
-                            explicit_created_at.unwrap_or(now),
-                            now,
-                        )
-                    },
+        entries_core::insert_entry_row_in_tx(
+            tx,
+            &EntryInsertParams {
+                creators_json: &prep.creators_json,
+                url: prep.clean_url,
+                skip_url_match_key: prep.omit_shared_url_ident,
+                published_at: input.published_at,
+                release_year: prep.effective_release_year,
+                summary: prep.clean_summary,
+                thumbnail_url: prep.clean_thumb,
+                metadata_json: &prep.metadata_json,
+                hlc: explicit_hlc,
+                ..EntryInsertParams::minimal(
+                    &det_id,
+                    prep.kind,
+                    prep.title,
+                    explicit_created_at.unwrap_or(now),
+                    now,
                 )
-                .await?;
-                (det_id, true)
-            }
-        };
+            },
+        )
+        .await?;
+        Ok((det_id, true))
+    }
 
-        for ident in &normalized_idents {
+    async fn link_upserted_entry_relations_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        prep: &PreparedUpsertEntry<'_>,
+        parent: Option<(&str, Option<f64>)>,
+        now: UtcDateTime,
+        mut cache: Option<&mut BatchTxCache>,
+    ) -> DbResult<()> {
+        for ident in &prep.normalized_idents {
             entries_core::upsert_entry_identifier_in_tx(
                 tx.conn(),
-                &final_id,
+                entry_id,
                 &ident.scheme,
                 &ident.value,
             )
             .await?;
         }
 
-        if let Some(canon_parent) = resolved_parent_id {
-            Self::attach_collection_member_in_tx(
-                tx,
-                &canon_parent,
-                &final_id,
-                input.parent_position,
-                now,
-                false,
-            )
-            .await?;
+        if let Some((canon_parent, position)) = parent {
+            Self::attach_collection_member_in_tx(tx, canon_parent, entry_id, position, now, false)
+                .await?;
         }
 
         // Synthesize `artist` entries for music `album` and `song` creators and link them
-        if matches!(kind, EntryKind::Album | EntryKind::Song) {
-            for creator in &clean_creators {
+        if matches!(prep.kind, EntryKind::Album | EntryKind::Song) {
+            for creator in &prep.clean_creators {
                 let artist_id =
                     Self::ensure_artist_entry_cached_in_tx(tx, creator, now, cache.as_deref_mut())
                         .await?;
@@ -1934,7 +2048,7 @@ impl CatalogRepo<'_> {
                      VALUES (?, ?, ?, ?)",
                 )
                 .bind(&artist_id)
-                .bind(&final_id)
+                .bind(entry_id)
                 .bind(now)
                 .bind(&ce_hlc)
                 .execute(tx.conn())
@@ -1942,7 +2056,7 @@ impl CatalogRepo<'_> {
             }
         }
 
-        Ok((final_id, created))
+        Ok(())
     }
 
     pub(crate) async fn ensure_artist_entry_in_tx(

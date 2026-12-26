@@ -12,6 +12,7 @@ use super::*;
 use crate::db::{
     ActivityEntityType, CollectionRole, ConsumptionStatus, ContentType, Db, EntryKind, Feed,
     FeedType, InboxState, ItemStatus, ManualItemInput, NewItem, PollBatch, PollItemCandidate,
+    UpdateFeedParams,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -794,7 +795,13 @@ async fn test_tombstone_resurrection_requires_newer_hlc_and_preserves_custom_fee
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     assert!(
         db.feeds()
-            .update(&feed.id, Some("My Custom Feed Name"), None, None, None, None)
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams {
+                    title: Some("My Custom Feed Name"),
+                    ..UpdateFeedParams::default()
+                },
+            )
             .await
             .unwrap()
     );
@@ -4826,7 +4833,13 @@ async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
     // 2. Server locally updates feed title and deletes the item using normal wall clock (`now`).
     assert!(
         db.feeds()
-            .update(&feed_id, Some("Server Renamed Feed"), None, None, None, None)
+            .update_with_options(
+                &feed_id,
+                UpdateFeedParams {
+                    title: Some("Server Renamed Feed"),
+                    ..UpdateFeedParams::default()
+                },
+            )
             .await
             .unwrap()
     );
@@ -5175,7 +5188,17 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
         .await
         .unwrap();
     assert!(
-        db.feeds().update(&feed.id, Some("HLC Feed 2"), Some(45), None, None, None).await.unwrap()
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams {
+                    title: Some("HLC Feed 2"),
+                    poll_interval: Some(45),
+                    ..UpdateFeedParams::default()
+                },
+            )
+            .await
+            .unwrap()
     );
 
     let last_hlc: String = sqlx::query_scalar("SELECT last_hlc FROM sync_clock WHERE id = 1")
@@ -6718,16 +6741,7 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
         db.feeds()
             .update_with_options(
                 &feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
-                None,
-                None,
+                UpdateFeedParams { include_shorts: Some(true), ..UpdateFeedParams::default() },
             )
             .await
             .unwrap()
@@ -6830,16 +6844,7 @@ async fn test_peer_sync_feed_fetch_full_content_hlc_lww_and_legacy_wire_compat()
         db.feeds()
             .update_with_options(
                 &feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
-                None,
+                UpdateFeedParams { fetch_full_content: Some(true), ..UpdateFeedParams::default() },
             )
             .await
             .unwrap()
@@ -7700,16 +7705,7 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
         db.feeds()
             .update_with_options(
                 &feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(&patch),
+                UpdateFeedParams { podcast_settings: Some(&patch), ..UpdateFeedParams::default() },
             )
             .await
             .unwrap()
@@ -9859,16 +9855,7 @@ async fn test_peer_sync_feed_show_in_inbox_lww_and_legacy_peer_compat() {
             .feeds()
             .update_with_options(
                 &feed.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(false),
-                None,
-                None,
+                UpdateFeedParams { show_in_inbox: Some(false), ..UpdateFeedParams::default() },
             )
             .await
             .unwrap()
@@ -10430,7 +10417,7 @@ async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_g
     // `feed_guid` pass-1 must match `ep2_id` rather than collapsing into `legacy-guidless-ep`.
     let mut tx = db.begin_write().await.unwrap();
     let guid2_val = roche_core::identity::feed_guid_identifier_value(&feed_id, "guid-2").unwrap();
-    let (resolved_id, created) = crate::db::CatalogRepo::upsert_entry_with_created_in_tx(
+    let (resolved_id, created) = crate::db::CatalogRepo::upsert_entry_in_tx(
         &mut tx,
         &crate::db::UpsertEntryInput {
             id: None,
@@ -10453,8 +10440,11 @@ async fn test_peer_sync_preserves_distinct_shared_url_podcast_episodes_by_feed_g
         EntryKind::PodcastEpisode,
         "Ep 2 Updated",
         now,
-        Some(now),
-        Some(&hlc),
+        crate::db::UpsertEntryTxOptions {
+            explicit_created_at: Some(now),
+            explicit_hlc: Some(&hlc),
+            ..crate::db::UpsertEntryTxOptions::default()
+        },
     )
     .await
     .unwrap();
