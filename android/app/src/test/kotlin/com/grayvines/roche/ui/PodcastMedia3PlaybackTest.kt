@@ -912,8 +912,6 @@ class PodcastMedia3PlaybackTest {
 
         override fun currentPositionMs(): Long = simulatedPositionMs
 
-        override fun durationMs(): Long = durationMs
-
         override fun isPlaying(): Boolean = playing
 
         override fun release() {

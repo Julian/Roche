@@ -173,20 +173,6 @@ interface ListStatusDao {
     ): List<EntryEntity>
 
     @Query(
-        "$ENGAGED_NO_COMPARED_IDS_CTE" +
-            "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl " +
-            "FROM engaged_ids g " +
-            "CROSS JOIN entries e ON e.id = g.id " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != '' " +
-            "LIMIT :limit"
-    )
-    suspend fun getKindEngagedThumbs(
-        kind: String,
-        limit: Int,
-    ): List<EntryThumbnailRow>
-
-    @Query(
         "$ENGAGED_NO_COMPARED_IDS_CTE, " +
             "ranked AS (" +
             "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl, " +

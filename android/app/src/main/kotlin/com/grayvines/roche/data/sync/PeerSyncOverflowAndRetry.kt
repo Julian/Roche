@@ -666,35 +666,8 @@ private fun mergeRetriedDeferredOverflow(
     )
 }
 
-internal fun stripEntriesFor413Retry(request: PeerSyncRequestDto): PeerSyncRequestDto {
-    val droppedEntryIds = request.entries.mapTo(HashSet()) { it.id }
-    return request.copy(
-        entries = emptyList(),
-        collectionEntries =
-            request.collectionEntries.filter {
-                it.collectionId !in droppedEntryIds && it.entryId !in droppedEntryIds
-            },
-        collectionGenerators =
-            request.collectionGenerators.filter {
-                it.collectionId !in droppedEntryIds && it.currentEntryId !in droppedEntryIds
-            },
-        consumptionLog = request.consumptionLog.filter { it.entryId !in droppedEntryIds },
-        comparisons =
-            request.comparisons.filter { comp ->
-                comp.scopeCollectionId !in droppedEntryIds &&
-                    comp.ordering.flatten().none { it in droppedEntryIds }
-            },
-        boards = request.boards.map { it.copy(snapshotItems = null) },
-        feedLinks =
-            request.feedLinks.filter {
-                it.feedAId !in droppedEntryIds && it.feedBId !in droppedEntryIds
-            },
-        entryLinks =
-            request.entryLinks.filter {
-                it.entryAId !in droppedEntryIds && it.entryBId !in droppedEntryIds
-            },
-    )
-}
+internal fun stripEntriesFor413Retry(request: PeerSyncRequestDto): PeerSyncRequestDto =
+    buildSubsetEntryRequest(request, emptyList())
 
 internal fun isPayloadTooLargeProblem(error: ProblemDetailsException): Boolean =
     error.problemType == RocheProblemTypes.PAYLOAD_TOO_LARGE ||

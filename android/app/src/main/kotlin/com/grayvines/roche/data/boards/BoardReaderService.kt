@@ -6,7 +6,6 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.externalIdentifierLabel
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractHackerNewsItemId
-import com.grayvines.roche.core.formatBotChallengeError
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.mergeDiscussionLinkLists
@@ -18,9 +17,6 @@ import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.RocheDao
-import com.grayvines.roche.data.remote.BotChallengeException
-import com.grayvines.roche.data.remote.HttpStatusException
-import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.inferContentType
@@ -31,7 +27,6 @@ import kotlinx.coroutines.withContext
 
 internal const val BOARD_READER_LRU_CAPACITY = 32
 private const val LRU_LOAD_FACTOR = 0.75f
-private const val MAX_READER_FETCH_ERROR_CHARS = 240
 
 /** Bounded in-memory LRU cache of extracted article snapshots for on-demand board reading. */
 internal class BoardReaderHtmlCache(private val maxEntries: Int = BOARD_READER_LRU_CAPACITY) {
@@ -280,9 +275,6 @@ private suspend fun buildFetchedBoardReaderContent(
         item = item,
         contentHtml = extracted?.contentHtml,
         contentText = null,
-        extractedTitle = extracted?.title,
-        extractedAuthor =
-            extracted?.authors?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: extracted?.author,
         extractedSummary = extracted?.summary,
         extractedThumbnailUrl = resolvedThumb,
         isSelfPost = false,
@@ -319,7 +311,13 @@ private suspend fun fetchAndExtractBoardHtml(
     val fetchResult = publicWebFetcher.fetchHtml(url)
     val failure = fetchResult.exceptionOrNull()
     if (failure != null) {
-        return BoardHtmlFetchResult(fetchError = formatBoardReaderFetchError(failure))
+        return BoardHtmlFetchResult(
+            fetchError =
+                formatBoardFetchError(
+                    error = failure,
+                    defaultMessage = "Network error while loading article",
+                )
+        )
     }
     val rawHtml = fetchResult.getOrNull().orEmpty()
     val snapshot = withContext(Dispatchers.Default) { extractWebPageSnapshot(rawHtml, url) }
@@ -328,29 +326,6 @@ private suspend fun fetchAndExtractBoardHtml(
     }
     return BoardHtmlFetchResult(snapshot = snapshot)
 }
-
-private fun formatBoardReaderFetchError(error: Throwable): String =
-    when (error) {
-        is BotChallengeException -> {
-            formatBotChallengeError(error)
-        }
-        is HttpStatusException -> {
-            "HTTP ${error.statusCode}"
-        }
-        is ProblemDetailsException -> {
-            "HTTP ${error.statusCode}"
-        }
-        else -> {
-            val firstLine =
-                error.message
-                    ?.lineSequence()
-                    ?.firstOrNull()
-                    ?.trim()
-                    ?.take(MAX_READER_FETCH_ERROR_CHARS)
-                    ?.takeIf { it.isNotEmpty() }
-            firstLine ?: "Network error while loading article"
-        }
-    }
 
 private suspend fun resolveBoardItemDiscussions(
     dao: RocheDao,

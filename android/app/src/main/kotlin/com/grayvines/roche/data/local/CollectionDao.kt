@@ -101,9 +101,6 @@ interface CollectionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCollectionSpecIgnore(spec: CollectionSpecEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertCollectionSpecsIgnore(specs: List<CollectionSpecEntity>): List<Long>
-
     @Update suspend fun updateCollectionSpec(spec: CollectionSpecEntity)
 
     @Transaction

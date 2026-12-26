@@ -28,9 +28,3 @@ internal fun hasNextQueuedAudio(
     queueItemIds: List<String>,
     excludeEntryId: String?,
 ): Boolean = findNextQueuedAudioEntry(entries, queueItemIds, excludeEntryId) != null
-
-internal fun hasNextQueuedAudio(
-    entriesById: Map<String, InboxEntry>,
-    queueItemIds: List<String>,
-    excludeEntryId: String?,
-): Boolean = findNextQueuedAudioEntry(entriesById, queueItemIds, excludeEntryId) != null

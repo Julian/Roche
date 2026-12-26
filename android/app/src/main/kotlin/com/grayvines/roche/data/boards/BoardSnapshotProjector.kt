@@ -13,6 +13,7 @@ import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
+import com.grayvines.roche.data.local.BoardItemFields
 import com.grayvines.roche.data.local.BoardItemStateEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
@@ -685,13 +686,53 @@ internal fun projectBoardItemView(
     item: BoardItemEntity,
     state: BoardItemStateEntity?,
     dedup: BoardDedupLookup,
+): BoardItemView =
+    projectBoardItemViewCore(
+        boardId = item.boardId,
+        adapterType = board.adapterType,
+        item = item,
+        fetchedAtIso = item.fetchedAt,
+        cachedUrlMatchKey = item.urlMatchKey,
+        state = state,
+        dedup = dedup,
+        isEphemeralPageItem = false,
+    )
+
+internal fun projectBoardCandidateView(
+    board: BoardEntity,
+    candidate: BoardPollCandidate,
+    fetchedAtIso: String,
+    state: BoardItemStateEntity?,
+    dedup: BoardDedupLookup,
+    isEphemeralPageItem: Boolean = true,
+): BoardItemView =
+    projectBoardItemViewCore(
+        boardId = board.id,
+        adapterType = board.adapterType,
+        item = candidate,
+        fetchedAtIso = fetchedAtIso,
+        cachedUrlMatchKey = null,
+        state = state,
+        dedup = dedup,
+        isEphemeralPageItem = isEphemeralPageItem,
+    )
+
+private fun projectBoardItemViewCore(
+    boardId: String,
+    adapterType: String,
+    item: BoardItemFields,
+    fetchedAtIso: String,
+    cachedUrlMatchKey: String?,
+    state: BoardItemStateEntity?,
+    dedup: BoardDedupLookup,
+    isEphemeralPageItem: Boolean,
 ): BoardItemView {
     val linkedId =
         dedup.resolveLinkedEntryId(
-            adapterType = board.adapterType,
+            adapterType = adapterType,
             url = item.url,
             externalId = item.externalId,
-            cachedUrlMatchKey = item.urlMatchKey,
+            cachedUrlMatchKey = cachedUrlMatchKey,
         )
     val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
     val thumbnailUrl =
@@ -700,7 +741,7 @@ internal fun projectBoardItemView(
             linkedEntryThumbnailUrl = linkedId?.let { dedup.thumbnailUrlByEntryId[it] },
         )
     return BoardItemView(
-        boardId = item.boardId,
+        boardId = boardId,
         externalId = item.externalId,
         rank = item.rank,
         title = item.title,
@@ -715,58 +756,6 @@ internal fun projectBoardItemView(
         selfTextHtml = item.selfTextHtml,
         thumbnailUrl = thumbnailUrl,
         metadataJson = item.metadataJson,
-        fetchedAt = item.fetchedAt,
-        seenAt = state?.seenAt,
-        dismissedAt = state?.dismissedAt,
-        linkedEntryId = linkedId,
-        isInQueue = linkedId != null && linkedId in dedup.inQueueEntryIds,
-        isStarred = linkedId != null && linkedId in dedup.starredEntryIds,
-        isFinished = linkedId != null && linkedId in dedup.finishedEntryIds,
-        linkedFeedId = linkedFeed?.feedId,
-        linkedFeedTitle = linkedFeed?.feedTitle,
-        linkedFeedThumbnailUrl = linkedFeed?.feedThumbnailUrl,
-        linkedFeedSiteUrl = linkedFeed?.feedSiteUrl,
-        linkedFeedUrl = linkedFeed?.feedUrl,
-        linkedFeedType = linkedFeed?.feedType,
-        linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
-        linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
-        isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
-        isEphemeralPageItem = false,
-    )
-}
-
-internal fun projectBoardCandidateView(
-    board: BoardEntity,
-    candidate: BoardPollCandidate,
-    fetchedAtIso: String,
-    state: BoardItemStateEntity?,
-    dedup: BoardDedupLookup,
-    isEphemeralPageItem: Boolean = true,
-): BoardItemView {
-    val linkedId =
-        dedup.resolveLinkedEntryId(board.adapterType, candidate.url, candidate.externalId)
-    val linkedFeed = linkedId?.let { dedup.feedByEntryId[it] }
-    val thumbnailUrl =
-        resolveBoardItemTier1Thumbnail(
-            url = candidate.url,
-            linkedEntryThumbnailUrl = linkedId?.let { dedup.thumbnailUrlByEntryId[it] },
-        )
-    return BoardItemView(
-        boardId = board.id,
-        externalId = candidate.externalId,
-        rank = candidate.rank,
-        title = candidate.title,
-        url = candidate.url,
-        discussionUrl = candidate.discussionUrl,
-        author = candidate.author,
-        domain = candidate.domain,
-        publishedAt = candidate.publishedAt,
-        score = candidate.score,
-        commentCount = candidate.commentCount,
-        summary = candidate.summary,
-        selfTextHtml = candidate.selfTextHtml,
-        thumbnailUrl = thumbnailUrl,
-        metadataJson = candidate.metadataJson,
         fetchedAt = fetchedAtIso,
         seenAt = state?.seenAt,
         dismissedAt = state?.dismissedAt,
@@ -792,16 +781,12 @@ internal fun buildBoardSummary(
     projectedItems: List<BoardItemView>,
 ): BoardSummary {
     var visibleCount = 0
-    var unseenCount = 0
     var dismissedCount = 0
     for (item in projectedItems) {
         if (item.isDismissed) {
             dismissedCount++
         } else {
             visibleCount++
-            if (!item.isSeen) {
-                unseenCount++
-            }
         }
     }
     return BoardSummary(
@@ -825,7 +810,6 @@ internal fun buildBoardSummary(
         createdAt = board.createdAt,
         updatedAt = board.updatedAt,
         visibleItemCount = visibleCount,
-        unseenItemCount = unseenCount,
         dismissedItemCount = dismissedCount,
         bufferedItemCount = projectedItems.size,
     )

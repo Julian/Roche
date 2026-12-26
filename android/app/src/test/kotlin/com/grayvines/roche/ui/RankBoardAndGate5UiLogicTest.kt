@@ -31,9 +31,7 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.reader.ArticleBlock
-import com.grayvines.roche.reader.extractPlainTextHeadings
-import com.grayvines.roche.ui.reader.orderedHeadingBlockIndices
+import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.ui.search.resolveMergedSearchResults
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScrollStateHolder
@@ -374,7 +372,7 @@ class RankBoardAndGate5UiLogicTest {
         val loaded = viewModel.inboxState.first { it.allEntries.any { e -> e.id == "i-flush" } }
         val target = loaded.allEntries.first { it.id == "i-flush" }
 
-        viewModel.dispatch(MainAction.ToggleArchive(entry = target, liveReadProgress = 0.99))
+        viewModel.dispatch(MainAction.ToggleArchive(entry = target))
         viewModel.inboxState.first { state ->
             state.visibleEntries.none { it.id == "i-flush" }
         }
@@ -419,20 +417,17 @@ class RankBoardAndGate5UiLogicTest {
         }
 
     @Test
-    fun `orderedHeadingBlockIndices aligns 1-to-1 with extractPlainTextHeadings across blank and duplicate headings`() {
-        val blocks =
-            listOf(
-                ArticleBlock.Heading(level = 2, html = "<span></span>"),
-                ArticleBlock.Heading(level = 2, html = "Introduction"),
-                ArticleBlock.Paragraph(html = "First section body."),
-                ArticleBlock.Heading(level = 2, html = "Introduction"),
-                ArticleBlock.Paragraph(html = "Repeated heading body."),
-                ArticleBlock.Heading(level = 2, html = "Benchmarks"),
-            )
-        val headings = extractPlainTextHeadings(blocks)
-        val targetBlockIndices = orderedHeadingBlockIndices(blocks)
-        assertEquals(listOf("Introduction", "Benchmarks"), headings)
-        assertEquals(listOf(1, 5), targetBlockIndices)
+    fun `orderedHeadingBlockIndices aligns 1-to-1 with outlineHeadings across blank and duplicate headings`() {
+        val html =
+            "<h2><span></span></h2>" +
+                "<h2>Introduction</h2>" +
+                "<p>First section body.</p>" +
+                "<h2>Introduction</h2>" +
+                "<p>Repeated heading body.</p>" +
+                "<h2>Benchmarks</h2>"
+        val doc = parseHtmlArticleDocument(html)
+        assertEquals(listOf("Introduction", "Benchmarks"), doc.outlineHeadings)
+        assertEquals(listOf(0, 4), doc.orderedHeadingBlockIndices)
     }
 
     @Test

@@ -113,32 +113,6 @@ internal fun resolveSafeAnchorHref(rawHref: String, baseUrl: String?): String? =
 internal fun stripInlineHtmlToPlainText(htmlFragment: String): String =
     htmlStripInlineToPlainText(htmlFragment = htmlFragment)
 
-internal fun extractPlainTextHeadings(blocks: List<ArticleBlock>): List<String> =
-    blocks
-        .filterIsInstance<ArticleBlock.Heading>()
-        .map(::resolveHeadingPlainText)
-        .filter { it.isNotEmpty() }
-        .distinct()
-
-internal fun mapBlockHeadingIndices(blocks: List<ArticleBlock>): Map<Int, Int> {
-    val seenTexts = HashSet<String>()
-    val indices = HashMap<Int, Int>()
-    var nextHeadingIndex = 0
-    blocks.forEachIndexed { blockIndex, block ->
-        if (block is ArticleBlock.Heading) {
-            val plainText = resolveHeadingPlainText(block)
-            if (plainText.isNotEmpty() && seenTexts.add(plainText)) {
-                indices[blockIndex] = nextHeadingIndex
-                nextHeadingIndex++
-            }
-        }
-    }
-    return indices
-}
-
-private fun resolveHeadingPlainText(heading: ArticleBlock.Heading): String =
-    heading.plainText.ifBlank { stripInlineHtmlToPlainText(heading.html) }
-
 private fun CoreParsedArticleDocument.toAndroid(): ParsedArticleDocument =
     ParsedArticleDocument(
         blocks = blocks.map { block -> block.toAndroid() },

@@ -170,8 +170,6 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
 
     override fun currentPositionMs(): Long = positionMs
 
-    override fun durationMs(): Long = durationMs
-
     override fun isPlaying(): Boolean = playing
 
     override fun release() {
@@ -478,16 +476,7 @@ internal constructor(
         }
     }
 
-    override fun updateMetadata(metadata: AudioPlaybackMetadata?) {
-        activeBackendScope().launch {
-            updateMetadataCacheOnMain(metadata)
-            applyMediaMetadataOnPlayer()
-        }
-    }
-
     override fun currentPositionMs(): Long = cachedPositionMs
-
-    override fun durationMs(): Long = cachedDurationMs
 
     override fun isPlaying(): Boolean = cachedIsPlaying
 

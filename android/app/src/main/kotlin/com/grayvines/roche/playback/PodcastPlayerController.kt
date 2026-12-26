@@ -153,13 +153,9 @@ interface AudioPlayerBackend {
 
     fun updateHasNextQueuedAudio(hasNext: Boolean) = Unit
 
-    fun updateMetadata(metadata: AudioPlaybackMetadata?) = Unit
-
     suspend fun syncPositionFromPlayer(): Long = currentPositionMs()
 
     fun currentPositionMs(): Long
-
-    fun durationMs(): Long
 
     fun isPlaying(): Boolean
 

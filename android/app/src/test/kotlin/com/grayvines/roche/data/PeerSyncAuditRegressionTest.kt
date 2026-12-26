@@ -50,7 +50,6 @@ import com.grayvines.roche.data.sync.splitEntriesInMemoryFor413
 import com.grayvines.roche.data.sync.splitNonEntrySlicesFor413Retry
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.model.BoardAdapterType
-import com.grayvines.roche.model.BoardOrderMode
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
@@ -1161,11 +1160,6 @@ private class FakeDelayedBoardAdapter(
     private val onFetch: suspend (sourceKey: String) -> Result<BoardPollBatch>
 ) : BoardAdapter {
     override val adapterType: BoardAdapterType = BoardAdapterType.HACKER_NEWS
-
-    override fun orderMode(sourceKey: String, sourceConfigJson: String): BoardOrderMode =
-        BoardOrderMode.RANKED
-
-    override fun defaultTitle(sourceKey: String, sourceConfigJson: String): String = "HN"
 
     override suspend fun fetchSnapshot(
         sourceKey: String,

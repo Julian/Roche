@@ -1903,7 +1903,6 @@ private fun InboxEntryHeadlineRow(
 }
 
 internal val COMPACT_ROW_BREAKPOINT = 480.dp
-internal val MAX_FILTER_DRAWER_HEIGHT = 220.dp
 private const val PLAYING_ROW_BG_ALPHA = 0.12f
 private const val QUEUED_ROW_BG_ALPHA = 0.11f
 private const val DAYS_IN_WEEK = 7L

@@ -3,27 +3,11 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.feeds.toPodcastFeedSettings
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
-import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
-import com.grayvines.roche.model.VolumeBoost
-
-private fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
-    PodcastFeedSettings(
-        autoDownloadEpisodes = autoDownloadEpisodes,
-        customPlaybackSpeed = customPlaybackSpeed,
-        skipIntroSecs = skipIntroSecs,
-        skipEndingSecs = skipEndingSecs,
-        skipSilence = skipSilence,
-        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost),
-        newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
-        includeFilter = includeFilter,
-        excludeFilter = excludeFilter,
-        minDurationSecs = minDurationSecs,
-    )
 
 internal suspend fun updatePodcastFeedSettingsField(
     database: RocheDatabase,
@@ -35,14 +19,14 @@ internal suspend fun updatePodcastFeedSettingsField(
     val dao = database.dao()
     val nodeId = syncManager.currentLocalPeerId()
     val changed = database.inWriteTx {
-        val existing = dao.getFeedSourceById(feedId)
+        val existing = dao.getFeedById(feedId)
         if (existing == null) {
             false
         } else {
             dao.updateFeedPodcastSettingsGraph(
                 feedId = feedId,
                 settings = transform(existing.toPodcastFeedSettings()),
-                markDirty = isSyncablePublicUrl(existing.feedUrl),
+                markDirty = isSyncablePublicUrl(existing.url),
                 nodeId = nodeId,
             )
         }

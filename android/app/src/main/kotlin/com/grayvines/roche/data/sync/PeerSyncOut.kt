@@ -935,16 +935,53 @@ private fun isSyncableComparison(
         ids.none { it.trim() in excludedIds }
 }
 
+private data class CommonOutgoingContext(
+    val specsById: Map<String, CollectionSpecEntity>,
+    val feedSourcesById: Map<String, FeedSourceEntity>,
+    val unsyncedFeedIds: Set<String>,
+    val entryIdsInUnsyncedFeeds: Set<String>,
+    val dirtySlice: DirtyGraphSlice,
+    val allBoards: List<BoardEntity>,
+    val unsyncedBoardIds: Set<String>,
+    val clientHlc: String,
+)
+
+private suspend fun loadCommonOutgoingContext(
+    dao: RocheDao,
+    config: PeerSyncRequestConfig,
+    caches: OutgoingBatchCaches,
+): CommonOutgoingContext {
+    val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
+    val feedSourcesById = dao.getAllFeedSources().associateBy { it.collectionId }
+    val unsyncedFeedIds = collectUnsyncedFeedIds(feedSourcesById)
+    val entryIdsInUnsyncedFeeds = loadEntryIdsInUnsyncedFeeds(dao, unsyncedFeedIds)
+    val dirtySlice =
+        loadDirtyGraphSlice(dao, loadAllGenerators = config.isInitialFullSync, caches = caches)
+    val allBoards = dao.getAllBoards()
+    return CommonOutgoingContext(
+        specsById = specsById,
+        feedSourcesById = feedSourcesById,
+        unsyncedFeedIds = unsyncedFeedIds,
+        entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
+        dirtySlice = dirtySlice,
+        allBoards = allBoards,
+        unsyncedBoardIds = collectUnsyncedBoardIds(allBoards),
+        clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
+    )
+}
+
 private suspend fun loadOutgoingGraphSnapshot(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
     caches: OutgoingBatchCaches,
-): OutgoingGraphSnapshot =
-    if (config.isInitialFullSync) {
-        loadFullOutgoingSnapshot(dao, config, caches)
+): OutgoingGraphSnapshot {
+    val common = loadCommonOutgoingContext(dao, config, caches)
+    return if (config.isInitialFullSync) {
+        loadFullOutgoingSnapshot(dao, config, common, caches)
     } else {
-        loadDeltaOutgoingSnapshot(dao, config, caches)
+        loadDeltaOutgoingSnapshot(dao, config, common, caches)
     }
+}
 
 private data class FullCleanSliceLoads(
     val memberships: CleanSliceLoadResult<CollectionEntryEntity, Pair<String, String>>,
@@ -955,14 +992,11 @@ private data class FullCleanSliceLoads(
 private suspend fun loadFullOutgoingSnapshot(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
+    common: CommonOutgoingContext,
     caches: OutgoingBatchCaches,
 ): OutgoingGraphSnapshot {
-    val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
-    val feedSourcesById = dao.getAllFeedSources().associateBy { it.collectionId }
-    val unsyncedFeedIds = collectUnsyncedFeedIds(feedSourcesById)
-    val entryIdsInUnsyncedFeeds = loadEntryIdsInUnsyncedFeeds(dao, unsyncedFeedIds)
-    val dirtySlice = loadDirtyGraphSlice(dao, loadAllGenerators = true, caches = caches)
-    val entries = loadBoundedFullEntries(dao, config, specsById, feedSourcesById, dirtySlice)
+    val dirtySlice = common.dirtySlice
+    val entries = loadBoundedFullEntries(dao, config, common)
     val loadedIds = entries.mapTo(LinkedHashSet(entries.size)) { it.id }
     val statesById = loadDeltaStatesById(dao, dirtySlice.states, loadedIds)
     val cleanLoads =
@@ -972,48 +1006,31 @@ private suspend fun loadFullOutgoingSnapshot(
             comparisons = loadFullCleanComparisons(dao, dirtySlice.comparisons, loadedIds, caches),
         )
     val unloadedOverflowBase =
-        loadInitialUnloadedOverflow(
-            dao,
-            loadedIds,
-            specsById,
-            unsyncedFeedIds,
-            entryIdsInUnsyncedFeeds,
-            cleanLoads,
-            caches,
-        )
+        loadInitialUnloadedOverflow(dao, loadedIds, common, cleanLoads, caches)
     val initialLinks = loadInitialSimulcastLinksForSnapshot(dao, loadedIds, unloadedOverflowBase)
-    val allBoards = dao.getAllBoards()
     return OutgoingGraphSnapshot(
         entries = entries,
         statesById = statesById,
-        specsById = specsById,
-        feedSourcesById = feedSourcesById,
-        unsyncedFeedIds = unsyncedFeedIds,
-        entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
-        catalogRefIds =
-            loadDeltaCatalogRefIds(
-                dao,
-                entries,
-                statesById,
-                unsyncedFeedIds,
-                entryIdsInUnsyncedFeeds,
-                caches,
-            ),
+        specsById = common.specsById,
+        feedSourcesById = common.feedSourcesById,
+        unsyncedFeedIds = common.unsyncedFeedIds,
+        entryIdsInUnsyncedFeeds = common.entryIdsInUnsyncedFeeds,
+        catalogRefIds = loadDeltaCatalogRefIds(dao, entries, statesById, common, caches),
         dirtyChildRefIds = dirtySlice.childRefIds,
         memberships = cleanLoads.memberships.rows,
         generators = dirtySlice.generators,
         logs = cleanLoads.logs.rows,
         comparisons = cleanLoads.comparisons.rows,
         tombstones = dao.getAllTombstones(),
-        boards = allBoards,
-        unsyncedBoardIds = collectUnsyncedBoardIds(allBoards),
+        boards = common.allBoards,
+        unsyncedBoardIds = common.unsyncedBoardIds,
         boardItemsByBoardId = dao.getAllBoardItems().groupBy { it.boardId },
         boardItemStates = dao.getAllBoardItemStates(),
         feedLinks = initialLinks.feedLinks,
         entryLinks = initialLinks.entryLinks,
         unloadedInitialOverflow = initialLinks.overflow,
         hasTruncatedDirtyPages = dirtySlice.hasTruncatedDirtyPages,
-        clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
+        clientHlc = common.clientHlc,
     )
 }
 
@@ -1073,9 +1090,7 @@ private suspend fun loadDirtyGraphSlice(
 private suspend fun loadInitialUnloadedOverflow(
     dao: RocheDao,
     loadedIds: Set<String>,
-    specsById: Map<String, CollectionSpecEntity>,
-    unsyncedFeedIds: Set<String>,
-    entryIdsInUnsyncedFeeds: Set<String>,
+    common: CommonOutgoingContext,
     cleanLoads: FullCleanSliceLoads,
     caches: OutgoingBatchCaches,
 ): UnloadedInitialOverflow {
@@ -1083,8 +1098,8 @@ private suspend fun loadInitialUnloadedOverflow(
         loadUnloadedInitialEntryIds(
             dao,
             loadedIds,
-            unsyncedFeedIds,
-            entryIdsInUnsyncedFeeds,
+            common.unsyncedFeedIds,
+            common.entryIdsInUnsyncedFeeds,
             caches,
         )
     return UnloadedInitialOverflow(
@@ -1093,8 +1108,8 @@ private suspend fun loadInitialUnloadedOverflow(
             loadUnloadedInitialMemberships(
                 dao,
                 cleanLoads.memberships.meta,
-                specsById,
-                unsyncedFeedIds,
+                common.specsById,
+                common.unsyncedFeedIds,
                 unloadedEntryIds,
             ),
         logIds = loadUnloadedInitialLogIds(dao, cleanLoads.logs.meta),
@@ -1207,10 +1222,9 @@ private suspend fun loadFullCleanComparisons(
 private suspend fun loadBoundedFullEntries(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
-    specsById: Map<String, CollectionSpecEntity>,
-    feedSourcesById: Map<String, FeedSourceEntity>,
-    dirtySlice: DirtyGraphSlice,
+    common: CommonOutgoingContext,
 ): List<EntryEntity> {
+    val dirtySlice = common.dirtySlice
     val entryBudget = MAX_PEER_SYNC_ENTRIES + SYNC_FULL_BUFFER_SLACK
     val dirtyEntries = dao.getDirtyEntriesPage(entryBudget)
     val byId = LinkedHashMap<String, EntryEntity>(entryBudget)
@@ -1220,8 +1234,8 @@ private suspend fun loadBoundedFullEntries(
         dirtySlice.feedSources.forEach { add(it.collectionId) }
         addAll(config.forcedEntryIds)
         addAll(dirtySlice.childRefIds)
-        addAll(feedSourcesById.keys)
-        addAll(specsById.keys)
+        addAll(common.feedSourcesById.keys)
+        addAll(common.specsById.keys)
     }
     fetchMissingEntriesInto(dao, priorityIds, byId)
     val remainingAfterPriority = (entryBudget - byId.size).coerceAtLeast(0)
@@ -1258,18 +1272,13 @@ private suspend fun fetchMissingEntriesInto(
 private suspend fun loadDeltaOutgoingSnapshot(
     dao: RocheDao,
     config: PeerSyncRequestConfig,
+    common: CommonOutgoingContext,
     caches: OutgoingBatchCaches,
 ): OutgoingGraphSnapshot {
-    val specsById = dao.getAllCollectionSpecs().associateBy { it.collectionId }
-    val feedSourcesById = dao.getAllFeedSources().associateBy { it.collectionId }
-    val unsyncedFeedIds = collectUnsyncedFeedIds(feedSourcesById)
+    val dirtySlice = common.dirtySlice
     val dirtyEntryLimit = MAX_PEER_SYNC_ENTRIES + SYNC_FULL_BUFFER_SLACK
     val dirtyEntries = dao.getDirtyEntriesPage(dirtyEntryLimit)
-    val dirtySlice = loadDirtyGraphSlice(dao, loadAllGenerators = false, caches = caches)
-    val allBoards = dao.getAllBoards()
-    val unsyncedBoardIds = collectUnsyncedBoardIds(allBoards)
-    val dirtyBoards = allBoards.filter { it.isLocalDirty || it.isSnapshotDirty }
-    val entryIdsInUnsyncedFeeds = loadEntryIdsInUnsyncedFeeds(dao, unsyncedFeedIds)
+    val dirtyBoards = common.allBoards.filter { it.isLocalDirty || it.isSnapshotDirty }
     val candidateEntryIds =
         collectDeltaCandidateEntryIds(
             dirtyEntries = dirtyEntries,
@@ -1284,19 +1293,11 @@ private suspend fun loadDeltaOutgoingSnapshot(
     return OutgoingGraphSnapshot(
         entries = entries,
         statesById = statesById,
-        specsById = specsById,
-        feedSourcesById = feedSourcesById,
-        unsyncedFeedIds = unsyncedFeedIds,
-        entryIdsInUnsyncedFeeds = entryIdsInUnsyncedFeeds,
-        catalogRefIds =
-            loadDeltaCatalogRefIds(
-                dao,
-                entries,
-                statesById,
-                unsyncedFeedIds,
-                entryIdsInUnsyncedFeeds,
-                caches,
-            ),
+        specsById = common.specsById,
+        feedSourcesById = common.feedSourcesById,
+        unsyncedFeedIds = common.unsyncedFeedIds,
+        entryIdsInUnsyncedFeeds = common.entryIdsInUnsyncedFeeds,
+        catalogRefIds = loadDeltaCatalogRefIds(dao, entries, statesById, common, caches),
         dirtyChildRefIds = dirtySlice.childRefIds,
         memberships = dirtySlice.memberships,
         generators = dirtySlice.generators,
@@ -1304,14 +1305,14 @@ private suspend fun loadDeltaOutgoingSnapshot(
         comparisons = dirtySlice.comparisons,
         tombstones = dao.getDirtyTombstones(),
         boards = dirtyBoards,
-        unsyncedBoardIds = unsyncedBoardIds,
+        unsyncedBoardIds = common.unsyncedBoardIds,
         boardItemsByBoardId = loadDeltaBoardItemsByBoardId(dao, dirtyBoards),
         boardItemStates = dao.getDirtyBoardItemStates(),
         feedLinks = dirtySlice.feedLinks,
         entryLinks = dirtySlice.entryLinks,
         hasTruncatedDirtyPages =
             dirtyEntries.size >= dirtyEntryLimit || dirtySlice.hasTruncatedDirtyPages,
-        clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
+        clientHlc = common.clientHlc,
     )
 }
 
@@ -1429,15 +1430,14 @@ private suspend fun loadDeltaCatalogRefIds(
     dao: RocheDao,
     entries: List<EntryEntity>,
     statesById: Map<String, EntryStateEntity>,
-    unsyncedFeedIds: Set<String>,
-    entryIdsInUnsyncedFeeds: Set<String>,
+    common: CommonOutgoingContext,
     caches: OutgoingBatchCaches,
 ): Set<String> {
     val candidates = ArrayList<String>()
     for (entry in entries) {
-        if (isLocalPdfUrl(entry.url) || entry.id in unsyncedFeedIds) continue
+        if (isLocalPdfUrl(entry.url) || entry.id in common.unsyncedFeedIds) continue
         val needsCheck =
-            entry.id in entryIdsInUnsyncedFeeds ||
+            entry.id in common.entryIdsInUnsyncedFeeds ||
                 hasBadSyncItemUrl(entry, statesById[entry.id], caches)
         if (needsCheck) {
             candidates.add(entry.id)
@@ -1774,19 +1774,6 @@ private fun splitEntriesByByteBudget(
         bytesByEntryId = bytesByEntryId,
     )
 }
-
-internal fun estimateSyncEntryBytes(
-    entry: EntryEntity,
-    contentHtml: String? = null,
-    audioUrl: String? = null,
-    videoUrl: String? = null,
-): Int =
-    estimateSyncEntryBytes(
-        entry = entry,
-        contentHtmlBytes = contentHtml?.length ?: 0,
-        audioUrl = audioUrl,
-        videoUrl = videoUrl,
-    )
 
 internal fun estimateSyncEntryBytes(
     entry: EntryEntity,

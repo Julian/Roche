@@ -24,6 +24,29 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_BOARD_ERROR_CHARS = 240
 
+internal fun formatBoardFetchError(error: Throwable, defaultMessage: String): String =
+    when (error) {
+        is BotChallengeException -> {
+            formatBotChallengeError(error)
+        }
+        is HttpStatusException -> {
+            "HTTP ${error.statusCode}"
+        }
+        is ProblemDetailsException -> {
+            "HTTP ${error.statusCode}"
+        }
+        else -> {
+            val firstLine =
+                error.message
+                    ?.lineSequence()
+                    ?.firstOrNull()
+                    ?.trim()
+                    ?.take(MAX_BOARD_ERROR_CHARS)
+                    ?.takeIf { it.isNotEmpty() }
+            firstLine ?: defaultMessage
+        }
+    }
+
 internal object LocalBoardPoller {
     suspend fun pollBoard(
         dao: RocheDao,
@@ -75,7 +98,11 @@ internal object LocalBoardPoller {
                         boardId = board.id,
                         localPeerId = localPeerId,
                         completedIso = formatUtcMillisIso(resolveNow()),
-                        errorMessage = sanitizeBoardFetchError(error),
+                        errorMessage =
+                            formatBoardFetchError(
+                                error = error,
+                                defaultMessage = "Board fetch failed",
+                            ),
                         syncableBoard = syncableBoard,
                         writeLock = writeLock,
                     )
@@ -179,27 +206,4 @@ internal object LocalBoardPoller {
             }
         }
     }
-
-    private fun sanitizeBoardFetchError(error: Throwable): String =
-        when (error) {
-            is BotChallengeException -> {
-                formatBotChallengeError(error)
-            }
-            is HttpStatusException -> {
-                "HTTP ${error.statusCode}"
-            }
-            is ProblemDetailsException -> {
-                "HTTP ${error.statusCode}"
-            }
-            else -> {
-                val firstLine =
-                    error.message
-                        ?.lineSequence()
-                        ?.firstOrNull()
-                        ?.trim()
-                        ?.take(MAX_BOARD_ERROR_CHARS)
-                        ?.takeIf { it.isNotEmpty() }
-                firstLine ?: "Board fetch failed"
-            }
-        }
 }

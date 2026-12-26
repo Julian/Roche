@@ -210,11 +210,11 @@ class SnapshotLoadPerformanceAndParityTest {
         )
         assertEquals(
             listOf("ep-finished"),
-            dao.getKindEngagedThumbs("podcast_episode", 4).map { it.id },
+            dao.getAllKindsEngagedThumbs(4).filter { it.kind == "podcast_episode" }.map { it.id },
         )
         assertEquals(
             listOf("ep-finished"),
-            dao.getDynamicThumbnailPreviews("podcast_episode", 4).map { it.id },
+            dao.getAllKindsConsumedThumbs(4).filter { it.kind == "podcast_episode" }.map { it.id },
         )
     }
 

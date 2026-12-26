@@ -479,12 +479,12 @@ class SimulcastDaoAndRepositoryTest {
                 assertEquals(FEED_YT, created.staticVideoFeedId)
                 assertEquals(1, env.repository.simulcast.listFeedLinks().size)
 
-                // B1: Updating feed_sources via upsertFeedSource / upsertFeedSources / upsertFeed /
+                // B1: Updating feed_sources via upsertFeedSource / upsertFeed /
                 // updateFeedShowInInboxGraph MUST NOT cascade-delete or null out feed_links!
                 val podSource = dao.getFeedSourceById(FEED_POD)!!
                 val ytSource = dao.getFeedSourceById(FEED_YT)!!
                 dao.upsertFeedSource(podSource.copy(lastPolledAt = "2026-12-02T01:00:00Z"))
-                dao.upsertFeedSources(listOf(ytSource.copy(lastPolledAt = "2026-12-02T01:05:00Z")))
+                dao.upsertFeedSource(ytSource.copy(lastPolledAt = "2026-12-02T01:05:00Z"))
                 dao.upsertFeed(
                     FeedRow(
                         id = FEED_YT,

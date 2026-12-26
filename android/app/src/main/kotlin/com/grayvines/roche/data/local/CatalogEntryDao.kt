@@ -68,16 +68,6 @@ interface CatalogEntryDao {
     )
     suspend fun countConsumedEntriesForKind(kind: String): Int
 
-    @Query(
-        "SELECT e.id AS id, e.kind AS kind, e.thumbnailUrl AS thumbnailUrl " +
-            "FROM (SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed') c " +
-            "CROSS JOIN entries e ON e.id = c.entryId " +
-            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
-            "AND e.thumbnailUrl IS NOT NULL AND e.thumbnailUrl != '' " +
-            "LIMIT :limit"
-    )
-    suspend fun getDynamicThumbnailPreviews(kind: String, limit: Int): List<EntryThumbnailRow>
-
     // --- Catalog Search & Browse ---
 
     @Query(
