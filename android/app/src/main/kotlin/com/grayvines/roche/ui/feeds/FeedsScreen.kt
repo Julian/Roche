@@ -77,7 +77,7 @@ import com.grayvines.roche.ui.components.RocheFilterFunnelButton
 import com.grayvines.roche.ui.components.RocheFilterSection
 import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
-import com.grayvines.roche.ui.components.RocheOutlinedTextField
+import com.grayvines.roche.ui.components.RocheInlineFilterBar
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -688,10 +688,12 @@ private fun FeedsFilterDrawerSection(
         onDismiss = onDismiss,
         testTag = "feeds_filter_drawer",
     ) {
-        FeedsDrawerSearchBar(
+        RocheInlineFilterBar(
             query = searchQuery,
+            placeholder = "Filter feeds by title or URL…",
+            inputTestTag = "feeds_search_input",
+            clearTestTag = "feeds_search_clear_btn",
             onQueryChange = onSearchQueryChange,
-            onClear = { onSearchQueryChange("") },
         )
         FeedsDrawerStatusAndTypeSections(
             derived = derived,
@@ -753,35 +755,6 @@ private fun FeedsDrawerStatusAndTypeSections(
                     modifier = Modifier.testTag("feeds_type_tab_${typeFilter.name.lowercase()}"),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun FeedsDrawerSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClear: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        RocheOutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Filter feeds by title or URL…", fontSize = 13.sp) },
-            singleLine = true,
-            shape = RocheShapes.Control,
-            modifier = Modifier.weight(1f).testTag("feeds_search_input"),
-        )
-        if (query.isNotEmpty()) {
-            HeaderActionButton(
-                label = "Clear",
-                onClick = onClear,
-                modifier = Modifier.testTag("feeds_search_clear_btn"),
-            )
         }
     }
 }

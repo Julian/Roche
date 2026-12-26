@@ -17,7 +17,6 @@ import com.grayvines.roche.core.canonicalOrderingJson
 import com.grayvines.roche.core.deriveCollectionIdentity
 import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.formatUtcMillisIso
-import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.data.local.CatalogStampRow
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
@@ -309,55 +308,164 @@ internal constructor(
 
     override suspend fun ensureSystemSeeded() = seeder.ensureSystemSeeded()
 
+    private suspend fun <T> runCatalogWrite(
+        shouldNotify: (T) -> Boolean = { true },
+        block: suspend () -> T,
+    ): T {
+        val result = mutationMutex.withLock {
+            ensureSystemSeeded()
+            block()
+        }
+        if (shouldNotify(result)) {
+            notifyLocalMutation()
+        }
+        return result
+    }
+
+    private suspend fun <T> executeWriteTxLocked(block: suspend (CatalogWriteTxContext) -> T): T {
+        val now = Instant.now()
+        val ctx =
+            CatalogWriteTxContext(
+                now = now,
+                nowIso = formatUtcMillisIso(now),
+                nodeId = resolveLocalPeerId(),
+            )
+        return dao.executeInTransaction { block(ctx) }
+    }
+
+    private suspend fun <T> runCatalogWriteTx(
+        shouldNotify: (T) -> Boolean = { true },
+        block: suspend (CatalogWriteTxContext) -> T,
+    ): T = runCatalogWrite(shouldNotify = shouldNotify) { executeWriteTxLocked(block) }
+
+    private suspend fun upsertTombstoneInTx(
+        entityType: String,
+        naturalKey: String,
+        nowIso: String,
+        hlc: String,
+    ) {
+        dao.upsertTombstone(
+            TombstoneEntity(
+                entityType = entityType,
+                naturalKey = naturalKey,
+                deletedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = true,
+            )
+        )
+    }
+
+    private suspend fun addCollectionMemberInTx(
+        spec: CollectionSpecEntity,
+        entryId: String,
+        ctx: CatalogWriteTxContext,
+        position: Double? = null,
+    ) {
+        addCollectionMemberInDao(
+            dao = dao,
+            spec = spec,
+            entryId = entryId,
+            position = position,
+            nowIso = ctx.nowIso,
+            markDirty = true,
+            nodeId = ctx.nodeId,
+        )
+    }
+
+    private suspend fun appendConsumptionAndAdvanceDrawsInTx(
+        entryId: String,
+        status: ConsumptionStatus,
+        notes: String?,
+        ctx: CatalogWriteTxContext,
+    ): String {
+        val logId =
+            appendConsumptionInDao(
+                dao = dao,
+                entryId = entryId,
+                status = status,
+                notes = notes,
+                tsIso = ctx.nowIso,
+                nowIso = ctx.nowIso,
+                markDirty = true,
+                nodeId = ctx.nodeId,
+            )
+        advanceActiveDrawsLocked(entryId, status, ctx.nowIso, ctx.nodeId)
+        return logId
+    }
+
+    private suspend fun deleteMemberWithTombstoneInTx(
+        collectionId: String,
+        entryId: String,
+        ctx: CatalogWriteTxContext,
+    ) {
+        val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+        dao.deleteMemberWithTombstoneInTx(
+            collectionId = collectionId,
+            entryId = entryId,
+            nowIso = ctx.nowIso,
+            hlc = hlc,
+        )
+    }
+
+    private suspend fun deleteEntityWithTombstone(
+        rawId: String,
+        entityType: String,
+        exists: suspend (String) -> Boolean,
+        deleteInTx: suspend (String) -> Unit,
+    ): Boolean {
+        val cleanId = rawId.trim()
+        if (cleanId.isEmpty()) return false
+        return runCatalogWrite(shouldNotify = { it }) {
+            if (!exists(cleanId)) {
+                false
+            } else {
+                executeWriteTxLocked { ctx ->
+                    val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+                    deleteInTx(cleanId)
+                    upsertTombstoneInTx(entityType, cleanId, ctx.nowIso, hlc)
+                }
+                true
+            }
+        }
+    }
+
     suspend fun setCollectionGeneratorEnabled(
         collectionIdOrSlug: String,
         enabled: Boolean,
-    ): CollectionDrawSnapshot? {
-        val result = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val spec =
-                resolveEligibleGeneratorSpec(collectionIdOrSlug)
-                    ?: error("Collection '$collectionIdOrSlug' cannot use a generator")
-            val nowIso = nowUtcIso()
-            val drawnActiveId = dao.executeInTransaction {
-                val current = dao.getCollectionGenerator(spec.collectionId)
-                var activeId =
-                    current
-                        ?.currentEntryId
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let {
-                            followMergedId(it)
-                        }
-                if (activeId != null && dao.countTerminalLogsForEntry(activeId) > 0) {
-                    activeId = null
-                }
-                val drawnAt =
-                    if (enabled && activeId == null) {
-                        activeId = drawRandomRemainingId(spec.collectionId)
-                        activeId?.let { nowIso }
-                    } else {
-                        current?.drawnAt
-                    }
-                val nodeId = resolveLocalPeerId()
-                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                dao.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, spec.collectionId)
-                dao.upsertCollectionGenerator(
-                    CollectionGeneratorEntity(
-                        collectionId = spec.collectionId,
-                        enabled = enabled,
-                        currentEntryId = activeId,
-                        drawnAt = drawnAt,
-                        updatedAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
-                )
-                activeId
+    ): CollectionDrawSnapshot? = runCatalogWrite {
+        val spec =
+            resolveEligibleGeneratorSpec(collectionIdOrSlug)
+                ?: error("Collection '$collectionIdOrSlug' cannot use a generator")
+        val drawnActiveId = executeWriteTxLocked { ctx ->
+            val current = dao.getCollectionGenerator(spec.collectionId)
+            var activeId =
+                current?.currentEntryId?.takeIf { it.isNotBlank() }?.let { followMergedId(it) }
+            if (activeId != null && dao.countTerminalLogsForEntry(activeId) > 0) {
+                activeId = null
             }
-            drawnActiveId?.takeIf { enabled }?.let { resolveDrawSnapshot(spec.collectionId, it) }
+            val drawnAt =
+                if (enabled && activeId == null) {
+                    activeId = drawRandomRemainingId(spec.collectionId)
+                    activeId?.let { ctx.nowIso }
+                } else {
+                    current?.drawnAt
+                }
+            val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+            dao.deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, spec.collectionId)
+            dao.upsertCollectionGenerator(
+                CollectionGeneratorEntity(
+                    collectionId = spec.collectionId,
+                    enabled = enabled,
+                    currentEntryId = activeId,
+                    drawnAt = drawnAt,
+                    updatedAt = ctx.nowIso,
+                    hlc = hlc,
+                    isLocalDirty = true,
+                )
+            )
+            activeId
         }
-        notifyLocalMutation()
-        return result
+        drawnActiveId?.takeIf { enabled }?.let { resolveDrawSnapshot(spec.collectionId, it) }
     }
 
     suspend fun finishActiveDraw(
@@ -376,126 +484,75 @@ internal constructor(
         collectionIdOrSlug: String,
         status: ConsumptionStatus,
         notes: String?,
-    ): CollectionDrawStepResult {
-        val result = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val spec =
-                resolveEligibleGeneratorSpec(collectionIdOrSlug)
-                    ?: error("Collection '$collectionIdOrSlug' not found")
-            val specTitle = lookupSpecTitle(spec)
-            val gen =
-                dao.getCollectionGenerator(spec.collectionId)
-                    ?: error("Generator not initialized for '$specTitle'")
-            val verb = if (status == ConsumptionStatus.CONSUMED) "finish" else "abandon"
-            val currentId =
-                gen.currentEntryId?.takeIf { it.isNotBlank() }?.let { followMergedId(it) }
-                    ?: error("No active item to $verb in '$specTitle'")
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                appendConsumptionInDao(
-                    dao = dao,
-                    entryId = currentId,
-                    status = status,
-                    notes = notes,
-                    tsIso = nowIso,
-                    nowIso = nowIso,
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
-                advanceActiveDrawsLocked(currentId, status, nowIso, nodeId)
-            }
-            val updatedGen = dao.getCollectionGenerator(spec.collectionId)
-            val nextId = updatedGen?.currentEntryId?.takeIf { it.isNotBlank() }
-            CollectionDrawStepResult(
-                entryId = currentId,
-                collectionId = spec.collectionId,
-                collectionTitle = specTitle,
-                nextDraw = nextId?.let { resolveDrawSnapshot(spec.collectionId, it) },
-            )
+    ): CollectionDrawStepResult = runCatalogWrite {
+        val spec =
+            resolveEligibleGeneratorSpec(collectionIdOrSlug)
+                ?: error("Collection '$collectionIdOrSlug' not found")
+        val specTitle = lookupSpecTitle(spec)
+        val gen =
+            dao.getCollectionGenerator(spec.collectionId)
+                ?: error("Generator not initialized for '$specTitle'")
+        val verb = if (status == ConsumptionStatus.CONSUMED) "finish" else "abandon"
+        val currentId =
+            gen.currentEntryId?.takeIf { it.isNotBlank() }?.let { followMergedId(it) }
+                ?: error("No active item to $verb in '$specTitle'")
+        executeWriteTxLocked { ctx ->
+            appendConsumptionAndAdvanceDrawsInTx(currentId, status, notes, ctx)
         }
-        notifyLocalMutation()
-        return result
+        val nextId =
+            dao.getCollectionGenerator(spec.collectionId)?.currentEntryId?.takeIf {
+                it.isNotBlank()
+            }
+        CollectionDrawStepResult(
+            entryId = currentId,
+            collectionId = spec.collectionId,
+            collectionTitle = specTitle,
+            nextDraw = nextId?.let { resolveDrawSnapshot(spec.collectionId, it) },
+        )
     }
 
     suspend fun upsertEntry(
         input: UpsertCatalogEntryInput,
         markDirty: Boolean = true,
-    ): String {
-        val entryId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                upsertEntryInDao(
-                    dao = dao,
-                    input = input,
-                    nowIso = nowUtcIso(),
-                    markDirty = markDirty,
-                    nodeId = nodeId,
-                )
-            }
+    ): String =
+        runCatalogWriteTx(shouldNotify = { markDirty }) { ctx ->
+            upsertEntryInDao(
+                dao = dao,
+                input = input,
+                nowIso = ctx.nowIso,
+                markDirty = markDirty,
+                nodeId = ctx.nodeId,
+            )
         }
-        if (markDirty) {
-            notifyLocalMutation()
-        }
-        return entryId
-    }
 
     suspend fun updateEntry(
         entryId: String,
         input: UpdateCatalogEntryInput,
-    ): CatalogEntryItem {
-        val updated = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                updateEntryInDao(
-                    dao = dao,
-                    entryId = entryId,
-                    input = input,
-                    nowIso = nowUtcIso(),
-                    nodeId = nodeId,
-                )
-            }
-        }
-        notifyLocalMutation()
-        return updated
+    ): CatalogEntryItem = runCatalogWriteTx { ctx ->
+        updateEntryInDao(
+            dao = dao,
+            entryId = entryId,
+            input = input,
+            nowIso = ctx.nowIso,
+            nodeId = ctx.nodeId,
+        )
     }
 
     suspend fun logEntry(
         input: UpsertCatalogEntryInput,
         status: ConsumptionStatus,
         notes: String? = null,
-    ): String {
-        val entryId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                val resolved =
-                    upsertEntryInDao(
-                        dao = dao,
-                        input = input,
-                        nowIso = nowIso,
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
-                appendConsumptionInDao(
-                    dao = dao,
-                    entryId = resolved,
-                    status = status,
-                    notes = notes,
-                    tsIso = nowIso,
-                    nowIso = nowIso,
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
-                advanceActiveDrawsLocked(resolved, status, nowIso, nodeId)
-                resolved
-            }
-        }
-        notifyLocalMutation()
-        return entryId
+    ): String = runCatalogWriteTx { ctx ->
+        val resolved =
+            upsertEntryInDao(
+                dao = dao,
+                input = input,
+                nowIso = ctx.nowIso,
+                markDirty = true,
+                nodeId = ctx.nodeId,
+            )
+        appendConsumptionAndAdvanceDrawsInTx(resolved, status, notes, ctx)
+        resolved
     }
 
     suspend fun logExistingEntry(
@@ -508,35 +565,14 @@ internal constructor(
         entryId: String,
         status: ConsumptionStatus,
         notes: String? = null,
-    ): Pair<String, String>? {
-        val logged = mutationMutex.withLock {
-            ensureSystemSeeded()
+    ): Pair<String, String>? =
+        runCatalogWrite(shouldNotify = { it != null }) {
             followMergedId(entryId)?.let { resolved ->
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
-                var createdLogId = ""
-                dao.executeInTransaction {
-                    createdLogId =
-                        appendConsumptionInDao(
-                            dao = dao,
-                            entryId = resolved,
-                            status = status,
-                            notes = notes,
-                            tsIso = nowIso,
-                            nowIso = nowIso,
-                            markDirty = true,
-                            nodeId = nodeId,
-                        )
-                    advanceActiveDrawsLocked(resolved, status, nowIso, nodeId)
+                executeWriteTxLocked { ctx ->
+                    resolved to appendConsumptionAndAdvanceDrawsInTx(resolved, status, notes, ctx)
                 }
-                resolved to createdLogId
             }
         }
-        if (logged != null) {
-            notifyLocalMutation()
-        }
-        return logged
-    }
 
     suspend fun updateConsumptionLog(
         logId: String,
@@ -547,8 +583,7 @@ internal constructor(
     ): Boolean {
         val cleanId = logId.trim()
         if (cleanId.isEmpty()) return false
-        val updated = mutationMutex.withLock {
-            ensureSystemSeeded()
+        return runCatalogWrite(shouldNotify = { it }) {
             val existing = dao.getConsumptionLogById(cleanId)
             if (existing == null) {
                 false
@@ -561,31 +596,20 @@ internal constructor(
                         else -> existing.notes
                     }
                 val nextTs = tsIso?.trim()?.takeIf { it.isNotEmpty() } ?: existing.ts
-                applyConsumptionLogUpdateInTx(
-                    existing = existing,
-                    nextStatus = nextStatus,
-                    nextNotes = nextNotes,
-                    nextTs = nextTs,
-                )
+                applyConsumptionLogUpdateLocked(existing, nextStatus, nextNotes, nextTs)
                 true
             }
         }
-        if (updated) {
-            notifyLocalMutation()
-        }
-        return updated
     }
 
-    private suspend fun applyConsumptionLogUpdateInTx(
+    private suspend fun applyConsumptionLogUpdateLocked(
         existing: ConsumptionLogEntity,
         nextStatus: ConsumptionStatus,
         nextNotes: String?,
         nextTs: String,
     ) {
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        dao.executeInTransaction {
-            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+        executeWriteTxLocked { ctx ->
+            val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
             dao.deleteTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, existing.id)
             dao.upsertConsumptionLog(
                 existing.copy(
@@ -597,144 +621,87 @@ internal constructor(
                 )
             )
             if (nextStatus == ConsumptionStatus.CONSUMED) {
-                removeFromWantQueuesInDao(dao, existing.entryId, nowIso, nodeId)
-                dao.getEntryStateById(existing.entryId)?.let { st ->
-                    if (st.readAt == null) {
+                removeFromWantQueuesInDao(dao, existing.entryId, ctx.nowIso, ctx.nodeId)
+                dao.getEntryStateById(existing.entryId)
+                    ?.takeIf { it.readAt == null }
+                    ?.let { st ->
                         dao.upsertEntryState(
                             st.copy(
                                 readAt = nextTs,
-                                interactionUpdatedAt = nowIso,
-                                updatedAt = nowIso,
+                                interactionUpdatedAt = ctx.nowIso,
+                                updatedAt = ctx.nowIso,
                                 hlc = hlc,
                                 isLocalDirty = true,
                             )
                         )
                     }
-                }
                 engageParentArtistsInDao(
                     dao = dao,
                     entryId = existing.entryId,
                     tsIso = nextTs,
-                    nowIso = nowIso,
+                    nowIso = ctx.nowIso,
                     markDirty = true,
-                    nodeId = nodeId,
+                    nodeId = ctx.nodeId,
                 )
             }
             if (
                 nextStatus == ConsumptionStatus.CONSUMED ||
                     nextStatus == ConsumptionStatus.ABANDONED
             ) {
-                advanceActiveDrawsLocked(existing.entryId, nextStatus, nowIso, nodeId)
+                advanceActiveDrawsLocked(existing.entryId, nextStatus, ctx.nowIso, ctx.nodeId)
             }
         }
     }
 
-    suspend fun deleteConsumptionLog(logId: String): Boolean {
-        val cleanId = logId.trim()
-        if (cleanId.isEmpty()) return false
-        val deleted = mutationMutex.withLock {
-            ensureSystemSeeded()
-            if (dao.getConsumptionLogById(cleanId) == null) {
-                false
-            } else {
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
-                dao.executeInTransaction {
-                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                    dao.deleteConsumptionLogById(cleanId)
-                    dao.upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_CONSUMPTION_LOG,
-                            naturalKey = cleanId,
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
-                    )
-                }
-                true
-            }
-        }
-        if (deleted) {
-            notifyLocalMutation()
-        }
-        return deleted
-    }
+    suspend fun deleteConsumptionLog(logId: String): Boolean =
+        deleteEntityWithTombstone(
+            rawId = logId,
+            entityType = TOMBSTONE_ENTITY_CONSUMPTION_LOG,
+            exists = { dao.getConsumptionLogById(it) != null },
+            deleteInTx = { dao.deleteConsumptionLogById(it) },
+        )
 
     suspend fun wantEntry(
         input: UpsertCatalogEntryInput,
         targetQueueIdOrSlug: String? = null,
-    ): String {
-        val entryId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                val resolved =
-                    upsertEntryInDao(
-                        dao = dao,
-                        input = input,
-                        nowIso = nowIso,
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
-                val queueSpec =
-                    ensureWantCollectionInDao(dao, input.kind, targetQueueIdOrSlug, nowIso, nodeId)
-                addCollectionMemberInDao(
-                    dao = dao,
-                    spec = queueSpec,
-                    entryId = resolved,
-                    position = null,
-                    nowIso = nowIso,
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
-                resolved
-            }
-        }
-        notifyLocalMutation()
-        return entryId
+    ): String = runCatalogWriteTx { ctx ->
+        val resolved =
+            upsertEntryInDao(
+                dao = dao,
+                input = input,
+                nowIso = ctx.nowIso,
+                markDirty = true,
+                nodeId = ctx.nodeId,
+            )
+        val queueSpec =
+            ensureWantCollectionInDao(dao, input.kind, targetQueueIdOrSlug, ctx.nowIso, ctx.nodeId)
+        addCollectionMemberInTx(queueSpec, resolved, ctx)
+        resolved
     }
 
     suspend fun wantExistingEntry(
         entryId: String,
         overrideKind: EntryKind? = null,
-    ): Pair<String, String>? {
-        val result = mutationMutex.withLock {
-            ensureSystemSeeded()
+    ): Pair<String, String>? =
+        runCatalogWrite(shouldNotify = { it != null }) {
             val resolved = followMergedId(entryId) ?: entryId.trim()
             dao.getEntryById(resolved)?.let { existing ->
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
                 val kind = overrideKind ?: EntryKind.fromWireValue(existing.kind)
-                dao.executeInTransaction {
-                    val queueSpec = ensureWantCollectionInDao(dao, kind, null, nowIso, nodeId)
-                    addCollectionMemberInDao(
-                        dao = dao,
-                        spec = queueSpec,
-                        entryId = resolved,
-                        position = null,
-                        nowIso = nowIso,
-                        markDirty = true,
-                        nodeId = nodeId,
-                    )
+                executeWriteTxLocked { ctx ->
+                    val queueSpec =
+                        ensureWantCollectionInDao(dao, kind, null, ctx.nowIso, ctx.nodeId)
+                    addCollectionMemberInTx(queueSpec, resolved, ctx)
                     queueSpec.collectionId to lookupSpecTitle(queueSpec)
                 }
             }
         }
-        if (result != null) {
-            notifyLocalMutation()
-        }
-        return result
-    }
 
     suspend fun createCustomList(
         title: String,
         role: CollectionRole = CollectionRole.LIST,
     ): String {
         var created = false
-        val id = mutationMutex.withLock {
-            ensureSystemSeeded()
+        return runCatalogWrite(shouldNotify = { created }) {
             val cleanTitle = title.trim()
             require(cleanTitle.isNotEmpty()) { "Collection title cannot be empty" }
             val derived =
@@ -743,141 +710,113 @@ internal constructor(
                 }
             val existing = dao.getCollectionSpecBySlug(derived.slug)
             if (existing != null) {
-                require(
-                    !existing.isDynamic &&
-                        existing.role.equals(role.wireValue, ignoreCase = true) &&
-                        existing.collectionId != STARRED_COLLECTION_ID &&
-                        existing.collectionId != UP_NEXT_COLLECTION_ID
-                ) {
-                    "\"$cleanTitle\" is a reserved list name"
-                }
-                ensureCollectionEntryRow(existing.collectionId, cleanTitle)
-                existing.collectionId
+                ensureReusableCustomCollectionLocked(existing, cleanTitle, role)
             } else {
-                insertNewCustomCollectionInTx(derived.collectionId, cleanTitle, derived.slug, role)
+                insertNewCustomCollectionLocked(
+                    derived.collectionId,
+                    cleanTitle,
+                    derived.slug,
+                    role,
+                )
                 created = true
                 derived.collectionId
             }
         }
-        if (created) {
-            notifyLocalMutation()
-        }
-        return id
     }
 
-    private suspend fun ensureCollectionEntryRow(collectionId: String, cleanTitle: String) {
-        if (dao.getEntryById(collectionId) != null) return
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        dao.executeInTransaction {
-            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-            dao.upsertEntry(
-                EntryEntity(
-                    id = collectionId,
-                    kind = EntryKind.COLLECTION.wireValue,
-                    title = cleanTitle,
-                    createdAt = nowIso,
-                    updatedAt = nowIso,
-                    hlc = hlc,
-                    isLocalDirty = true,
-                )
-            )
+    private suspend fun ensureReusableCustomCollectionLocked(
+        existing: CollectionSpecEntity,
+        cleanTitle: String,
+        role: CollectionRole,
+    ): String {
+        require(
+            !existing.isDynamic &&
+                existing.role.equals(role.wireValue, ignoreCase = true) &&
+                existing.collectionId != STARRED_COLLECTION_ID &&
+                existing.collectionId != UP_NEXT_COLLECTION_ID
+        ) {
+            "\"$cleanTitle\" is a reserved list name"
         }
+        if (dao.getEntryById(existing.collectionId) == null) {
+            executeWriteTxLocked { ctx ->
+                upsertCollectionEntryInTx(existing.collectionId, cleanTitle, ctx)
+            }
+        }
+        return existing.collectionId
     }
 
-    private suspend fun insertNewCustomCollectionInTx(
+    private suspend fun insertNewCustomCollectionLocked(
         newId: String,
         cleanTitle: String,
         slug: String,
         role: CollectionRole,
     ) {
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        val newSpec =
-            CollectionSpecEntity(
-                collectionId = newId,
-                slug = slug,
-                role = role.wireValue,
-            )
-        dao.executeInTransaction {
-            val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+        val newSpec = CollectionSpecEntity(collectionId = newId, slug = slug, role = role.wireValue)
+        executeWriteTxLocked { ctx ->
             dao.deleteTombstone(TOMBSTONE_ENTITY_ENTRY, newId)
-            dao.upsertEntry(
-                EntryEntity(
-                    id = newId,
-                    kind = EntryKind.COLLECTION.wireValue,
-                    title = cleanTitle,
-                    createdAt = nowIso,
-                    updatedAt = nowIso,
-                    hlc = hlc,
-                    isLocalDirty = true,
-                )
-            )
+            upsertCollectionEntryInTx(newId, cleanTitle, ctx)
             dao.upsertCollectionSpec(newSpec)
             dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("slug", slug, newId))
         }
     }
 
+    private suspend fun upsertCollectionEntryInTx(
+        collectionId: String,
+        cleanTitle: String,
+        ctx: CatalogWriteTxContext,
+    ) {
+        val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+        dao.upsertEntry(
+            EntryEntity(
+                id = collectionId,
+                kind = EntryKind.COLLECTION.wireValue,
+                title = cleanTitle,
+                createdAt = ctx.nowIso,
+                updatedAt = ctx.nowIso,
+                hlc = hlc,
+                isLocalDirty = true,
+            )
+        )
+    }
+
     suspend fun renameCustomList(collectionId: String, newTitle: String): String {
         val cleanTitle = newTitle.trim()
         require(cleanTitle.isNotEmpty()) { "List title cannot be empty" }
-        mutationMutex.withLock {
-            ensureSystemSeeded()
+        return runCatalogWrite {
             val (spec, entry) = requireMutableCustomList(collectionId)
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+            executeWriteTxLocked { ctx ->
+                val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
                 dao.upsertEntry(
                     entry.copy(
                         id = spec.collectionId,
                         title = cleanTitle,
-                        updatedAt = nowIso,
+                        updatedAt = ctx.nowIso,
                         hlc = hlc,
                         isLocalDirty = true,
                     )
                 )
             }
+            cleanTitle
         }
-        notifyLocalMutation()
-        return cleanTitle
     }
 
-    suspend fun deleteCustomList(collectionId: String): String {
-        val deletedTitle = mutationMutex.withLock {
-            ensureSystemSeeded()
-            val (spec, entry) = requireMutableCustomList(collectionId)
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                if (dao.getCollectionGenerator(spec.collectionId) != null) {
-                    dao.deleteCollectionGenerator(spec.collectionId)
-                    dao.upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
-                            naturalKey = spec.collectionId,
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
-                    )
-                }
-                dao.deleteEntryCascade(spec.collectionId)
-                dao.upsertTombstone(
-                    TombstoneEntity(
-                        entityType = TOMBSTONE_ENTITY_ENTRY,
-                        naturalKey = spec.collectionId,
-                        deletedAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
+    suspend fun deleteCustomList(collectionId: String): String = runCatalogWrite {
+        val (spec, entry) = requireMutableCustomList(collectionId)
+        executeWriteTxLocked { ctx ->
+            val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+            if (dao.getCollectionGenerator(spec.collectionId) != null) {
+                dao.deleteCollectionGenerator(spec.collectionId)
+                upsertTombstoneInTx(
+                    TOMBSTONE_ENTITY_COLLECTION_GENERATOR,
+                    spec.collectionId,
+                    ctx.nowIso,
+                    hlc,
                 )
             }
-            entry.title
+            dao.deleteEntryCascade(spec.collectionId)
+            upsertTombstoneInTx(TOMBSTONE_ENTITY_ENTRY, spec.collectionId, ctx.nowIso, hlc)
         }
-        notifyLocalMutation()
-        return deletedTitle
+        entry.title
     }
 
     private suspend fun requireMutableCustomList(
@@ -903,24 +842,11 @@ internal constructor(
         entryId: String,
         position: Double? = null,
     ) {
-        mutationMutex.withLock {
-            ensureSystemSeeded()
+        runCatalogWrite {
             val spec = requireCollectionSpec(collectionIdOrSlug)
             val resolvedEntry = requireCatalogEntryId(entryId)
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                addCollectionMemberInDao(
-                    dao = dao,
-                    spec = spec,
-                    entryId = resolvedEntry,
-                    position = position,
-                    nowIso = nowUtcIso(),
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
-            }
+            addMembersToCollectionsLocked(listOf(spec), resolvedEntry, position)
         }
-        notifyLocalMutation()
     }
 
     suspend fun addEntryToCollections(
@@ -930,8 +856,7 @@ internal constructor(
     ): List<String> {
         val distinctIds = collectionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (distinctIds.isEmpty()) return emptyList()
-        val addedIds = mutationMutex.withLock {
-            ensureSystemSeeded()
+        return runCatalogWrite(shouldNotify = { it.isNotEmpty() }) {
             val resolvedEntry = requireCatalogEntryId(entryId)
             val specs =
                 distinctIds
@@ -947,64 +872,37 @@ internal constructor(
             if (specs.isEmpty()) {
                 emptyList()
             } else {
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
-                dao.executeInTransaction {
-                    for (spec in specs) {
-                        addCollectionMemberInDao(
-                            dao = dao,
-                            spec = spec,
-                            entryId = resolvedEntry,
-                            position = null,
-                            nowIso = nowIso,
-                            markDirty = true,
-                            nodeId = nodeId,
-                        )
-                    }
-                }
+                addMembersToCollectionsLocked(specs, resolvedEntry)
                 specs.map { it.collectionId }
             }
         }
-        if (addedIds.isNotEmpty()) {
-            notifyLocalMutation()
+    }
+
+    private suspend fun addMembersToCollectionsLocked(
+        specs: List<CollectionSpecEntity>,
+        resolvedEntry: String,
+        position: Double? = null,
+    ) {
+        executeWriteTxLocked { ctx ->
+            for (spec in specs) {
+                addCollectionMemberInTx(spec, resolvedEntry, ctx, position)
+            }
         }
-        return addedIds
     }
 
     suspend fun removeCollectionEntry(
         collectionIdOrSlug: String,
         entryId: String,
-    ): Boolean {
-        val removed = mutationMutex.withLock {
-            ensureSystemSeeded()
+    ): Boolean =
+        runCatalogWrite(shouldNotify = { it }) {
             val spec = requireCollectionSpec(collectionIdOrSlug)
-            val specTitle = lookupSpecTitle(spec)
             val reason = spec.immutableReason()
             require(reason == null) {
-                "Cannot manually modify entries of $reason collection '$specTitle'"
+                "Cannot manually modify entries of $reason collection '${lookupSpecTitle(spec)}'"
             }
             val resolvedEntry = followMergedId(entryId) ?: entryId.trim()
-            val existing = dao.hasCollectionMembership(spec.collectionId, resolvedEntry) > 0
-            if (existing) {
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
-                dao.executeInTransaction {
-                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                    dao.deleteMemberWithTombstoneInTx(
-                        collectionId = spec.collectionId,
-                        entryId = resolvedEntry,
-                        nowIso = nowIso,
-                        hlc = hlc,
-                    )
-                }
-            }
-            existing
+            removeMembersFromCollectionsLocked(listOf(spec), resolvedEntry).isNotEmpty()
         }
-        if (removed) {
-            notifyLocalMutation()
-        }
-        return removed
-    }
 
     private suspend fun resolveMutableSpecs(
         collectionIds: List<String>
@@ -1024,33 +922,28 @@ internal constructor(
     ): List<String> {
         val distinctIds = collectionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (distinctIds.isEmpty()) return emptyList()
-        val removedIds = mutationMutex.withLock {
-            ensureSystemSeeded()
+        return runCatalogWrite(shouldNotify = { it.isNotEmpty() }) {
             val resolvedEntry = followMergedId(entryId) ?: entryId.trim()
             val specs = resolveMutableSpecs(distinctIds)
-            val nowIso = nowUtcIso()
-            val nodeId = resolveLocalPeerId()
-            dao.executeInTransaction {
-                val removed = mutableListOf<String>()
-                for (spec in specs) {
-                    val exists = dao.hasCollectionMembership(spec.collectionId, resolvedEntry) > 0
-                    if (!exists) continue
-                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                    dao.deleteMemberWithTombstoneInTx(
-                        collectionId = spec.collectionId,
-                        entryId = resolvedEntry,
-                        nowIso = nowIso,
-                        hlc = hlc,
-                    )
-                    removed.add(spec.collectionId)
-                }
-                removed
+            removeMembersFromCollectionsLocked(specs, resolvedEntry)
+        }
+    }
+
+    private suspend fun removeMembersFromCollectionsLocked(
+        specs: List<CollectionSpecEntity>,
+        resolvedEntry: String,
+    ): List<String> {
+        val memberSpecs =
+            specs
+                .distinctBy { it.collectionId }
+                .filter { dao.hasCollectionMembership(it.collectionId, resolvedEntry) > 0 }
+        if (memberSpecs.isEmpty()) return emptyList()
+        executeWriteTxLocked { ctx ->
+            for (spec in memberSpecs) {
+                deleteMemberWithTombstoneInTx(spec.collectionId, resolvedEntry, ctx)
             }
         }
-        if (removedIds.isNotEmpty()) {
-            notifyLocalMutation()
-        }
-        return removedIds
+        return memberSpecs.map { it.collectionId }
     }
 
     suspend fun findMemberCollectionIds(entryId: String): Set<String> {
@@ -1064,18 +957,12 @@ internal constructor(
         fromCollectionIdOrSlug: String,
         toCollectionIdOrSlug: String,
         entryId: String,
-    ): MoveCollectionEntryResult {
-        val result = mutationMutex.withLock {
-            ensureSystemSeeded()
+    ): MoveCollectionEntryResult =
+        runCatalogWrite(shouldNotify = { it.removedFromSource || !it.alreadyInTarget }) {
             val specs = resolveMutableMoveSpecs(fromCollectionIdOrSlug, toCollectionIdOrSlug)
             val resolvedEntry = requireCatalogEntryId(entryId)
-            executeMoveInTx(specs, resolvedEntry)
+            executeMoveLocked(specs, resolvedEntry)
         }
-        if (result.removedFromSource || !result.alreadyInTarget) {
-            notifyLocalMutation()
-        }
-        return result
-    }
 
     private suspend fun resolveMutableMoveSpecs(
         fromCollectionIdOrSlug: String,
@@ -1110,47 +997,27 @@ internal constructor(
         }
     }
 
-    private suspend fun executeMoveInTx(
+    private suspend fun executeMoveLocked(
         specs: MoveCollectionSpecs,
         resolvedEntry: String,
-    ): MoveCollectionEntryResult {
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        return dao.executeInTransaction {
-            val hadSource =
-                dao.hasCollectionMembership(specs.fromSpec.collectionId, resolvedEntry) > 0
-            val hadTarget =
-                dao.hasCollectionMembership(specs.toSpec.collectionId, resolvedEntry) > 0
-            if (!hadTarget) {
-                addCollectionMemberInDao(
-                    dao = dao,
-                    spec = specs.toSpec,
-                    entryId = resolvedEntry,
-                    position = null,
-                    nowIso = nowIso,
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
-            }
-            if (hadSource) {
-                val removeHlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                dao.deleteMemberWithTombstoneInTx(
-                    collectionId = specs.fromSpec.collectionId,
-                    entryId = resolvedEntry,
-                    nowIso = nowIso,
-                    hlc = removeHlc,
-                )
-            }
-            MoveCollectionEntryResult(
-                fromCollectionId = specs.fromSpec.collectionId,
-                fromCollectionTitle = specs.fromTitle,
-                toCollectionId = specs.toSpec.collectionId,
-                toCollectionTitle = specs.toTitle,
-                entryId = resolvedEntry,
-                removedFromSource = hadSource,
-                alreadyInTarget = hadTarget,
-            )
+    ): MoveCollectionEntryResult = executeWriteTxLocked { ctx ->
+        val hadSource = dao.hasCollectionMembership(specs.fromSpec.collectionId, resolvedEntry) > 0
+        val hadTarget = dao.hasCollectionMembership(specs.toSpec.collectionId, resolvedEntry) > 0
+        if (!hadTarget) {
+            addCollectionMemberInTx(specs.toSpec, resolvedEntry, ctx)
         }
+        if (hadSource) {
+            deleteMemberWithTombstoneInTx(specs.fromSpec.collectionId, resolvedEntry, ctx)
+        }
+        MoveCollectionEntryResult(
+            fromCollectionId = specs.fromSpec.collectionId,
+            fromCollectionTitle = specs.fromTitle,
+            toCollectionId = specs.toSpec.collectionId,
+            toCollectionTitle = specs.toTitle,
+            entryId = resolvedEntry,
+            removedFromSource = hadSource,
+            alreadyInTarget = hadTarget,
+        )
     }
 
     suspend fun undoMoveCollectionEntry(
@@ -1158,9 +1025,8 @@ internal constructor(
         toCollectionId: String,
         entryId: String,
         removeFromTarget: Boolean,
-    ): Boolean {
-        val restored = mutationMutex.withLock {
-            ensureSystemSeeded()
+    ): Boolean =
+        runCatalogWrite(shouldNotify = { it }) {
             val resolvedEntry = followMergedId(entryId)
             val fromSpec =
                 resolveCollectionSpec(fromCollectionId)?.takeIf { it.immutableReason() == null }
@@ -1172,50 +1038,28 @@ internal constructor(
                 } else {
                     null
                 }
-            val canRestore = fromSpec != null && resolvedEntry != null
-            if (canRestore) {
-                executeUndoMoveInTx(fromSpec, toSpec, resolvedEntry)
+            if (fromSpec != null && resolvedEntry != null) {
+                executeUndoMoveLocked(fromSpec, toSpec, resolvedEntry)
                 true
             } else {
                 false
             }
         }
-        if (restored) {
-            notifyLocalMutation()
-        }
-        return restored
-    }
 
-    private suspend fun executeUndoMoveInTx(
+    private suspend fun executeUndoMoveLocked(
         fromSpec: CollectionSpecEntity,
         toSpec: CollectionSpecEntity?,
         resolvedEntry: String,
     ) {
-        val nowIso = nowUtcIso()
-        val nodeId = resolveLocalPeerId()
-        dao.executeInTransaction {
+        executeWriteTxLocked { ctx ->
             if (dao.hasCollectionMembership(fromSpec.collectionId, resolvedEntry) == 0) {
-                addCollectionMemberInDao(
-                    dao = dao,
-                    spec = fromSpec,
-                    entryId = resolvedEntry,
-                    position = null,
-                    nowIso = nowIso,
-                    markDirty = true,
-                    nodeId = nodeId,
-                )
+                addCollectionMemberInTx(fromSpec, resolvedEntry, ctx)
             }
             if (
                 toSpec != null &&
                     dao.hasCollectionMembership(toSpec.collectionId, resolvedEntry) > 0
             ) {
-                val removeHlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                dao.deleteMemberWithTombstoneInTx(
-                    collectionId = toSpec.collectionId,
-                    entryId = resolvedEntry,
-                    nowIso = nowIso,
-                    hlc = removeHlc,
-                )
+                deleteMemberWithTombstoneInTx(toSpec.collectionId, resolvedEntry, ctx)
             }
         }
     }
@@ -1223,75 +1067,43 @@ internal constructor(
     suspend fun recordComparison(
         ordering: List<List<String>>,
         scopeCollectionId: String? = null,
-    ): String {
-        val compId = mutationMutex.withLock {
-            ensureSystemSeeded()
-            EpRankingEngine.validateOrdering(ordering).getOrThrow()
-            val resolvedGroups = ordering.map { group ->
-                group.map { id -> followMergedId(id) ?: id.trim() }.distinct()
-            }
-            EpRankingEngine.validateOrdering(resolvedGroups).getOrThrow()
-            val cleanScope = scopeCollectionId?.trim()?.takeIf { it.isNotEmpty() }
-            val now = Instant.now()
-            val nowIso = formatUtcMillisIso(now)
-            val nodeId = resolveLocalPeerId()
+    ): String = runCatalogWrite {
+        EpRankingEngine.validateOrdering(ordering).getOrThrow()
+        val resolvedGroups = ordering.map { group ->
+            group.map { id -> followMergedId(id) ?: id.trim() }.distinct()
+        }
+        EpRankingEngine.validateOrdering(resolvedGroups).getOrThrow()
+        val cleanScope = scopeCollectionId?.trim()?.takeIf { it.isNotEmpty() }
+        executeWriteTxLocked { ctx ->
             val id =
                 deterministicComparisonId(
                     scopeCollectionId = cleanScope,
-                    tsMillis = now.toEpochMilli(),
+                    tsMillis = ctx.now.toEpochMilli(),
                     ordering = resolvedGroups,
                 )
-            dao.executeInTransaction {
-                val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                dao.insertComparisonIgnore(
-                    ComparisonEntity(
-                        id = id,
-                        ts = nowIso,
-                        scopeCollectionId = cleanScope,
-                        orderingJson = canonicalOrderingJson(resolvedGroups),
-                        createdAt = nowIso,
-                        hlc = hlc,
-                        isLocalDirty = true,
-                    )
+            val hlc = PersistedHlcClock.tickInTx(dao, ctx.nodeId)
+            dao.insertComparisonIgnore(
+                ComparisonEntity(
+                    id = id,
+                    ts = ctx.nowIso,
+                    scopeCollectionId = cleanScope,
+                    orderingJson = canonicalOrderingJson(resolvedGroups),
+                    createdAt = ctx.nowIso,
+                    hlc = hlc,
+                    isLocalDirty = true,
                 )
-            }
+            )
             id
         }
-        notifyLocalMutation()
-        return compId
     }
 
-    suspend fun deleteComparison(comparisonId: String): Boolean {
-        val cleanId = comparisonId.trim()
-        if (cleanId.isEmpty()) return false
-        val deleted = mutationMutex.withLock {
-            ensureSystemSeeded()
-            if (dao.getComparisonById(cleanId) == null) {
-                false
-            } else {
-                val nowIso = nowUtcIso()
-                val nodeId = resolveLocalPeerId()
-                dao.executeInTransaction {
-                    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-                    dao.deleteComparisonById(cleanId)
-                    dao.upsertTombstone(
-                        TombstoneEntity(
-                            entityType = TOMBSTONE_ENTITY_COMPARISON,
-                            naturalKey = cleanId,
-                            deletedAt = nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
-                    )
-                }
-                true
-            }
-        }
-        if (deleted) {
-            notifyLocalMutation()
-        }
-        return deleted
-    }
+    suspend fun deleteComparison(comparisonId: String): Boolean =
+        deleteEntityWithTombstone(
+            rawId = comparisonId,
+            entityType = TOMBSTONE_ENTITY_COMPARISON,
+            exists = { dao.getComparisonById(it) != null },
+            deleteInTx = { dao.deleteComparisonById(it) },
+        )
 
     suspend fun selectNextRankCluster(
         collectionIdOrSlug: String,
@@ -1730,6 +1542,12 @@ internal constructor(
         }
     }
 }
+
+private data class CatalogWriteTxContext(
+    val now: Instant,
+    val nowIso: String,
+    val nodeId: String,
+)
 
 private data class MoveCollectionSpecs(
     val fromSpec: CollectionSpecEntity,

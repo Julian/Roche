@@ -80,8 +80,8 @@ import com.grayvines.roche.ui.components.RocheFilterFunnelButton
 import com.grayvines.roche.ui.components.RocheFilterSection
 import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
+import com.grayvines.roche.ui.components.RocheInlineFilterBar
 import com.grayvines.roche.ui.components.RocheMetaPill
-import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStripTab
@@ -99,7 +99,6 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
 import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.util.Locale
 
@@ -535,10 +534,12 @@ private fun QueueFilterDrawer(
         onDismiss = onDismiss,
         testTag = "want_filter_drawer",
     ) {
-        WantQueueInlineFilterBar(
+        RocheInlineFilterBar(
             query = pane.filterQuery,
+            placeholder = "Filter queue…",
+            inputTestTag = "want_filter_input",
+            clearTestTag = "want_filter_clear_btn",
             onQueryChange = onFilterQueryChange,
-            onClear = { onFilterQueryChange("") },
         )
         if (showKindSection) {
             RocheFilterSection(title = "Media Type") {
@@ -594,35 +595,6 @@ private fun WantQueueSortDropdownButton(
                     modifier = Modifier.testTag("want_sort_${option.name.lowercase(Locale.ROOT)}"),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun WantQueueInlineFilterBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClear: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        RocheOutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Filter queue…", fontSize = 13.sp) },
-            singleLine = true,
-            shape = RocheShapes.Control,
-            modifier = Modifier.weight(1f).testTag("want_filter_input"),
-        )
-        if (query.isNotEmpty()) {
-            HeaderActionButton(
-                label = "Clear",
-                onClick = onClear,
-                modifier = Modifier.testTag("want_filter_clear_btn"),
-            )
         }
     }
 }
@@ -870,7 +842,6 @@ private fun LazyListScope.unifiedQueueBodyItems(
             activeAudioEntryId = pane.activeAudioEntryId,
             onAction = pane.onAction,
             onOpenExternalUrl = pane.onOpenExternalUrl,
-            colors = colors,
             subscribedFeedIds = pane.state.subscribedFeedIds,
         )
     }
@@ -906,7 +877,6 @@ private fun LazyListScope.inProgressQueueItems(
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-    colors: com.grayvines.roche.ui.theme.RocheColors,
     subscribedFeedIds: Set<String> = emptySet(),
 ) {
     item(key = "queue_in_progress_head") {
@@ -915,30 +885,56 @@ private fun LazyListScope.inProgressQueueItems(
     }
     itemsIndexed(items = inProgress, key = { _, item -> "in_progress_${item.entryId}" }) { idx, item
         ->
-        Column(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .lazyGroupedCardRow(
-                        isFirst = idx == 0,
-                        isLast = idx == inProgress.lastIndex,
-                        surfaceColor = colors.surface,
-                        borderColor = colors.border,
-                    )
-        ) {
-            if (idx > 0) HorizontalDivider(color = colors.border, thickness = 1.dp)
-            InProgressRowDispatcher(
-                item = item,
-                readableIds = readableIds,
-                activeAudioEntryId = activeAudioEntryId,
-                onAction = onAction,
-                onOpenExternalUrl = onOpenExternalUrl,
-                testTagPrefix = "queue_in_progress",
-                entryById = entryById,
-                subscribedFeedIds = subscribedFeedIds,
-            )
-        }
+        InProgressGroupedCardRow(
+            item = item,
+            isFirst = idx == 0,
+            isLast = idx == inProgress.lastIndex,
+            readableIds = readableIds,
+            entryById = entryById,
+            subscribedFeedIds = subscribedFeedIds,
+            activeAudioEntryId = activeAudioEntryId,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     }
     item(key = "queue_in_progress_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
+}
+
+@Composable
+internal fun InProgressGroupedCardRow(
+    item: InProgressItem,
+    isFirst: Boolean,
+    isLast: Boolean,
+    readableIds: Set<String>,
+    entryById: Map<String, InboxEntry>,
+    subscribedFeedIds: Set<String>,
+    activeAudioEntryId: String?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier =
+            Modifier.fillMaxWidth()
+                .lazyGroupedCardRow(
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    surfaceColor = colors.surface,
+                    borderColor = colors.border,
+                )
+    ) {
+        if (!isFirst) HorizontalDivider(color = colors.border, thickness = 1.dp)
+        InProgressRowDispatcher(
+            item = item,
+            readableIds = readableIds,
+            activeAudioEntryId = activeAudioEntryId,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            testTagPrefix = "queue_in_progress",
+            entryById = entryById,
+            subscribedFeedIds = subscribedFeedIds,
+        )
+    }
 }
 
 private fun LazyListScope.activeWantQueueItems(

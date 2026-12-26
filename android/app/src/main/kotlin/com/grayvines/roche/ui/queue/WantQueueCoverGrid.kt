@@ -71,7 +71,6 @@ import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.rocheAnimateItem
-import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -490,7 +489,6 @@ private fun InProgressGridSectionCard(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -505,28 +503,17 @@ private fun InProgressGridSectionCard(
         Spacer(modifier = Modifier.height(8.dp))
         inProgress.forEachIndexed { idx, item ->
             key(item.entryId) {
-                Column(
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .lazyGroupedCardRow(
-                                isFirst = idx == 0,
-                                isLast = idx == inProgress.lastIndex,
-                                surfaceColor = colors.surface,
-                                borderColor = colors.border,
-                            )
-                ) {
-                    if (idx > 0) HorizontalDivider(color = colors.border, thickness = 1.dp)
-                    InProgressRowDispatcher(
-                        item = item,
-                        readableIds = state.readableEntryIds,
-                        activeAudioEntryId = activeAudioEntryId,
-                        onAction = onAction,
-                        onOpenExternalUrl = onOpenExternalUrl,
-                        testTagPrefix = "queue_in_progress",
-                        entryById = state.entryById,
-                        subscribedFeedIds = state.subscribedFeedIds,
-                    )
-                }
+                InProgressGroupedCardRow(
+                    item = item,
+                    isFirst = idx == 0,
+                    isLast = idx == inProgress.lastIndex,
+                    readableIds = state.readableEntryIds,
+                    entryById = state.entryById,
+                    subscribedFeedIds = state.subscribedFeedIds,
+                    activeAudioEntryId = activeAudioEntryId,
+                    onAction = onAction,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                )
             }
         }
     }

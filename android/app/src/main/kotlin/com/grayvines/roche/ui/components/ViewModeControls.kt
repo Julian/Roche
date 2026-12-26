@@ -470,12 +470,15 @@ private fun GridColumnsStepperControl(
                 .border(1.dp, colors.border, shape)
                 .padding(horizontal = 2.dp),
     ) {
-        GridColumnStepperButton(
-            symbol = "−",
+        RocheStepperButton(
+            label = "−",
             contentDescription = "Fewer columns",
-            testTag = "${testTagPrefix}_cols_dec",
             enabled = effectiveColumns > MIN_GRID_COLUMNS,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
             onClick = { onStep(-1) },
+            modifier = Modifier.testTag("${testTagPrefix}_cols_dec"),
         )
         Text(
             text = effectiveColumns.toString(),
@@ -492,45 +495,15 @@ private fun GridColumnsStepperControl(
                     }
                     .testTag("${testTagPrefix}_cols_value"),
         )
-        GridColumnStepperButton(
-            symbol = "+",
+        RocheStepperButton(
+            label = "+",
             contentDescription = "More columns",
-            testTag = "${testTagPrefix}_cols_inc",
             enabled = effectiveColumns < MAX_GRID_COLUMNS,
-            onClick = { onStep(1) },
-        )
-    }
-}
-
-@Composable
-private fun GridColumnStepperButton(
-    symbol: String,
-    contentDescription: String,
-    testTag: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val labelColor = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.45f)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RocheShapes.Small)
-                .clickable(enabled = enabled, onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    this.contentDescription = contentDescription
-                }
-                .testTag(testTag),
-    ) {
-        Text(
-            text = symbol,
-            color = labelColor,
             fontFamily = FontFamily.Monospace,
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.clearAndSetSemantics {},
+            onClick = { onStep(1) },
+            modifier = Modifier.testTag("${testTagPrefix}_cols_inc"),
         )
     }
 }
