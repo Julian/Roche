@@ -436,6 +436,38 @@ struct FeedUpdateRequest<'a> {
     podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
 }
 
+#[derive(Default)]
+struct ReactivateFeedParams<'a> {
+    url: &'a str,
+    requested_feed_type: Option<FeedType>,
+    title: Option<&'a str>,
+    description: Option<&'a str>,
+    site_url: Option<&'a str>,
+    include_shorts: Option<bool>,
+    fetch_full_content: Option<bool>,
+    show_in_inbox: Option<bool>,
+    thumbnail_url: Option<&'a str>,
+    podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
+    prefer_incoming_title: bool,
+}
+
+impl ReactivateFeedParams<'_> {
+    fn resolve_title<'a>(&'a self, existing_feed_title: Option<&'a str>) -> Option<&'a str> {
+        let clean_incoming = self
+            .title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, self.url));
+        let clean_existing = existing_feed_title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, self.url));
+        if self.prefer_incoming_title || is_placeholder_feed_title(clean_existing, self.url) {
+            clean_incoming.or(clean_existing)
+        } else {
+            clean_existing.or(clean_incoming)
+        }
+    }
+}
+
 struct FeedUrlUpdateState<'a> {
     current_feed_url: &'a str,
     url_changed: bool,
@@ -516,20 +548,9 @@ impl<'a> FeedRepo<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
-        url_str: &str,
-        requested_feed_type: Option<FeedType>,
-        title: Option<&str>,
-        description: Option<&str>,
-        site_url: Option<&str>,
-        include_shorts: Option<bool>,
-        fetch_full_content: Option<bool>,
-        show_in_inbox: Option<bool>,
-        thumbnail_url: Option<&str>,
-        podcast_settings: Option<&PodcastFeedSettingsPatch>,
-        prefer_incoming_title: bool,
+        params: &ReactivateFeedParams<'_>,
         now: UtcDateTime,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
         let existing_archived: Option<(String, FeedType, Option<String>)> = sqlx::query_as(
@@ -537,7 +558,7 @@ impl<'a> FeedRepo<'a> {
              WHERE feed_url = ? AND is_active = 0
              LIMIT 1",
         )
-        .bind(url_str)
+        .bind(params.url)
         .fetch_optional(tx.conn())
         .await?;
 
@@ -545,33 +566,21 @@ impl<'a> FeedRepo<'a> {
             return Ok(None);
         };
 
-        let target_type = match (existing_type, requested_feed_type) {
+        let target_type = match (existing_type, params.requested_feed_type) {
             (FeedType::Rss, Some(FeedType::Podcast)) => FeedType::Podcast,
             (FeedType::Podcast, Some(FeedType::Rss)) => FeedType::Rss,
             _ => existing_type,
         };
         let target_kind = entry_kind_for_feed_type(target_type);
         let yt_channel_id = (target_type == FeedType::Youtube)
-            .then(|| extract_youtube_channel_id(url_str))
+            .then(|| extract_youtube_channel_id(params.url))
             .flatten();
         let yt_channel_url =
             yt_channel_id.as_deref().map(|cid| format!("https://www.youtube.com/channel/{cid}"));
         let yt_url_match_key =
             yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
 
-        let clean_incoming_title = title
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
-        let clean_existing_title = existing_feed_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, url_str));
-        let resolved_title =
-            if prefer_incoming_title || is_placeholder_feed_title(clean_existing_title, url_str) {
-                clean_incoming_title.or(clean_existing_title)
-            } else {
-                clean_existing_title.or(clean_incoming_title)
-            };
+        let resolved_title = params.resolve_title(existing_feed_title.as_deref());
 
         let feed_hlc = tx.next_hlc().await?;
         sqlx::query(
@@ -591,16 +600,16 @@ impl<'a> FeedRepo<'a> {
         )
         .bind(target_type)
         .bind(resolved_title)
-        .bind(site_url)
-        .bind(include_shorts)
-        .bind(fetch_full_content)
-        .bind(show_in_inbox)
+        .bind(params.site_url)
+        .bind(params.include_shorts)
+        .bind(params.fetch_full_content)
+        .bind(params.show_in_inbox)
         .bind(&feed_hlc)
         .bind(&existing_id)
         .execute(tx.conn())
         .await?;
 
-        if let Some(patch) = podcast_settings
+        if let Some(patch) = params.podcast_settings
             && !patch.is_empty()
         {
             Self::apply_podcast_settings_patch_in_tx(tx.conn(), &existing_id, patch, &feed_hlc)
@@ -608,7 +617,7 @@ impl<'a> FeedRepo<'a> {
         }
 
         let entry_hlc = tx.next_hlc().await?;
-        let summary_update = prefer_incoming_title.then_some(description).flatten();
+        let summary_update = params.prefer_incoming_title.then_some(params.description).flatten();
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
@@ -626,7 +635,7 @@ impl<'a> FeedRepo<'a> {
         .bind(summary_update)
         .bind(yt_channel_url.as_deref())
         .bind(yt_url_match_key.as_deref())
-        .bind(thumbnail_url)
+        .bind(params.thumbnail_url)
         .bind(now)
         .bind(&entry_hlc)
         .bind(&existing_id)
@@ -637,45 +646,12 @@ impl<'a> FeedRepo<'a> {
             entries_core::upsert_entry_identifier_in_tx(tx.conn(), &existing_id, "youtube", &cid)
                 .await?;
         }
-
         if target_type != existing_type {
             Self::reclassify_feed_items_for_type_change_in_tx(tx, &existing_id, target_type, now)
                 .await?;
         }
 
         Ok(Some(existing_id))
-    }
-
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_with_options(
-        &self,
-        feed_type: FeedType,
-        url: &Url,
-        title: Option<&str>,
-        description: Option<&str>,
-        poll_interval: i64,
-        include_shorts: bool,
-        fetch_full_content: bool,
-        thumbnail_url: Option<&str>,
-        podcast_settings: Option<&PodcastFeedSettingsPatch>,
-    ) -> Result<Feed> {
-        self.create_with_params(
-            feed_type,
-            url,
-            CreateFeedParams {
-                title,
-                description,
-                site_url: None,
-                poll_interval,
-                include_shorts,
-                fetch_full_content,
-                show_in_inbox: None,
-                thumbnail_url,
-                podcast_settings,
-            },
-        )
-        .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -716,17 +692,19 @@ impl<'a> FeedRepo<'a> {
 
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             &mut tx,
-            url_str,
-            Some(feed_type),
-            clean_title,
-            description,
-            clean_site_url.as_deref(),
-            Some(include_shorts),
-            Some(fetch_full_content),
-            show_in_inbox,
-            clean_thumb,
-            podcast_settings,
-            true,
+            &ReactivateFeedParams {
+                url: url_str,
+                requested_feed_type: Some(feed_type),
+                title: clean_title,
+                description,
+                site_url: clean_site_url.as_deref(),
+                include_shorts: Some(include_shorts),
+                fetch_full_content: Some(fetch_full_content),
+                show_in_inbox,
+                thumbnail_url: clean_thumb,
+                podcast_settings,
+                prefer_incoming_title: true,
+            },
             now,
         )
         .await?
@@ -989,17 +967,15 @@ impl<'a> FeedRepo<'a> {
 
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             tx,
-            xml_url_str,
-            (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast),
-            clean_title,
-            None,
-            clean_site_url.as_deref(),
-            None,
-            None,
-            (!outline.show_in_inbox).then_some(false),
-            None,
-            None,
-            false,
+            &ReactivateFeedParams {
+                url: xml_url_str,
+                requested_feed_type: (outline.feed_type == FeedType::Podcast)
+                    .then_some(FeedType::Podcast),
+                title: clean_title,
+                site_url: clean_site_url.as_deref(),
+                show_in_inbox: (!outline.show_in_inbox).then_some(false),
+                ..Default::default()
+            },
             now,
         )
         .await?

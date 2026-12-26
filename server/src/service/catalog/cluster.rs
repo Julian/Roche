@@ -54,6 +54,31 @@ pub struct RankSessionSelection {
     pub cluster: PrioritizedCluster,
 }
 
+struct FocusRankContext<'a> {
+    slug_or_id: &'a str,
+    want: bool,
+    default_status: ListStatusFilter,
+    engaged_compared_ids: &'a [String],
+    manual_col_id: Option<&'a str>,
+    focus_id: &'a str,
+    is_priority: bool,
+    total_rows: usize,
+    relevant_comparison_count: usize,
+    compared_member_ids: &'a [String],
+    compared_scores: &'a HashMap<String, Score>,
+}
+
+struct ClusterPickRequest<'a> {
+    all_member_ids: &'a [String],
+    scores: &'a HashMap<String, Score>,
+    raw_max_k: usize,
+    iteration: usize,
+    has_focus: bool,
+    seed_pool: Option<&'a [String]>,
+    excluded_ids: &'a HashSet<String>,
+    max_covered_retries: usize,
+}
+
 impl CatalogService<'_> {
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
     /// collection members and without solving unrelated global EP components.
@@ -134,19 +159,19 @@ impl CatalogService<'_> {
                     &[]
                 };
                 let row = self
-                    .compute_focus_ranked_row(
+                    .compute_focus_ranked_row(&FocusRankContext {
                         slug_or_id,
                         want,
                         default_status,
-                        engaged_ids,
+                        engaged_compared_ids: engaged_ids,
                         manual_col_id,
-                        fid,
+                        focus_id: fid,
                         is_priority,
                         total_rows,
                         relevant_comparison_count,
-                        &compared_member_ids,
-                        &compared_scores,
-                    )
+                        compared_member_ids: &compared_member_ids,
+                        compared_scores: &compared_scores,
+                    })
                     .await?;
                 let missing = row.is_none();
                 (row, missing)
@@ -186,14 +211,16 @@ impl CatalogService<'_> {
             };
             let mut acceptor = IdClusterAcceptor { is_covered: &is_covered };
             let selected = pick_uncovered_cluster_async(
-                &inputs.member_ids,
-                &compared_scores,
-                effective_k,
-                iter_idx,
-                !focus_ids.is_empty(),
-                (!focus_ids.is_empty()).then_some(focus_ids.as_slice()),
-                &excluded_ids,
-                MAX_COVERED_CLUSTER_RETRIES,
+                &ClusterPickRequest {
+                    all_member_ids: &inputs.member_ids,
+                    scores: &compared_scores,
+                    raw_max_k: effective_k,
+                    iteration: iter_idx,
+                    has_focus: !focus_ids.is_empty(),
+                    seed_pool: (!focus_ids.is_empty()).then_some(focus_ids.as_slice()),
+                    excluded_ids: &excluded_ids,
+                    max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
+                },
                 &mut acceptor,
             )
             .await?
@@ -212,56 +239,45 @@ impl CatalogService<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn compute_focus_ranked_row(
         &self,
-        slug_or_id: &str,
-        want: bool,
-        default_status: ListStatusFilter,
-        engaged_compared_ids: &[String],
-        manual_col_id: Option<&str>,
-        focus_id: &str,
-        is_priority: bool,
-        total_rows: usize,
-        relevant_comparison_count: usize,
-        compared_member_ids: &[String],
-        compared_scores: &HashMap<String, Score>,
+        ctx: &FocusRankContext<'_>,
     ) -> Result<Option<RankedEntryRow>, AppError> {
-        let focus_loaded = self.repo.load_entries_by_ids(&[focus_id.to_owned()]).await?;
+        let focus_loaded = self.repo.load_entries_by_ids(&[ctx.focus_id.to_owned()]).await?;
         let Some(focus_entry) = focus_loaded.into_values().next() else {
             return Ok(None);
         };
-        let added_at = match manual_col_id {
-            Some(col_id) => self.repo.load_collection_entry_added_at(col_id, focus_id).await?,
+        let added_at = match ctx.manual_col_id {
+            Some(col_id) => self.repo.load_collection_entry_added_at(col_id, ctx.focus_id).await?,
             None => None,
         };
 
-        let mut titles_by_id = self.repo.load_entry_titles_by_ids(compared_member_ids).await?;
+        let mut titles_by_id = self.repo.load_entry_titles_by_ids(ctx.compared_member_ids).await?;
         let mut compared_id_titles: Vec<(String, String)> =
-            Vec::with_capacity(compared_member_ids.len());
+            Vec::with_capacity(ctx.compared_member_ids.len());
         let mut full_compared_scores: HashMap<String, Score> =
-            HashMap::with_capacity(compared_member_ids.len());
-        for id in compared_member_ids {
+            HashMap::with_capacity(ctx.compared_member_ids.len());
+        for id in ctx.compared_member_ids {
             if let Some(title) = titles_by_id.remove(id) {
-                let sc = compared_scores.get(id).copied().unwrap_or_default();
+                let sc = ctx.compared_scores.get(id).copied().unwrap_or_default();
                 full_compared_scores.insert(id.clone(), sc);
                 compared_id_titles.push((id.clone(), title));
             }
         }
 
-        let uncompared_count = total_rows.saturating_sub(compared_id_titles.len());
-        let tier = if !is_priority && relevant_comparison_count > 0 {
+        let uncompared_count = ctx.total_rows.saturating_sub(compared_id_titles.len());
+        let tier = if !ctx.is_priority && ctx.relevant_comparison_count > 0 {
             let q = rescale_to_quantiles_with_uncompared(
                 &full_compared_scores,
                 uncompared_count,
                 N_QUANTILES,
             );
-            q.compared.get(focus_id).copied().or(q.uncompared).map(tier_label)
+            q.compared.get(ctx.focus_id).copied().or(q.uncompared).map(tier_label)
         } else {
             None
         };
 
-        let score = full_compared_scores.get(focus_id).copied().unwrap_or_default();
+        let score = full_compared_scores.get(ctx.focus_id).copied().unwrap_or_default();
         let max_abs = full_compared_scores
             .values()
             .map(|s| s.mean.abs())
@@ -277,21 +293,21 @@ impl CatalogService<'_> {
             |(id, _)| id.as_str(),
             |(_, title)| title.as_str(),
         );
-        let zero_band_total = total_rows.saturating_sub(bands.above.len() + bands.below.len());
-        let rank = if let Some(idx) = bands.above.iter().position(|(id, _)| id == focus_id) {
+        let zero_band_total = ctx.total_rows.saturating_sub(bands.above.len() + bands.below.len());
+        let rank = if let Some(idx) = bands.above.iter().position(|(id, _)| id == ctx.focus_id) {
             idx + 1
-        } else if let Some(idx) = bands.below.iter().position(|(id, _)| id == focus_id) {
+        } else if let Some(idx) = bands.below.iter().position(|(id, _)| id == ctx.focus_id) {
             bands.above.len() + zero_band_total + idx + 1
         } else {
             let all_before = self
                 .repo
                 .count_collection_entries_alpha_before(
-                    slug_or_id,
-                    want,
-                    default_status,
-                    engaged_compared_ids,
+                    ctx.slug_or_id,
+                    ctx.want,
+                    ctx.default_status,
+                    ctx.engaged_compared_ids,
                     &focus_entry.title,
-                    focus_id,
+                    ctx.focus_id,
                 )
                 .await?;
             let non_zero_before = bands
@@ -299,11 +315,11 @@ impl CatalogService<'_> {
                 .iter()
                 .chain(bands.below.iter())
                 .filter(|(id, title)| {
-                    cmp_title_id_ascii(title, id, &focus_entry.title, focus_id).is_lt()
+                    cmp_title_id_ascii(title, id, &focus_entry.title, ctx.focus_id).is_lt()
                 })
                 .count();
             (bands.above.len() + all_before.saturating_sub(non_zero_before) + 1)
-                .clamp(1, total_rows.max(1))
+                .clamp(1, ctx.total_rows.max(1))
         };
 
         Ok(Some(RankedEntryRow {
@@ -359,14 +375,16 @@ impl CatalogService<'_> {
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
         let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered: &is_covered };
         Ok(pick_uncovered_cluster_async(
-            &all_member_ids,
-            &scores,
-            filter.max_k,
-            filter.iteration,
-            !filter.focus_ids.is_empty(),
-            seed_pool.as_deref(),
-            &excluded_ids,
-            MAX_COVERED_CLUSTER_RETRIES,
+            &ClusterPickRequest {
+                all_member_ids: &all_member_ids,
+                scores: &scores,
+                raw_max_k: filter.max_k,
+                iteration: filter.iteration,
+                has_focus: !filter.focus_ids.is_empty(),
+                seed_pool: seed_pool.as_deref(),
+                excluded_ids: &excluded_ids,
+                max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
+            },
             &mut acceptor,
         )
         .await?
@@ -406,7 +424,6 @@ impl CatalogService<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn select_next_cluster_with_retries<F>(
         &self,
         slug_or_id: &str,
@@ -422,75 +439,16 @@ impl CatalogService<'_> {
         let has_creator_filter =
             filter.by_creator.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
         if has_creator_filter {
-            let mut inputs = self.repo.load_collection_ranking_inputs(slug_or_id, want).await?;
-            let is_priority = inputs.is_priority_scope;
-            let all_member_ids: Vec<String> = inputs.members.iter().map(|m| m.id.clone()).collect();
-            let all_member_set: HashSet<&str> = all_member_ids.iter().map(String::as_str).collect();
-
-            let scope_id = is_priority.then_some(inputs.collection.id.as_str());
-            let scope = self.load_scope_orderings(scope_id).await?;
-            inputs.collection.comparison_count =
-                count_relevant_comparisons_with_set(&all_member_set, &scope.orderings);
-
-            if !filter.focus_ids.is_empty()
-                && let Some(ref focus_ids) = seed_pool
-            {
-                let mut seen_missing = HashSet::new();
-                let mut missing_focus = Vec::new();
-                for fid in focus_ids {
-                    if !all_member_set.contains(fid.as_str())
-                        && seen_missing.insert(fid.as_str())
-                        && self
-                            .repo
-                            .is_entry_in_full_collection(&inputs.collection.id, is_priority, fid)
-                            .await?
-                    {
-                        missing_focus.push(fid.clone());
-                    }
-                }
-                if !missing_focus.is_empty() {
-                    let mut hydrated = self.repo.load_entries_by_ids(&missing_focus).await?;
-                    for fid in missing_focus {
-                        if let Some(entry) = hydrated.remove(&fid) {
-                            inputs.members.push(entry);
-                        }
-                    }
-                }
-            }
-
-            let members = self.filter_cluster_members(inputs.members, filter).await?;
-            let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-            let filtered_set: HashSet<&str> = filtered_ids.iter().map(String::as_str).collect();
-            let compared_in_filtered: Vec<String> = scope
-                .compared_ids
-                .iter()
-                .filter(|id| filtered_set.contains(id.as_str()))
-                .cloned()
-                .collect();
-            let scope_scores = self.infer_scores_for_targets(&scope, &compared_in_filtered).await?;
-            let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
-            let by_id: HashMap<String, CatalogEntry> =
-                members.into_iter().map(|e| (e.id.clone(), e)).collect();
-            let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered: &is_covered };
-            let cluster_entries = pick_uncovered_cluster_async(
-                &filtered_ids,
-                &scope_scores,
-                filter.max_k,
-                filter.iteration,
-                !filter.focus_ids.is_empty(),
-                seed_pool.as_deref(),
-                &excluded_ids,
-                max_covered_retries,
-                &mut acceptor,
-            )
-            .await?
-            .unwrap_or_default()
-            .entries;
-            let scores: HashMap<String, Score> = filtered_ids
-                .iter()
-                .map(|id| (id.clone(), scope_scores.get(id).copied().unwrap_or_default()))
-                .collect();
-            return Ok((inputs.collection, cluster_entries, scores));
+            return self
+                .select_cluster_with_creator_filter(
+                    slug_or_id,
+                    want,
+                    filter,
+                    seed_pool.as_deref(),
+                    max_covered_retries,
+                    &is_covered,
+                )
+                .await;
         }
 
         // Fast path: load ONLY rankable member IDs and lazily hydrate (with per-call caching)
@@ -543,19 +501,106 @@ impl CatalogService<'_> {
             is_covered: &is_covered,
         };
         let cluster_entries = pick_uncovered_cluster_async(
-            &member_ids,
-            &scope_scores,
-            filter.max_k,
-            filter.iteration,
-            !filter.focus_ids.is_empty(),
-            seed_pool.as_deref(),
-            &excluded_ids,
-            max_covered_retries,
+            &ClusterPickRequest {
+                all_member_ids: &member_ids,
+                scores: &scope_scores,
+                raw_max_k: filter.max_k,
+                iteration: filter.iteration,
+                has_focus: !filter.focus_ids.is_empty(),
+                seed_pool: seed_pool.as_deref(),
+                excluded_ids: &excluded_ids,
+                max_covered_retries,
+            },
             &mut acceptor,
         )
         .await?
         .unwrap_or_default();
         let scores: HashMap<String, Score> = member_ids
+            .iter()
+            .map(|id| (id.clone(), scope_scores.get(id).copied().unwrap_or_default()))
+            .collect();
+        Ok((inputs.collection, cluster_entries, scores))
+    }
+
+    async fn select_cluster_with_creator_filter<F>(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        filter: &ClusterSelectFilter,
+        seed_pool: Option<&[String]>,
+        max_covered_retries: usize,
+        is_covered: &F,
+    ) -> Result<(CollectionSummary, Vec<CatalogEntry>, HashMap<String, Score>), AppError>
+    where
+        F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
+    {
+        let mut inputs = self.repo.load_collection_ranking_inputs(slug_or_id, want).await?;
+        let is_priority = inputs.is_priority_scope;
+        let all_member_ids: Vec<String> = inputs.members.iter().map(|m| m.id.clone()).collect();
+        let all_member_set: HashSet<&str> = all_member_ids.iter().map(String::as_str).collect();
+
+        let scope_id = is_priority.then_some(inputs.collection.id.as_str());
+        let scope = self.load_scope_orderings(scope_id).await?;
+        inputs.collection.comparison_count =
+            count_relevant_comparisons_with_set(&all_member_set, &scope.orderings);
+
+        if !filter.focus_ids.is_empty()
+            && let Some(focus_ids) = seed_pool
+        {
+            let mut seen_missing = HashSet::new();
+            let mut missing_focus = Vec::new();
+            for fid in focus_ids {
+                if !all_member_set.contains(fid.as_str())
+                    && seen_missing.insert(fid.as_str())
+                    && self
+                        .repo
+                        .is_entry_in_full_collection(&inputs.collection.id, is_priority, fid)
+                        .await?
+                {
+                    missing_focus.push(fid.clone());
+                }
+            }
+            if !missing_focus.is_empty() {
+                let mut hydrated = self.repo.load_entries_by_ids(&missing_focus).await?;
+                for fid in missing_focus {
+                    if let Some(entry) = hydrated.remove(&fid) {
+                        inputs.members.push(entry);
+                    }
+                }
+            }
+        }
+
+        let members = self.filter_cluster_members(inputs.members, filter).await?;
+        let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let filtered_set: HashSet<&str> = filtered_ids.iter().map(String::as_str).collect();
+        let compared_in_filtered: Vec<String> = scope
+            .compared_ids
+            .iter()
+            .filter(|id| filtered_set.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let scope_scores = self.infer_scores_for_targets(&scope, &compared_in_filtered).await?;
+        let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
+        let by_id: HashMap<String, CatalogEntry> =
+            members.into_iter().map(|e| (e.id.clone(), e)).collect();
+        let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered };
+        let cluster_entries = pick_uncovered_cluster_async(
+            &ClusterPickRequest {
+                all_member_ids: &filtered_ids,
+                scores: &scope_scores,
+                raw_max_k: filter.max_k,
+                iteration: filter.iteration,
+                has_focus: !filter.focus_ids.is_empty(),
+                seed_pool,
+                excluded_ids: &excluded_ids,
+                max_covered_retries,
+            },
+            &mut acceptor,
+        )
+        .await?
+        .unwrap_or_default()
+        .entries;
+        let scores: HashMap<String, Score> = filtered_ids
             .iter()
             .map(|id| (id.clone(), scope_scores.get(id).copied().unwrap_or_default()))
             .collect();
@@ -731,43 +776,35 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn pick_uncovered_cluster_async<A: ClusterAcceptor>(
-    all_member_ids: &[String],
-    scores: &HashMap<String, Score>,
-    raw_max_k: usize,
-    iteration: usize,
-    has_focus: bool,
-    seed_pool: Option<&[String]>,
-    excluded_ids: &HashSet<String>,
-    max_covered_retries: usize,
+    req: &ClusterPickRequest<'_>,
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
-    let max_k = if raw_max_k == 0 { MAX_K_DEFAULT } else { raw_max_k };
-    let force_random =
-        seed_pool.is_none() && iteration > 0 && iteration.is_multiple_of(RANDOM_SEED_EVERY);
+    let max_k = if req.raw_max_k == 0 { MAX_K_DEFAULT } else { req.raw_max_k };
+    let force_random = req.seed_pool.is_none()
+        && req.iteration > 0
+        && req.iteration.is_multiple_of(RANDOM_SEED_EVERY);
 
-    let focus_set: HashSet<&str> = if has_focus {
-        seed_pool.map_or_else(HashSet::new, |pool| pool.iter().map(String::as_str).collect())
+    let focus_set: HashSet<&str> = if req.has_focus {
+        req.seed_pool.map_or_else(HashSet::new, |pool| pool.iter().map(String::as_str).collect())
     } else {
         HashSet::new()
     };
 
-    if !excluded_ids.is_empty() {
-        let filtered_ids: Vec<&str> = all_member_ids
+    if !req.excluded_ids.is_empty() {
+        let filtered_ids: Vec<&str> = req
+            .all_member_ids
             .iter()
             .map(String::as_str)
-            .filter(|id| focus_set.contains(*id) || !excluded_ids.contains(*id))
+            .filter(|id| focus_set.contains(*id) || !req.excluded_ids.contains(*id))
             .collect();
         if filtered_ids.len() >= MIN_K
             && let Some(picked) = pick_uncovered_from_pool_async(
                 &filtered_ids,
-                scores,
+                req,
                 max_k,
                 force_random,
-                seed_pool,
                 &focus_set,
-                max_covered_retries,
                 acceptor,
             )
             .await?
@@ -776,39 +813,26 @@ async fn pick_uncovered_cluster_async<A: ClusterAcceptor>(
         }
     }
 
-    let all_refs: Vec<&str> = all_member_ids.iter().map(String::as_str).collect();
-    pick_uncovered_from_pool_async(
-        &all_refs,
-        scores,
-        max_k,
-        force_random,
-        seed_pool,
-        &focus_set,
-        max_covered_retries,
-        acceptor,
-    )
-    .await
+    let all_refs: Vec<&str> = req.all_member_ids.iter().map(String::as_str).collect();
+    pick_uncovered_from_pool_async(&all_refs, req, max_k, force_random, &focus_set, acceptor).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
     pool_member_ids: &[&str],
-    scores: &HashMap<String, Score>,
+    req: &ClusterPickRequest<'_>,
     max_k: usize,
     force_random: bool,
-    seed_pool: Option<&[String]>,
     focus_set: &HashSet<&str>,
-    max_covered_retries: usize,
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
     let initial = {
         let mut rng = ClusterRng::from_seed(rand::random());
         select_cluster_prioritized(
-            scores,
+            req.scores,
             pool_member_ids,
             max_k,
             force_random,
-            seed_pool,
+            req.seed_pool,
             &mut rng,
         )
     };
@@ -845,11 +869,11 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
             let cand = {
                 let mut rng = ClusterRng::from_seed(rand::random());
                 select_cluster_prioritized(
-                    scores,
+                    req.scores,
                     &remaining_ids,
                     max_k,
                     false,
-                    seed_pool,
+                    req.seed_pool,
                     &mut rng,
                 )
             };
@@ -862,16 +886,16 @@ async fn pick_uncovered_from_pool_async<A: ClusterAcceptor>(
         return Ok(None);
     }
 
-    if max_covered_retries > 0 {
-        for _ in 0..max_covered_retries {
+    if req.max_covered_retries > 0 {
+        for _ in 0..req.max_covered_retries {
             let cand = {
                 let mut rng = ClusterRng::from_seed(rand::random());
                 select_cluster_prioritized(
-                    scores,
+                    req.scores,
                     pool_member_ids,
                     max_k,
                     true,
-                    seed_pool,
+                    req.seed_pool,
                     &mut rng,
                 )
             };

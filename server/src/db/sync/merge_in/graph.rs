@@ -1093,13 +1093,15 @@ impl SyncRepo<'_> {
 
         let (saved_log_id, canon_id, inserted_new) = CatalogRepo::log_consumption_with_id_in_tx(
             tx,
-            resolved_log_id,
-            entry_id,
-            log.status,
-            log.notes.as_deref(),
-            safe_log_ts,
-            ctx.now,
-            Some(log_hlc),
+            &crate::db::SyncedConsumptionLog {
+                incoming_log_id: resolved_log_id,
+                raw_entry_id: entry_id,
+                status: log.status,
+                notes: log.notes.as_deref(),
+                event_ts: safe_log_ts,
+                now: ctx.now,
+                explicit_hlc: Some(log_hlc),
+            },
         )
         .await?;
         let is_clean =

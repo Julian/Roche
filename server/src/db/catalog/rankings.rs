@@ -675,176 +675,6 @@ impl CatalogRepo<'_> {
         Ok(counts)
     }
 
-    /// Counts zero-band entries in `slug_or_id` matching `(status, kind_filter, query)` while
-    /// directly excluding `exclude_ids` in SQL (no Rust subtraction drift and no redundant `COUNT(*)`).
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn count_collection_zero_band_filtered(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        status: ListStatusFilter,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        query: Option<&str>,
-        exclude_ids: &HashSet<String>,
-    ) -> DbResult<usize> {
-        let empty_feeds = crate::db::search_sql::MatchedCollectionIds::default();
-        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-        let terms = trimmed.map_or_default(crate::db::ItemFilter::tokenize_search_terms);
-        let search =
-            trimmed.map(|_| CollectionSearchFilter { terms: &terms, matched_feeds: &empty_feeds });
-        self.count_collection_zero_band_with_search(
-            slug_or_id,
-            want,
-            status,
-            engaged_compared_ids,
-            kind_filter,
-            search,
-            exclude_ids,
-        )
-        .await
-    }
-
-    /// Counts zero-band entries in `slug_or_id` matching `(status, kind_filter, search)` while
-    /// directly excluding `exclude_ids` in SQL, using precomputed `search.matched_feeds`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn count_collection_zero_band_with_search(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        status: ListStatusFilter,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        search: Option<CollectionSearchFilter<'_>>,
-        exclude_ids: &HashSet<String>,
-    ) -> DbResult<usize> {
-        self.count_collection_band_filtered(
-            slug_or_id,
-            want,
-            &CollectionBandQuery::ZeroBand {
-                status,
-                engaged_compared_ids,
-                kind_filter,
-                search,
-                exclude_ids,
-            },
-        )
-        .await
-    }
-
-    /// Counts unengaged & uncompared entries in `slug_or_id` matching `(kind_filter, search)` for
-    /// the 4th (unranked) band when viewing `status=all` on an engaged-default list.
-    pub(crate) async fn count_collection_unengaged_with_search(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        search: Option<CollectionSearchFilter<'_>>,
-    ) -> DbResult<usize> {
-        self.count_collection_band_filtered(
-            slug_or_id,
-            want,
-            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, search },
-        )
-        .await
-    }
-
-    /// Loads a paginated SQL slice of zero-band entries for `slug_or_id` (excluding
-    /// `exclude_ids`, ordered alphabetically by `(LOWER(title), id)`), without running any
-    /// redundant `COUNT(*)`.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn load_collection_zero_band_slice(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        status: ListStatusFilter,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        query: Option<&str>,
-        exclude_ids: &HashSet<String>,
-        limit: usize,
-        offset: usize,
-    ) -> DbResult<Vec<CatalogEntry>> {
-        let empty_feeds = crate::db::search_sql::MatchedCollectionIds::default();
-        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-        let terms = trimmed.map_or_default(crate::db::ItemFilter::tokenize_search_terms);
-        let search =
-            trimmed.map(|_| CollectionSearchFilter { terms: &terms, matched_feeds: &empty_feeds });
-        Ok(self
-            .load_collection_zero_band_slice_with_search(
-                slug_or_id,
-                want,
-                status,
-                engaged_compared_ids,
-                kind_filter,
-                search,
-                exclude_ids,
-                limit,
-                offset,
-            )
-            .await?
-            .into_iter()
-            .map(|(entry, _)| entry)
-            .collect())
-    }
-
-    /// Loads a paginated SQL slice of zero-band entries together with each entry's
-    /// `collection_entries.added_at` timestamp (for manual collections; `None` for dynamic ones).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn load_collection_zero_band_slice_with_search(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        status: ListStatusFilter,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        search: Option<CollectionSearchFilter<'_>>,
-        exclude_ids: &HashSet<String>,
-        limit: usize,
-        offset: usize,
-    ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
-        self.load_collection_band_slice_with_added_at(
-            slug_or_id,
-            want,
-            &CollectionBandQuery::ZeroBand {
-                status,
-                engaged_compared_ids,
-                kind_filter,
-                search,
-                exclude_ids,
-            },
-            limit,
-            offset,
-        )
-        .await
-    }
-
-    /// Loads a paginated SQL slice of unengaged & uncompared entries (4th band in `status=all`
-    /// view on engaged-default lists), ordered alphabetically by `(LOWER(title), id)`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn load_collection_unengaged_slice_with_search(
-        &self,
-        slug_or_id: &str,
-        want: bool,
-        engaged_compared_ids: &[String],
-        kind_filter: Option<EntryKind>,
-        search: Option<CollectionSearchFilter<'_>>,
-        limit: usize,
-        offset: usize,
-    ) -> DbResult<Vec<(CatalogEntry, Option<UtcDateTime>)>> {
-        self.load_collection_band_slice_with_added_at(
-            slug_or_id,
-            want,
-            &CollectionBandQuery::Unengaged { engaged_compared_ids, kind_filter, search },
-            limit,
-            offset,
-        )
-        .await
-    }
-
     /// Loads `collection_entries.added_at` for a single `(collection_id, entry_id)` membership.
     pub async fn load_collection_entry_added_at(
         &self,
@@ -912,7 +742,7 @@ impl CatalogRepo<'_> {
         .await
     }
 
-    async fn count_collection_band_filtered(
+    pub(crate) async fn count_collection_band_filtered(
         &self,
         slug_or_id: &str,
         want: bool,
@@ -931,7 +761,7 @@ impl CatalogRepo<'_> {
         Ok(usize::try_from(cnt).unwrap_or(0))
     }
 
-    async fn load_collection_band_slice_with_added_at(
+    pub(crate) async fn load_collection_band_slice_with_added_at(
         &self,
         slug_or_id: &str,
         want: bool,
@@ -1466,7 +1296,7 @@ pub struct CollectionSearchFilter<'a> {
     pub matched_feeds: &'a crate::db::search_sql::MatchedCollectionIds,
 }
 
-enum CollectionBandQuery<'a> {
+pub enum CollectionBandQuery<'a> {
     ZeroBand {
         status: ListStatusFilter,
         engaged_compared_ids: &'a [String],

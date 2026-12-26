@@ -6686,16 +6686,15 @@ async fn test_peer_sync_feed_include_shorts_hlc_lww_and_legacy_wire_compat() {
             .unwrap();
     let feed = db
         .feeds()
-        .create_with_options(
+        .create_with_params(
             FeedType::Youtube,
             &feed_url,
-            Some("3Blue1Brown"),
-            None,
-            30,
-            false,
-            false,
-            Some("https://yt3.googleusercontent.com/ytc/3b1b=s900"),
-            None,
+            crate::db::CreateFeedParams {
+                title: Some("3Blue1Brown"),
+                poll_interval: 30,
+                thumbnail_url: Some("https://yt3.googleusercontent.com/ytc/3b1b=s900"),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -6920,16 +6919,15 @@ async fn test_sync_youtube_feed_url_change_clears_stale_thumbnail_and_playlist_c
     let playlist_url = "https://www.youtube.com/feeds/videos.xml?playlist_id=PL9876543210fedcba";
     let feed = db
         .feeds()
-        .create_with_options(
+        .create_with_params(
             FeedType::Youtube,
             &chan_a_url,
-            Some("Channel A"),
-            None,
-            30,
-            false,
-            false,
-            Some("https://yt3.googleusercontent.com/ytc/stale-avatar=s900"),
-            None,
+            crate::db::CreateFeedParams {
+                title: Some("Channel A"),
+                poll_interval: 30,
+                thumbnail_url: Some("https://yt3.googleusercontent.com/ytc/stale-avatar=s900"),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
