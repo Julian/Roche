@@ -221,6 +221,18 @@
     linkModalOpen = true;
   }
 
+  function handleToggleDeArrowOriginal(): void {
+    if (dearrowState?.videoId) {
+      dearrow.toggleShowOriginal(dearrowState.videoId);
+    }
+  }
+
+  function pauseActiveMediaForCast(): void {
+    videoPlayerRef?.pause();
+    videoHeroRef?.pause();
+    reader.pauseProseVideos();
+  }
+
   function playCurrentAudio(triggerEl: HTMLElement, startTimeSeconds?: number): void {
     if (!data) return;
     videoPlayerRef?.pause();
@@ -341,53 +353,31 @@
   {#if data}
     <ReaderItemHeader
       {data}
-      {meta}
-      {displayTitlePlain}
-      {displayTitleHtml}
-      dearrowCanToggleOriginal={Boolean((meta.videoSrc || !meta.hasVideoHero) && dearrowToggle.canToggle)}
-      dearrowShowingOriginal={Boolean(dearrowState?.isShowingOriginal)}
-      dearrowOverrideScope={dearrowToggle.scope}
-      dearrowOverrideSummary={dearrowToggle.summary}
-      onToggleDeArrowOriginal={() => {
-        if (dearrowState?.videoId) {
-          dearrow.toggleShowOriginal(dearrowState.videoId);
-        }
-      }}
-      backHref={ctrl.returnTo}
-      backLabel={ctrl.backLabel}
+      {ctrl}
+      {reader}
       {showProseTools}
       {hasVisibleToc}
-      fontSizeIdx={reader.fontSizeIdx}
-      tocItems={reader.tocItems}
-      activeTocId={reader.activeTocId}
-      {canCastYouTube}
-      {activeTvDeviceName}
-      {isPlayingAudio}
-      {inAudioQueue}
-      audioQueueBusy={ctrl.audioQueueBusy}
-      fetchingFull={ctrl.fetchingFull}
-      triageBusy={ctrl.triageBusy}
-      feedPrefBusy={ctrl.feedPrefBusy}
-      linkBusy={ctrl.linkBusy}
-      onAdjustFont={reader.adjustFont}
-      onToggleStar={ctrl.toggleStar}
-      onToggleQueue={ctrl.toggleQueue}
-      onResumeScroll={ctrl.resumeScroll}
-      onVideoLinkClick={handleVideoLinkClick}
-      onPlayAudio={playCurrentAudio}
-      onPlayNextInQueue={ctrl.handlePlayNextInQueue}
-      onToggleAudioQueue={ctrl.handleToggleAudioQueue}
-      onFetchFullArticle={ctrl.handleFetchFullArticle}
-      onToggleFeedAutoFetch={ctrl.toggleFeedAutoFetch}
-      onToggleFeedShowInInbox={ctrl.toggleFeedShowInInbox}
-      onOpenLinkModal={openLinkModal}
-      onUnlinkSource={ctrl.unlinkSource}
-      onSplitEntry={ctrl.splitCurrentEntry}
-      onBeforeCastLinkedSource={() => {
-        videoPlayerRef?.pause();
-        videoHeroRef?.pause();
-        reader.pauseProseVideos();
+      dearrow={{
+        titlePlain: displayTitlePlain,
+        titleHtml: displayTitleHtml,
+        canToggleOriginal: Boolean((meta.videoSrc || !meta.hasVideoHero) && dearrowToggle.canToggle),
+        showingOriginal: Boolean(dearrowState?.isShowingOriginal),
+        overrideScope: dearrowToggle.scope,
+        overrideSummary: dearrowToggle.summary,
+        onToggleOriginal: handleToggleDeArrowOriginal,
       }}
+      audio={{
+        isPlaying: isPlayingAudio,
+        inQueue: inAudioQueue,
+        onPlay: playCurrentAudio,
+      }}
+      cast={{
+        canCastYouTube,
+        activeTvDeviceName,
+        onVideoLinkClick: handleVideoLinkClick,
+        onBeforeCastLinkedSource: pauseActiveMediaForCast,
+      }}
+      onOpenLinkModal={openLinkModal}
     />
 
     {#if data.pdf_media_id}
@@ -467,11 +457,7 @@
         onPrimaryThumbnailFailed={(failedSrc) => {
           failedHeroThumbSrc = failedSrc;
         }}
-        onToggleDeArrowOriginal={() => {
-          if (dearrowState?.videoId) {
-            dearrow.toggleShowOriginal(dearrowState.videoId);
-          }
-        }}
+        onToggleDeArrowOriginal={handleToggleDeArrowOriginal}
         onVideoLinkClick={handleVideoLinkClick}
         onCastVideo={handleCastCurrentVideo}
         onQueueVideoOnTv={ctrl.queueCurrentVideoOnTv}

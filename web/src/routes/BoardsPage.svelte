@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { Board, BoardItemView } from '../lib/api/types';
+  import type { Board, BoardItemView, BoardPromoteViewResponse } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
@@ -10,6 +10,7 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
   import {
     clampExcerpt,
     formatRelativeAge,
@@ -19,7 +20,6 @@
   import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
-  import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import {
     boardsViewScopeKey,
     resolveEmittedViewParam,
@@ -544,44 +544,53 @@
     }
   }
 
-  async function handleStar(story: BoardItemView): Promise<void> {
+  function updateStory(
+    bId: string,
+    extId: string,
+    expectedEpoch: number,
+    patch: Partial<BoardItemView>,
+  ): void {
+    if (pager.isStale(expectedEpoch) || selectedBoard?.id !== bId) return;
+    items = items.map((i) => (i.external_id === extId ? { ...i, ...patch } : i));
+  }
+
+  function applyPromotedStory(
+    bId: string,
+    extId: string,
+    expectedEpoch: number,
+    res: BoardPromoteViewResponse,
+    patch: Partial<BoardItemView>,
+  ): void {
+    if (pager.isStale(expectedEpoch) || selectedBoard?.id !== bId) return;
+    if (res.board_item_title_plain) {
+      storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
+    }
+    if (res.board_item_favicon_candidates) {
+      storyFavicons = { ...storyFavicons, [extId]: res.board_item_favicon_candidates };
+    }
+    items = items.map((i) =>
+      i.external_id === extId
+        ? {
+            ...(res.result.board_item ?? i),
+            linked_entry_id: res.result.entry_id,
+            ...patch,
+          }
+        : i,
+    );
+  }
+
+  async function withBusyStory(
+    story: BoardItemView,
+    run: (bId: string, extId: string, expectedEpoch: number) => Promise<void>,
+  ): Promise<void> {
     if (!selectedBoard) return;
     const bId = selectedBoard.id;
     const extId = story.external_id;
     if (busyStoryIds.has(extId)) return;
     const expectedEpoch = pager.epoch;
-    const prev = story.is_favorite;
-    const next = !prev;
     busyStoryIds = new Set([...busyStoryIds, extId]);
-    items = items.map((i) => (i.external_id === extId ? { ...i, is_favorite: next } : i));
     try {
-      if (story.linked_entry_id) {
-        await endpoints.items.update(story.linked_entry_id, { is_favorite: next });
-      } else {
-        const res = await endpoints.boards.promoteView(bId, extId, { action: 'star' });
-        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-          if (res.board_item_title_plain) {
-            storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
-          }
-          if (res.board_item_favicon_candidates) {
-            storyFavicons = { ...storyFavicons, [extId]: res.board_item_favicon_candidates };
-          }
-          items = items.map((i) =>
-            i.external_id === extId
-              ? {
-                  ...(res.result.board_item ?? i),
-                  linked_entry_id: res.result.entry_id,
-                  is_favorite: true,
-                }
-              : i,
-          );
-        }
-      }
-    } catch (err) {
-      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-        items = items.map((i) => (i.external_id === extId ? { ...i, is_favorite: prev } : i));
-      }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
+      await run(bId, extId, expectedEpoch);
     } finally {
       if (!pager.isStale(expectedEpoch)) {
         const nextBusy = new Set(busyStoryIds);
@@ -591,82 +600,29 @@
     }
   }
 
-  async function handleQueue(story: BoardItemView): Promise<void> {
-    if (!selectedBoard) return;
-    const bId = selectedBoard.id;
-    const extId = story.external_id;
-    if (busyStoryIds.has(extId)) return;
-    const expectedEpoch = pager.epoch;
-    const prev = story.in_want_to_read;
-    const next = !prev;
-    busyStoryIds = new Set([...busyStoryIds, extId]);
-    items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: next } : i));
-    try {
-      const shortTitle = clampExcerpt(
-        dearrow.peekTitle(story.url, storyTitlePlain[extId] ?? story.title),
-        48,
-      );
-      if (!next && story.linked_entry_id) {
-        await removeItemFromQueue(story.linked_entry_id, { url: story.url });
-        toast.show(`Removed '${shortTitle}' from Queue`, {
-          onUndo: async () => {
-            await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
-            if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-              items = items.map((i) =>
-                i.external_id === extId ? { ...i, in_want_to_read: true } : i,
-              );
-            }
-          },
-        });
-      } else {
-        const res = await endpoints.boards.promoteView(bId, extId, { action: 'queue' });
-        const entryId = res.result.entry_id;
-        const promotedItem = res.result.item;
-        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-          if (res.board_item_title_plain) {
-            storyTitlePlain = { ...storyTitlePlain, [extId]: res.board_item_title_plain };
-          }
-          if (res.board_item_favicon_candidates) {
-            storyFavicons = { ...storyFavicons, [extId]: res.board_item_favicon_candidates };
-          }
-          items = items.map((i) =>
-            i.external_id === extId
-              ? {
-                  ...(res.result.board_item ?? i),
-                  linked_entry_id: entryId,
-                  in_want_to_read: true,
-                }
-              : i,
-          );
-        }
-        const isVideo = isVideoItem(promotedItem) || isVideoItem({ url: story.url });
-        toast.show(
-          isVideo ? `Added '${shortTitle}' to Video Queue` : `Added '${shortTitle}' to Queue`,
-          {
-          onUndo: async () => {
-            await removeItemFromQueue(entryId, promotedItem ?? { url: story.url });
-            if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-              items = items.map((i) =>
-                i.external_id === extId ? { ...i, in_want_to_read: false } : i,
-              );
-            }
-          },
-        });
-      }
-    } catch (err) {
-      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-        items = items.map((i) => (i.external_id === extId ? { ...i, in_want_to_read: prev } : i));
-      }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
-        isError: true,
+  async function handleStar(story: BoardItemView): Promise<void> {
+    await withBusyStory(story, async (bId, extId, expectedEpoch) => {
+      await toggleBoardStoryStar(bId, story, {
+        onOptimistic: (next) => updateStory(bId, extId, expectedEpoch, { is_favorite: next }),
+        onPromoted: (res) =>
+          applyPromotedStory(bId, extId, expectedEpoch, res, { is_favorite: true }),
+        onRevert: (prev) => updateStory(bId, extId, expectedEpoch, { is_favorite: prev }),
       });
-    } finally {
-      if (!pager.isStale(expectedEpoch)) {
-        const nextBusy = new Set(busyStoryIds);
-        nextBusy.delete(extId);
-        busyStoryIds = nextBusy;
-      }
-    }
+    });
+  }
+
+  async function handleQueue(story: BoardItemView): Promise<void> {
+    await withBusyStory(story, async (bId, extId, expectedEpoch) => {
+      await toggleBoardStoryQueue(bId, story, {
+        toastTitle: dearrow.peekTitle(story.url, storyTitlePlain[extId] ?? story.title),
+        undoAdd: true,
+        onOptimistic: (next) => updateStory(bId, extId, expectedEpoch, { in_want_to_read: next }),
+        onPromoted: (res) =>
+          applyPromotedStory(bId, extId, expectedEpoch, res, { in_want_to_read: true }),
+        onUndo: (inQueue) => updateStory(bId, extId, expectedEpoch, { in_want_to_read: inQueue }),
+        onRevert: (prev) => updateStory(bId, extId, expectedEpoch, { in_want_to_read: prev }),
+      });
+    });
   }
 
   async function handleLoadMore(options: { manual?: boolean } = {}): Promise<void> {

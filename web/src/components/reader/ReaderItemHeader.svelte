@@ -2,8 +2,8 @@
   import type { ItemReaderPayload } from '../../lib/api/types';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { formatShortDate, safeHttpHref } from '../../lib/utils/format';
-  import type { ReaderItemMeta } from '../../lib/utils/readerItem';
-  import type { TocHeading } from '../../lib/utils/readerProse';
+  import type { ReaderController } from '../../lib/utils/readerController.svelte';
+  import type { ReaderDwellController } from '../../lib/utils/readerDwell.svelte';
   import DeArrowOriginalToggle from '../DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
@@ -12,91 +12,54 @@
   import ReaderLinkedSources from './ReaderLinkedSources.svelte';
   import ReaderTopBar from './ReaderTopBar.svelte';
 
-  interface Props {
-    data: ItemReaderPayload;
-    meta: ReaderItemMeta;
-    displayTitlePlain?: string;
-    displayTitleHtml?: string;
-    dearrowCanToggleOriginal?: boolean;
-    dearrowShowingOriginal?: boolean;
-    dearrowOverrideScope?: DeArrowOverrideScope;
-    dearrowOverrideSummary?: string | null;
-    onToggleDeArrowOriginal?: () => void;
-    backHref: string;
-    backLabel: string;
-    showProseTools: boolean;
-    hasVisibleToc: boolean;
-    fontSizeIdx: number;
-    tocItems: TocHeading[];
-    activeTocId: string | null;
+  export interface ReaderHeaderDeArrow {
+    titlePlain?: string;
+    titleHtml?: string;
+    canToggleOriginal?: boolean;
+    showingOriginal?: boolean;
+    overrideScope?: DeArrowOverrideScope;
+    overrideSummary?: string | null;
+    onToggleOriginal?: () => void;
+  }
+
+  export interface ReaderHeaderAudio {
+    isPlaying: boolean;
+    inQueue: boolean;
+    onPlay: (triggerEl: HTMLElement) => void;
+  }
+
+  export interface ReaderHeaderCast {
     canCastYouTube: boolean;
     activeTvDeviceName: string | null;
-    isPlayingAudio: boolean;
-    inAudioQueue: boolean;
-    audioQueueBusy: boolean;
-    fetchingFull: boolean;
-    triageBusy: boolean;
-    feedPrefBusy: boolean;
-    linkBusy: boolean;
-    onAdjustFont: (delta: number) => void;
-    onToggleStar: () => void | Promise<void>;
-    onToggleQueue: () => void | Promise<void>;
-    onResumeScroll: () => void;
     onVideoLinkClick: (e: MouseEvent) => void;
-    onPlayAudio: (triggerEl: HTMLElement) => void;
-    onPlayNextInQueue: () => void | Promise<void>;
-    onToggleAudioQueue: () => void | Promise<void>;
-    onFetchFullArticle: () => void | Promise<void>;
-    onToggleFeedAutoFetch: () => void | Promise<void>;
-    onToggleFeedShowInInbox: () => void | Promise<void>;
-    onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
-    onUnlinkSource: (entryId: string, sourceLabel: string) => void | Promise<void>;
-    onSplitEntry: () => void | Promise<void>;
     onBeforeCastLinkedSource?: () => void;
+  }
+
+  interface Props {
+    data: ItemReaderPayload;
+    ctrl: ReaderController;
+    reader: ReaderDwellController;
+    showProseTools: boolean;
+    hasVisibleToc: boolean;
+    dearrow?: ReaderHeaderDeArrow;
+    audio: ReaderHeaderAudio;
+    cast: ReaderHeaderCast;
+    onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
   }
 
   let {
     data,
-    meta,
-    displayTitlePlain,
-    displayTitleHtml,
-    dearrowCanToggleOriginal = false,
-    dearrowShowingOriginal = false,
-    dearrowOverrideScope = 'both',
-    dearrowOverrideSummary = null,
-    onToggleDeArrowOriginal,
-    backHref,
-    backLabel,
+    ctrl,
+    reader,
     showProseTools,
     hasVisibleToc,
-    fontSizeIdx,
-    tocItems,
-    activeTocId,
-    canCastYouTube,
-    activeTvDeviceName,
-    isPlayingAudio,
-    inAudioQueue,
-    audioQueueBusy,
-    fetchingFull,
-    triageBusy,
-    feedPrefBusy,
-    linkBusy,
-    onAdjustFont,
-    onToggleStar,
-    onToggleQueue,
-    onResumeScroll,
-    onVideoLinkClick,
-    onPlayAudio,
-    onPlayNextInQueue,
-    onToggleAudioQueue,
-    onFetchFullArticle,
-    onToggleFeedAutoFetch,
-    onToggleFeedShowInInbox,
+    dearrow,
+    audio,
+    cast,
     onOpenLinkModal,
-    onUnlinkSource,
-    onSplitEntry,
-    onBeforeCastLinkedSource,
   }: Props = $props();
+
+  let meta = $derived(ctrl.meta);
 </script>
 
 {#snippet compactToolsExtra()}
@@ -104,17 +67,17 @@
     <ReaderFeedPrefsControls
       feed={data.feed}
       canToggleFullContent={meta.canToggleFeedFullContent}
-      busy={feedPrefBusy}
+      busy={ctrl.feedPrefBusy}
       variant="compact"
-      onToggleAutoFetch={onToggleFeedAutoFetch}
-      onToggleShowInInbox={onToggleFeedShowInInbox}
+      onToggleAutoFetch={ctrl.toggleFeedAutoFetch}
+      onToggleShowInInbox={ctrl.toggleFeedShowInInbox}
     />
   {/if}
   {#if meta.canLinkMoreSources}
     <button
       type="button"
       class="btn btn-small btn-ghost"
-      disabled={linkBusy}
+      disabled={ctrl.linkBusy}
       onclick={(e) => onOpenLinkModal(e.currentTarget as HTMLElement)}
     >
       {meta.hasLinkedSources ? 'Link another…' : 'Link counterpart…'}
@@ -123,11 +86,11 @@
 {/snippet}
 
 <ReaderTopBar
-  {backHref}
-  {backLabel}
+  backHref={ctrl.returnTo}
+  backLabel={ctrl.backLabel}
   isStarred={Boolean(data.detail.is_favorite)}
   starLabel="Star item"
-  {onToggleStar}
+  onToggleStar={ctrl.toggleStar}
   isInQueue={Boolean(data.detail.in_want_to_read)}
   queueButtonLabel={meta.isPlayableAudio ? '+ Want List' : '+ Queue'}
   inQueueButtonLabel={meta.isPlayableAudio ? '✓ Want List' : '✓ In Queue'}
@@ -136,16 +99,16 @@
       ? 'Remove from Want queue (reading/media backlog)'
       : 'Add to Want queue (reading/media backlog)'
     : undefined}
-  {onToggleQueue}
+  onToggleQueue={ctrl.toggleQueue}
   isFinished={meta.isFinished}
   isDismissed={meta.isDismissed}
   finishedLabel={meta.isVideo ? '✓ Watched' : '✓ Finished'}
   {showProseTools}
   {hasVisibleToc}
-  {fontSizeIdx}
-  {onAdjustFont}
-  {tocItems}
-  {activeTocId}
+  fontSizeIdx={reader.fontSizeIdx}
+  onAdjustFont={reader.adjustFont}
+  tocItems={reader.tocItems}
+  activeTocId={reader.activeTocId}
   compactToolsExtra={data.feed || meta.canLinkMoreSources ? compactToolsExtra : undefined}
 >
   {#snippet crumbMeta()}
@@ -156,7 +119,7 @@
       <span>{meta.durationDisplay}</span>
     {/if}
     {#if meta.canResumeScroll}
-      <button type="button" class="link-btn" onclick={onResumeScroll}>
+      <button type="button" class="link-btn" onclick={ctrl.resumeScroll}>
         Resume at {Math.round(data.detail.read_progress * 100)}%
       </button>
     {/if}
@@ -180,19 +143,19 @@
       <a
         class="reader-title-link"
         href={meta.itemHref}
-        target={meta.isPrimaryTitleYouTube && canCastYouTube ? undefined : '_blank'}
+        target={meta.isPrimaryTitleYouTube && cast.canCastYouTube ? undefined : '_blank'}
         rel="noopener noreferrer"
-        onclick={meta.isPrimaryTitleYouTube ? onVideoLinkClick : undefined}
+        onclick={meta.isPrimaryTitleYouTube ? cast.onVideoLinkClick : undefined}
       >
         <MathTitle
-          html={displayTitlePlain !== undefined ? displayTitleHtml : data.title_html}
-          text={displayTitlePlain ?? data.title_plain}
-        />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+          html={dearrow?.titlePlain !== undefined ? dearrow.titleHtml : data.title_html}
+          text={dearrow?.titlePlain ?? data.title_plain}
+        />{#if meta.isPrimaryTitleYouTube && cast.canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {cast.activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
       </a>
     {:else}
       <MathTitle
-        html={displayTitlePlain !== undefined ? displayTitleHtml : data.title_html}
-        text={displayTitlePlain ?? data.title_plain}
+        html={dearrow?.titlePlain !== undefined ? dearrow.titleHtml : data.title_html}
+        text={dearrow?.titlePlain ?? data.title_plain}
       />
     {/if}
   {/snippet}
@@ -205,11 +168,11 @@
         currentFaviconCandidates={data.favicon_candidates}
         groupProgress={meta.effectiveProgress}
         canLinkMore={meta.canLinkMoreSources}
-        busy={linkBusy}
-        {onUnlinkSource}
-        {onSplitEntry}
+        busy={ctrl.linkBusy}
+        onUnlinkSource={ctrl.unlinkSource}
+        onSplitEntry={ctrl.splitCurrentEntry}
         {onOpenLinkModal}
-        onBeforeCast={onBeforeCastLinkedSource}
+        onBeforeCast={cast.onBeforeCastLinkedSource}
       />
     {:else if data.feed && meta.feedLabelText}
       <a
@@ -239,11 +202,11 @@
       <button
         type="button"
         class="btn btn-small btn-primary"
-        aria-pressed={isPlayingAudio}
-        onclick={(e) => onPlayAudio(e.currentTarget as HTMLElement)}
+        aria-pressed={audio.isPlaying}
+        onclick={(e) => audio.onPlay(e.currentTarget as HTMLElement)}
       >
-        <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
-        {isPlayingAudio ? 'Pause' : 'Listen'}
+        <span aria-hidden="true">{audio.isPlaying ? '❚❚' : '▶'}</span>
+        {audio.isPlaying ? 'Pause' : 'Listen'}
       </button>
     {/if}
     {#if meta.isPlayableAudio}
@@ -253,24 +216,24 @@
           class="btn btn-small btn-ghost"
           title="Play next in Up Next"
           aria-label="Play Next episode"
-          disabled={audioQueueBusy}
-          onclick={() => void onPlayNextInQueue()}
+          disabled={ctrl.audioQueueBusy}
+          onclick={() => void ctrl.handlePlayNextInQueue()}
         >
           Play Next
         </button>
       {/if}
-      {#if (!meta.isFinished && !meta.isDismissed) || inAudioQueue}
+      {#if (!meta.isFinished && !meta.isDismissed) || audio.inQueue}
         <button
           type="button"
           class="btn btn-small btn-ghost"
-          class:is-in-queue={inAudioQueue}
-          title={inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next'}
-          aria-label={inAudioQueue ? 'Remove episode from Up Next' : 'Add episode to Up Next'}
-          aria-pressed={inAudioQueue}
-          disabled={audioQueueBusy}
-          onclick={() => void onToggleAudioQueue()}
+          class:is-in-queue={audio.inQueue}
+          title={audio.inQueue ? 'Remove from Up Next' : 'Add to Up Next'}
+          aria-label={audio.inQueue ? 'Remove episode from Up Next' : 'Add episode to Up Next'}
+          aria-pressed={audio.inQueue}
+          disabled={ctrl.audioQueueBusy}
+          onclick={() => void ctrl.handleToggleAudioQueue()}
         >
-          {inAudioQueue ? '✓ Up Next' : '+ Up Next'}
+          {audio.inQueue ? '✓ Up Next' : '+ Up Next'}
         </button>
       {/if}
     {/if}
@@ -278,20 +241,20 @@
       <button
         type="button"
         class="btn btn-small btn-ghost"
-        disabled={fetchingFull || triageBusy}
-        aria-busy={fetchingFull}
-        onclick={() => void onFetchFullArticle()}
+        disabled={ctrl.fetchingFull || ctrl.triageBusy}
+        aria-busy={ctrl.fetchingFull}
+        onclick={() => void ctrl.handleFetchFullArticle()}
       >
-        {fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
+        {ctrl.fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
       </button>
     {/if}
-    {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+    {#if dearrow?.canToggleOriginal && dearrow.onToggleOriginal}
       <DeArrowOriginalToggle
-        showingOriginal={dearrowShowingOriginal}
+        showingOriginal={Boolean(dearrow.showingOriginal)}
         size="small"
-        scope={dearrowOverrideScope}
-        overrideSummary={dearrowOverrideSummary}
-        onclick={onToggleDeArrowOriginal}
+        scope={dearrow.overrideScope ?? 'both'}
+        overrideSummary={dearrow.overrideSummary ?? null}
+        onclick={dearrow.onToggleOriginal}
       />
     {/if}
   {/snippet}

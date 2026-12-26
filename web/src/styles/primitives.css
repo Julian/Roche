@@ -1152,7 +1152,7 @@ li.board-row:focus-within .inbox-controls-subtle {
 
 .popover-panel {
   position: fixed;
-  inset: var(--popover-fallback-inset, 5.5rem var(--page-gutter) auto auto);
+  inset: 5.5rem var(--page-gutter) auto auto;
   margin: 0;
   width: min(var(--popover-width, 19rem), calc(100vw - 1.5rem));
   max-height: min(70dvh, calc(100dvh - 3rem));
@@ -1166,7 +1166,7 @@ li.board-row:focus-within .inbox-controls-subtle {
 }
 
 .popover-panel-left {
-  inset: var(--popover-fallback-inset, 6rem auto auto var(--page-gutter));
+  inset: 6rem auto auto var(--page-gutter);
 }
 
 @supports (anchor-name: --popover) and (top: anchor(bottom)) {

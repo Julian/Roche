@@ -14,6 +14,7 @@
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow, deriveDeArrowToggleState } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
   import {
     formatClockDuration,
     formatCommentsLabel,
@@ -28,9 +29,7 @@
     computeVideoResumeSeconds,
     extractYouTubeVideoId,
     isUnmodifiedPrimaryClick,
-    isVideoItem,
     isYouTubeUrl,
-    removeItemFromQueue,
   } from '../lib/utils/video';
   import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
@@ -393,24 +392,31 @@
     }
   }
 
+  function patchStoryItem(snapExternalId: string, patch: Partial<BoardItemView>): void {
+    if (data && data.view.item.external_id === snapExternalId) {
+      data = { ...data, view: { ...data.view, item: { ...data.view.item, ...patch } } };
+    }
+  }
+
   async function toggleStar(): Promise<void> {
     if (!data || !item || busy) return;
+    const snapBoardId = boardId;
+    const snapExternalId = externalId;
     busy = true;
     try {
-      if (linkedEntryId) {
-        const next = !isStarred;
-        await endpoints.items.update(linkedEntryId, { is_favorite: next });
-        data = { ...data, view: { ...data.view, item: { ...item, is_favorite: next } } };
-      } else {
-        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'star' });
-        data = applyPromoteResponse(data, res, {
-          ...item,
-          linked_entry_id: res.result.entry_id,
-          is_favorite: true,
-        });
-      }
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
+      await toggleBoardStoryStar(snapBoardId, item, {
+        linkedEntryId,
+        onUpdated: (next) => patchStoryItem(snapExternalId, { is_favorite: next }),
+        onPromoted: (res) => {
+          if (data && data.view.item.external_id === snapExternalId) {
+            data = applyPromoteResponse(data, res, {
+              ...data.view.item,
+              linked_entry_id: res.result.entry_id,
+              is_favorite: true,
+            });
+          }
+        },
+      });
     } finally {
       busy = false;
     }
@@ -418,40 +424,25 @@
 
   async function toggleQueue(): Promise<void> {
     if (!data || !item || busy) return;
+    const snapBoardId = boardId;
+    const snapExternalId = externalId;
     busy = true;
     try {
-      if (isInQueue && linkedEntryId) {
-        const snapBoardId = boardId;
-        const snapExternalId = externalId;
-        await removeItemFromQueue(linkedEntryId, {
-          url: item.url,
-          content_type: data.view.linked_entry?.content_type,
-          entry_kind: data.view.linked_entry?.entry_kind,
-        });
-        data = { ...data, view: { ...data.view, item: { ...item, in_want_to_read: false } } };
-        toast.show('Removed from Queue', {
-          onUndo: async () => {
-            await endpoints.boards.promoteView(snapBoardId, snapExternalId, { action: 'queue' });
-            if (data && data.view.item.external_id === snapExternalId) {
-              data = {
-                ...data,
-                view: { ...data.view, item: { ...data.view.item, in_want_to_read: true } },
-              };
-            }
-          },
-        });
-      } else {
-        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'queue' });
-        data = applyPromoteResponse(data, res, {
-          ...item,
-          linked_entry_id: res.result.entry_id,
-          in_want_to_read: true,
-        });
-        const isVideo = isVideoItem(res.result.item) || isVideoItem({ url: item.url });
-        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
-      }
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', { isError: true });
+      await toggleBoardStoryQueue(snapBoardId, item, {
+        linkedEntryId,
+        linkedEntry: data.view.linked_entry,
+        onRemoved: () => patchStoryItem(snapExternalId, { in_want_to_read: false }),
+        onPromoted: (res) => {
+          if (data && data.view.item.external_id === snapExternalId) {
+            data = applyPromoteResponse(data, res, {
+              ...data.view.item,
+              linked_entry_id: res.result.entry_id,
+              in_want_to_read: true,
+            });
+          }
+        },
+        onUndo: (inQueue) => patchStoryItem(snapExternalId, { in_want_to_read: inQueue }),
+      });
     } finally {
       busy = false;
     }

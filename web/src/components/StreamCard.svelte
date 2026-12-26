@@ -426,6 +426,10 @@
     font-size: 0.94rem;
   }
 
+  :global(ul.visual-grid-list.is-grid[data-tile-density="compact"]) .stream-meta-info {
+    font-size: 0.7rem;
+  }
+
   :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-meta-info {
     font-size: 0.65rem;
   }
