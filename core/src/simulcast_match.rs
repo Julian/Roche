@@ -3,6 +3,7 @@ use std::{
     hash::BuildHasher,
 };
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -361,6 +362,75 @@ const GENERIC_AFFIX_WORDS: &[&str] = &[
     "with",
 ];
 
+/// Maximum allowed day drift between two explicit calendar dates appearing in paired titles
+/// (permits recording-vs-publish timezone/weekend offsets such as Thu recording vs Sat release
+/// while hard-vetoing distinct weekly episodes 7+ days apart).
+const MAX_TITLE_DATE_DRIFT_DAYS: i32 = 3;
+
+/// Neutral show/format words allowed inside a bare episode-number-only title (intentionally
+/// excludes sub-series or variant qualifiers such as `bonus`, `special`, `premises`, `clip`, or
+/// `interview` so variants never match the main numbered episode).
+const NEUTRAL_EPISODE_TITLE_WORDS: &[&str] =
+    &["audio", "ep", "episode", "full", "official", "podcast", "show", "video"];
+
+/// Connector stopwords allowed inside a bare show+episode-number title even when not explicitly
+/// present in the feed title (intentionally omits pronouns/verbs like `we`, `you`, `was` so
+/// spin-off sub-series such as `We Made It Weird` cannot masquerade as `You Made It Weird`).
+const BARE_SHOW_CONNECTOR_WORDS: &[&str] =
+    &["a", "an", "and", "for", "in", "of", "on", "the", "to", "with"];
+
+/// Calendar month names and standard abbreviations mapped to month numbers `1..=12` for pure
+/// calendar-date edge segments (e.g. `The Skeptics Guide #1120 - Dec 26 2026`).
+const CALENDAR_MONTH_NAMES: &[(&str, i8)] = &[
+    ("apr", 4),
+    ("april", 4),
+    ("aug", 8),
+    ("august", 8),
+    ("dec", 12),
+    ("december", 12),
+    ("feb", 2),
+    ("february", 2),
+    ("jan", 1),
+    ("january", 1),
+    ("jul", 7),
+    ("july", 7),
+    ("jun", 6),
+    ("june", 6),
+    ("mar", 3),
+    ("march", 3),
+    ("may", 5),
+    ("nov", 11),
+    ("november", 11),
+    ("oct", 10),
+    ("october", 10),
+    ("sep", 9),
+    ("sept", 9),
+    ("september", 9),
+];
+
+/// Weekday names and standard abbreviations allowed as an optional prefix inside a pure date
+/// edge segment (e.g. `Sat, Dec 26, 2026`).
+const CALENDAR_WEEKDAY_NAMES: &[&str] = &[
+    "fri",
+    "friday",
+    "mon",
+    "monday",
+    "sat",
+    "saturday",
+    "sun",
+    "sunday",
+    "thu",
+    "thur",
+    "thurs",
+    "thursday",
+    "tue",
+    "tues",
+    "tuesday",
+    "wed",
+    "wednesday",
+    "weds",
+];
+
 /// Preview/trailer/clip marker words that veto matching a clip/teaser against a full episode
 /// when present in only one title (especially when `YouTube` duration metadata is absent).
 const PREVIEW_OR_CLIP_MARKERS: &[&str] = &[
@@ -458,6 +528,26 @@ fn fold_and_clean_text(raw: &str) -> String {
             }
             if prev_alnum && i + 1 < chars.len() && chars[i + 1].is_alphanumeric() {
                 // Drop contraction apostrophe inside a word (`don't` -> `dont`).
+                i += 1;
+                continue;
+            }
+        }
+        if ch == ',' {
+            // Collapse single-group thousands commas (`1,000` -> `1000`) while leaving multi-group
+            // numbers and date commas (`Dec 26, 2026`, `26,2026`) untouched.
+            let prev_group_ok = (1..=3).any(|len| {
+                i >= len
+                    && chars[i - len..i].iter().all(char::is_ascii_digit)
+                    && (i == len
+                        || (!chars[i - len - 1].is_ascii_digit() && chars[i - len - 1] != ','))
+            });
+            let after_three_digits = i + 3 < chars.len()
+                && chars[i + 1].is_ascii_digit()
+                && chars[i + 2].is_ascii_digit()
+                && chars[i + 3].is_ascii_digit()
+                && (i + 4 >= chars.len()
+                    || (!chars[i + 4].is_ascii_digit() && chars[i + 4] != ','));
+            if prev_group_ok && after_three_digits {
                 i += 1;
                 continue;
             }
@@ -1144,6 +1234,102 @@ const fn has_conflicting_season_episode(se1: Option<(u32, u32)>, se2: Option<(u3
     }
 }
 
+const fn has_conflicting_season_number(s1: Option<u32>, s2: Option<u32>) -> bool {
+    match (s1, s2) {
+        (Some(a), Some(b)) => a != b,
+        // Block unlabeled Season 1 / bare `#N` from merging with Season 2+ (`S02E05` vs `#5`).
+        (Some(s), None) | (None, Some(s)) => s >= 2,
+        (None, None) => false,
+    }
+}
+
+fn has_conflicting_podcast_label(first: Option<&str>, second: Option<&str>) -> bool {
+    matches!((first, second), (Some(a), Some(b)) if a != b)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleDate {
+    /// Unambiguous calendar date (`YYYY-MM-DD`, `Dec 26 2026`, `26 Dec 2026`, `12/26/2026`).
+    Exact(Date),
+    /// Month-level date (`December 2026`).
+    YearMonth { year: i16, month: i8 },
+    /// Numeric `A/B/YYYY` where both `A` and `B` are `1..=12`, so MDY and DMY are both valid.
+    Ambiguous { mdy: Date, dmy: Date },
+}
+
+fn dates_within_drift(first: Date, second: Date, max_drift_days: i32) -> bool {
+    first.until(second).is_ok_and(|span| span.get_days().abs() <= max_drift_days)
+}
+
+fn date_matches_year_month(date: Date, year: i16, month: i8, max_drift_days: i32) -> bool {
+    if date.year() == year && date.month() == month {
+        return true;
+    }
+    max_drift_days > 0
+        && Date::new(year, month, 1).is_ok_and(|first_day| {
+            dates_within_drift(date, first_day, max_drift_days)
+                || dates_within_drift(date, first_day.last_of_month(), max_drift_days)
+        })
+}
+
+fn has_conflicting_title_date(
+    first: Option<TitleDate>,
+    second: Option<TitleDate>,
+    ep_match: bool,
+) -> bool {
+    let (Some(a), Some(b)) = (first, second) else {
+        return false;
+    };
+    // Allow recording-vs-publish drift only when a matching episode number already identifies
+    // the episode; for unnumbered date-keyed shows (e.g. daily briefings), require exact dates.
+    let max_drift = if ep_match { MAX_TITLE_DATE_DRIFT_DAYS } else { 0 };
+    match (a, b) {
+        (TitleDate::Exact(d1), TitleDate::Exact(d2)) => !dates_within_drift(d1, d2, max_drift),
+        (
+            TitleDate::YearMonth { year: y1, month: m1 },
+            TitleDate::YearMonth { year: y2, month: m2 },
+        ) => y1 != y2 || m1 != m2,
+        (TitleDate::Exact(d), TitleDate::YearMonth { year, month })
+        | (TitleDate::YearMonth { year, month }, TitleDate::Exact(d)) => {
+            !date_matches_year_month(d, year, month, max_drift)
+        }
+        (TitleDate::Ambiguous { mdy: m1, dmy: d1 }, TitleDate::Ambiguous { mdy: m2, dmy: d2 }) => {
+            // Require BOTH MDY and DMY interpretations to stay within drift so identical dates
+            // match while European `01-10-2026` vs `01-12-2026` (61d apart) is hard-vetoed.
+            !(dates_within_drift(m1, m2, max_drift) && dates_within_drift(d1, d2, max_drift))
+        }
+        (TitleDate::Exact(d), TitleDate::Ambiguous { mdy, dmy })
+        | (TitleDate::Ambiguous { mdy, dmy }, TitleDate::Exact(d)) => {
+            !(dates_within_drift(d, mdy, max_drift) || dates_within_drift(d, dmy, max_drift))
+        }
+        (TitleDate::YearMonth { year, month }, TitleDate::Ambiguous { mdy, dmy })
+        | (TitleDate::Ambiguous { mdy, dmy }, TitleDate::YearMonth { year, month }) => {
+            !(date_matches_year_month(mdy, year, month, max_drift)
+                || date_matches_year_month(dmy, year, month, max_drift))
+        }
+    }
+}
+
+fn has_hard_parsed_title_conflict(first: &ParsedEntryTitle, second: &ParsedEntryTitle) -> bool {
+    let ep_match = first.episode_number.is_some() && first.episode_number == second.episode_number;
+    // Reject conflicting part numbers (`Part One` != `Part Two`, unlabeled vs `Part Two`),
+    // season/episode tags (`S01E01` != `S01E02`, `S02E05` vs `#5`, `Season 1` != `Season 2`),
+    // episode numbers (`#26` != `#27`), umbrella sub-show labels (`PODCAST: A` != `PODCAST: B`),
+    // explicit title dates (`Dec 19 2026` != `Dec 26 2026`, `Nov 2026` != `Dec 2026`), and
+    // asymmetric bare episode-number-only titles (prevents clips/bonuses/topics merging into bare
+    // numbered episodes via show-name/number token overlap).
+    has_conflicting_part_number(first.part_number, second.part_number)
+        || has_conflicting_season_episode(first.season_episode, second.season_episode)
+        || has_conflicting_season_number(first.season_number, second.season_number)
+        || matches!((first.episode_number, second.episode_number), (Some(e1), Some(e2)) if e1 != e2)
+        || has_conflicting_podcast_label(
+            first.podcast_label.as_deref(),
+            second.podcast_label.as_deref(),
+        )
+        || has_conflicting_title_date(first.title_date, second.title_date, ep_match)
+        || first.is_show_episode_only != second.is_show_episode_only
+}
+
 /// Validates a Tier-1 explicit cross-link pair `(first, second)` with cross-type,
 /// episode/part/clip/preview, and title-compatibility guardrails and returns its confidence score
 /// if eligible.
@@ -1172,28 +1358,18 @@ pub fn validate_tier1_cross_link_pair(
         _ => false,
     };
 
-    let show_tokens = build_show_affix_tokens(&first.feed_title, &second.feed_title);
-    let parsed_first = parse_entry_title(&first.title, &show_tokens);
-    let parsed_second = parse_entry_title(&second.title, &show_tokens);
+    let vocab = build_show_affix_vocab(&first.feed_title, &second.feed_title);
+    let parsed_first = parse_entry_title(&first.title, &vocab);
+    let parsed_second = parse_entry_title(&second.title, &vocab);
 
-    // Reject conflicting part numbers even on explicit links (including unlabeled Part 1 vs Part 2).
-    if has_conflicting_part_number(parsed_first.part_number, parsed_second.part_number) {
-        return None;
-    }
-
-    // Reject conflicting season/episode numbers even on explicit links (e.g. `S01E01` vs `S01E02`,
-    // or follow-up `#10` linking to `#23`).
-    if has_conflicting_season_episode(parsed_first.season_episode, parsed_second.season_episode) {
-        return None;
-    }
-    if let (Some(e1), Some(e2)) = (parsed_first.episode_number, parsed_second.episode_number)
-        && e1 != e2
-    {
+    if has_hard_parsed_title_conflict(&parsed_first, &parsed_second) {
         return None;
     }
 
     let ep_match = parsed_first.episode_number.is_some()
         && parsed_first.episode_number == parsed_second.episode_number;
+    let bare_ep_match =
+        ep_match && parsed_first.is_show_episode_only && parsed_second.is_show_episode_only;
     let exact_core =
         !parsed_first.core_alnum.is_empty() && parsed_first.core_alnum == parsed_second.core_alnum;
     let core_chars = parsed_first.core_alnum.chars().count();
@@ -1204,10 +1380,12 @@ pub fn validate_tier1_cross_link_pair(
         exact_core && (title_overlap.shared >= 2 || core_chars >= 10 || non_latin_exact);
 
     let title_compatible_21d = exact_core
+        || bare_ep_match
         || (ep_match && title_overlap.shared >= 1)
         || (title_overlap.shared >= 2
             && (title_overlap.jaccard >= 0.30 || title_overlap.min_overlap >= 0.60));
     let title_compatible_strict = exact_core_strong
+        || bare_ep_match
         || (title_overlap.shared >= 3
             && title_overlap.min_overlap >= 0.65
             && title_overlap.jaccard >= TIER1_MIN_TITLE_OVERLAP_FALLBACK);
@@ -1230,7 +1408,11 @@ struct ParsedEntryTitle {
     content_tokens: Vec<String>,
     part_number: Option<u32>,
     season_episode: Option<(u32, u32)>,
+    season_number: Option<u32>,
     episode_number: Option<u32>,
+    title_date: Option<TitleDate>,
+    podcast_label: Option<String>,
+    is_show_episode_only: bool,
 }
 
 struct TokenOverlap {
@@ -1255,15 +1437,23 @@ fn compute_content_token_overlap(first: &[String], second: &[String]) -> TokenOv
     TokenOverlap { shared, jaccard, min_overlap }
 }
 
-fn build_show_affix_tokens_from_iter<'a>(
+struct ShowAffixVocab {
+    tokens: HashSet<String>,
+    title_stopwords: HashSet<String>,
+}
+
+fn build_show_affix_vocab_from_iter<'a>(
     feed_titles: impl IntoIterator<Item = &'a str>,
-) -> HashSet<String> {
+) -> ShowAffixVocab {
     let mut tokens: HashSet<String> = HashSet::new();
+    let mut title_stopwords: HashSet<String> = HashSet::new();
     for title in feed_titles {
         let folded = fold_and_clean_text(title);
         let words = tokenize_alnum(&folded);
         for word in &words {
-            if word.chars().count() >= 2 && !is_content_stopword(word) {
+            if is_content_stopword(word) {
+                title_stopwords.insert(word.clone());
+            } else if word.chars().count() >= 2 {
                 tokens.insert(word.clone());
             }
         }
@@ -1290,11 +1480,11 @@ fn build_show_affix_tokens_from_iter<'a>(
             }
         }
     }
-    tokens
+    ShowAffixVocab { tokens, title_stopwords }
 }
 
-fn build_show_affix_tokens(first_feed_title: &str, second_feed_title: &str) -> HashSet<String> {
-    build_show_affix_tokens_from_iter([first_feed_title, second_feed_title])
+fn build_show_affix_vocab(first_feed_title: &str, second_feed_title: &str) -> ShowAffixVocab {
+    build_show_affix_vocab_from_iter([first_feed_title, second_feed_title])
 }
 
 fn parse_small_part_value(tok: &str) -> Option<u32> {
@@ -1339,33 +1529,73 @@ fn extract_part_number(folded: &str) -> Option<u32> {
     None
 }
 
+fn parse_season_episode_token(tok: &str) -> Option<(u32, u32)> {
+    let after_s = tok.strip_prefix('s')?;
+    let (s_str, e_str) = after_s.split_once('e')?;
+    if s_str.is_empty()
+        || e_str.is_empty()
+        || !s_str.bytes().all(|b| b.is_ascii_digit())
+        || !e_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let season = s_str.parse::<u32>().ok()?;
+    let ep = e_str.parse::<u32>().ok()?;
+    ((1..=99).contains(&season) && (1..=999).contains(&ep)).then_some((season, ep))
+}
+
 fn extract_season_episode(folded: &str) -> Option<(u32, u32)> {
-    for tok in tokenize_alnum(folded) {
-        let Some(after_s) = tok.strip_prefix('s') else {
-            continue;
-        };
-        let Some((s_str, e_str)) = after_s.split_once('e') else {
-            continue;
-        };
-        if s_str.is_empty()
-            || e_str.is_empty()
-            || !s_str.bytes().all(|b| b.is_ascii_digit())
-            || !e_str.bytes().all(|b| b.is_ascii_digit())
-        {
-            continue;
-        }
-        if let (Ok(season), Ok(ep)) = (s_str.parse::<u32>(), e_str.parse::<u32>())
-            && (1..=99).contains(&season)
-            && (1..=999).contains(&ep)
-        {
-            return Some((season, ep));
+    tokenize_alnum(folded).iter().find_map(|tok| parse_season_episode_token(tok))
+}
+
+fn extract_season_number(folded: &str) -> Option<u32> {
+    let tokens = tokenize_alnum(folded);
+    for idx in 0..tokens.len().saturating_sub(1) {
+        if tokens[idx] == "season" {
+            let next = tokens[idx + 1].as_str();
+            if next.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(season) = next.parse::<u32>()
+                && (1..=99).contains(&season)
+            {
+                return Some(season);
+            }
+            if let Some(season) = parse_small_part_value(next) {
+                return Some(season);
+            }
         }
     }
     None
 }
 
+fn extract_podcast_label(segment: &str) -> Option<String> {
+    let rest = segment.trim_start().strip_prefix("podcast:")?;
+    let tokens = tokenize_alnum(rest);
+    if tokens.is_empty() || tokens.len() > 5 {
+        return None;
+    }
+    let key: String = tokens
+        .iter()
+        .map(String::as_str)
+        .filter(|tok| {
+            !tok.bytes().all(|b| b.is_ascii_digit())
+                && !matches!(*tok, "ep" | "episode")
+                && parse_ep_prefixed_number(tok).is_none()
+                && parse_season_episode_token(tok).is_none()
+        })
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
 const fn is_valid_episode_num(n: u32) -> bool {
     n >= 1 && n <= 9_999 && (n < 1_900 || n > 2_100)
+}
+
+fn parse_ep_prefixed_number(tok: &str) -> Option<u32> {
+    let suffix = tok.strip_prefix("ep")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<u32>().ok().filter(|&n| is_valid_episode_num(n))
 }
 
 fn extract_hash_number(folded: &str) -> Option<u32> {
@@ -1399,14 +1629,18 @@ fn extract_episode_number(folded: &str, show_tokens: &HashSet<String>) -> Option
         return Some(num);
     }
 
-    // 2. Leading `<N> |`, `<N>:`, `<N> -`, `<N> —`, `<N> –`.
+    // 2. Leading `<N> |`, `<N>:`, `<N> - `, `<N> —`, `<N> –`.
+    // Require whitespace (or EOL) after ASCII `-` so hyphenated compounds and numeric dates
+    // (`5-Minute`, `1-800-PODCAST`, `12-26-2026`) never fabricate bogus episode numbers.
     let trimmed = folded.trim_start();
     let digit_len = trimmed.bytes().take_while(u8::is_ascii_digit).count();
     if digit_len > 0 && digit_len <= 4 {
         let rest = trimmed[digit_len..].trim_start();
         let has_sep = rest.starts_with('|')
             || rest.starts_with(':')
-            || rest.starts_with('-')
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
             || rest.starts_with('\u{2014}')
             || rest.starts_with('\u{2013}');
         if has_sep
@@ -1421,12 +1655,7 @@ fn extract_episode_number(folded: &str, show_tokens: &HashSet<String>) -> Option
     // 3. Explicit marker + number (`ep 27`, `ep27`, `episode 27`, `weekly 262`, `day 20`, `issue 14`).
     for idx in 0..tokens.len() {
         let tok = tokens[idx].as_str();
-        if let Some(suffix) = tok.strip_prefix("ep")
-            && !suffix.is_empty()
-            && suffix.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(num) = suffix.parse::<u32>()
-            && is_valid_episode_num(num)
-        {
+        if let Some(num) = parse_ep_prefixed_number(tok) {
             return Some(num);
         }
         if idx + 1 < tokens.len()
@@ -1495,6 +1724,364 @@ fn split_title_segments(folded: &str) -> Vec<&str> {
     segments
 }
 
+fn parse_calendar_month(tok: &str) -> Option<i8> {
+    CALENDAR_MONTH_NAMES
+        .binary_search_by_key(&tok, |&(name, _)| name)
+        .ok()
+        .map(|idx| CALENDAR_MONTH_NAMES[idx].1)
+}
+
+fn is_calendar_weekday_name(tok: &str) -> bool {
+    CALENDAR_WEEKDAY_NAMES.binary_search(&tok).is_ok()
+}
+
+fn is_neutral_episode_title_word(tok: &str) -> bool {
+    NEUTRAL_EPISODE_TITLE_WORDS.binary_search(&tok).is_ok()
+}
+
+fn is_bare_show_connector_word(tok: &str) -> bool {
+    BARE_SHOW_CONNECTOR_WORDS.binary_search(&tok).is_ok()
+}
+
+fn parse_calendar_year(tok: &str) -> Option<i16> {
+    if tok.len() != 4 || !tok.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    tok.parse::<i16>().ok().filter(|&y| (1_990..=2_100).contains(&y))
+}
+
+fn parse_two_digit_calendar_year(tok: &str) -> Option<i16> {
+    if tok.len() != 2 || !tok.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let yy = tok.parse::<i16>().ok()?;
+    match yy {
+        0..=49 => Some(2_000 + yy),
+        90..=99 => Some(1_900 + yy),
+        _ => None,
+    }
+}
+
+fn parse_small_calendar_num(tok: &str, max_val: i8) -> Option<i8> {
+    if !(1..=2).contains(&tok.len()) || !tok.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    tok.parse::<i8>().ok().filter(|&v| (1..=max_val).contains(&v))
+}
+
+fn parse_calendar_day(tok: &str) -> Option<i8> {
+    let digits = tok
+        .strip_suffix("st")
+        .or_else(|| tok.strip_suffix("nd"))
+        .or_else(|| tok.strip_suffix("rd"))
+        .or_else(|| tok.strip_suffix("th"))
+        .unwrap_or(tok);
+    parse_small_calendar_num(digits, 31)
+}
+
+fn make_civil_date(year: i16, month: i8, day: i8) -> Option<Date> {
+    Date::new(year, month, day).ok()
+}
+
+/// Parses a pure calendar publish-date segment (such as `Dec 26 2026`, `December 26th, 2026`,
+/// `26 Dec 2026`, `2026-12-26`, `12/26/2026`, `[Dec 26, 2026]`, `Sat, 2026-12-26`, or
+/// `December 2026`) into a structured [`TitleDate`].
+///
+/// Always requires a modern calendar year (`1990..=2100`, or slash-delimited `90..=99`/`00..=49`)
+/// so yearless holiday/historical topics (`July 4th`, `September 11`, `May 1968`) never parse as
+/// publish-date affixes.
+fn parse_date_affix_segment(segment: &str) -> Option<TitleDate> {
+    let mut text = segment.trim();
+    if let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .or_else(|| text.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')))
+    {
+        text = inner.trim();
+    }
+    if text.is_empty() {
+        return None;
+    }
+
+    // Strip an optional leading weekday word (`sat, 2026-12-26`, `sat 21st november 2026`) directly
+    // from `text` so subsequent numeric/character checks inspect only the date payload.
+    if let Some((word_end, _)) = text.char_indices().find(|&(_, ch)| !ch.is_alphanumeric()) {
+        let lead = &text[..word_end];
+        if is_calendar_weekday_name(lead) {
+            let rest = text[word_end..]
+                .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '.'));
+            if !rest.is_empty() {
+                text = rest;
+            }
+        }
+    }
+
+    // 1. Strictly numeric dates using a single consistent delimiter (`YYYY-MM-DD`, `MM/DD/YYYY`,
+    //    `DD.MM.YYYY`, or slash-only `MM/DD/YY`) with no embedded whitespace or stray punctuation.
+    if let Some(sep) = ['-', '/', '.'].into_iter().find(|&ch| text.contains(ch))
+        && text.bytes().all(|byte| byte.is_ascii_digit() || byte == sep as u8)
+    {
+        let mut parts = text.split(sep);
+        let (Some(first_part), Some(second_part), Some(third_part), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        if let (Some(year), Some(month), Some(day)) = (
+            parse_calendar_year(first_part),
+            parse_small_calendar_num(second_part, 12),
+            parse_small_calendar_num(third_part, 31),
+        ) {
+            return make_civil_date(year, month, day).map(TitleDate::Exact);
+        }
+        let year = parse_calendar_year(third_part).or_else(|| {
+            (sep == '/').then(|| parse_two_digit_calendar_year(third_part)).flatten()
+        })?;
+        let first_n = parse_small_calendar_num(first_part, 31)?;
+        let second_n = parse_small_calendar_num(second_part, 31)?;
+        let mdy = make_civil_date(year, first_n, second_n);
+        let dmy = make_civil_date(year, second_n, first_n);
+        return match (mdy, dmy) {
+            (Some(mdy_date), Some(dmy_date)) if mdy_date == dmy_date => {
+                Some(TitleDate::Exact(mdy_date))
+            }
+            (Some(mdy_date), Some(dmy_date)) => {
+                Some(TitleDate::Ambiguous { mdy: mdy_date, dmy: dmy_date })
+            }
+            (Some(mdy_date), None) => Some(TitleDate::Exact(mdy_date)),
+            (None, Some(dmy_date)) => Some(TitleDate::Exact(dmy_date)),
+            (None, None) => None,
+        };
+    }
+
+    // 2. Month-name dates (`Dec 26 2026`, `26th December 2026`, `26-Dec-2026`, `December 2026`).
+    if !text
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || matches!(ch, ',' | '.' | '-'))
+    {
+        return None;
+    }
+    let tokens = tokenize_alnum(text);
+    match tokens.as_slice() {
+        [first_tok, second_tok] => {
+            let month = parse_calendar_month(first_tok)?;
+            let year = parse_calendar_year(second_tok)?;
+            Some(TitleDate::YearMonth { year, month })
+        }
+        [first_tok, second_tok, third_tok] => {
+            let year = parse_calendar_year(third_tok)?;
+            if let (Some(month), Some(day)) =
+                (parse_calendar_month(first_tok), parse_calendar_day(second_tok))
+            {
+                make_civil_date(year, month, day).map(TitleDate::Exact)
+            } else if let (Some(day), Some(month)) =
+                (parse_calendar_day(first_tok), parse_calendar_month(second_tok))
+            {
+                make_civil_date(year, month, day).map(TitleDate::Exact)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn split_trailing_inline_date(segment: &str) -> (&str, Option<TitleDate>) {
+    let trimmed = segment.trim_end();
+    // 1. Trailing balanced `(...)` or `[...]` date (e.g. `Mindscape #42 (Dec 26, 2026)`).
+    if let Some((open, close)) = match trimmed.as_bytes().last().copied() {
+        Some(b')') => Some(('(', ')')),
+        Some(b']') => Some(('[', ']')),
+        _ => None,
+    } && let Some(open_idx) = trimmed.rfind(open)
+        && open_idx > 0
+        && !trimmed[open_idx + 1..trimmed.len() - 1].contains([open, close])
+        && let Some(date) = parse_date_affix_segment(&trimmed[open_idx..])
+    {
+        let base = trimmed[..open_idx].trim_end();
+        if !base.is_empty() {
+            return (base, Some(date));
+        }
+    }
+
+    // 2. Trailing `: <date>` (e.g. `Monthly Roundup #48: November 2026`, `Daily Show: 12/26/2026`).
+    if let Some(colon_idx) = trimmed.rfind(':') {
+        let base = trimmed[..colon_idx].trim_end();
+        let after = trimmed[colon_idx + 1..].trim();
+        if !base.is_empty()
+            && !after.is_empty()
+            && let Some(date) = parse_date_affix_segment(after)
+        {
+            return (base, Some(date));
+        }
+    }
+
+    (trimmed, None)
+}
+
+fn split_leading_inline_date(segment: &str) -> (&str, Option<TitleDate>) {
+    let trimmed = segment.trim_start();
+    // 1. Leading balanced `(...)` or `[...]` date (e.g. `[2026-12-26] Skeptics Guide #1120`).
+    if let Some((open, close)) = match trimmed.as_bytes().first().copied() {
+        Some(b'(') => Some(('(', ')')),
+        Some(b'[') => Some(('[', ']')),
+        _ => None,
+    } && let Some(close_idx) = trimmed.find(close)
+        && close_idx + 1 < trimmed.len()
+        && !trimmed[1..close_idx].contains([open, close])
+        && let Some(date) = parse_date_affix_segment(&trimmed[..=close_idx])
+    {
+        let rest =
+            trimmed[close_idx + 1..].trim_start_matches(|ch: char| ch.is_whitespace() || ch == ':');
+        if !rest.is_empty() {
+            return (rest, Some(date));
+        }
+    }
+
+    // 2. Leading `<date>: ` (e.g. `2026-12-26: The Skeptics Guide #1120`,
+    //    `Dec 19, 2026: Morning Global Market Briefing`).
+    if let Some(colon_idx) = trimmed.find(':') {
+        let before = trimmed[..colon_idx].trim();
+        let rest = trimmed[colon_idx + 1..].trim_start();
+        if !before.is_empty()
+            && !rest.is_empty()
+            && let Some(date) = parse_date_affix_segment(before)
+        {
+            return (rest, Some(date));
+        }
+    }
+
+    (trimmed, None)
+}
+
+fn split_inline_date(segment: &str, prefer_leading: bool) -> (&str, Option<TitleDate>) {
+    if prefer_leading {
+        let (base, date) = split_leading_inline_date(segment);
+        if date.is_some() {
+            return (base, date);
+        }
+        split_trailing_inline_date(segment)
+    } else {
+        let (base, date) = split_trailing_inline_date(segment);
+        if date.is_some() {
+            return (base, date);
+        }
+        split_leading_inline_date(segment)
+    }
+}
+
+struct TitleDateSegments<'a> {
+    title_date: Option<TitleDate>,
+    non_date_parts: Vec<&'a str>,
+    ep_source: String,
+}
+
+/// Identifies peripheral whole-segment dates and outer inline `(date)` / `[date]` / `: date` /
+/// `date:` affixes BEFORE episode-number extraction so numeric/DMY dates never fabricate bogus
+/// episode numbers or mask a real episode number later in the title.
+fn extract_title_date_segments<'a>(
+    raw_segments: &[&'a str],
+    vocab: &ShowAffixVocab,
+) -> TitleDateSegments<'a> {
+    let seg_dates: Vec<Option<TitleDate>> =
+        raw_segments.iter().map(|seg| parse_date_affix_segment(seg)).collect();
+    let is_seg_affix_or_date = |idx: usize| -> bool {
+        seg_dates[idx].is_some()
+            || is_show_or_episode_affix_segment(raw_segments[idx], &vocab.tokens)
+    };
+
+    let mut is_strippable_date = vec![false; raw_segments.len()];
+    let mut title_date: Option<TitleDate> = None;
+    for (idx, maybe_date) in seg_dates.iter().enumerate() {
+        if let Some(date) = maybe_date {
+            let peripheral = (0..idx).all(&is_seg_affix_or_date)
+                || ((idx + 1)..raw_segments.len()).all(&is_seg_affix_or_date);
+            if peripheral {
+                is_strippable_date[idx] = true;
+                title_date.get_or_insert(*date);
+            }
+        }
+    }
+
+    // When no whole-segment date was found, probe outer non-date segments (stepping past any
+    // trailing or leading show/episode affixes) for inline `(date)` / `[date]` / `: date` / `date:`.
+    let mut inline_date_split: Option<(usize, &'a str)> = None;
+    if title_date.is_none() {
+        for idx in (0..raw_segments.len()).rev() {
+            if is_strippable_date[idx] {
+                continue;
+            }
+            if let (base, Some(date)) = split_inline_date(raw_segments[idx], false) {
+                title_date = Some(date);
+                inline_date_split = Some((idx, base));
+                break;
+            }
+            if !is_seg_affix_or_date(idx) {
+                break;
+            }
+        }
+    }
+    if title_date.is_none() {
+        for idx in 0..raw_segments.len() {
+            if is_strippable_date[idx] {
+                continue;
+            }
+            if let (base, Some(date)) = split_inline_date(raw_segments[idx], true) {
+                title_date = Some(date);
+                inline_date_split = Some((idx, base));
+                break;
+            }
+            if !is_seg_affix_or_date(idx) {
+                break;
+            }
+        }
+    }
+
+    let mut non_date_parts: Vec<&'a str> = Vec::with_capacity(raw_segments.len());
+    let mut stripped_any_date_seg = false;
+    for (idx, &seg) in raw_segments.iter().enumerate() {
+        if is_strippable_date[idx] {
+            stripped_any_date_seg = true;
+        } else if let Some((split_idx, base)) = inline_date_split
+            && idx == split_idx
+        {
+            non_date_parts.push(base);
+        } else {
+            non_date_parts.push(seg);
+        }
+    }
+    let ep_source = if non_date_parts.len() == 1 && stripped_any_date_seg {
+        format!("{} |", non_date_parts[0])
+    } else {
+        non_date_parts.join(" | ")
+    };
+
+    TitleDateSegments { title_date, non_date_parts, ep_source }
+}
+
+fn is_bare_show_episode_segment(
+    segment: &str,
+    episode_number: u32,
+    season_episode: Option<(u32, u32)>,
+    vocab: &ShowAffixVocab,
+) -> bool {
+    let tokens = tokenize_alnum(segment);
+    if tokens.is_empty() {
+        return false;
+    }
+    tokens.iter().all(|tok| {
+        let s = tok.as_str();
+        vocab.tokens.contains(s)
+            || is_neutral_episode_title_word(s)
+            || is_bare_show_connector_word(s)
+            || vocab.title_stopwords.contains(s)
+            || (s.bytes().all(|b| b.is_ascii_digit())
+                && s.parse::<u32>().ok() == Some(episode_number))
+            || parse_ep_prefixed_number(s) == Some(episode_number)
+            || (season_episode.is_some() && parse_season_episode_token(s) == season_episode)
+    })
+}
+
 fn is_show_or_episode_affix_segment(segment: &str, show_tokens: &HashSet<String>) -> bool {
     let tokens = tokenize_alnum(segment);
     if tokens.is_empty() {
@@ -1520,10 +2107,7 @@ fn is_show_or_episode_affix_segment(segment: &str, show_tokens: &HashSet<String>
     // Only match `ep` + ASCII digits (NEVER real words like `epistemology`, `epidemic`, `epoch`).
     let has_explicit_ep_tag = segment.contains('#')
         || tokens.iter().any(|t| {
-            matches!(t.as_str(), "ep" | "episode")
-                || t.strip_prefix("ep").is_some_and(|rest| {
-                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-                })
+            matches!(t.as_str(), "ep" | "episode") || parse_ep_prefixed_number(t).is_some()
         });
     if has_explicit_ep_tag && non_numeric.len() <= 2 {
         return true;
@@ -1576,29 +2160,66 @@ fn strip_leading_and_trailing_show_tokens(
     if end.saturating_sub(start) >= 2 { tokens[start..end].to_vec() } else { tokens }
 }
 
-fn parse_entry_title(raw_title: &str, show_tokens: &HashSet<String>) -> ParsedEntryTitle {
+fn parse_entry_title(raw_title: &str, vocab: &ShowAffixVocab) -> ParsedEntryTitle {
     let folded = fold_and_clean_text(raw_title);
-    let part_number = extract_part_number(&folded);
-    let season_episode = extract_season_episode(&folded);
-    let episode_number =
-        extract_episode_number(&folded, show_tokens).or_else(|| season_episode.map(|(_, ep)| ep));
+    let raw_segments = split_title_segments(&folded);
 
-    let segments = split_title_segments(&folded);
+    // 1. Identify peripheral/inline calendar dates BEFORE extracting `episode_number`.
+    let date_segs = extract_title_date_segments(&raw_segments, vocab);
+    let part_number = extract_part_number(&date_segs.ep_source);
+    let season_episode = extract_season_episode(&date_segs.ep_source);
+    let season_number =
+        season_episode.map(|(s, _)| s).or_else(|| extract_season_number(&date_segs.ep_source));
+    let episode_number = extract_episode_number(&date_segs.ep_source, &vocab.tokens)
+        .or_else(|| season_episode.map(|(_, ep)| ep));
+
+    // 2. Drop date affixes ONLY when an episode number uniquely identifies the entry (preserving
+    //    date-differentiated titles without episode numbers such as `Ask Me Anything | December 2026`).
+    let segments = if episode_number.is_some() && !date_segs.non_date_parts.is_empty() {
+        date_segs.non_date_parts
+    } else {
+        raw_segments
+    };
+
+    // Extract umbrella `podcast: <sub-show>` labels ONLY from edge segments when `segments.len() > 1`
+    // (single-segment `PODCAST: <Headline>` titles are episode headlines, not sub-show affixes).
+    let podcast_label = if segments.len() > 1 {
+        extract_podcast_label(segments[0])
+            .or_else(|| segments.last().and_then(|seg| extract_podcast_label(seg)))
+    } else {
+        None
+    };
+
+    // 3. Evaluate bare show+episode-only status on `segments` BEFORE show-affix stripping so
+    //    dropped variant edges (`Bonus | SGU #1120 | Live`, `Season 2 | ...`) never masquerade as
+    //    bare main numbered episodes.
+    let is_show_episode_only = episode_number.is_some_and(|ep_num| {
+        !segments.is_empty()
+            && segments
+                .iter()
+                .all(|seg| is_bare_show_episode_segment(seg, ep_num, season_episode, vocab))
+    });
+
+    // 4. Strip outer show/episode affix segments; fall back to `segments` if stripping leaves no
+    //    non-affix topic content (preventing 3-segment variant titles from dropping distinguishing
+    //    edges).
     let mut kept_segments: Vec<&str> = Vec::with_capacity(segments.len());
-    for (idx, seg) in segments.iter().enumerate() {
+    for (idx, &seg) in segments.iter().enumerate() {
         let is_edge = idx == 0 || idx + 1 == segments.len();
-        if is_edge && segments.len() > 1 && is_show_or_episode_affix_segment(seg, show_tokens) {
+        if is_edge && segments.len() > 1 && is_show_or_episode_affix_segment(seg, &vocab.tokens) {
             continue;
         }
         kept_segments.push(seg);
     }
-    if kept_segments.is_empty() {
+    if kept_segments.is_empty()
+        || kept_segments.iter().all(|seg| is_show_or_episode_affix_segment(seg, &vocab.tokens))
+    {
         kept_segments = segments;
     }
 
     let mut all_tokens = Vec::new();
     for seg in kept_segments {
-        let seg_tokens = strip_leading_and_trailing_show_tokens(tokenize_alnum(seg), show_tokens);
+        let seg_tokens = strip_leading_and_trailing_show_tokens(tokenize_alnum(seg), &vocab.tokens);
         all_tokens.extend(seg_tokens);
     }
 
@@ -1615,7 +2236,17 @@ fn parse_entry_title(raw_title: &str, show_tokens: &HashSet<String>) -> ParsedEn
         all_tokens.iter().filter(|t| !is_content_stopword(t)).cloned().collect();
     let core_alnum: String = all_tokens.concat();
 
-    ParsedEntryTitle { core_alnum, content_tokens, part_number, season_episode, episode_number }
+    ParsedEntryTitle {
+        core_alnum,
+        content_tokens,
+        part_number,
+        season_episode,
+        season_number,
+        episode_number,
+        title_date: date_segs.title_date,
+        podcast_label,
+        is_show_episode_only,
+    }
 }
 
 fn summary_opening_tokens(summary: Option<&str>) -> Vec<String> {
@@ -1638,11 +2269,11 @@ struct PreparedEntry<'a> {
 }
 
 impl<'a> PreparedEntry<'a> {
-    fn new(raw: &'a EntryMatchCandidate, show_tokens: &HashSet<String>) -> Self {
+    fn new(raw: &'a EntryMatchCandidate, vocab: &ShowAffixVocab) -> Self {
         Self {
             raw,
             has_preview_marker: has_preview_or_clip_marker(&raw.title),
-            parsed: parse_entry_title(&raw.title, show_tokens),
+            parsed: parse_entry_title(&raw.title, vocab),
             summary_tokens: summary_opening_tokens(raw.summary.as_deref()),
         }
     }
@@ -1660,21 +2291,7 @@ fn score_prepared_entry_pair(
         return None;
     }
 
-    // Hard veto: conflicting Part numbers (`Part One` != `Part Two`, `Pt1` != `Pt2`, or unlabeled
-    // Part 1 vs `Part Two`).
-    if has_conflicting_part_number(first.parsed.part_number, second.parsed.part_number) {
-        return None;
-    }
-
-    // Hard veto: conflicting `S<N>E<M>` season/episode tags (`S01E01` != `S01E02`, `S01E01` != `S02E01`).
-    if has_conflicting_season_episode(first.parsed.season_episode, second.parsed.season_episode) {
-        return None;
-    }
-
-    // Hard veto: conflicting Episode / Weekly / Day / Issue numbers (`#26` != `#27`, `Weekly 261` != `Weekly 262`).
-    if let (Some(e1), Some(e2)) = (first.parsed.episode_number, second.parsed.episode_number)
-        && e1 != e2
-    {
+    if has_hard_parsed_title_conflict(&first.parsed, &second.parsed) {
         return None;
     }
 
@@ -1727,6 +2344,11 @@ fn score_prepared_entry_pair(
             (0.08_f64.mul_add(overlap.min_overlap, 0.78), "title_and_summary_72h")
         } else if ep_match && overlap.shared >= 2 && overlap.min_overlap >= 0.65 {
             (0.08_f64.mul_add(overlap.jaccard, 0.80), "episode_and_title")
+        } else if ep_match
+            && first.parsed.is_show_episode_only
+            && second.parsed.is_show_episode_only
+        {
+            (0.84, "episode_number_only_title")
         } else {
             return None;
         }
@@ -1734,6 +2356,12 @@ fn score_prepared_entry_pair(
         (0.12_f64.mul_add(overlap.jaccard, 0.78), "strict_title_match")
     } else if ep_match && overlap.shared >= 2 && overlap.min_overlap >= 0.65 {
         (0.10_f64.mul_add(overlap.jaccard, 0.78), "episode_and_title")
+    } else if ep_match
+        && first.parsed.is_show_episode_only
+        && second.parsed.is_show_episode_only
+        && summary_overlap >= 0.40
+    {
+        (0.82, "episode_number_only_title")
     } else {
         return None;
     };
@@ -1790,9 +2418,9 @@ fn score_simulcast_entry_pair(
     }
 
     let (min_id, max_id) = canonical_link_pair(&first.id, &second.id)?;
-    let show_tokens = build_show_affix_tokens(&first.feed_title, &second.feed_title);
-    let prep_first = PreparedEntry::new(first, &show_tokens);
-    let prep_second = PreparedEntry::new(second, &show_tokens);
+    let vocab = build_show_affix_vocab(&first.feed_title, &second.feed_title);
+    let prep_first = PreparedEntry::new(first, &vocab);
+    let prep_second = PreparedEntry::new(second, &vocab);
     score_prepared_entry_pair(&prep_first, &prep_second, min_id, max_id, date_diff_secs)
 }
 
@@ -1812,11 +2440,11 @@ pub fn match_linked_feed_entries<S: BuildHasher>(
     for entry in first_entries.iter().chain(second_entries.iter()) {
         distinct_titles.insert(entry.feed_title.as_str());
     }
-    let show_tokens = build_show_affix_tokens_from_iter(distinct_titles);
+    let vocab = build_show_affix_vocab_from_iter(distinct_titles);
     let prepared_first: Vec<PreparedEntry<'_>> =
-        first_entries.iter().map(|e| PreparedEntry::new(e, &show_tokens)).collect();
+        first_entries.iter().map(|e| PreparedEntry::new(e, &vocab)).collect();
     let prepared_second: Vec<PreparedEntry<'_>> =
-        second_entries.iter().map(|e| PreparedEntry::new(e, &show_tokens)).collect();
+        second_entries.iter().map(|e| PreparedEntry::new(e, &vocab)).collect();
 
     let extended_window = TIER2_EXTENDED_DATE_DIFF_SECS.unsigned_abs();
     let mut candidates: Vec<(ScoredEntryMatch, u64, usize, usize)> = Vec::new();
@@ -2864,6 +3492,580 @@ mod tests {
     }
 
     #[test]
+    fn numbered_episode_date_affixes_and_bare_show_episode_titles() {
+        let sgu_pod_feed = "The Skeptics' Guide to the Universe";
+        let sgu_yt_feed = "TheSkepticsGuide";
+
+        // 1. Exact SGU #1120 pattern: podcast adds `- Dec 26 2026`, YouTube omits date.
+        let mut sgu_1120_pod = make_entry(
+            "sgu-pod-1120",
+            "The Skeptics Guide #1120 - Dec 26 2026",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        sgu_1120_pod.summary = Some(
+            "Live from Sydney with Guest Rogue Dr. Karl Kruszelnicki; What Have You Changed Your Mind About; Red Flag Green Flag; Science or Fiction"
+                .to_owned(),
+        );
+        let mut sgu_1120_yt = make_entry(
+            "sgu-yt-1120",
+            "Skeptics Guide #1120",
+            0,
+            Some(7077),
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        sgu_1120_yt.published_at_secs = sgu_1120_pod.published_at_secs.map(|t| t + 1_297);
+        sgu_1120_yt.summary.clone_from(&sgu_1120_pod.summary);
+
+        let m_1120 = score_simulcast_entry_pair(&sgu_1120_pod, &sgu_1120_yt)
+            .expect("SGU #1120 podcast and YouTube entries must match");
+        assert!(m_1120.confidence >= 0.95);
+        assert_eq!(m_1120.reason, "exact_core_title");
+        assert!(
+            validate_tier1_cross_link_pair(&sgu_1120_pod, &sgu_1120_yt).is_some(),
+            "Tier 1 must also accept date-suffixed numbered episode cross-links"
+        );
+
+        // 2. SGU #1119 pattern: differing summary wording (podcast blurb vs YouTube show notes).
+        let mut sgu_1119_pod = make_entry(
+            "sgu-pod-1119",
+            "The Skeptics Guide #1119 - Dec 19 2026",
+            -7,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        sgu_1119_pod.summary =
+            Some("Interview with Massimo Pigliucci; News Items: Learning is Hard".to_owned());
+        let mut sgu_1119_yt = make_entry(
+            "sgu-yt-1119",
+            "Skeptics Guide #1119",
+            -7,
+            None,
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        sgu_1119_yt.summary = Some(
+            "The Skeptic’s Guide to the Universe Skepticast #1119 December 17th 2026 Segment #1. News Items"
+                .to_owned(),
+        );
+        assert!(
+            score_simulcast_entry_pair(&sgu_1119_pod, &sgu_1119_yt).is_some(),
+            "SGU #1119 must match even when YouTube uses expanded show notes"
+        );
+
+        // 3. Different date formats (ISO, slash, dot, 2-digit slash year, brackets, weekday+ISO,
+        //    NBSP, inline parens, colon date, and peripheral middle date behind show affixes).
+        for dated_title in [
+            "The Skeptics Guide #1115 - Nov 21 2026",
+            "The Skeptics Guide #1115 - 2026-11-21",
+            "The Skeptics Guide #1115 - 11/21/2026",
+            "The Skeptics Guide #1115 - 11/21/26",
+            "The Skeptics Guide #1115 - 21.11.2026",
+            "The Skeptics Guide #1115 - [Nov 21, 2026]",
+            "The Skeptics Guide #1115 - Nov\u{00A0}21 2026",
+            "Sat, 2026-11-21 | The Skeptics Guide #1115",
+            "Sat, 21st November 2026 | The Skeptics Guide #1115",
+            "The Skeptics Guide #1115 (Nov 21, 2026)",
+            "The Skeptics Guide #1115: November 2026",
+            "Skeptics Guide | Nov 21 2026 | #1115",
+        ] {
+            let pod = make_entry(
+                "sgu-pod-1115",
+                dated_title,
+                -35,
+                None,
+                "f-sgu-pod",
+                sgu_pod_feed,
+                FeedType::Podcast,
+            );
+            let yt = make_entry(
+                "sgu-yt-1115",
+                "Skeptics Guide #1115",
+                -34,
+                None,
+                "f-sgu-yt",
+                sgu_yt_feed,
+                FeedType::Youtube,
+            );
+            assert!(
+                score_simulcast_entry_pair(&pod, &yt).is_some(),
+                "date format '{dated_title}' must strip cleanly and match"
+            );
+        }
+
+        // Topic + show affix + date (trailing or behind show affix) strips both cleanly.
+        for pod_title in [
+            "The Skeptics Guide #1120 - Dr. Karl Live in Sydney - Dec 26, 2026",
+            "The Skeptics Guide #1120 | Dec 26, 2026 | Dr. Karl Live in Sydney",
+        ] {
+            let pod_topic_date = make_entry(
+                "pod-topic-date",
+                pod_title,
+                0,
+                None,
+                "f-sgu-pod",
+                sgu_pod_feed,
+                FeedType::Podcast,
+            );
+            let yt_topic = make_entry(
+                "yt-topic",
+                "Dr. Karl Live in Sydney | Skeptics Guide #1120",
+                0,
+                None,
+                "f-sgu-yt",
+                sgu_yt_feed,
+                FeedType::Youtube,
+            );
+            assert!(score_simulcast_entry_pair(&pod_topic_date, &yt_topic).is_some());
+        }
+
+        // Leading-date + numbered episode (`12-26-2026 | Episode 42`, `26-Dec-2026 - Episode 12`,
+        // `2026-12-26 | 376 | Topic`, `12 - Dec 26 2026`, `My Show S01E05 - Dec 26 2026`).
+        let leading_date_ep42 = make_entry(
+            "ld-42-a",
+            "12-26-2026 | Episode 42",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        let bare_ep42 = make_entry(
+            "ld-42-b",
+            "Episode 42",
+            0,
+            None,
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(score_simulcast_entry_pair(&leading_date_ep42, &bare_ep42).is_some());
+
+        let leading_dmy_ep12 = make_entry(
+            "ld-12-a",
+            "26-Dec-2026 - Episode 12",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        let bare_ep12 = make_entry(
+            "ld-12-b",
+            "Episode 12",
+            0,
+            None,
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(score_simulcast_entry_pair(&leading_dmy_ep12, &bare_ep12).is_some());
+
+        let s01e05_pod = make_entry(
+            "s1e5-a",
+            "The Skeptics Guide S01E05 - Dec 26 2026",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        let s01e05_yt =
+            make_entry("s1e5-b", "SGU S01E05", 0, None, "f-sgu-yt", sgu_yt_feed, FeedType::Youtube);
+        assert_eq!(
+            score_simulcast_entry_pair(&s01e05_pod, &s01e05_yt).map(|m| m.reason),
+            Some("episode_number_only_title".to_owned())
+        );
+
+        // 4. Bare show+episode-number titles using distinct show abbreviations (`SGU #1120`) and
+        //    Tier-1 >21d / Ep1120 parity.
+        let sgu_abbrev_yt_72h = make_entry(
+            "sgu-yt-abbrev-1",
+            "SGU #1120",
+            1,
+            Some(7077),
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        let m_abbrev = score_simulcast_entry_pair(&sgu_1120_pod, &sgu_abbrev_yt_72h)
+            .expect("Abbreviated bare episode title `SGU #1120` within 72h must match");
+        assert_eq!(m_abbrev.reason, "episode_number_only_title");
+
+        let mut sgu_abbrev_yt_delayed = make_entry(
+            "sgu-yt-abbrev-2",
+            "SGU #1120",
+            10,
+            Some(7077),
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(
+            score_simulcast_entry_pair(&sgu_1120_pod, &sgu_abbrev_yt_delayed).is_none(),
+            "Abbreviated bare episode title >72h apart without summary overlap must not match"
+        );
+        sgu_abbrev_yt_delayed.summary.clone_from(&sgu_1120_pod.summary);
+        let m_abbrev_delayed = score_simulcast_entry_pair(&sgu_1120_pod, &sgu_abbrev_yt_delayed)
+            .expect("Abbreviated bare episode title >72h apart with matching summary must match");
+        assert_eq!(m_abbrev_delayed.reason, "episode_number_only_title");
+
+        // Tier-1 explicit link parity for Ep1120 and >21d bare episode links.
+        let sgu_ep1120 = make_entry(
+            "sgu-ep1120",
+            "The Skeptics Guide Ep1120 - Dec 26 2026",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+        let sgu_abbrev_25d = make_entry(
+            "sgu-yt-25d",
+            "SGU #1120",
+            25,
+            Some(7077),
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(validate_tier1_cross_link_pair(&sgu_ep1120, &sgu_abbrev_yt_72h).is_some());
+        assert!(validate_tier1_cross_link_pair(&sgu_1120_pod, &sgu_abbrev_25d).is_some());
+
+        // Window guardrails: 60d extended window allows exact bare SGU match, rejects abbreviated;
+        // `published_at = None` never fires `episode_number_only_title`.
+        let sgu_yt_60d = make_entry(
+            "sgu-yt-60d",
+            "Skeptics Guide #1120",
+            60,
+            Some(7077),
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(score_simulcast_entry_pair(&sgu_1120_pod, &sgu_yt_60d).is_some());
+        let mut sgu_abbrev_60d = sgu_abbrev_yt_delayed;
+        sgu_abbrev_60d.published_at_secs = sgu_1120_pod.published_at_secs.map(|t| t + 60 * DAY);
+        assert!(score_simulcast_entry_pair(&sgu_1120_pod, &sgu_abbrev_60d).is_none());
+        let mut sgu_abbrev_no_ts = sgu_abbrev_yt_72h;
+        sgu_abbrev_no_ts.published_at_secs = None;
+        assert!(score_simulcast_entry_pair(&sgu_1120_pod, &sgu_abbrev_no_ts).is_none());
+
+        // Conflicting episode numbers (#1120 vs #1119) and unnumbered videos remain vetoed.
+        assert!(score_simulcast_entry_pair(&sgu_1120_pod, &sgu_1119_yt).is_none());
+        assert!(validate_tier1_cross_link_pair(&sgu_1120_pod, &sgu_1119_yt).is_none());
+        let sgu_other_vid = make_entry(
+            "sgu-yt-other",
+            "The Face Value of a Study",
+            -2,
+            None,
+            "f-sgu-yt",
+            sgu_yt_feed,
+            FeedType::Youtube,
+        );
+        assert!(score_simulcast_entry_pair(&sgu_1120_pod, &sgu_other_vid).is_none());
+    }
+
+    #[test]
+    fn date_affix_and_bare_episode_adversarial_vetoes() {
+        let sgu_pod_feed = "The Skeptics' Guide to the Universe";
+        let sgu_yt_feed = "TheSkepticsGuide";
+        let sgu_1120_pod = make_entry(
+            "sgu-pod-1120",
+            "The Skeptics Guide #1120 - Dec 26 2026",
+            0,
+            None,
+            "f-sgu-pod",
+            sgu_pod_feed,
+            FeedType::Podcast,
+        );
+
+        // 1. Numeric/DMY dates & hyphenated prefixes MUST NOT fabricate episode numbers or merge
+        //    different dated episodes (including across the 90-day window).
+        for (feed_a, feed_b, title_a, title_b, day_gap) in [
+            (
+                "Daily Tech News Show",
+                "Daily Tech News Show",
+                "Daily Tech News Show - 12/25/2026",
+                "Daily Tech News Show - 12/10/2026",
+                15,
+            ),
+            (
+                "Daily Tech News Show",
+                "Daily Tech News Show",
+                "Daily Tech News Show: 12/25/2026",
+                "Daily Tech News Show: 12/10/2026",
+                15,
+            ),
+            (
+                "Daily Tech News Show",
+                "Daily Tech News Show",
+                "Daily Tech News Show - 26 Oct 2026",
+                "Daily Tech News Show - 26 Dec 2026",
+                61,
+            ),
+            (
+                "Executive Disorder",
+                "Executive Disorder",
+                "Executive Disorder Weekly - 12/05/2026",
+                "Executive Disorder Weekly - 12/19/2026",
+                14,
+            ),
+            (
+                "Weekly News Roundup",
+                "Weekly News Roundup",
+                "12-05-2026 | Weekly News Roundup",
+                "12-19-2026 | Weekly News Roundup",
+                14,
+            ),
+            (
+                "Ask Me Anything",
+                "Ask Me Anything",
+                "01-10-2026 | Ask Me Anything",
+                "01-12-2026 | Ask Me Anything",
+                61,
+            ),
+            (
+                "News Briefing",
+                "News Briefing",
+                "5-Minute News Briefing | Dec 19 2026",
+                "5-Minute News Briefing | Dec 26 2026",
+                7,
+            ),
+            (
+                "News Briefing",
+                "News Briefing",
+                "Top #5 News Stories | Dec 19 2026",
+                "Top #5 News Stories | Dec 26 2026",
+                7,
+            ),
+            ("Q&A Show", "Q&A Show", "Q&A #1 | November 2026", "Q&A #1 | December 2026", 30),
+            (
+                "Sean Carroll's Mindscape",
+                "Sean Carroll",
+                "Ask Me Anything | November 2026",
+                "Mindscape Ask Me Anything, Sean Carroll | December 2026",
+                30,
+            ),
+        ] {
+            let a = make_entry("adv-a", title_a, 0, None, "f-a", feed_a, FeedType::Podcast);
+            let b = make_entry("adv-b", title_b, day_gap, None, "f-b", feed_b, FeedType::Youtube);
+            assert!(
+                score_simulcast_entry_pair(&a, &b).is_none(),
+                "Tier 2 MUST veto distinct dated episodes: '{title_a}' vs '{title_b}'"
+            );
+            assert!(
+                validate_tier1_cross_link_pair(&a, &b).is_none(),
+                "Tier 1 MUST veto distinct dated episodes: '{title_a}' vs '{title_b}'"
+            );
+        }
+
+        // 2. Asymmetric bareness & variant/clip/bonus/holiday/malformed-date vetoes against bare
+        //    SGU #1120 (both Tier 2 and Tier 1).
+        for bad_yt_title in [
+            "Why Aliens Have Not Visited Us | Skeptics Guide #1120",
+            "Why Aliens Have Not Visited Us (Skeptics Guide #1120)",
+            "The Skeptics Guide #1120: Why Aliens Have Not Visited Us",
+            "Bonus: The Skeptics Guide #1120",
+            "The Skeptics Guide #1120 Q&A",
+            "Bonus | Skeptics Guide #1120 | Live",
+            "Bonus | SGU | Patreon #1120",
+            "Bonus #1120 | The 1120",
+            "July 4th | Skeptics Guide #1120",
+            "The Skeptics Guide #1120 - 1/2 30",
+            "The Skeptics Guide #1120 - 05/15/68",
+            "SGU #1120 & #1121",
+        ] {
+            let bad_yt = make_entry(
+                "bad-yt",
+                bad_yt_title,
+                0,
+                None,
+                "f-sgu-yt",
+                sgu_yt_feed,
+                FeedType::Youtube,
+            );
+            assert!(
+                score_simulcast_entry_pair(&sgu_1120_pod, &bad_yt).is_none(),
+                "Tier 2 MUST veto '{bad_yt_title}' against bare SGU #1120"
+            );
+            assert!(
+                validate_tier1_cross_link_pair(&sgu_1120_pod, &bad_yt).is_none(),
+                "Tier 1 MUST veto '{bad_yt_title}' against bare SGU #1120"
+            );
+        }
+
+        // 3. Historical topics, extra numeric tokens, season conflicts, umbrella podcast labels,
+        //    and real-world sub-series/numeric titles from production feeds.
+        for (feed_a, feed_b, title_a, title_b) in [
+            (sgu_pod_feed, sgu_yt_feed, "The Skeptics Guide #42 - May 1968", "Skeptics Guide #42"),
+            (sgu_pod_feed, sgu_yt_feed, "The Skeptics Guide #42: May 1968", "Skeptics Guide #42"),
+            (sgu_pod_feed, sgu_yt_feed, "The Skeptics Guide #42 - 1968", "SGU #42"),
+            (sgu_pod_feed, sgu_yt_feed, "The Skeptics Guide #42 - 9/11", "SGU #42"),
+            (
+                sgu_pod_feed,
+                sgu_yt_feed,
+                "The Skeptics Guide S02E05 - Dec 26 2026",
+                "Skeptics Guide #5",
+            ),
+            ("aboutlogic", "aboutlogic", "aboutlogic #13", "aboutlogic: premises #13"),
+            (sgu_pod_feed, sgu_yt_feed, "Bonus Episode #42", "SGU #42"),
+            (
+                "My Show",
+                "My Show",
+                "Season 2 | Show Episode 5 | Official",
+                "Season 1 | Show Episode 5 | Audio",
+            ),
+            (
+                "My Show",
+                "My Show",
+                "Season Two | Show Episode 5 | Official",
+                "Season One | Show Episode 5 | Audio",
+            ),
+            (
+                "Quanta Magazine",
+                "Quanta Magazine",
+                "PODCAST: The Joy of Why | Episode 42 | Official",
+                "PODCAST: The Joy of x | Episode 42 | Audio",
+            ),
+            (
+                "Financial Times",
+                "Financial Times",
+                "Morning Market Briefing - Dec 25, 2026",
+                "Morning Market Briefing - Dec 26, 2026",
+            ),
+            (
+                "Financial Times",
+                "Financial Times",
+                "Morning Market Briefing - Dec 25, 2026",
+                "Morning Market Briefing - Dec 28, 2026",
+            ),
+            (
+                "DTNS",
+                "DTNS",
+                "Daily Tech News Show: 12/25/2026",
+                "Daily Tech News Show: 12/26/2026",
+            ),
+            (
+                "Daily Tech News Show",
+                "Daily Tech News Show",
+                "Daily Tech News Show (2026-12-25) | Morning Tech Briefing",
+                "Daily Tech News Show (2026-12-10) | Morning Tech Briefing",
+            ),
+            (
+                "Daily Tech News Show",
+                "Daily Tech News Show",
+                "Daily Tech News Show: 12/25/2026 | Morning Tech Briefing",
+                "Daily Tech News Show: 12/10/2026 | Morning Tech Briefing",
+            ),
+            (
+                "Daily News",
+                "Daily News",
+                "Morning Global Market Briefing (Dec 19, 2026) | Daily News",
+                "Morning Global Market Briefing (Dec 26, 2026) | Daily News",
+            ),
+            (
+                "Bloomberg",
+                "Bloomberg",
+                "Dec 19, 2026: Morning Global Market Briefing",
+                "Dec 26, 2026: Morning Global Market Briefing",
+            ),
+            ("Planet Money", "Planet Money", "Episode 1,000", "Planet Money #1"),
+            ("99% Invisible", "99% Invisible", "1-800-PODCAST", "99% Invisible #1"),
+            ("Giant Robots", "Giant Robots", "202: A Full 360", "Giant Robots #202"),
+            ("The History of Rome", "The History of Rome", "066- 666", "The History of Rome #66"),
+            (
+                "You Made It Weird with Pete Holmes",
+                "You Made It Weird with Pete Holmes",
+                "We Made It Weird #219",
+                "You Made It Weird #219",
+            ),
+        ] {
+            let a = make_entry("veto-a", title_a, 0, None, "f-va", feed_a, FeedType::Podcast);
+            let b = make_entry("veto-b", title_b, 0, None, "f-vb", feed_b, FeedType::Youtube);
+            assert!(
+                score_simulcast_entry_pair(&a, &b).is_none(),
+                "Tier 2 MUST veto '{title_a}' vs '{title_b}'"
+            );
+            assert!(
+                validate_tier1_cross_link_pair(&a, &b).is_none(),
+                "Tier 1 MUST veto '{title_a}' vs '{title_b}'"
+            );
+        }
+
+        // Positive parity regressions:
+        // - `Episode 1,000` matches `#1000`
+        // - `S02E05` matches `Season 2 Episode 5` and `Season Two Episode 5`
+        // - Single-segment `PODCAST: <Headline>` and numbered `PODCAST: Show #42 | Topic` match
+        // - Leading inline date `2026-12-26: ...` and affix-followed inline date `(Dec 26, 2026) | Full Episode`
+        // - Numbered episode with 2-day recording-vs-release drift still matches
+        for (feed_a, feed_b, title_a, title_b) in [
+            ("Planet Money", "Planet Money", "Episode 1,000", "Planet Money #1000"),
+            (
+                "My Show",
+                "My Show",
+                "My Show S02E05: Deep Dive Into Compilers",
+                "My Show Season 2 Episode 5: Deep Dive Into Compilers",
+            ),
+            (
+                "My Show",
+                "My Show",
+                "My Show S02E05: Deep Dive Into Compilers",
+                "My Show Season Two Episode 5: Deep Dive Into Compilers",
+            ),
+            (
+                "Science Weekly",
+                "Science Weekly",
+                "PODCAST: Quantum Gravity Explained",
+                "PODCAST: Quantum Gravity Explained Full",
+            ),
+            (
+                "Quanta Magazine",
+                "Quanta Magazine",
+                "PODCAST: The Joy of Why #42 | How To Build a Thinking Machine",
+                "PODCAST: The Joy of Why | How To Build a Thinking Machine",
+            ),
+            (
+                sgu_pod_feed,
+                sgu_yt_feed,
+                "2026-12-26: The Skeptics Guide #1120",
+                "Skeptics Guide #1120",
+            ),
+            (
+                sgu_pod_feed,
+                sgu_yt_feed,
+                "Skeptics Guide #1120 (Dec 26, 2026) | Full Episode",
+                "The Skeptics Guide #1120 - Dec 26 2026",
+            ),
+            (
+                sgu_pod_feed,
+                sgu_yt_feed,
+                "The Skeptics Guide #1119 - Dec 19 2026",
+                "Skeptics Guide #1119 - Dec 17 2026",
+            ),
+        ] {
+            let a = make_entry("pos-a", title_a, 0, None, "f-pa", feed_a, FeedType::Podcast);
+            let b = make_entry("pos-b", title_b, 0, None, "f-pb", feed_b, FeedType::Youtube);
+            assert!(
+                score_simulcast_entry_pair(&a, &b).is_some(),
+                "Tier 2 MUST match '{title_a}' vs '{title_b}'"
+            );
+            assert!(
+                validate_tier1_cross_link_pair(&a, &b).is_some(),
+                "Tier 1 MUST match '{title_a}' vs '{title_b}'"
+            );
+        }
+    }
+
+    #[test]
     fn binary_searched_lookup_tables_are_strictly_sorted() {
         for (name, slice) in [
             ("GENERIC_HOSTING_DOMAINS", GENERIC_HOSTING_DOMAINS),
@@ -2872,6 +4074,9 @@ mod tests {
             ("FEED_TITLE_NOISE_WORDS", FEED_TITLE_NOISE_WORDS),
             ("CONTENT_STOPWORDS", CONTENT_STOPWORDS),
             ("GENERIC_AFFIX_WORDS", GENERIC_AFFIX_WORDS),
+            ("NEUTRAL_EPISODE_TITLE_WORDS", NEUTRAL_EPISODE_TITLE_WORDS),
+            ("BARE_SHOW_CONNECTOR_WORDS", BARE_SHOW_CONNECTOR_WORDS),
+            ("CALENDAR_WEEKDAY_NAMES", CALENDAR_WEEKDAY_NAMES),
             ("PREVIEW_OR_CLIP_MARKERS", PREVIEW_OR_CLIP_MARKERS),
             ("TWO_LABEL_PUBLIC_SUFFIXES", TWO_LABEL_PUBLIC_SUFFIXES),
         ] {
@@ -2883,6 +4088,18 @@ mod tests {
                     pair[1]
                 );
             }
+        }
+        for pair in CALENDAR_MONTH_NAMES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "CALENDAR_MONTH_NAMES must be strictly ASCII-sorted without duplicates: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+            assert!(
+                (1..=12).contains(&pair[0].1) && (1..=12).contains(&pair[1].1),
+                "CALENDAR_MONTH_NAMES month values must be in 1..=12"
+            );
         }
     }
 }
