@@ -619,6 +619,15 @@
     }
   }
 
+  ul.boards-visual-grid.is-grid[data-tile-density='compact'] .board-tile-meta-info {
+    font-size: 0.7rem;
+  }
+
+  ul.boards-visual-grid.is-grid[data-tile-density='micro'] .board-tile-meta-info {
+    font-size: 0.65rem;
+    gap: 0.1rem 0.22rem;
+  }
+
   ul.boards-visual-grid[data-tile-density='micro'] .board-typographic-plate {
     padding: 1.35rem 0.4rem 0.35rem;
     gap: 0.2rem;

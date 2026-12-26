@@ -56,11 +56,11 @@
   }
 </script>
 
-<div class="inbox-overflow-menu">
+<div class="popover-menu">
   <button
     bind:this={triggerEl}
     type="button"
-    class="btn btn-small btn-ghost btn-icon inbox-overflow-trigger"
+    class="btn btn-small btn-ghost btn-icon popover-trigger inbox-overflow-trigger"
     class:is-open={open}
     aria-label="More inbox actions"
     title="More inbox actions"
@@ -77,7 +77,7 @@
     bind:this={popoverEl}
     id="roche-inbox-actions-popover"
     popover="auto"
-    class="inbox-overflow-panel"
+    class="popover-panel inbox-overflow-panel"
     tabindex="-1"
     aria-label="More inbox actions"
     use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
@@ -128,60 +128,14 @@
 </div>
 
 <style>
-  .inbox-overflow-menu {
-    position: relative;
-    display: inline-flex;
-  }
-
   .inbox-overflow-trigger {
     anchor-name: --inbox-overflow-trigger;
-    transition: none;
-  }
-
-  .btn-ghost.inbox-overflow-trigger.is-open,
-  .btn-ghost.inbox-overflow-trigger.is-open:hover,
-  .btn-ghost.inbox-overflow-trigger.is-open:focus-visible {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--paper);
-  }
-
-  .btn-ghost.inbox-overflow-trigger.is-open :global(.icon) {
-    color: currentColor;
   }
 
   .inbox-overflow-panel {
-    position: fixed;
-    inset: 5.5rem var(--page-gutter) auto auto;
-    margin: 0;
-    width: min(17.5rem, calc(100vw - 1.5rem));
-    max-height: min(70dvh, calc(100dvh - 3rem));
-    overflow-y: auto;
-    color: var(--ink);
-    background: var(--paper-deep);
-    border: 1px solid var(--control-border);
-    border-radius: 3px;
-    padding: 0.35rem;
-    box-shadow: 0 12px 32px var(--shadow-art);
-  }
-
-  @supports (anchor-name: --inbox-overflow-trigger) and (top: anchor(bottom)) {
-    .inbox-overflow-panel {
-      position-anchor: --inbox-overflow-trigger;
-      inset: auto;
-      top: calc(anchor(bottom) + 0.35rem);
-      right: anchor(right);
-      position-try-fallbacks: flip-inline, flip-block;
-    }
-  }
-
-  .inbox-overflow-panel:focus {
-    outline: none;
-  }
-
-  .inbox-overflow-panel:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+    position-anchor: --inbox-overflow-trigger;
+    --popover-width: 17.5rem;
+    --popover-padding: 0.35rem;
   }
 
   .inbox-overflow-list {
@@ -246,19 +200,6 @@
     }
     .inbox-overflow-item {
       min-height: 44px;
-    }
-  }
-
-  @media (max-width: 880px) {
-    .inbox-overflow-menu {
-      position: static;
-    }
-    .inbox-overflow-panel {
-      left: 0.75rem;
-      right: 0.75rem;
-      width: auto;
-      max-width: none;
-      position-try-fallbacks: flip-block;
     }
   }
 </style>

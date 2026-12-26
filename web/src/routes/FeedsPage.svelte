@@ -712,7 +712,7 @@
         No feeds subscribed yet. Add an RSS feed, podcast, or YouTube channel on the right.
       </p>
     {:else if filteredFeeds.length === 0}
-      <div class="feeds-empty-filter">
+      <div class="empty-filter">
         <p class="empty mt-0 mb-sm">No feeds match the current filters.</p>
         {#if hasActiveFilters}
           <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
@@ -1078,14 +1078,6 @@
     padding-right: 0.55rem;
   }
 
-  .feeds-empty-filter {
-    padding: 1.25rem;
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-radius: 2px;
-    margin: 0.5rem 0 1.25rem;
-  }
-
   ul.feeds-list {
     list-style: none;
     padding: 0;
@@ -1209,8 +1201,7 @@
   }
 
   @media (pointer: coarse) {
-    .feed-edit-details summary,
-    :global(details.editorial-panel > summary) {
+    .feed-edit-details summary {
       padding-block: 0.65rem;
       line-height: 1.5;
     }
@@ -1255,14 +1246,6 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-top: 0.2rem;
-  }
-
-  .field-hint {
-    margin: 0.15rem 0 0;
-    font-size: 0.78rem;
-    line-height: 1.4;
-    color: var(--ink-soft);
-    overflow-wrap: break-word;
   }
 
   .rail-card-intro {

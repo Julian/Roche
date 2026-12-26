@@ -426,14 +426,6 @@
     font-size: 0.94rem;
   }
 
-  :global(ul.visual-grid-list.is-grid[data-tile-density="compact"]) .stream-title-link {
-    font-size: 0.82rem;
-  }
-
-  :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-title-link {
-    font-size: 0.74rem;
-  }
-
   :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-meta-info {
     font-size: 0.65rem;
   }
@@ -487,12 +479,6 @@
 
   .stream-meta-part {
     white-space: nowrap;
-  }
-
-  .badge-linked {
-    color: var(--ink-soft);
-    border-color: var(--control-border);
-    background: var(--badge-bg);
   }
 
   .stream-card-actions {

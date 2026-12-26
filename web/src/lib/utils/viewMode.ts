@@ -846,16 +846,6 @@ export function defaultInboxViewConfig(opts: {
   return { mode: 'list', showLabels: true, columns: null };
 }
 
-/** Default Web view config for Boards. */
-export function defaultBoardsViewConfig(): ViewModeConfig {
-  return { mode: 'list', showLabels: true, columns: null };
-}
-
-/** Default Web view config for Diary. */
-export function defaultDiaryViewConfig(): ViewModeConfig {
-  return { mode: 'list', showLabels: true, columns: null };
-}
-
 /** Artwork aspect ratio for a single entry kind. */
 export function aspectForEntryKind(kind: EntryKind): ArtworkAspect {
   switch (kind) {

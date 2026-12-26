@@ -573,12 +573,6 @@
     }
   }
 
-  .inbox-star-btn {
-    flex-shrink: 0;
-    font-size: 1rem;
-    color: var(--ink-faint);
-  }
-
   .inbox-body {
     flex: 1 1 14rem;
     min-width: 0;
@@ -618,12 +612,6 @@
   .inbox-title-line .badge {
     margin-left: 0.35rem;
     vertical-align: middle;
-  }
-
-  .badge-linked {
-    color: var(--ink-soft);
-    border-color: var(--control-border);
-    background: var(--badge-bg);
   }
 
   .inbox-title {

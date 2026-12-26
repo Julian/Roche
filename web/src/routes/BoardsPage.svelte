@@ -22,7 +22,6 @@
   import { isVideoItem, removeItemFromQueue } from '../lib/utils/video';
   import {
     boardsViewScopeKey,
-    defaultBoardsViewConfig,
     resolveEmittedViewParam,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
@@ -90,7 +89,6 @@
 
   const layoutView = createScopedViewMode({
     getScopeKey: () => boardsViewScopeKey(selectedBoard?.id ?? effectiveBoardId),
-    getDefaultConfig: defaultBoardsViewConfig,
     getAspect: () => 'landscape',
     variant: 'stream',
     onSyncUrl: (nextMode) => {

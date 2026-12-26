@@ -12,8 +12,6 @@ import {
   computeAutoWebColumns,
   countRowKinds,
   decodeViewOverride,
-  defaultBoardsViewConfig,
-  defaultDiaryViewConfig,
   defaultFeedsViewConfig,
   defaultInboxViewConfig,
   defaultListViewConfig,
@@ -558,7 +556,7 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
     expect(hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/icon.svg' })).toBe(false);
   });
 
-  it('sets exact defaults for Inbox, Boards, and Diary', () => {
+  it('sets exact defaults for Inbox', () => {
     expect(defaultInboxViewConfig({ activeFeed: null, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: null, kindParam: 'video' })).toEqual({
       mode: 'grid',
@@ -573,8 +571,6 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'rss' }, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'podcast' }, kindParam: '' }).mode).toBe('list');
     expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' }).mode).toBe('list');
-    expect(defaultBoardsViewConfig()).toEqual({ mode: 'list', showLabels: true, columns: null });
-    expect(defaultDiaryViewConfig()).toEqual({ mode: 'list', showLabels: true, columns: null });
   });
 });
 

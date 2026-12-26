@@ -22,6 +22,7 @@ import {
 } from '../stores/player/trimLifecycle';
 import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
+import { toggleItemStar } from './itemActions';
 import { ProgressReporter, type ProgressSender } from './progressReporter';
 import {
   buildSmartTubeVideoTarget,
@@ -32,7 +33,7 @@ import {
   mergeReaderDetail,
   shouldReenableAutoFinishAfterFetch,
 } from './readerItem';
-import { computeScrollProgress, type ScrollProgressSnapshot } from './readerProgress';
+import { readViewportScrollSnapshot, type ScrollProgressSnapshot } from './readerProgress';
 import { RouteFetch } from './routeFetch.svelte';
 import { addItemToQueue, removeItemFromQueue } from './video';
 
@@ -51,17 +52,6 @@ export interface ReaderControllerHooks {
   scrollToTop?: () => void;
   /** Injectable progress beacon sender for unit tests; defaults to `sendProgressBeacon`. */
   sendProgress?: ProgressSender;
-}
-
-function readViewportScrollSnapshot(): ScrollProgressSnapshot {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    return { maxScroll: 0, frac: 0, pct: 0, isShortPage: false };
-  }
-  return computeScrollProgress(
-    window.scrollY,
-    document.documentElement.scrollHeight,
-    window.innerHeight,
-  );
 }
 
 function defaultScrollToTop(): void {
@@ -458,19 +448,15 @@ export class ReaderController {
   toggleStar = async (): Promise<void> => {
     if (!this.data) return;
     const itemId = this.data.detail.id;
-    const prev = this.data.detail.is_favorite;
-    const next = !prev;
-    this.data = { ...this.data, detail: { ...this.data.detail, is_favorite: next } };
-    try {
-      await endpoints.items.update(itemId, { is_favorite: next });
-    } catch (err) {
+    const applyFavorite = (value: boolean) => {
       if (this.data && this.data.detail.id === itemId) {
-        this.data = { ...this.data, detail: { ...this.data.detail, is_favorite: prev } };
+        this.data = { ...this.data, detail: { ...this.data.detail, is_favorite: value } };
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', {
-        isError: true,
-      });
-    }
+    };
+    await toggleItemStar(this.data.detail, {
+      onOptimistic: applyFavorite,
+      onRevert: applyFavorite,
+    });
   };
 
   toggleQueue = async (): Promise<void> => {
@@ -680,6 +666,45 @@ export class ReaderController {
     }
   };
 
+  async #reloadOrInvalidate(itemId: string): Promise<boolean> {
+    void refresh.syncUnread();
+    if (!this.#readerFetch.destroyed && this.data?.detail.id === itemId) {
+      await this.loadReader(itemId, this.pdfMode);
+      return true;
+    }
+    refresh.invalidateData();
+    return false;
+  }
+
+  async #runLinkUndo(
+    currentId: string,
+    opts: {
+      run: (markMutated: () => void) => Promise<void>;
+      successMsg: string;
+      errorFallback: string;
+    },
+  ): Promise<void> {
+    if (this.linkBusy) return;
+    this.linkBusy = true;
+    let mutated = false;
+    const markMutated = () => {
+      mutated = true;
+    };
+    try {
+      await opts.run(markMutated);
+      toast.show(opts.successMsg);
+    } catch (err) {
+      toast.show(err instanceof ApiError ? err.message : opts.errorFallback, {
+        isError: true,
+      });
+    } finally {
+      this.linkBusy = false;
+      if (mutated) {
+        await this.#reloadOrInvalidate(currentId);
+      }
+    }
+  }
+
   linkCounterpart = async (
     targetEntryId: string,
     candidateTitle?: string,
@@ -695,48 +720,29 @@ export class ReaderController {
     this.linkBusy = true;
     try {
       const res = await endpoints.simulcast.linkEntries(currentId, targetEntryId);
-      void refresh.syncUnread();
       const newlyAddedIds = res.linked_sources
         .map((s) => s.entry_id)
         .filter((id) => !prevGroupIds.has(id));
       const undoIds = newlyAddedIds.length > 0 ? newlyAddedIds : [targetEntryId];
-      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-        await this.loadReader(currentId, this.pdfMode);
-      } else {
-        refresh.invalidateData();
+      if (!(await this.#reloadOrInvalidate(currentId))) {
         return { ok: true };
       }
       const label = candidateTitle?.trim();
       const shortLabel = label && label.length > 48 ? `${label.slice(0, 47).trimEnd()}…` : label;
       toast.show(shortLabel ? `Linked with “${shortLabel}”` : 'Linked counterpart', {
-        onUndo: async () => {
-          if (this.linkBusy) return;
-          this.linkBusy = true;
-          let undoneCount = 0;
-          try {
-            for (const prevId of prevGroupIds) {
-              for (const addedId of undoIds) {
-                await endpoints.simulcast.unlinkEntryPair(prevId, addedId);
-                undoneCount += 1;
+        onUndo: () =>
+          this.#runLinkUndo(currentId, {
+            run: async (markMutated) => {
+              for (const prevId of prevGroupIds) {
+                for (const addedId of undoIds) {
+                  await endpoints.simulcast.unlinkEntryPair(prevId, addedId);
+                  markMutated();
+                }
               }
-            }
-            toast.show('Unlinked counterpart');
-          } catch (err) {
-            toast.show(err instanceof ApiError ? err.message : 'Unable to undo link.', {
-              isError: true,
-            });
-          } finally {
-            this.linkBusy = false;
-            if (undoneCount > 0) {
-              void refresh.syncUnread();
-              if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-                await this.loadReader(currentId, this.pdfMode);
-              } else {
-                refresh.invalidateData();
-              }
-            }
-          }
-        },
+            },
+            successMsg: 'Unlinked counterpart',
+            errorFallback: 'Unable to undo link.',
+          }),
       });
       return { ok: true };
     } catch (err) {
@@ -753,39 +759,20 @@ export class ReaderController {
     this.linkBusy = true;
     try {
       await endpoints.simulcast.unlinkEntryPair(currentId, targetEntryId);
-      void refresh.syncUnread();
-      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-        await this.loadReader(currentId, this.pdfMode);
-      } else {
-        refresh.invalidateData();
+      if (!(await this.#reloadOrInvalidate(currentId))) {
         return;
       }
       const label = sourceLabel?.trim();
       toast.show(label ? `Unlinked ${label}` : 'Unlinked source', {
-        onUndo: async () => {
-          if (this.linkBusy) return;
-          this.linkBusy = true;
-          let restored = false;
-          try {
-            await endpoints.simulcast.linkEntries(currentId, targetEntryId);
-            restored = true;
-            toast.show('Restored link');
-          } catch (err) {
-            toast.show(err instanceof ApiError ? err.message : 'Unable to restore link.', {
-              isError: true,
-            });
-          } finally {
-            this.linkBusy = false;
-            if (restored) {
-              void refresh.syncUnread();
-              if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-                await this.loadReader(currentId, this.pdfMode);
-              } else {
-                refresh.invalidateData();
-              }
-            }
-          }
-        },
+        onUndo: () =>
+          this.#runLinkUndo(currentId, {
+            run: async (markMutated) => {
+              await endpoints.simulcast.linkEntries(currentId, targetEntryId);
+              markMutated();
+            },
+            successMsg: 'Restored link',
+            errorFallback: 'Unable to restore link.',
+          }),
       });
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
@@ -807,43 +794,23 @@ export class ReaderController {
     this.linkBusy = true;
     try {
       await endpoints.simulcast.splitEntry(currentId);
-      void refresh.syncUnread();
-      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-        await this.loadReader(currentId, this.pdfMode);
-      } else {
-        refresh.invalidateData();
+      if (!(await this.#reloadOrInvalidate(currentId))) {
         return;
       }
       toast.show('Split entry from linked sources', {
         ...(prevSiblingIds.length > 0
           ? {
-              onUndo: async () => {
-                if (this.linkBusy) return;
-                this.linkBusy = true;
-                let restoredCount = 0;
-                try {
-                  for (const siblingId of prevSiblingIds) {
-                    await endpoints.simulcast.linkEntries(currentId, siblingId);
-                    restoredCount += 1;
-                  }
-                  toast.show('Restored linked sources');
-                } catch (err) {
-                  toast.show(
-                    err instanceof ApiError ? err.message : 'Unable to restore linked sources.',
-                    { isError: true },
-                  );
-                } finally {
-                  this.linkBusy = false;
-                  if (restoredCount > 0) {
-                    void refresh.syncUnread();
-                    if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
-                      await this.loadReader(currentId, this.pdfMode);
-                    } else {
-                      refresh.invalidateData();
+              onUndo: () =>
+                this.#runLinkUndo(currentId, {
+                  run: async (markMutated) => {
+                    for (const siblingId of prevSiblingIds) {
+                      await endpoints.simulcast.linkEntries(currentId, siblingId);
+                      markMutated();
                     }
-                  }
-                }
-              },
+                  },
+                  successMsg: 'Restored linked sources',
+                  errorFallback: 'Unable to restore linked sources.',
+                }),
             }
           : {}),
       });

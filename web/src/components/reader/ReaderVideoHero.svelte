@@ -216,6 +216,100 @@
   }
 </script>
 
+{#snippet youtubeEmbed(videoId: string)}
+  <YouTubeEmbedPlayer
+    bind:this={embedRef}
+    bind:currentTime
+    bind:playing
+    {videoId}
+    title={titlePlain || 'YouTube video'}
+    {itemId}
+    {readProgress}
+    {durationSeconds}
+    startSeconds={explicitStartSeconds}
+    externalHref={safeItemHref}
+    {resetKey}
+    {onPlayStart}
+  />
+{/snippet}
+
+{#snippet dearrowToggle(size: 'small' | 'default')}
+  {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
+    <DeArrowOriginalToggle
+      showingOriginal={dearrowShowingOriginal}
+      {size}
+      scope={dearrowOverrideScope}
+      overrideSummary={dearrowOverrideSummary}
+      onclick={onToggleDeArrowOriginal}
+    />
+  {/if}
+{/snippet}
+
+{#snippet externalWatchLink(variant: 'static' | 'embed' | 'card')}
+  {#if safeItemHref}
+    <a
+      class={variant === 'card' ? 'btn btn-primary' : 'btn btn-small btn-ghost'}
+      href={safeItemHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      onclick={variant === 'card' ? undefined : handleExternalWatchClick}
+    >
+      {variant === 'embed' || isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
+      <span class="sr-only"> (opens in new tab)</span>
+    </a>
+  {/if}
+{/snippet}
+
+{#snippet videoActions(variant: 'static' | 'embed' | 'card')}
+  {#if variant === 'card'}
+    {@render externalWatchLink('card')}
+    {@render dearrowToggle('default')}
+  {:else}
+    {#if canCastYouTube}
+      <button
+        type="button"
+        class="btn btn-small btn-primary"
+        onclick={handleCastClick}
+      >
+        <Icons name="tv" />
+        <span>Cast to {tvLabel}</span>
+      </button>
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        onclick={onQueueVideoOnTv}
+      >
+        + TV Queue
+      </button>
+    {/if}
+    {#if variant === 'static' && canEmbedYouTube}
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        aria-expanded={isEmbedMounted}
+        aria-controls={isEmbedMounted ? staticStageId : undefined}
+        onclick={() => void toggleStaticEmbed()}
+      >
+        {#if isEmbedMounted}
+          Hide video
+        {:else}
+          <span aria-hidden="true">▶</span> {canCastYouTube ? 'Play here' : 'Play video'}
+        {/if}
+      </button>
+    {:else if variant === 'embed' && canCastYouTube && !isEmbedMounted}
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        onclick={() => void startEmbed()}
+      >
+        <span aria-hidden="true">▶</span> Play here
+      </button>
+    {/if}
+    {@render dearrowToggle('small')}
+    {@render externalWatchLink(variant)}
+  {/if}
+{/snippet}
+
 {#if isStaticVideo}
   <div class="reader-media-box video-static-wrap" role="region" aria-label="Secondary video upload">
     <div class="video-static-strip">
@@ -235,79 +329,14 @@
 
       {#if canEmbedYouTube || safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
         <div class="video-static-actions">
-          {#if canCastYouTube}
-            <button
-              type="button"
-              class="btn btn-small btn-primary"
-              onclick={handleCastClick}
-            >
-              <Icons name="tv" />
-              <span>Cast to {tvLabel}</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-small btn-ghost"
-              onclick={onQueueVideoOnTv}
-            >
-              + TV Queue
-            </button>
-          {/if}
-          {#if canEmbedYouTube}
-            <button
-              type="button"
-              class="btn btn-small btn-ghost"
-              aria-expanded={isEmbedMounted}
-              aria-controls={isEmbedMounted ? staticStageId : undefined}
-              onclick={() => void toggleStaticEmbed()}
-            >
-              {#if isEmbedMounted}
-                Hide video
-              {:else}
-                <span aria-hidden="true">▶</span> {canCastYouTube ? 'Play here' : 'Play video'}
-              {/if}
-            </button>
-          {/if}
-          {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
-            <DeArrowOriginalToggle
-              showingOriginal={dearrowShowingOriginal}
-              size="small"
-              scope={dearrowOverrideScope}
-              overrideSummary={dearrowOverrideSummary}
-              onclick={onToggleDeArrowOriginal}
-            />
-          {/if}
-          {#if safeItemHref}
-            <a
-              class="btn btn-small btn-ghost"
-              href={safeItemHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              onclick={handleExternalWatchClick}
-            >
-              {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
-              <span class="sr-only"> (opens in new tab)</span>
-            </a>
-          {/if}
+          {@render videoActions('static')}
         </div>
       {/if}
     </div>
 
     {#if isEmbedMounted && validYoutubeVideoId}
       <div id={staticStageId} class="video-stage video-static-stage">
-        <YouTubeEmbedPlayer
-          bind:this={embedRef}
-          bind:currentTime
-          bind:playing
-          videoId={validYoutubeVideoId}
-          title={titlePlain || 'YouTube video'}
-          {itemId}
-          {readProgress}
-          {durationSeconds}
-          startSeconds={explicitStartSeconds}
-          externalHref={safeItemHref}
-          {resetKey}
-          {onPlayStart}
-        />
+        {@render youtubeEmbed(validYoutubeVideoId)}
       </div>
     {/if}
   </div>
@@ -315,20 +344,7 @@
   <div class="reader-media-box video-embed-card" role="region" aria-label="YouTube video player">
     <div class="video-stage">
       {#if isEmbedMounted}
-        <YouTubeEmbedPlayer
-          bind:this={embedRef}
-          bind:currentTime
-          bind:playing
-          videoId={validYoutubeVideoId}
-          title={titlePlain || 'YouTube video'}
-          {itemId}
-          {readProgress}
-          {durationSeconds}
-          startSeconds={explicitStartSeconds}
-          externalHref={safeItemHref}
-          {resetKey}
-          {onPlayStart}
-        />
+        {@render youtubeEmbed(validYoutubeVideoId)}
       {:else}
         <button
           type="button"
@@ -395,53 +411,7 @@
 
         {#if safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
           <div class="video-hero-actions">
-            {#if canCastYouTube}
-              <button
-                type="button"
-                class="btn btn-small btn-primary"
-                onclick={handleCastClick}
-              >
-                <Icons name="tv" />
-                <span>Cast to {tvLabel}</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-small btn-ghost"
-                onclick={onQueueVideoOnTv}
-              >
-                + TV Queue
-              </button>
-              {#if !isEmbedMounted}
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost"
-                  onclick={() => void startEmbed()}
-                >
-                  <span aria-hidden="true">▶</span> Play here
-                </button>
-              {/if}
-            {/if}
-            {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
-              <DeArrowOriginalToggle
-                showingOriginal={dearrowShowingOriginal}
-                size="small"
-                scope={dearrowOverrideScope}
-                overrideSummary={dearrowOverrideSummary}
-                onclick={onToggleDeArrowOriginal}
-              />
-            {/if}
-            {#if safeItemHref}
-              <a
-                class="btn btn-small btn-ghost"
-                href={safeItemHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                onclick={handleExternalWatchClick}
-              >
-                Watch on YouTube ↗
-                <span class="sr-only"> (opens in new tab)</span>
-              </a>
-            {/if}
+            {@render videoActions('embed')}
           </div>
         {/if}
       </div>
@@ -503,26 +473,7 @@
       {/if}
       {#if safeItemHref || dearrowCanToggleOriginal}
         <div class="video-hero-actions">
-          {#if safeItemHref}
-            <a
-              class="btn btn-primary"
-              href={safeItemHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
-              <span class="sr-only"> (opens in new tab)</span>
-            </a>
-          {/if}
-          {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
-            <DeArrowOriginalToggle
-              showingOriginal={dearrowShowingOriginal}
-              size="default"
-              scope={dearrowOverrideScope}
-              overrideSummary={dearrowOverrideSummary}
-              onclick={onToggleDeArrowOriginal}
-            />
-          {/if}
+          {@render videoActions('card')}
         </div>
       {/if}
     </div>

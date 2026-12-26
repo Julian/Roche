@@ -313,11 +313,11 @@
   }
 </script>
 
-<div class="board-settings-details">
+<div class="popover-menu">
   <button
     bind:this={triggerEl}
     type="button"
-    class="btn btn-small btn-ghost board-settings-trigger"
+    class="btn btn-small btn-ghost popover-trigger board-settings-trigger"
     class:is-open={open}
     aria-expanded={open}
     aria-controls="roche-board-settings-popover"
@@ -330,7 +330,7 @@
     id="roche-board-settings-popover"
     popover="manual"
     data-popover-interactive="true"
-    class="board-settings-panel"
+    class="popover-panel board-settings-panel"
     tabindex="-1"
     aria-label="Board settings"
     use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
@@ -384,67 +384,11 @@
 </div>
 
 <style>
-  .board-settings-details {
-    position: relative;
-  }
-
   .board-settings-trigger {
     anchor-name: --board-settings-trigger;
-    transition: none;
-  }
-
-  .btn-ghost.board-settings-trigger.is-open,
-  .btn-ghost.board-settings-trigger.is-open:hover,
-  .btn-ghost.board-settings-trigger.is-open:focus-visible {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--paper);
   }
 
   .board-settings-panel {
-    position: fixed;
-    inset: 5.5rem var(--page-gutter) auto auto;
-    margin: 0;
-    width: min(19rem, calc(100vw - 1.5rem));
-    max-height: min(70dvh, calc(100dvh - 3rem));
-    overflow-y: auto;
-    color: var(--ink);
-    background: var(--paper-deep);
-    border: 1px solid var(--control-border);
-    border-radius: 3px;
-    padding: 0.85rem 0.95rem;
-    box-shadow: 0 12px 32px var(--shadow-art);
-  }
-
-  @supports (anchor-name: --board-settings-trigger) and (top: anchor(bottom)) {
-    .board-settings-panel {
-      position-anchor: --board-settings-trigger;
-      inset: auto;
-      top: calc(anchor(bottom) + 0.35rem);
-      right: anchor(right);
-      position-try-fallbacks: flip-inline, flip-block;
-    }
-  }
-
-  .board-settings-panel:focus {
-    outline: none;
-  }
-
-  .board-settings-panel:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
-  @media (max-width: 880px) {
-    .board-settings-details {
-      position: static;
-    }
-    .board-settings-panel {
-      left: 0.75rem;
-      right: 0.75rem;
-      width: auto;
-      max-width: none;
-      position-try-fallbacks: flip-block;
-    }
+    position-anchor: --board-settings-trigger;
   }
 </style>

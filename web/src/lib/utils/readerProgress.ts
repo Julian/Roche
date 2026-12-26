@@ -71,6 +71,17 @@ export function computeScrollProgress(
   };
 }
 
+export function readViewportScrollSnapshot(): ScrollProgressSnapshot {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return { maxScroll: 0, frac: 0, pct: 0, isShortPage: false };
+  }
+  return computeScrollProgress(
+    window.scrollY,
+    document.documentElement.scrollHeight,
+    window.innerHeight,
+  );
+}
+
 export interface ReaderKeyDownContext {
   modalOpen: boolean;
   showProseTools: boolean;

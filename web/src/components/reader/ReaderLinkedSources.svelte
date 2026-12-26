@@ -175,11 +175,11 @@
     </span>
   {/each}
 
-  <div class="linked-sources-menu">
+  <div class="popover-menu">
     <button
       bind:this={triggerEl}
       type="button"
-      class="btn btn-small btn-ghost linked-sources-trigger"
+      class="btn btn-small btn-ghost popover-trigger linked-sources-trigger"
       class:is-open={open}
       aria-expanded={open}
       aria-controls="roche-linked-sources-popover"
@@ -193,7 +193,7 @@
       bind:this={popoverEl}
       id="roche-linked-sources-popover"
       popover="auto"
-      class="linked-sources-panel"
+      class="popover-panel popover-panel-left linked-sources-panel"
       tabindex="-1"
       aria-label="Manage linked sources"
       use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'left' }}
@@ -430,56 +430,14 @@
     background: var(--paper-deep);
   }
 
-  .linked-sources-menu {
-    position: relative;
-    display: inline-flex;
-  }
-
   .linked-sources-trigger {
     anchor-name: --linked-sources-trigger;
-    transition: none;
-  }
-
-  .btn-ghost.linked-sources-trigger.is-open,
-  .btn-ghost.linked-sources-trigger.is-open:hover,
-  .btn-ghost.linked-sources-trigger.is-open:focus-visible {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: var(--paper);
   }
 
   .linked-sources-panel {
-    position: fixed;
-    inset: 6rem auto auto var(--page-gutter);
-    margin: 0;
-    width: min(24rem, calc(100vw - 1.5rem));
-    max-height: min(70dvh, calc(100dvh - 3rem));
-    overflow-y: auto;
-    color: var(--ink);
-    background: var(--paper-deep);
-    border: 1px solid var(--control-border);
-    border-radius: 3px;
-    padding: 0.8rem 0.9rem;
-    box-shadow: 0 12px 32px var(--shadow-art);
-  }
-
-  @supports (anchor-name: --linked-sources-trigger) and (top: anchor(bottom)) {
-    .linked-sources-panel {
-      position-anchor: --linked-sources-trigger;
-      inset: auto;
-      top: calc(anchor(bottom) + 0.35rem);
-      left: anchor(left);
-      position-try-fallbacks: flip-inline, flip-block;
-    }
-  }
-
-  .linked-sources-panel:focus {
-    outline: none;
-  }
-
-  .linked-sources-panel:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+    position-anchor: --linked-sources-trigger;
+    --popover-width: 24rem;
+    --popover-padding: 0.8rem 0.9rem;
   }
 
   .linked-sources-panel-head {
@@ -599,19 +557,6 @@
     }
     .linked-source-ext {
       min-width: 44px;
-    }
-  }
-
-  @media (max-width: 880px) {
-    .linked-sources-menu {
-      position: static;
-    }
-    .linked-sources-panel {
-      left: 0.75rem;
-      right: 0.75rem;
-      width: auto;
-      max-width: none;
-      position-try-fallbacks: flip-block;
     }
   }
 </style>

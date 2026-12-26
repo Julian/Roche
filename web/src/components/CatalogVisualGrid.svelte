@@ -114,12 +114,7 @@
         channel: row.entry.creators[0] ?? entryFeedTitles[row.entry.id] ?? null,
         preferServerResume: hasReader,
       })}
-      {@const dearrowState = dearrow.resolve({
-        url: row.entry.url,
-        originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
-        originalThumbnailUrl: row.entry.thumbnail_url,
-        titleHtml: titleHtml[row.entry.id],
-      })}
+      {@const dearrowState = dearrow.resolveEntry(row.entry, titlePlain, titleHtml)}
       {@const plainTitle = dearrowState.title}
       {@const resolvedTitleHtml = dearrowState.titleHtml}
       {@const creatorText = row.entry.creators.join(', ')}

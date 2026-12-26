@@ -299,12 +299,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .inbox-star-btn {
-    flex-shrink: 0;
-    font-size: 1rem;
-    color: var(--ink-faint);
-  }
-
   .board-body {
     flex: 1;
     min-width: 0;

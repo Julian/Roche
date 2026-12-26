@@ -28,7 +28,6 @@
   import {
     aspectForEntryKind,
     countRowKinds,
-    defaultDiaryViewConfig,
     diaryViewScopeKey,
     parseEntryKind,
     resolveCollectionAspect,
@@ -68,17 +67,20 @@
   let normalizedKindParam = $derived(kindParam.trim().toLowerCase());
   let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
 
-  let diaryAspect = $derived.by(() => {
+  let pageKindCounts = $derived(data ? countRowKinds(data.entries) : []);
+  let diaryDominantKind = $derived.by(() => {
     const explicitKind = parseEntryKind(normalizedKindParam);
-    if (explicitKind) return aspectForEntryKind(explicitKind);
-    const kindCounts = data ? countRowKinds(data.entries) : [];
-    const dominantKind = resolveDominantListKind({ kindCounts });
-    return dominantKind ? aspectForEntryKind(dominantKind) : resolveCollectionAspect(null, kindCounts);
+    if (explicitKind) return explicitKind;
+    return resolveDominantListKind({ kindCounts: pageKindCounts });
   });
+  let diaryAspect = $derived(
+    diaryDominantKind
+      ? aspectForEntryKind(diaryDominantKind)
+      : resolveCollectionAspect(null, pageKindCounts),
+  );
 
   const viewMode = createScopedViewMode({
     getScopeKey: () => diaryViewScopeKey(normalizedKindParam),
-    getDefaultConfig: () => defaultDiaryViewConfig(),
     getAspect: () => diaryAspect,
   });
 
@@ -340,7 +342,7 @@
           No diary entries yet. Log a book, movie, album, or finished item using Quick Log.
         </p>
       {:else if monthGroups.length === 0}
-        <div class="diary-empty-filter">
+        <div class="empty-filter">
           {#if localFilter.trim() && data.total_pages > 1}
             <p class="empty mt-0 mb-sm">
               No diary logs on page {data.page_num} of {data.total_pages} match “{localFilter.trim()}”.
@@ -370,12 +372,7 @@
           <ul class="diary-list">
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
-              {@const dearrowState = dearrow.resolve({
-                url: log.entry.url,
-                originalTitle: data.title_plain[log.entry.id] ?? log.entry.title,
-                originalThumbnailUrl: log.entry.thumbnail_url,
-                titleHtml: data.title_html[log.entry.id],
-              })}
+              {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
               {@const plainTitle = dearrowState.title}
               {@const feedTitle = distinctFeedTitle(
                 data.entry_feed_titles?.[log.entry.id],
@@ -479,9 +476,8 @@
           columns={viewMode.effectiveCustomColumns}
           tileDensity={viewMode.tileDensity}
           onGridLayout={viewMode.recordGridLayout}
-          kindParam={normalizedKindParam}
-          circularArtist={normalizedKindParam === 'artist' && viewMode.showLabels}
-          pageKindCounts={countRowKinds(data.entries)}
+          aspect={diaryAspect}
+          circularArtist={diaryDominantKind === 'artist'}
           diaryTiers={data.diary_tiers}
           artistLinks={data.artist_links}
           readerItemIds={readerIds}
@@ -579,14 +575,6 @@
     padding-block: 0.28rem;
     padding-left: 0.55rem;
     font-size: 0.84rem;
-  }
-
-  .diary-empty-filter {
-    padding: 1.25rem;
-    background: var(--paper-deep);
-    border: 1px solid var(--rule);
-    border-radius: 2px;
-    margin: 0.5rem 0 1.25rem;
   }
 
   ul.diary-list {

@@ -2,7 +2,6 @@
   import type {
     ConsumptionLogView,
     ConsumptionStatus,
-    EntryKind,
     TierLetter,
   } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
@@ -17,12 +16,8 @@
   import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     aspectForEntryKind,
-    countRowKinds,
     isPortraitFocalKind,
     observeGridColumns,
-    parseEntryKind,
-    resolveCollectionAspect,
-    resolveDominantListKind,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
@@ -44,9 +39,8 @@
     columns?: number | null;
     tileDensity?: WebTileDensity;
     onGridLayout?: (layout: ObservedGridLayout) => void;
-    kindParam?: string;
+    aspect: ArtworkAspect;
     circularArtist?: boolean;
-    pageKindCounts?: ReadonlyArray<readonly [EntryKind, number]>;
     diaryTiers?: Record<string, TierLetter>;
     artistLinks?: Record<string, string>;
     readerItemIds?: ReadonlySet<string>;
@@ -64,9 +58,8 @@
     columns = null,
     tileDensity = 'regular',
     onGridLayout,
-    kindParam = '',
+    aspect,
     circularArtist = false,
-    pageKindCounts,
     diaryTiers = {},
     artistLinks = {},
     readerItemIds = new Set(),
@@ -78,23 +71,7 @@
   }: Props = $props();
 
   let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
-
-  let effectiveDominantKind = $derived.by<EntryKind | null>(() => {
-    const explicitKind = parseEntryKind(kindParam);
-    if (explicitKind) return explicitKind;
-    const kindCounts = pageKindCounts ?? countRowKinds(monthGroups.flatMap((g) => g.entries));
-    return resolveDominantListKind({ kindCounts });
-  });
-
-  let aspect = $derived.by<ArtworkAspect>(() => {
-    if (effectiveDominantKind) return aspectForEntryKind(effectiveDominantKind);
-    const kindCounts = pageKindCounts ?? countRowKinds(monthGroups.flatMap((g) => g.entries));
-    return resolveCollectionAspect(null, kindCounts);
-  });
-
-  let isCircularArtistGrid = $derived(
-    showLabels && (circularArtist || effectiveDominantKind === 'artist'),
-  );
+  let isCircularArtistGrid = $derived(showLabels && circularArtist);
 
   function onDarkStatusClass(status: ConsumptionStatus): string {
     switch (status) {
@@ -165,12 +142,7 @@
       >
         {#each group.entries as log (log.id)}
           {@const tier = diaryTiers[log.entry.id]}
-          {@const dearrowState = dearrow.resolve({
-            url: log.entry.url,
-            originalTitle: titlePlain[log.entry.id] ?? log.entry.title,
-            originalThumbnailUrl: log.entry.thumbnail_url,
-            titleHtml: titleHtml[log.entry.id],
-          })}
+          {@const dearrowState = dearrow.resolveEntry(log.entry, titlePlain, titleHtml)}
           {@const plainTitle = dearrowState.title}
           {@const resolvedTitleHtml = dearrowState.titleHtml}
           {@const entryHref = resolveCatalogEntryHref(log.entry, {

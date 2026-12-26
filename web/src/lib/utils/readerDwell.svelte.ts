@@ -6,9 +6,9 @@ import {
   DEFAULT_READER_FONT,
   READER_AUTO_FINISH_FRAC,
   READER_SHORT_DWELL_MS,
-  computeScrollProgress,
   handleReaderKeyDown,
   loadReaderFontSize,
+  readViewportScrollSnapshot,
   saveReaderFontSize,
   type ScrollProgressSnapshot,
 } from './readerProgress';
@@ -33,17 +33,6 @@ export interface ReaderDwellOptions {
   isDocumentVisible?: () => boolean;
   /** Injectable storage for font-size persistence in unit tests. */
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
-}
-
-function readViewportScrollSnapshot(): ScrollProgressSnapshot {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    return { maxScroll: 0, frac: 0, pct: 0, isShortPage: false };
-  }
-  return computeScrollProgress(
-    window.scrollY,
-    document.documentElement.scrollHeight,
-    window.innerHeight,
-  );
 }
 
 function defaultIsDocumentVisible(): boolean {
