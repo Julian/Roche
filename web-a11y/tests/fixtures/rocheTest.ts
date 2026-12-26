@@ -6,7 +6,7 @@ import {
   type RunningRocheServer,
 } from './serverHarness';
 
-export interface OfflineMockRoute {
+interface OfflineMockRoute {
   readonly request: () => Request;
   readonly fulfill: Route['fulfill'];
   readonly abort: Route['abort'];

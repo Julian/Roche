@@ -1,7 +1,12 @@
 import { test, expect, type Route } from '@playwright/test';
 import { assertAccessible, flushCssTransitions, gotoAndAssertOk } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
+import {
+  makeArticleSyncEntry,
+  makeFeedSyncEntry,
+  pairSyncToken,
+  pushPeerSync,
+} from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (ctx) => {
   test('Inbox and Boards automatically append older pages on scroll, handle retry without spinning, and pass axe checks', async ({
@@ -22,27 +27,16 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
     const seededItems = Array.from({ length: itemCount }, (_, idx) => {
       const num = idx + 1;
       const iso = new Date(baseMs - idx * 60_000).toISOString();
-      return {
+      return makeArticleSyncEntry({
         id: `a11y-scroll-item-${String(num).padStart(2, '0')}`,
-        kind: 'article',
         title: `Auto-Scroll Dispatch #${num}`,
         url: `https://scroll.example.org/dispatch-${num}`,
         summary: `Summary for dispatch #${num}.`,
-        published_at: iso,
-        created_at: iso,
-        updated_at: iso,
+        contentHtml: `<article><p>Body for dispatch #${num}.</p></article>`,
+        publishedAt: iso,
+        createdAt: iso,
         hlc: `${hlcMs}-${String(num + 10).padStart(4, '0')}-a11y-scroll`,
-        content: {
-          content_type: 'article',
-          content_html: `<article><p>Body for dispatch #${num}.</p></article>`,
-        },
-        state: {
-          inbox_state: 'unread',
-          progress: 0.0,
-          interaction_updated_at: iso,
-          hlc: `${hlcMs}-${String(num + 10).padStart(4, '0')}-a11y-scroll`,
-        },
-      };
+      });
     });
 
     const boardStories = Array.from({ length: 60 }, (_, idx) => {

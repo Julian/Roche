@@ -4,9 +4,15 @@ import {
   assertNoHorizontalOverflow,
   flushCssTransitions,
   gotoAndAssertOk,
+  withDarkTheme,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
+import {
+  makeArticleSyncEntry,
+  makeFeedSyncEntry,
+  pairSyncToken,
+  pushPeerSync,
+} from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
   test('boards empty onboarding, populated ranked stream, backfill/undo, reader, and dark mode pass axe WCAG AA checks', async ({
@@ -99,47 +105,27 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
           createdAt: snapIso,
           hlc: `${hlcMs}-0002-a11y-seeder`,
         }),
-        {
+        makeArticleSyncEntry({
           id: feedUnreadEntryId,
-          kind: 'article',
           title: 'Ranked Engineering Story #5',
           url: 'https://www.stories.example.org/post-5/?utm_source=rss',
           summary: 'Subscribed feed version of story #5.',
-          created_at: snapIso,
-          updated_at: snapIso,
+          contentHtml:
+            '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
+          createdAt: snapIso,
           hlc: `${hlcMs}-0003-a11y-seeder`,
-          content: {
-            content_type: 'article',
-            content_html:
-              '<article><p>Subscribed feed essay with live Hacker News comments link.</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.42,
-            interaction_updated_at: snapIso,
-            hlc: `${hlcMs}-0003-a11y-seeder`,
-          },
-        },
-        {
+          progress: 0.42,
+        }),
+        makeArticleSyncEntry({
           id: feedDismissedEntryId,
-          kind: 'article',
           title: 'Ranked Engineering Story #33',
           url: 'https://stories.example.org/post-33',
           summary: 'Dismissed in feed inbox before opening board.',
-          created_at: snapIso,
-          updated_at: snapIso,
+          contentHtml: '<article><p>Dismissed in feed inbox.</p></article>',
+          createdAt: snapIso,
           hlc: `${hlcMs}-0004-a11y-seeder`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Dismissed in feed inbox.</p></article>',
-          },
-          state: {
-            inbox_state: 'dismissed',
-            progress: 0.0,
-            interaction_updated_at: snapIso,
-            hlc: `${hlcMs}-0004-a11y-seeder`,
-          },
-        },
+          inboxState: 'dismissed',
+        }),
       ],
       collection_entries: [
         {
@@ -306,40 +292,36 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await expect(confirmDialog).not.toBeVisible();
     await expect(page.locator('.board-settings-panel')).toBeHidden();
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
-      'color',
-      'rgb(229, 112, 104)'
-    );
-    await expect(page.locator('.board-comments-link').first()).toHaveCSS(
-      'color',
-      'rgb(230, 157, 103)'
-    );
-    await expect(page.locator('.board-comments-link').first()).toHaveCSS(
-      'background-color',
-      'rgb(33, 29, 24)'
-    );
-    await flushCssTransitions(page);
-    await assertAccessible(page, '/boards (populated dark)');
+    await withDarkTheme(page, async () => {
+      await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
+        'color',
+        'rgb(229, 112, 104)'
+      );
+      await expect(page.locator('.board-comments-link').first()).toHaveCSS(
+        'color',
+        'rgb(230, 157, 103)'
+      );
+      await expect(page.locator('.board-comments-link').first()).toHaveCSS(
+        'background-color',
+        'rgb(33, 29, 24)'
+      );
+      await assertAccessible(page, '/boards (populated dark)');
 
-    // Dark-mode Boards Grid (Labels ON & OFF) passes zero overflow & WCAG AA
-    await boardViewSwitch.locator('[data-view-option="grid"]').click();
-    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/boards (labeled grid, dark)');
-    await assertAccessible(page, '/boards (labeled grid, dark)');
-    await page.locator('[data-grid-labels-toggle]').click();
-    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, dark)');
-    await assertAccessible(page, '/boards (unlabeled wall, dark)');
-    await page.locator('[data-grid-labels-toggle]').click();
-    await boardViewSwitch.locator('[data-view-option="list"]').click();
-    await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
-
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      // Dark-mode Boards Grid (Labels ON & OFF) passes zero overflow & WCAG AA
+      await boardViewSwitch.locator('[data-view-option="grid"]').click();
+      await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
+      await flushCssTransitions(page);
+      await assertNoHorizontalOverflow(page, '/boards (labeled grid, dark)');
+      await assertAccessible(page, '/boards (labeled grid, dark)');
+      await page.locator('[data-grid-labels-toggle]').click();
+      await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+      await flushCssTransitions(page);
+      await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, dark)');
+      await assertAccessible(page, '/boards (unlabeled wall, dark)');
+      await page.locator('[data-grid-labels-toggle]').click();
+      await boardViewSwitch.locator('[data-view-option="list"]').click();
+      await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
+    });
     await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
       'color',
       'rgb(143, 29, 24)'
@@ -348,7 +330,6 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
       'color',
       'rgb(124, 53, 18)'
     );
-    await flushCssTransitions(page);
 
     // 5. Instant dismiss + backfill of #31 + Undo, then concurrent double-dismiss backfilling #31 & #32
     const thirdRow = page.locator('#roche-board-list .board-row[data-external-id="40003"]');

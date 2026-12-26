@@ -1,17 +1,29 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import {
   assertAccessible,
   assertNoHorizontalOverflow,
   flushCssTransitions,
   gotoAndAssertOk,
+  withDarkTheme,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
+import {
+  makeArticleSyncEntry,
+  makeFeedSyncEntry,
+  pairSyncToken,
+  PNG_1X1,
+  pushPeerSync,
+} from './fixtures/seed';
+
+async function clearViewModeStorage(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage)) {
+      if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
+    }
+  });
+}
 
 describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Columns & Labels)', (ctx) => {
-  let podcastFeedId = '';
-  let youtubeFeedId = '';
-
   test('Catalog Lists, Feeds Directory, and Inbox Video/Feed streams support List · Grid + Labels + Columns with WCAG AA contrast & zero overflow', async ({
     page,
   }) => {
@@ -154,8 +166,8 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const { feeds: allFeeds } = (await feedsRes.json()) as {
       feeds: Array<{ id: string; title: string }>;
     };
-    podcastFeedId = allFeeds.find((f) => f.title === 'Design Radio')?.id ?? '';
-    youtubeFeedId = allFeeds.find((f) => f.title === 'Systems Channel')?.id ?? '';
+    const podcastFeedId = allFeeds.find((f) => f.title === 'Design Radio')?.id ?? '';
+    const youtubeFeedId = allFeeds.find((f) => f.title === 'Systems Channel')?.id ?? '';
     expect(podcastFeedId).toBeTruthy();
     expect(youtubeFeedId).toBeTruthy();
 
@@ -286,26 +298,22 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await assertAccessible(page, '/lists/design-classics (ranked grid, light)');
 
     // Dark mode check for ranked Grid (labels ON & OFF)
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked grid, dark)');
-    await assertAccessible(page, '/lists/design-classics (ranked grid, dark)');
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked grid, dark)');
+      await assertAccessible(page, '/lists/design-classics (ranked grid, dark)');
 
-    await page.locator('[data-grid-labels-toggle]').click();
-    await expect(page.locator('h3.tier-divider-head').first()).toBeVisible();
-    await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="off"]')).toHaveCount(1);
-    await page.locator('.catalog-gallery-cover-link').first().focus();
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked wall, dark)');
-    await assertAccessible(page, '/lists/design-classics (ranked wall, dark)');
+      await page.locator('[data-grid-labels-toggle]').click();
+      await expect(page.locator('h3.tier-divider-head').first()).toBeVisible();
+      await expect(page.locator('[data-catalog-view="grid"][data-grid-labels="off"]')).toHaveCount(1);
+      await page.locator('.catalog-gallery-cover-link').first().focus();
+      await flushCssTransitions(page);
+      await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked wall, dark)');
+      await assertAccessible(page, '/lists/design-classics (ranked wall, dark)');
+    });
 
-    // Restore Labels ON, default List, & light mode
+    // Restore Labels ON & default List
     await page.locator('[data-grid-labels-toggle]').click();
     await page.locator('[aria-label="List view mode"] [data-view-option="list"]').click();
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
 
     // Subscribed podcasts catalog list (/lists/podcasts?status=all) defaults to Grid (labels OFF)
     // and gates hidden .catalog-gallery-actions with pointer-events: none until focused
@@ -504,23 +512,18 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     expect(activeTagAfterDelete).toBe('H2');
 
     // Dark mode check on Feeds Podcast Wall + Edit Modal
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (wall, dark)');
-    await assertAccessible(page, '/feeds?kind=podcast (wall, dark)');
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/feeds?kind=podcast (wall, dark)');
+      await assertAccessible(page, '/feeds?kind=podcast (wall, dark)');
 
-    await editTrigger.focus();
-    await editTrigger.click();
-    await expect(editDialog).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/feeds (edit modal, dark)');
-    await assertAccessible(page, '/feeds (edit modal, dark)');
-    await editDialog.locator('.js-modal-close').click();
-    await expect(editDialog).not.toBeVisible();
-
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
+      await editTrigger.focus();
+      await editTrigger.click();
+      await expect(editDialog).toBeVisible();
+      await assertNoHorizontalOverflow(page, '/feeds (edit modal, dark)');
+      await assertAccessible(page, '/feeds (edit modal, dark)');
+      await editDialog.locator('.js-modal-close').click();
+      await expect(editDialog).not.toBeVisible();
+    });
 
     // -------------------------------------------------------------------------
     // 4. Inbox & Single Feed Streams: Mixed Inbox supports List <-> Grid (defaults to List);
@@ -571,14 +574,10 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await page.keyboard.press('Escape');
     await expect(firstStreamActions).toHaveCSS('pointer-events', 'none');
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/?kind=video (wall, dark)');
-    await assertAccessible(page, '/?kind=video (wall, dark)');
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/?kind=video (wall, dark)');
+      await assertAccessible(page, '/?kind=video (wall, dark)');
+    });
 
     // Restore default Labels ON on video filter
     await page.locator('[data-grid-labels-toggle]').click();
@@ -614,14 +613,10 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await assertNoHorizontalOverflow(page, '/reader/<youtube> (click-to-play facade, light)');
     await assertAccessible(page, '/reader/<youtube> (click-to-play facade, light)');
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/reader/<youtube> (click-to-play facade, dark)');
-    await assertAccessible(page, '/reader/<youtube> (click-to-play facade, dark)');
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/reader/<youtube> (click-to-play facade, dark)');
+      await assertAccessible(page, '/reader/<youtube> (click-to-play facade, dark)');
+    });
 
     let embedLoadCount = 0;
     const releaseYtMock = await ctx.mockExternalRoute(
@@ -664,30 +659,25 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       await assertNoHorizontalOverflow(page, '/reader/<youtube> (embed error fallback, light)');
       await assertAccessible(page, '/reader/<youtube> (embed error fallback, light)');
 
-      await page.locator('#roche-theme-toggle').click();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-      await flushCssTransitions(page);
-      await assertAccessible(page, '/reader/<youtube> (embed error fallback, dark)');
+      await withDarkTheme(page, async () => {
+        await assertAccessible(page, '/reader/<youtube> (embed error fallback, dark)');
 
-      // Clicking "Try Again" remounts the iframe with resume timestamp, sandbox, & referrer policy and moves focus
-      await errorAlert.locator('button', { hasText: 'Try Again' }).click();
-      await expect(embedFrame).toBeVisible();
-      await expect(embedFrame).toHaveAttribute(
-        'src',
-        /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}\?.*enablejsapi=1.*autoplay=1.*start=423/,
-      );
-      await expect(embedFrame).toHaveAttribute(
-        'referrerpolicy',
-        'strict-origin-when-cross-origin',
-      );
-      await expect(embedFrame).toHaveAttribute('sandbox', /allow-scripts/);
-      await expect(embedFrame).toBeFocused();
-      await assertNoHorizontalOverflow(page, '/reader/<youtube> (active embed, dark)');
-      await assertAccessible(page, '/reader/<youtube> (active embed, dark)');
-
-      await page.locator('#roche-theme-toggle').click();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-      await flushCssTransitions(page);
+        // Clicking "Try Again" remounts the iframe with resume timestamp, sandbox, & referrer policy and moves focus
+        await errorAlert.locator('button', { hasText: 'Try Again' }).click();
+        await expect(embedFrame).toBeVisible();
+        await expect(embedFrame).toHaveAttribute(
+          'src',
+          /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}\?.*enablejsapi=1.*autoplay=1.*start=423/,
+        );
+        await expect(embedFrame).toHaveAttribute(
+          'referrerpolicy',
+          'strict-origin-when-cross-origin',
+        );
+        await expect(embedFrame).toHaveAttribute('sandbox', /allow-scripts/);
+        await expect(embedFrame).toBeFocused();
+        await assertNoHorizontalOverflow(page, '/reader/<youtube> (active embed, dark)');
+        await assertAccessible(page, '/reader/<youtube> (active embed, dark)');
+      });
       await assertNoHorizontalOverflow(page, '/reader/<youtube> (active embed, light)');
       await assertAccessible(page, '/reader/<youtube> (active embed, light)');
 
@@ -708,34 +698,24 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       await pushPeerSync(baseUrl, token, {
         peer_id: 'a11y-view-seeder',
         entries: [
-          {
+          makeArticleSyncEntry({
             id: proseEmbedId,
-            kind: 'article',
             title: 'Article with Embedded Talk',
             url: 'https://editorial.example/posts/embedded-talk',
             summary: 'An essay featuring an inline YouTube video embed.',
-            published_at: earlierIso,
-            created_at: earlierIso,
-            updated_at: earlierIso,
+            publishedAt: earlierIso,
+            createdAt: earlierIso,
             hlc: `${hlcMs}-0020-a11y-view`,
-            content: {
-              content_type: 'article',
-              content_html:
-                '<p>Introductory essay paragraph.</p>' +
-                '<figure class="video-embed">' +
-                '<a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">' +
-                '<img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" alt="Watch on YouTube">' +
-                '</a>' +
-                '<figcaption><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Inline Talk · Watch on YouTube</a></figcaption>' +
-                '</figure>',
-            },
-            state: {
-              inbox_state: 'dismissed',
-              progress: 0.0,
-              interaction_updated_at: earlierIso,
-              hlc: `${hlcMs}-0020-a11y-view`,
-            },
-          },
+            contentHtml:
+              '<p>Introductory essay paragraph.</p>' +
+              '<figure class="video-embed">' +
+              '<a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">' +
+              '<img src="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" alt="Watch on YouTube">' +
+              '</a>' +
+              '<figcaption><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Inline Talk · Watch on YouTube</a></figcaption>' +
+              '</figure>',
+            inboxState: 'dismissed',
+          }),
         ],
       });
       const proseLookupRes = await fetch(
@@ -832,11 +812,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
         await assertAccessible(page, '/?feed=<podcast> (max wall cols, 375px)');
 
         await page.locator('[data-grid-labels-toggle]').click();
-        await page.evaluate(() => {
-          for (const k of Object.keys(localStorage)) {
-            if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
-          }
-        });
+        await clearViewModeStorage(page);
       } finally {
         await page.setViewportSize(origViewport);
       }
@@ -1023,13 +999,9 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       await assertNoHorizontalOverflow(page, '/reader/<youtube> (TV connected facade, light)');
       await assertAccessible(page, '/reader/<youtube> (TV connected facade, light)');
 
-      await page.locator('#roche-theme-toggle').click();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-      await flushCssTransitions(page);
-      await assertAccessible(page, '/reader/<youtube> (TV connected facade, dark)');
-      await page.locator('#roche-theme-toggle').click();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-      await flushCssTransitions(page);
+      await withDarkTheme(page, async () => {
+        await assertAccessible(page, '/reader/<youtube> (TV connected facade, dark)');
+      });
 
       // TV bar is not visible until casting actually starts
       await expect(page.locator('#roche-tv-bar')).toHaveCount(0);
@@ -1133,7 +1105,6 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const colsStepper = page.locator('[aria-label="List grid columns"]');
     const colsValue = colsStepper.locator('[data-grid-cols-value]');
     const colsInc = colsStepper.locator('[data-grid-cols-inc]');
-    const colsDec = colsStepper.locator('[data-grid-cols-dec]');
     const catalogGrid = page.locator('[data-catalog-view="grid"]');
     await expect(colsStepper).toBeVisible();
     await expect(colsValue).not.toHaveAttribute('aria-label');
@@ -1242,11 +1213,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
         await assertNoHorizontalOverflow(page, '/lists/albums (375px max wall cols)');
         await assertAccessible(page, '/lists/albums (375px max wall cols)');
 
-        await page.evaluate(() => {
-          for (const k of Object.keys(localStorage)) {
-            if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
-          }
-        });
+        await clearViewModeStorage(page);
       } finally {
         await page.setViewportSize(origViewport);
       }
@@ -1270,11 +1237,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       'aria-pressed',
       'true',
     );
-    await page.evaluate(() => {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
-      }
-    });
+    await clearViewModeStorage(page);
 
     await gotoAndAssertOk(page, baseUrl, '/search?q=Design', '/search');
     await expect(page.locator('[aria-label="Stream view mode"]')).toHaveCount(0);
@@ -1295,14 +1258,10 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await assertNoHorizontalOverflow(page, 'Artist Entry discography (light)');
     await assertAccessible(page, 'Artist Entry discography (light)');
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, 'Artist Entry discography (dark)');
-    await assertAccessible(page, 'Artist Entry discography (dark)');
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, 'Artist Entry discography (dark)');
+      await assertAccessible(page, 'Artist Entry discography (dark)');
+    });
 
     // 5. /lists/starred kind-scoped defaults: ?kind=album (Grid labels OFF), ?kind=podcast (Grid labels OFF),
     //    ?kind=artist (circular Grid labels ON), without leaking overrides back to /lists/starred
@@ -1480,61 +1439,57 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await tempTile.locator('button[data-queue-action="dismiss"]').click();
     await expect(tempTile).toHaveCount(0);
 
-    // Dark mode labeled Grid check
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/queue (want labeled grid, dark)');
-    await assertAccessible(page, '/queue (want labeled grid, dark)');
+    // Dark mode labeled Grid + cover-wall checks
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/queue (want labeled grid, dark)');
+      await assertAccessible(page, '/queue (want labeled grid, dark)');
 
-    // Toggle Labels OFF on both queues -> verify touch-safe pointer-events: none until focused
-    await wantSection.locator('[data-grid-labels-toggle]').click();
-    await tempQueueSection.locator('[data-grid-labels-toggle]').click();
-    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]').first()).toBeVisible();
-    const wallActions = page.locator('.want-gallery-actions').first();
-    await expect(wallActions).toHaveCSS('pointer-events', 'none');
-    await assertNoHorizontalOverflow(page, '/queue (want wall, dark)');
-    await assertAccessible(page, '/queue (want wall, dark)');
+      // Toggle Labels OFF on both queues -> verify touch-safe pointer-events: none until focused
+      await wantSection.locator('[data-grid-labels-toggle]').click();
+      await tempQueueSection.locator('[data-grid-labels-toggle]').click();
+      await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]').first()).toBeVisible();
+      const wallActions = page.locator('.want-gallery-actions').first();
+      await expect(wallActions).toHaveCSS('pointer-events', 'none');
+      await assertNoHorizontalOverflow(page, '/queue (want wall, dark)');
+      await assertAccessible(page, '/queue (want wall, dark)');
 
-    await page.locator('.want-gallery-cover-link').first().focus();
-    await flushCssTransitions(page);
-    await expect(wallActions).toHaveCSS('pointer-events', 'auto');
-    await assertAccessible(page, '/queue (want wall focused, dark)');
+      await page.locator('.want-gallery-cover-link').first().focus();
+      await flushCssTransitions(page);
+      await expect(wallActions).toHaveCSS('pointer-events', 'auto');
+      await assertAccessible(page, '/queue (want wall focused, dark)');
 
-    // Finish -> Rank focus retention + visible finished scrim when Labels are OFF
-    const tempWallTile = page.locator('.want-tile.is-gallery', {
-      hasText: tempWallBookTitle,
+      // Finish -> Rank focus retention + visible finished scrim when Labels are OFF
+      const tempWallTile = page.locator('.want-tile.is-gallery', {
+        hasText: tempWallBookTitle,
+      });
+      const wallFinishBtn = tempWallTile.locator('button[data-queue-action="finish"]');
+      await wallFinishBtn.focus();
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === 'POST' &&
+            r.url().includes('/api/v1/catalog/want/') &&
+            r.url().includes('/complete/'),
+        ),
+        page.keyboard.press('Enter'),
+      ]);
+      const wallRankBtn = tempWallTile.locator('button[data-queue-action="rank"]');
+      await expect(wallRankBtn).toBeVisible();
+      await expect(wallRankBtn).toBeFocused();
+      await wallRankBtn.blur();
+      await flushCssTransitions(page);
+      await expect(tempWallTile.locator('.visual-gallery-scrim')).toHaveCSS('opacity', '1');
+      await expect(tempWallTile.locator('.visual-gallery-scrim')).toContainText('Finished');
+      await expect(tempWallTile.locator('.want-gallery-actions')).toHaveCSS(
+        'pointer-events',
+        'auto',
+      );
+      await assertAccessible(page, '/queue (want wall finished state, dark)');
+      await tempWallTile.locator('button[data-queue-action="dismiss"]').click();
+      await expect(tempWallTile).toHaveCount(0);
     });
-    const wallFinishBtn = tempWallTile.locator('button[data-queue-action="finish"]');
-    await wallFinishBtn.focus();
-    await Promise.all([
-      page.waitForResponse(
-        (r) =>
-          r.request().method() === 'POST' &&
-          r.url().includes('/api/v1/catalog/want/') &&
-          r.url().includes('/complete/'),
-      ),
-      page.keyboard.press('Enter'),
-    ]);
-    const wallRankBtn = tempWallTile.locator('button[data-queue-action="rank"]');
-    await expect(wallRankBtn).toBeVisible();
-    await expect(wallRankBtn).toBeFocused();
-    await wallRankBtn.blur();
-    await flushCssTransitions(page);
-    await expect(tempWallTile.locator('.visual-gallery-scrim')).toHaveCSS('opacity', '1');
-    await expect(tempWallTile.locator('.visual-gallery-scrim')).toContainText('Finished');
-    await expect(tempWallTile.locator('.want-gallery-actions')).toHaveCSS(
-      'pointer-events',
-      'auto',
-    );
-    await assertAccessible(page, '/queue (want wall finished state, dark)');
-    await tempWallTile.locator('button[data-queue-action="dismiss"]').click();
-    await expect(tempWallTile).toHaveCount(0);
 
     // Light mode wall check
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
     await assertNoHorizontalOverflow(page, '/queue (want wall, light)');
     await assertAccessible(page, '/queue (want wall, light)');
 
@@ -1581,26 +1536,22 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await assertNoHorizontalOverflow(page, '/diary (labeled grid, light)');
     await assertAccessible(page, '/diary (labeled grid, light)');
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (labeled grid, dark)');
-    await assertAccessible(page, '/diary (labeled grid, dark)');
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, '/diary (labeled grid, dark)');
+      await assertAccessible(page, '/diary (labeled grid, dark)');
 
-    // Toggle Labels OFF: month-grouped borderless cover wall + sleeve fallback + dark scrim contrast
-    await page.locator('[data-grid-labels-toggle]').click();
-    const diaryWall = page.locator('[data-diary-view="grid"][data-grid-labels="off"]');
-    await expect(diaryWall).toBeVisible();
-    await expect(page.locator('.diary-month-head').first()).toBeVisible();
-    await expect(page.locator('.art-sleeve').first()).toBeVisible();
-    await page.locator('.diary-gallery-cover-link').first().focus();
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, '/diary (wall, dark)');
-    await assertAccessible(page, '/diary (wall, dark)');
+      // Toggle Labels OFF: month-grouped borderless cover wall + sleeve fallback + dark scrim contrast
+      await page.locator('[data-grid-labels-toggle]').click();
+      const diaryWall = page.locator('[data-diary-view="grid"][data-grid-labels="off"]');
+      await expect(diaryWall).toBeVisible();
+      await expect(page.locator('.diary-month-head').first()).toBeVisible();
+      await expect(page.locator('.art-sleeve').first()).toBeVisible();
+      await page.locator('.diary-gallery-cover-link').first().focus();
+      await flushCssTransitions(page);
+      await assertNoHorizontalOverflow(page, '/diary (wall, dark)');
+      await assertAccessible(page, '/diary (wall, dark)');
+    });
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
     await assertNoHorizontalOverflow(page, '/diary (wall, light)');
     await assertAccessible(page, '/diary (wall, light)');
 
@@ -1737,15 +1688,11 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const createdMovie = (await movieRes.json()) as { id: string };
     expect(createdMovie.id).toBeTruthy();
 
-    const png1x1 = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
-      'base64',
-    );
     await page.route(posterUrl, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'image/png',
-        body: png1x1,
+        body: PNG_1X1,
       });
     });
 

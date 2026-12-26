@@ -4,9 +4,15 @@ import {
   assertNoHorizontalOverflow,
   flushCssTransitions,
   gotoAndAssertOk,
+  withDarkTheme,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
-import { makeFeedSyncEntry, pairSyncToken, pushPeerSync } from './fixtures/seed';
+import {
+  makeArticleSyncEntry,
+  makeFeedSyncEntry,
+  pairSyncToken,
+  pushPeerSync,
+} from './fixtures/seed';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -58,90 +64,47 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
           createdAt: oldIsoPod,
           hlc: `${hlcMs}-0002-a11y-batch`,
         }),
-        {
+        makeArticleSyncEntry({
           id: 'a11y-batch-old-a',
-          kind: 'article',
           title: 'Old Eligible Essay A',
           url: 'https://batch-rss.example.org/old-a',
           summary: 'Published two weeks ago.',
-          published_at: oldIsoA,
-          created_at: oldIsoA,
-          updated_at: oldIsoA,
+          contentHtml: '<article><p>Old Essay A body.</p></article>',
+          publishedAt: oldIsoA,
+          createdAt: oldIsoA,
           hlc: `${hlcMs}-0010-a11y-batch`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Old Essay A body.</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: oldIsoA,
-            hlc: `${hlcMs}-0010-a11y-batch`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-batch-old-b',
-          kind: 'article',
           title: 'Old Eligible Essay B',
           url: 'https://batch-rss.example.org/old-b',
           summary: 'Published fifteen days ago.',
-          published_at: oldIsoB,
-          created_at: oldIsoB,
-          updated_at: oldIsoB,
+          contentHtml: '<article><p>Old Essay B body.</p></article>',
+          publishedAt: oldIsoB,
+          createdAt: oldIsoB,
           hlc: `${hlcMs}-0011-a11y-batch`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Old Essay B body.</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: oldIsoB,
-            hlc: `${hlcMs}-0011-a11y-batch`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-batch-recent-c',
-          kind: 'article',
           title: 'Recent Eligible Essay C',
           url: 'https://batch-rss.example.org/recent-c',
           summary: 'Published yesterday.',
-          published_at: recentIso,
-          created_at: recentIso,
-          updated_at: recentIso,
+          contentHtml: '<article><p>Recent Essay C body.</p></article>',
+          publishedAt: recentIso,
+          createdAt: recentIso,
           hlc: `${hlcMs}-0012-a11y-batch`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Recent Essay C body.</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: recentIso,
-            hlc: `${hlcMs}-0012-a11y-batch`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-batch-in-progress',
-          kind: 'article',
           title: 'Old In-Progress Monograph',
           url: 'https://batch-rss.example.org/in-progress',
           summary: 'Halfway read monograph.',
-          published_at: oldIsoProg,
-          created_at: oldIsoProg,
-          updated_at: oldIsoProg,
+          contentHtml: '<article><p>In-progress body.</p></article>',
+          publishedAt: oldIsoProg,
+          createdAt: oldIsoProg,
           hlc: `${hlcMs}-0013-a11y-batch`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>In-progress body.</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.45,
-            interaction_updated_at: oldIsoProg,
-            hlc: `${hlcMs}-0013-a11y-batch`,
-          },
-        },
+          progress: 0.45,
+        }),
         {
           id: podEpId,
           kind: 'podcast_episode',
@@ -324,82 +287,75 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     ).toBeVisible();
 
     // 5. Verify confirm modal contrast in dark mode, then confirm pinned commit & verify protection
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await overflowTrigger.click();
+      await expect(overflowPanel).toBeVisible();
+      await assertAccessible(page, '/ (inbox overflow menu open dark)');
+      await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        ),
+        overflowPanel.locator('button', { hasText: 'Dismiss older than 7 days…' }).click(),
+      ]);
+      await expect(confirmDialog).toBeVisible();
+      await flushCssTransitions(page);
+      await assertAccessible(page, '/ (batch dismiss confirm modal dark)');
 
-    await overflowTrigger.click();
-    await expect(overflowPanel).toBeVisible();
-    await assertAccessible(page, '/ (inbox overflow menu open dark)');
-    await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
-      ),
-      overflowPanel.locator('button', { hasText: 'Dismiss older than 7 days…' }).click(),
-    ]);
-    await expect(confirmDialog).toBeVisible();
-    await flushCssTransitions(page);
-    await assertAccessible(page, '/ (batch dismiss confirm modal dark)');
+      const [commit7Resp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        ),
+        confirmBtn.click(),
+      ]);
+      expect(commit7Resp.status()).toBe(200);
+      // Commit pins the exact dry-run preview IDs with all_unread: false (zero TOCTOU race)
+      expect(commit7Resp.request().postDataJSON()).toMatchObject({
+        item_ids: dry7Body.archived_ids,
+        all_unread: false,
+        older_than_days: 7,
+        dry_run: false,
+      });
+      const commit7Body = (await commit7Resp.json()) as BatchDismissApiResponse;
+      expect(commit7Body.archived_count).toBe(2);
+      expect(commit7Body.archived_ids).toHaveLength(2);
 
-    const [commit7Resp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
-      ),
-      confirmBtn.click(),
-    ]);
-    expect(commit7Resp.status()).toBe(200);
-    // Commit pins the exact dry-run preview IDs with all_unread: false (zero TOCTOU race)
-    expect(commit7Resp.request().postDataJSON()).toMatchObject({
-      item_ids: dry7Body.archived_ids,
-      all_unread: false,
-      older_than_days: 7,
-      dry_run: false,
+      // Eligible old essays are dismissed; recent, in-progress, and Up Next episode stay intact
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+      ).toHaveCount(0);
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
+      ).toHaveCount(0);
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' })
+      ).toBeVisible();
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' })
+      ).toBeVisible();
+      await expect(page.locator('.inbox-row', { hasText: 'Old In-Progress Monograph' })).toBeVisible();
+
+      const toastRegion = page.locator('#roche-toast-region');
+      const undoBtn = toastRegion.locator('.roche-toast-undo').last();
+      await expect(toastRegion).toContainText('Dismissed 2 items');
+      await expect(undoBtn).toBeVisible();
+      await assertAccessible(page, '/ (batch dismiss undo toast dark)');
+
+      // 6. Clicking Undo calls restore-batch and restores both dismissed essays back into Inbox
+      const [restoreResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+        ),
+        undoBtn.click(),
+      ]);
+      expect(restoreResp.status()).toBe(200);
+      await expect(toastRegion).toContainText('Restored 2 items');
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+      ).toBeVisible();
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
+      ).toBeVisible();
     });
-    const commit7Body = (await commit7Resp.json()) as BatchDismissApiResponse;
-    expect(commit7Body.archived_count).toBe(2);
-    expect(commit7Body.archived_ids).toHaveLength(2);
-
-    // Eligible old essays are dismissed; recent, in-progress, and Up Next episode stay intact
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
-    ).toHaveCount(0);
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
-    ).toHaveCount(0);
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' })
-    ).toBeVisible();
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' })
-    ).toBeVisible();
-    await expect(page.locator('.inbox-row', { hasText: 'Old In-Progress Monograph' })).toBeVisible();
-
-    const toastRegion = page.locator('#roche-toast-region');
-    const undoBtn = toastRegion.locator('.roche-toast-undo').last();
-    await expect(toastRegion).toContainText('Dismissed 2 items');
-    await expect(undoBtn).toBeVisible();
-    await assertAccessible(page, '/ (batch dismiss undo toast dark)');
-
-    // 6. Clicking Undo calls restore-batch and restores both dismissed essays back into Inbox
-    const [restoreResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
-      ),
-      undoBtn.click(),
-    ]);
-    expect(restoreResp.status()).toBe(200);
-    await expect(toastRegion).toContainText('Restored 2 items');
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
-    ).toBeVisible();
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
-    ).toBeVisible();
-
-    // Restore light mode
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
   });
 
   test('narrowed-filter Dismiss shown new (N)… dismisses only eligible shown items and supports Undo', async ({
@@ -429,90 +385,47 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
           createdAt: iso4,
           hlc: `${hlcMs}-0001-a11y-narrow`,
         }),
-        {
+        makeArticleSyncEntry({
           id: 'a11y-narrow-alpha',
-          kind: 'article',
           title: 'NarrowTarget Dispatch Alpha',
           url: 'https://narrow.example.org/alpha',
           summary: 'Eligible matching item alpha.',
-          published_at: iso1,
-          created_at: iso1,
-          updated_at: iso1,
+          contentHtml: '<article><p>NarrowTarget Alpha</p></article>',
+          publishedAt: iso1,
+          createdAt: iso1,
           hlc: `${hlcMs}-0010-a11y-narrow`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>NarrowTarget Alpha</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: iso1,
-            hlc: `${hlcMs}-0010-a11y-narrow`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-narrow-beta',
-          kind: 'article',
           title: 'NarrowTarget Dispatch Beta',
           url: 'https://narrow.example.org/beta',
           summary: 'Eligible matching item beta.',
-          published_at: iso2,
-          created_at: iso2,
-          updated_at: iso2,
+          contentHtml: '<article><p>NarrowTarget Beta</p></article>',
+          publishedAt: iso2,
+          createdAt: iso2,
           hlc: `${hlcMs}-0011-a11y-narrow`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>NarrowTarget Beta</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: iso2,
-            hlc: `${hlcMs}-0011-a11y-narrow`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-narrow-inprog',
-          kind: 'article',
           title: 'NarrowTarget In-Progress Gamma',
           url: 'https://narrow.example.org/gamma',
           summary: 'Protected matching item gamma.',
-          published_at: iso3,
-          created_at: iso3,
-          updated_at: iso3,
+          contentHtml: '<article><p>NarrowTarget Gamma</p></article>',
+          publishedAt: iso3,
+          createdAt: iso3,
           hlc: `${hlcMs}-0012-a11y-narrow`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>NarrowTarget Gamma</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.35,
-            interaction_updated_at: iso3,
-            hlc: `${hlcMs}-0012-a11y-narrow`,
-          },
-        },
-        {
+          progress: 0.35,
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-narrow-other',
-          kind: 'article',
           title: 'Unrelated Background Essay',
           url: 'https://narrow.example.org/other',
           summary: 'An unrelated essay about typography.',
-          published_at: iso4,
-          created_at: iso4,
-          updated_at: iso4,
+          contentHtml: '<article><p>Unrelated essay</p></article>',
+          publishedAt: iso4,
+          createdAt: iso4,
           hlc: `${hlcMs}-0013-a11y-narrow`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Unrelated essay</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: iso4,
-            hlc: `${hlcMs}-0013-a11y-narrow`,
-          },
-        },
+        }),
       ],
       collection_entries: [
         {
@@ -658,69 +571,37 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
           createdAt: iso3,
           hlc: `${hlcMs}-0001-a11y-xroute`,
         }),
-        {
+        makeArticleSyncEntry({
           id: 'a11y-xroute-one',
-          kind: 'article',
           title: 'Cross-Route Essay One',
           url: 'https://crossroute.example.org/one',
           summary: 'First cross-route undo essay.',
-          published_at: iso1,
-          created_at: iso1,
-          updated_at: iso1,
+          contentHtml: '<article><p>Cross-Route One</p></article>',
+          publishedAt: iso1,
+          createdAt: iso1,
           hlc: `${hlcMs}-0010-a11y-xroute`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Cross-Route One</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: iso1,
-            hlc: `${hlcMs}-0010-a11y-xroute`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-xroute-two',
-          kind: 'article',
           title: 'Cross-Route Essay Two',
           url: 'https://crossroute.example.org/two',
           summary: 'Second cross-route undo essay.',
-          published_at: iso2,
-          created_at: iso2,
-          updated_at: iso2,
+          contentHtml: '<article><p>Cross-Route Two</p></article>',
+          publishedAt: iso2,
+          createdAt: iso2,
           hlc: `${hlcMs}-0011-a11y-xroute`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Cross-Route Two</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.0,
-            interaction_updated_at: iso2,
-            hlc: `${hlcMs}-0011-a11y-xroute`,
-          },
-        },
-        {
+        }),
+        makeArticleSyncEntry({
           id: 'a11y-xroute-inprog',
-          kind: 'article',
           title: 'Cross-Route In-Progress Three',
           url: 'https://crossroute.example.org/three',
           summary: 'Protected in-progress essay.',
-          published_at: iso3,
-          created_at: iso3,
-          updated_at: iso3,
+          contentHtml: '<article><p>Cross-Route Three</p></article>',
+          publishedAt: iso3,
+          createdAt: iso3,
           hlc: `${hlcMs}-0012-a11y-xroute`,
-          content: {
-            content_type: 'article',
-            content_html: '<article><p>Cross-Route Three</p></article>',
-          },
-          state: {
-            inbox_state: 'unread',
-            progress: 0.35,
-            interaction_updated_at: iso3,
-            hlc: `${hlcMs}-0012-a11y-xroute`,
-          },
-        },
+          progress: 0.35,
+        }),
       ],
       collection_entries: [
         {
@@ -837,27 +718,16 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     const bulkItems = Array.from({ length: itemCount }, (_, idx) => {
       const num = idx + 1;
       const iso = new Date(baseMs - idx * 60_000).toISOString();
-      return {
+      return makeArticleSyncEntry({
         id: `a11y-bulk-item-${String(num).padStart(2, '0')}`,
-        kind: 'article',
         title: `Bulk Guard Dispatch #${String(num).padStart(2, '0')}`,
         url: `https://bulk-guard.example.org/item-${num}`,
         summary: `Summary for bulk dispatch #${num}.`,
-        published_at: iso,
-        created_at: iso,
-        updated_at: iso,
+        contentHtml: `<article><p>Bulk body #${num}.</p></article>`,
+        publishedAt: iso,
+        createdAt: iso,
         hlc: `${hlcMs}-${String(num + 10).padStart(4, '0')}-a11y-bulk`,
-        content: {
-          content_type: 'article',
-          content_html: `<article><p>Bulk body #${num}.</p></article>`,
-        },
-        state: {
-          inbox_state: 'unread',
-          progress: 0.0,
-          interaction_updated_at: iso,
-          hlc: `${hlcMs}-${String(num + 10).padStart(4, '0')}-a11y-bulk`,
-        },
-      };
+      });
     });
 
     await pushPeerSync(baseUrl, token, {
@@ -964,63 +834,56 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     // Cancel, switch to dark mode, and verify typed-confirmation modal accessibility & hover contrast in dark mode
     await cancelBtn.click();
     await expect(confirmDialog).not.toBeVisible();
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await overflowTrigger.click();
+      await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        ),
+        overflowPanel.locator('button', { hasText: 'Dismiss all new in feed…' }).click(),
+      ]);
+      await expect(confirmDialog).toBeVisible();
+      await expect(typedInput).toBeFocused();
+      await expect(confirmBtn).toBeDisabled();
+      await flushCssTransitions(page);
+      await confirmBtn.hover({ force: true });
+      await expect(confirmBtn).toHaveCSS('color', 'rgb(251, 247, 237)');
+      await assertAccessible(page, '/?feed=... (typed confirm guard dark)');
 
-    await overflowTrigger.click();
-    await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
-      ),
-      overflowPanel.locator('button', { hasText: 'Dismiss all new in feed…' }).click(),
-    ]);
-    await expect(confirmDialog).toBeVisible();
-    await expect(typedInput).toBeFocused();
-    await expect(confirmBtn).toBeDisabled();
-    await flushCssTransitions(page);
-    await confirmBtn.hover({ force: true });
-    await expect(confirmBtn).toHaveCSS('color', 'rgb(251, 247, 237)');
-    await assertAccessible(page, '/?feed=... (typed confirm guard dark)');
+      // Matching count (with surrounding whitespace) enables confirm and allows Enter to submit pinned IDs
+      await typedInput.fill(' 52 ');
+      await expect(confirmBtn).toBeEnabled();
+      const [commitResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        ),
+        typedInput.press('Enter'),
+      ]);
+      expect(commitResp.status()).toBe(200);
+      expect(commitResp.request().postDataJSON()).toMatchObject({
+        item_ids: dryBulkBody.archived_ids,
+        feed_id: bulkFeed!.id,
+        all_unread: false,
+        dry_run: false,
+      });
+      await expect(confirmDialog).not.toBeVisible();
+      await expect(page.locator('#roche-toast-region')).toContainText('Dismissed 52 items');
+      await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(0);
+      // Focus falls back cleanly to the stream heading when the overflow menu unmounts
+      await expect(page.locator('.home-stream-title-group h2')).toBeFocused();
 
-    // Matching count (with surrounding whitespace) enables confirm and allows Enter to submit pinned IDs
-    await typedInput.fill(' 52 ');
-    await expect(confirmBtn).toBeEnabled();
-    const [commitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
-      ),
-      typedInput.press('Enter'),
-    ]);
-    expect(commitResp.status()).toBe(200);
-    expect(commitResp.request().postDataJSON()).toMatchObject({
-      item_ids: dryBulkBody.archived_ids,
-      feed_id: bulkFeed!.id,
-      all_unread: false,
-      dry_run: false,
+      // Undo restores all 52 items cleanly
+      const [undoResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+        ),
+        page.locator('#roche-toast-region .roche-toast-undo').last().click(),
+      ]);
+      expect(undoResp.status()).toBe(200);
+      await expect(page.locator('#roche-toast-region')).toContainText('Restored 52 items');
+      await expect(
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' })
+      ).toBeVisible();
     });
-    await expect(confirmDialog).not.toBeVisible();
-    await expect(page.locator('#roche-toast-region')).toContainText('Dismissed 52 items');
-    await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(0);
-    // Focus falls back cleanly to the stream heading when the overflow menu unmounts
-    await expect(page.locator('.home-stream-title-group h2')).toBeFocused();
-
-    // Undo restores all 52 items cleanly
-    const [undoResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
-      ),
-      page.locator('#roche-toast-region .roche-toast-undo').last().click(),
-    ]);
-    expect(undoResp.status()).toBe(200);
-    await expect(page.locator('#roche-toast-region')).toContainText('Restored 52 items');
-    await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' })
-    ).toBeVisible();
-
-    // Restore light mode
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
   });
 });

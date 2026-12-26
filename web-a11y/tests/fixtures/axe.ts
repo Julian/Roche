@@ -37,6 +37,19 @@ export async function flushCssTransitions(page: Page): Promise<void> {
   );
 }
 
+export async function withDarkTheme<T>(page: Page, fn: () => Promise<T>): Promise<T> {
+  const html = page.locator('html');
+  const toggle = page.locator('#roche-theme-toggle');
+  await toggle.click();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await flushCssTransitions(page);
+  const result = await fn();
+  await toggle.click();
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await flushCssTransitions(page);
+  return result;
+}
+
 function formatViolations(
   route: string,
   violations: Awaited<ReturnType<AxeBuilder['analyze']>>['violations']

@@ -206,6 +206,11 @@ export async function pushPeerSync<T = Record<string, unknown>>(
   return (await res.json()) as T;
 }
 
+export const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
+  'base64'
+);
+
 export function makeFeedSyncEntry(opts: {
   id: string;
   kind: 'publication' | 'podcast' | 'channel';
@@ -232,6 +237,41 @@ export function makeFeedSyncEntry(opts: {
       feed_title: opts.title,
       poll_interval: opts.pollInterval ?? 60,
       is_active: opts.isActive ?? true,
+      hlc: opts.hlc,
+    },
+  };
+}
+
+export function makeArticleSyncEntry(opts: {
+  id: string;
+  title: string;
+  url: string;
+  summary: string;
+  contentHtml: string;
+  createdAt: string;
+  hlc: string;
+  publishedAt?: string;
+  inboxState?: 'unread' | 'dismissed';
+  progress?: number;
+}) {
+  return {
+    id: opts.id,
+    kind: 'article' as const,
+    title: opts.title,
+    url: opts.url,
+    summary: opts.summary,
+    ...(opts.publishedAt !== undefined ? { published_at: opts.publishedAt } : {}),
+    created_at: opts.createdAt,
+    updated_at: opts.createdAt,
+    hlc: opts.hlc,
+    content: {
+      content_type: 'article' as const,
+      content_html: opts.contentHtml,
+    },
+    state: {
+      inbox_state: opts.inboxState ?? 'unread',
+      progress: opts.progress ?? 0.0,
+      interaction_updated_at: opts.createdAt,
       hlc: opts.hlc,
     },
   };

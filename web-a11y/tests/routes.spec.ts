@@ -2,10 +2,11 @@ import { test, expect } from '@playwright/test';
 import {
   assertAccessible,
   assertNoHorizontalOverflow,
-  flushCssTransitions,
   gotoAndAssertOk,
+  withDarkTheme,
 } from './fixtures/axe';
 import { describeRocheA11y } from './fixtures/rocheTest';
+import { PNG_1X1 } from './fixtures/seed';
 
 describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx) => {
   test('login page (clean and invalid-code error state) passes axe WCAG AA checks', async ({
@@ -141,13 +142,9 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
         await editorialCard.locator('button', { hasText: 'Pause' }).click();
         await expect(editorialCard).toHaveClass(/is-paused/);
         await assertAccessible(page, '/feeds (paused feed card light)');
-        await page.locator('#roche-theme-toggle').click();
-        await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-        await flushCssTransitions(page);
-        await assertAccessible(page, '/feeds (paused feed card dark)');
-        await page.locator('#roche-theme-toggle').click();
-        await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-        await flushCssTransitions(page);
+        await withDarkTheme(page, async () => {
+          await assertAccessible(page, '/feeds (paused feed card dark)');
+        });
         await editorialCard.locator('button', { hasText: 'Resume' }).click();
         await expect(editorialCard).not.toHaveClass(/is-paused/);
 
@@ -265,20 +262,14 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
     await expect(castDialog).not.toBeVisible();
 
     // Dark mode
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await castBtn.click();
-    await expect(castDialog).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Cast & TV modal (dark)');
-    await assertAccessible(page, 'Cast & TV modal (dark)');
-    await castDialog.locator('.js-modal-close').click();
-    await expect(castDialog).not.toBeVisible();
-
-    // Restore light mode
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
+    await withDarkTheme(page, async () => {
+      await castBtn.click();
+      await expect(castDialog).toBeVisible();
+      await assertNoHorizontalOverflow(page, 'Cast & TV modal (dark)');
+      await assertAccessible(page, 'Cast & TV modal (dark)');
+      await castDialog.locator('.js-modal-close').click();
+      await expect(castDialog).not.toBeVisible();
+    });
   });
 
   test('FeedFavicon fetches candidate 0 (/favicon.ico) first, short-circuits on load, and falls back in order', async ({
@@ -323,16 +314,12 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
 
       // 2. Short-circuit on load: after `/favicon.ico` fails, fulfilling `/apple-touch-icon.png`
       //    with a valid 1x1 PNG activates `.is-loaded`, hides the monogram letter, and never fetches DDG.
-      const png1x1 = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
-        'base64'
-      );
       cdpEditorialRequests = [];
       await page.route('https://editorial.example/apple-touch-icon.png', async (route) => {
         await route.fulfill({
           status: 200,
           contentType: 'image/png',
-          body: png1x1,
+          body: PNG_1X1,
         });
       });
 
@@ -374,17 +361,13 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
     await assertNoHorizontalOverflow(page, 'DeArrow enabled (light)');
     await assertAccessible(page, 'DeArrow enabled (light)');
 
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await flushCssTransitions(page);
-    await assertNoHorizontalOverflow(page, 'DeArrow enabled (dark)');
-    await assertAccessible(page, 'DeArrow enabled (dark)');
+    await withDarkTheme(page, async () => {
+      await assertNoHorizontalOverflow(page, 'DeArrow enabled (dark)');
+      await assertAccessible(page, 'DeArrow enabled (dark)');
+    });
 
     // Restore defaults
     await toggleBtn.click();
     await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
-    await page.locator('#roche-theme-toggle').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await flushCssTransitions(page);
   });
 });
