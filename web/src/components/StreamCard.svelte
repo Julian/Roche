@@ -8,6 +8,7 @@
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     item: Item;
@@ -97,8 +98,8 @@
     if (dateLabel) parts.push(dateLabel);
     if (ctrl.durationText) parts.push(ctrl.durationText);
     if (ctrl.linkedBadge) parts.push(ctrl.linkedBadge);
-    if (ctrl.canCastYouTube && smartTube.activeDevice?.name) {
-      parts.push(`casts to ${smartTube.activeDevice.name}`);
+    if (ctrl.canCastYouTube) {
+      parts.push(`casts to ${smartTube.activeDeviceLabel}`);
     } else if (ctrl.opensExternally) {
       parts.push('opens in new tab');
     }
@@ -272,7 +273,7 @@
       >
         <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
         {#if ctrl.canCastYouTube}
-          <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
+          <TvCastMark />
         {:else if ctrl.opensExternally}
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}
@@ -369,7 +370,7 @@
         <span class="visual-scrim-title">
           <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
           {#if ctrl.canCastYouTube}
-            <span class="scrim-tv-mark"><Icons name="tv" size={13} /></span>
+            <TvCastMark variant="scrim" />
           {/if}
         </span>
         <span class="visual-scrim-meta">
@@ -544,14 +545,6 @@
       opacity: 0;
       visibility: hidden;
     }
-  }
-
-  .scrim-tv-mark {
-    display: inline-flex;
-    align-items: center;
-    vertical-align: -0.1em;
-    margin-left: 0.28em;
-    color: #e57068;
   }
 
   @media (forced-colors: active) {

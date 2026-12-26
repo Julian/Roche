@@ -3,6 +3,7 @@
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { Board, BoardItemView } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -153,8 +154,9 @@
     return `/boards/${encodeURIComponent(bId)}/read/${encodeURIComponent(story.external_id)}?return_to=${returnTo}`;
   }
 
-  function markFeedBackedStorySeen(story: BoardItemView, bId: string): void {
-    if (!story.linked_entry_id || !story.linked_feed_id || story.is_seen) return;
+  function markStorySeen(story: BoardItemView, bId: string, force = false): void {
+    if (story.is_seen) return;
+    if (!force && (!story.linked_entry_id || !story.linked_feed_id)) return;
     const nowIso = new Date().toISOString();
     items = items.map((i) =>
       i.external_id === story.external_id ? { ...i, is_seen: true, seen_at: nowIso } : i,
@@ -313,7 +315,16 @@
         },
         onOpen: (story) => {
           if (!selectedBoard) return;
-          markFeedBackedStorySeen(story, selectedBoard.id);
+          const didCast = smartTube.tryPlayUrl({
+            url: story.url,
+            itemId: story.linked_entry_id ?? null,
+            title: storyTitlePlain[story.external_id] ?? story.title,
+            channel: story.linked_feed_title?.trim() || story.author?.trim() || story.domain || null,
+            readProgress: story.linked_read_progress ?? undefined,
+            preferServerResume: Boolean(story.linked_entry_id),
+          });
+          markStorySeen(story, selectedBoard.id, didCast);
+          if (didCast) return;
           router.navigate(storyReaderHref(story, selectedBoard.id));
         },
         onDiscussion: (story) => {
@@ -970,7 +981,7 @@
               isLive={liveIds.has(story.external_id)}
               isSelected={idx === selectedIdx}
               busy={busyStoryIds.has(story.external_id)}
-              onOpenStory={(s) => markFeedBackedStorySeen(s, s.board_id)}
+              onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
               onStar={handleStar}
               onQueue={handleQueue}
               onDismiss={handleDismiss}
@@ -994,7 +1005,7 @@
           {liveIds}
           {selectedIdx}
           {busyStoryIds}
-          onOpenStory={(s) => markFeedBackedStorySeen(s, s.board_id)}
+          onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
           onStar={handleStar}
           onQueue={handleQueue}
           onDismiss={handleDismiss}

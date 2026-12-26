@@ -2,7 +2,6 @@ package com.grayvines.roche.playback.smarttube
 
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.runSuspendCatching
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -24,8 +23,15 @@ private const val MAX_VIDEO_PROGRESS_FRACTION = 0.97
 private const val MIN_VOLUME = 0
 private const val MAX_VOLUME = 100
 private const val MAX_CONSECUTIVE_POLL_FAILURES = 3
+private const val MAX_QUEUED_TRACKED = 50
 private const val NO_CONNECTED_TV_ERROR = "No TV connected"
 private const val DEFAULT_VIDEO_TITLE = "YouTube Video"
+
+private data class QueuedVideoMeta(
+    val entryId: String?,
+    val title: String,
+    val channel: String,
+)
 
 /**
  * Coordinates paired SmartTube TVs, serialized Lounge commands, foreground-only 5-second
@@ -46,7 +52,8 @@ internal constructor(
 
     private val playbackGeneration = AtomicLong(0L)
     private val isAppInForeground = AtomicBoolean(true)
-    private val queuedTitlesByVideoId = ConcurrentHashMap<String, String>()
+    private val queuedVideosLock = Any()
+    private val queuedMetaByVideoId = LinkedHashMap<String, QueuedVideoMeta>()
 
     private var pollingJob: Job? = null
     private var consecutivePollFailures: Int = 0
@@ -98,7 +105,19 @@ internal constructor(
     suspend fun pair(code: String, customName: String? = null): Result<PairedSmartTubeDevice> {
         _state.update { it.copy(isPairing = true, lastError = null) }
         val result = runSuspendCatching {
-            val device = client.pairWithCode(pairingCode = code, customName = customName)
+            val paired = client.pairWithCode(pairingCode = code, customName = customName)
+            val existingCustomName =
+                if (sanitizeCustomTvName(customName) == null) {
+                    _state.value.devices.firstOrNull { it.screenId == paired.screenId }?.name
+                } else {
+                    null
+                }
+            val device =
+                if (!existingCustomName.isNullOrBlank()) {
+                    paired.copy(name = existingCustomName)
+                } else {
+                    paired
+                }
             store.upsertDevice(device)
             store.setConnectedDeviceId(device.id)
             _state.update { current ->
@@ -156,8 +175,8 @@ internal constructor(
                 ?: return Result.failure(SmartTubeUserException("Linked TV not found"))
         _state.update { it.copy(isConnecting = true, lastError = null) }
         val result = runSuspendCatching {
-            val refreshed = ensureValidTokenForDevice(device)
-            val online = client.checkAvailability(refreshed.loungeToken, refreshed.screenId)
+            val (refreshed, online) =
+                client.checkAvailability(device, onTokenRefreshed = ::persistRefreshedDevice)
             store.setConnectedDeviceId(refreshed.id)
             _state.update { current ->
                 val updatedDevices =
@@ -208,8 +227,7 @@ internal constructor(
         val updated = LinkedHashMap<String, Boolean>(devices.size)
         for (device in devices) {
             val online = runSuspendCatching {
-                val effective = ensureValidTokenForDevice(device)
-                client.checkAvailability(effective.loungeToken, effective.screenId)
+                client.checkAvailability(device, onTokenRefreshed = ::persistRefreshedDevice).second
             }
                 .getOrDefault(false)
             updated[device.id] = online
@@ -222,7 +240,7 @@ internal constructor(
         }
     }
 
-    suspend fun castVideo(request: SmartTubeVideoRequest): Result<Unit> {
+    suspend fun castVideo(request: SmartTubeVideoRequest): Result<Boolean> {
         val device =
             _state.value.connectedDevice
                 ?: return Result.failure(SmartTubeUserException(NO_CONNECTED_TV_ERROR))
@@ -242,43 +260,75 @@ internal constructor(
                     device = device,
                     command = SmartTubeLoungeClient.CMD_SET_PLAYLIST,
                     params = SmartTubeLoungeClient.setPlaylistParams(videoId, startSec),
-                    onTokenRefreshed = store::upsertDevice,
+                    onTokenRefreshed = ::persistRefreshedDevice,
                 )
-            if (playbackGeneration.get() == gen) {
-                applyCastStarted(request, videoId, startSec, cmdResult.bindState)
+            if (playbackGeneration.get() != gen) {
+                false
+            } else {
+                if (_state.value.playback.isActive) {
+                    maybePersistProgress(force = true)
+                }
+                applyCastStarted(device.id, request, videoId, startSec, cmdResult.bindState)
                 if (isAppInForeground.get()) {
                     startPolling()
                 }
+                true
             }
         }
-        result.exceptionOrNull()?.let { err ->
-            _state.update {
-                it.copy(lastError = sanitizeSmartTubeError(err, "Could not cast video to TV"))
+        val err = result.exceptionOrNull()
+        if (err != null) {
+            if (playbackGeneration.get() != gen) {
+                return Result.success(false)
             }
+            handleCommandError(device.id, err, "Could not cast video to TV")
         }
         return result
     }
 
-    suspend fun queueVideo(url: String, title: String = ""): Result<Unit> {
+    suspend fun queueVideo(
+        url: String,
+        title: String = "",
+        entryId: String? = null,
+        channel: String = "",
+    ): Result<Unit> {
         val device =
             _state.value.connectedDevice
                 ?: return Result.failure(SmartTubeUserException(NO_CONNECTED_TV_ERROR))
         val videoId =
             extractYoutubeVideoId(url)
                 ?: return Result.failure(SmartTubeUserException("Not a YouTube video URL"))
-        return runSuspendCatching {
-            val result =
+        val gen = playbackGeneration.get()
+        val result = runSuspendCatching {
+            val cmdResult =
                 client.bindAndSendCommand(
                     device = device,
                     command = SmartTubeLoungeClient.CMD_ADD_VIDEO,
                     params = mapOf("videoId" to videoId),
-                    onTokenRefreshed = store::upsertDevice,
+                    onTokenRefreshed = ::persistRefreshedDevice,
                 )
-            if (title.isNotBlank()) {
-                queuedTitlesByVideoId[videoId] = title
+            trackQueuedVideo(
+                videoId = videoId,
+                meta =
+                    QueuedVideoMeta(
+                        entryId = entryId,
+                        title = title.ifBlank { DEFAULT_VIDEO_TITLE },
+                        channel = channel,
+                    ),
+            )
+            _state.update { current ->
+                current.copy(
+                    availabilityByDeviceId = current.availabilityByDeviceId + (device.id to true),
+                    lastError = null,
+                )
             }
-            check(result.device.screenId.isNotBlank())
+            check(cmdResult.device.screenId.isNotBlank())
         }
+        result.exceptionOrNull()?.let { err ->
+            if (playbackGeneration.get() == gen) {
+                handleCommandError(device.id, err, "Could not queue video on TV")
+            }
+        }
+        return result
     }
 
     suspend fun play(): Result<Unit> =
@@ -314,16 +364,23 @@ internal constructor(
             _state.value.connectedDevice
                 ?: return Result.failure(SmartTubeUserException(NO_CONNECTED_TV_ERROR))
         maybePersistProgress(force = true)
-        playbackGeneration.incrementAndGet()
+        val gen = playbackGeneration.incrementAndGet()
         stopPolling()
-        return runSuspendCatching {
+        _state.update { it.copy(playback = SmartTubePlaybackState(), lastError = null) }
+        val result = runSuspendCatching {
             client.bindAndSendCommand(
                 device = device,
                 command = SmartTubeLoungeClient.CMD_STOP_VIDEO,
-                onTokenRefreshed = store::upsertDevice,
+                onTokenRefreshed = ::persistRefreshedDevice,
             )
-            _state.update { it.copy(playback = SmartTubePlaybackState(), lastError = null) }
+            Unit
         }
+        result.exceptionOrNull()?.let { err ->
+            if (playbackGeneration.get() == gen) {
+                handleCommandError(device.id, err, "Failed to stop TV playback")
+            }
+        }
+        return result
     }
 
     suspend fun setVolume(volume: Int): Result<Unit> {
@@ -331,17 +388,30 @@ internal constructor(
         val device =
             _state.value.connectedDevice
                 ?: return Result.failure(SmartTubeUserException(NO_CONNECTED_TV_ERROR))
-        return runSuspendCatching {
-            val result =
+        val gen = playbackGeneration.get()
+        val result = runSuspendCatching {
+            val cmdResult =
                 client.bindAndSendCommand(
                     device = device,
                     command = SmartTubeLoungeClient.CMD_SET_VOLUME,
                     params = SmartTubeLoungeClient.setVolumeParams(clamped),
-                    onTokenRefreshed = store::upsertDevice,
+                    onTokenRefreshed = ::persistRefreshedDevice,
                 )
-            _state.update { it.copy(volume = clamped, lastError = null) }
-            check(result.device.screenId.isNotBlank())
+            _state.update { current ->
+                current.copy(
+                    volume = clamped,
+                    availabilityByDeviceId = current.availabilityByDeviceId + (device.id to true),
+                    lastError = null,
+                )
+            }
+            check(cmdResult.device.screenId.isNotBlank())
         }
+        result.exceptionOrNull()?.let { err ->
+            if (playbackGeneration.get() == gen) {
+                handleCommandError(device.id, err, "TV command failed")
+            }
+        }
+        return result
     }
 
     private suspend fun sendControlCommand(
@@ -359,7 +429,7 @@ internal constructor(
                     device = device,
                     command = command,
                     params = params,
-                    onTokenRefreshed = store::upsertDevice,
+                    onTokenRefreshed = ::persistRefreshedDevice,
                 )
             if (playbackGeneration.get() == gen) {
                 applyIncomingBindState(
@@ -371,27 +441,43 @@ internal constructor(
             }
         }
         result.exceptionOrNull()?.let { err ->
-            _state.update {
-                it.copy(lastError = sanitizeSmartTubeError(err, "TV command failed"))
+            if (playbackGeneration.get() == gen) {
+                handleCommandError(device.id, err, "TV command failed")
             }
         }
         return result
     }
 
-    private suspend fun ensureValidTokenForDevice(
-        device: PairedSmartTubeDevice
-    ): PairedSmartTubeDevice {
-        val now = clockMs()
-        val needsRefresh =
-            device.loungeToken.isBlank() ||
-                device.tokenExpiresAtMs - now < SMARTTUBE_TOKEN_REFRESH_LEAD_MS
-        if (!needsRefresh) return device
-        val refreshed = client.refreshToken(device)
+    private suspend fun persistRefreshedDevice(refreshed: PairedSmartTubeDevice) {
+        _state.update { current ->
+            val updatedDevices =
+                current.devices.filterNot {
+                    it.id == refreshed.id || it.screenId == refreshed.screenId
+                } + refreshed
+            current.copy(devices = updatedDevices)
+        }
         store.upsertDevice(refreshed)
-        return refreshed
+    }
+
+    private suspend fun handleCommandError(deviceId: String, err: Throwable, fallback: String) {
+        val errorMessage = sanitizeSmartTubeError(err, fallback)
+        if (err is SmartTubeScreenDisconnectedException) {
+            maybePersistProgress(force = true)
+            stopPolling()
+            _state.update { current ->
+                current.copy(
+                    availabilityByDeviceId = current.availabilityByDeviceId + (deviceId to false),
+                    playback = SmartTubePlaybackState(),
+                    lastError = errorMessage,
+                )
+            }
+        } else {
+            _state.update { it.copy(lastError = errorMessage) }
+        }
     }
 
     private fun applyCastStarted(
+        deviceId: String,
         request: SmartTubeVideoRequest,
         videoId: String,
         startSec: Double,
@@ -408,9 +494,18 @@ internal constructor(
                 currentTimeSec = startSec,
                 durationSec = initialDuration,
             )
+        // Ignore stale pre-command events (including videoId-less onStateChange) or trailing IDLE
+        // on setPlaylist ACK; only merge when the ACK explicitly names the new videoId.
+        val isMatchingUpdate =
+            !bindState.screenDisconnected &&
+                !bindState.playbackCleared &&
+                bindState.playerStatus != SmartTubePlayerStatus.IDLE &&
+                bindState.videoId == videoId
+        val merged = if (isMatchingUpdate) mergeBindState(base, bindState) else base
         _state.update { current ->
             current.copy(
-                playback = mergeBindState(base, bindState),
+                availabilityByDeviceId = current.availabilityByDeviceId + (deviceId to true),
+                playback = merged,
                 volume = bindState.volume ?: current.volume,
                 lastError = null,
             )
@@ -440,7 +535,10 @@ internal constructor(
         val gen = playbackGeneration.get()
         val outcome = runSuspendCatching {
             val result =
-                client.fetchNowPlaying(device = device, onTokenRefreshed = store::upsertDevice)
+                client.fetchNowPlaying(
+                    device = device,
+                    onTokenRefreshed = ::persistRefreshedDevice,
+                )
             if (playbackGeneration.get() == gen) {
                 consecutivePollFailures = 0
                 applyIncomingBindState(deviceId = device.id, incoming = result.bindState)
@@ -488,6 +586,7 @@ internal constructor(
             }
         _state.update { current ->
             current.copy(
+                availabilityByDeviceId = current.availabilityByDeviceId + (deviceId to true),
                 playback = nextPlayback,
                 volume = incoming.volume ?: current.volume,
                 lastError = null,
@@ -506,12 +605,13 @@ internal constructor(
         val switchedVideo =
             incomingVideoId != null && current.videoId != null && incomingVideoId != current.videoId
         return if (switchedVideo) {
+            val queued = removeQueuedVideo(incomingVideoId)
             SmartTubePlaybackState(
                 status = incoming.playerStatus ?: SmartTubePlayerStatus.PLAYING,
                 videoId = incomingVideoId,
-                entryId = null,
-                title = queuedTitlesByVideoId.remove(incomingVideoId) ?: DEFAULT_VIDEO_TITLE,
-                channel = "",
+                entryId = queued?.entryId,
+                title = queued?.title ?: DEFAULT_VIDEO_TITLE,
+                channel = queued?.channel.orEmpty(),
                 currentTimeSec = incoming.currentTimeSec ?: 0.0,
                 durationSec = incoming.durationSec?.takeIf { it > 0.0 } ?: 0.0,
             )
@@ -524,6 +624,22 @@ internal constructor(
             )
         }
     }
+
+    private fun trackQueuedVideo(videoId: String, meta: QueuedVideoMeta) {
+        synchronized(queuedVideosLock) {
+            queuedMetaByVideoId.remove(videoId)
+            queuedMetaByVideoId[videoId] = meta
+            if (queuedMetaByVideoId.size > MAX_QUEUED_TRACKED) {
+                val oldestKey = queuedMetaByVideoId.keys.firstOrNull()
+                if (oldestKey != null) {
+                    queuedMetaByVideoId.remove(oldestKey)
+                }
+            }
+        }
+    }
+
+    private fun removeQueuedVideo(videoId: String): QueuedVideoMeta? =
+        synchronized(queuedVideosLock) { queuedMetaByVideoId.remove(videoId) }
 
     private suspend fun maybePersistProgress(force: Boolean) {
         val playback = _state.value.playback

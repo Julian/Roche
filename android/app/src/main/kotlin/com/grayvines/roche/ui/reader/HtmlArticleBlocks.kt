@@ -70,11 +70,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.applyMarkBackgroundHex
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.reader.stripInlineHtmlToPlainText
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -153,6 +157,8 @@ internal fun rememberRichHtmlText(
     val uriHandler = LocalUriHandler.current
     val currentAnchorNavigator by rememberUpdatedState(LocalReaderAnchorNavigator.current)
     val currentOnOpenUrl by rememberUpdatedState(onOpenUrl)
+    val currentOnOpenVideo by rememberUpdatedState(LocalOnOpenVideo.current)
+    val currentIsSmartTubeConnected by rememberUpdatedState(LocalSmartTubeConnected.current)
     val currentUriHandler by rememberUpdatedState(uriHandler)
     val linkListener =
         remember(baseUrl) {
@@ -160,6 +166,8 @@ internal fun rememberRichHtmlText(
                 handleRichHtmlLinkClick(
                     link = link,
                     baseUrl = baseUrl,
+                    isSmartTubeConnected = currentIsSmartTubeConnected,
+                    onOpenVideo = currentOnOpenVideo,
                     onOpenUrl = currentOnOpenUrl,
                     onJumpToAnchor = currentAnchorNavigator,
                     fallbackOpenUri = { url -> currentUriHandler.openUri(url) },
@@ -189,9 +197,11 @@ internal fun rememberRichHtmlText(
     }
 }
 
-private fun handleRichHtmlLinkClick(
+internal fun handleRichHtmlLinkClick(
     link: LinkAnnotation,
     baseUrl: String?,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)?,
     onJumpToAnchor: ((String) -> Unit)?,
     fallbackOpenUri: (String) -> Unit,
@@ -205,10 +215,13 @@ private fun handleRichHtmlLinkClick(
         return
     }
     val safeUrl = resolveSafeAnchorHref(rawUrl, baseUrl) ?: return
-    if (onOpenUrl != null) {
-        runCatchingIgnoring { onOpenUrl(safeUrl) }
-    } else {
-        runCatchingIgnoring { fallbackOpenUri(safeUrl) }
+    when {
+        shouldCastVideoToSmartTube(isSmartTubeConnected, safeUrl) && onOpenVideo != null ->
+            runCatchingIgnoring {
+                onOpenVideo(SmartTubeVideoRequest(url = safeUrl, title = ""))
+            }
+        onOpenUrl != null -> runCatchingIgnoring { onOpenUrl(safeUrl) }
+        else -> runCatchingIgnoring { fallbackOpenUri(safeUrl) }
     }
 }
 

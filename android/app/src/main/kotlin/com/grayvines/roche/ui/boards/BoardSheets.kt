@@ -56,20 +56,27 @@ import com.grayvines.roche.data.boards.HackerNewsSection
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
+import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionRow
+import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.SiteFaviconBadge
+import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -610,11 +617,15 @@ fun BoardStoryContextBottomSheet(
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean = LocalSmartTubeConnected.current,
+    isViewingInBoardReader: Boolean = false,
 ) {
     RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.CloseBoardStoryContextSheet) }) {
         BoardStoryContextSheetBody(
             item = item,
             userLists = userLists,
+            isSmartTubeConnected = isSmartTubeConnected,
+            isViewingInBoardReader = isViewingInBoardReader,
             onAction = onAction,
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -626,6 +637,8 @@ fun BoardStoryContextBottomSheet(
 private fun BoardStoryContextSheetBody(
     item: BoardItemView,
     userLists: List<CatalogListSummary>,
+    isSmartTubeConnected: Boolean,
+    isViewingInBoardReader: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -641,6 +654,8 @@ private fun BoardStoryContextSheetBody(
         BoardStoryContextHeader(item = item)
         BoardStoryContextLinksCard(
             item = item,
+            isSmartTubeConnected = isSmartTubeConnected,
+            isViewingInBoardReader = isViewingInBoardReader,
             onAction = onAction,
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -748,17 +763,45 @@ private fun BoardStoryContextMetaRow(item: BoardItemView, metaLine: String) {
 @Composable
 private fun BoardStoryContextLinksCard(
     item: BoardItemView,
+    isSmartTubeConnected: Boolean,
+    isViewingInBoardReader: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+    val actions =
+        buildBoardStoryContextLinkActions(
+            item = item,
+            isSmartTubeConnected = isSmartTubeConnected,
+            isViewingInBoardReader = isViewingInBoardReader,
+            accentBlue = colors.accentBlue,
+            onAction = onAction,
+            onOpenVideo = onOpenVideo,
+            onShareLink = onShareLink,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    RocheSheetActionCardGroup(actions)
+}
+
+internal fun buildBoardStoryContextLinkActions(
+    item: BoardItemView,
+    isSmartTubeConnected: Boolean,
+    isViewingInBoardReader: Boolean = false,
+    accentBlue: androidx.compose.ui.graphics.Color,
+    onAction: (MainAction) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+): List<RocheSheetActionSpec> = buildList {
+    if (shouldCastVideoToSmartTube(isSmartTubeConnected, item.url)) {
+        addBoardStoryCastActions(item, isViewingInBoardReader, accentBlue, onAction, onOpenVideo)
+    }
     val showOriginal = !item.isSelfPost && item.url.isNotBlank()
-    val discussionUrl = item.discussionUrl?.takeIf { it.isNotBlank() }
-    val shareUrl = item.url.ifBlank { discussionUrl.orEmpty() }
-    RocheSurfaceCard {
-        if (showOriginal) {
-            RocheSheetActionRow(
+    if (showOriginal) {
+        add(
+            RocheSheetActionSpec(
                 label = "Open Original ↗",
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -766,12 +809,12 @@ private fun BoardStoryContextLinksCard(
                 },
                 modifier = Modifier.testTag("board_ctx_open_original"),
             )
-        }
-        if (discussionUrl != null) {
-            if (showOriginal) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
-            RocheSheetActionRow(
+        )
+    }
+    val discussionUrl = item.discussionUrl?.takeIf { it.isNotBlank() }
+    if (discussionUrl != null) {
+        add(
+            RocheSheetActionSpec(
                 label = boardDiscussionSheetLabel(item.commentCount),
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -779,12 +822,12 @@ private fun BoardStoryContextLinksCard(
                 },
                 modifier = Modifier.testTag("board_ctx_open_discussion"),
             )
-        }
-        if (shareUrl.isNotBlank()) {
-            if (showOriginal || discussionUrl != null) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
-            RocheSheetActionRow(
+        )
+    }
+    val shareUrl = item.url.ifBlank { discussionUrl.orEmpty() }
+    if (shareUrl.isNotBlank()) {
+        add(
+            RocheSheetActionSpec(
                 label = "Share link…",
                 onClick = {
                     onAction(MainAction.CloseBoardStoryContextSheet)
@@ -792,7 +835,42 @@ private fun BoardStoryContextLinksCard(
                 },
                 modifier = Modifier.testTag("board_ctx_share"),
             )
-        }
+        )
+    }
+}
+
+private fun MutableList<RocheSheetActionSpec>.addBoardStoryCastActions(
+    item: BoardItemView,
+    isViewingInBoardReader: Boolean,
+    accentBlue: androidx.compose.ui.graphics.Color,
+    onAction: (MainAction) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+) {
+    addSmartTubeSheetActions(
+        request = item.toSmartTubeVideoRequest(),
+        accentBlue = accentBlue,
+        castTestTag = "board_ctx_cast_tv",
+        queueTestTag = "board_ctx_queue_tv",
+        onBeforeAction = { onAction(MainAction.CloseBoardStoryContextSheet) },
+        onOpenVideo = { req ->
+            if (!item.isSeen) {
+                onAction(MainAction.MarkBoardItemSeen(item.boardId, item.externalId))
+            }
+            onOpenVideo(req)
+        },
+        onAction = onAction,
+    )
+    if (!isViewingInBoardReader) {
+        add(
+            RocheSheetActionSpec(
+                label = "Details & Discussion",
+                onClick = {
+                    onAction(MainAction.CloseBoardStoryContextSheet)
+                    openBoardStoryItem(boardId = item.boardId, item = item, onAction = onAction)
+                },
+                modifier = Modifier.testTag("board_ctx_open_reader"),
+            )
+        )
     }
 }
 

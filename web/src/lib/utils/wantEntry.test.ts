@@ -86,11 +86,13 @@ describe('deriveWantEntryMeta', () => {
     expect(meta.videoDuration).toBe('2:05');
     expect(meta.tvCastTarget).toEqual({
       url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      kind: 'video',
       itemId: 'vid-1',
       title: 'Math Talk Live',
       channel: '3Blue1Brown',
       readProgress: 0.42,
       duration: 125,
+      preferServerResume: true,
     });
     expect(meta.hasProgressBar).toBe(true);
     expect(meta.progressPct).toBe(42);
@@ -123,15 +125,18 @@ describe('deriveWantEntryMeta', () => {
     expect(catalogMeta.canCastTv).toBe(false);
     expect(catalogMeta.primaryHref).toBe('/entries/vid-1');
 
-    // Channel entries never classify as videos
+    // Channel entries never classify as videos or castable TV targets (even with a watch URL)
     const channelMeta = deriveWantEntryMeta({
       entry: makeEntry({
         id: 'chan-1',
         kind: 'channel',
-        url: 'https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       }),
+      hasActiveTvDevice: true,
     });
     expect(channelMeta.isVideo).toBe(false);
+    expect(channelMeta.ytVideoId).toBeNull();
+    expect(channelMeta.canCastTv).toBe(false);
     expect(channelMeta.opensExternally).toBe(false);
     expect(channelMeta.primaryHref).toBe('/entries/chan-1');
   });

@@ -59,6 +59,7 @@ pub(in crate::api) struct DiaryPagePayload {
     has_songs: bool,
     cadence_year: Option<i32>,
     cadence_months: Vec<(String, usize)>,
+    reader_item_ids: HashSet<String>,
     subscribed_feed_ids: HashSet<String>,
     artist_links: HashMap<String, String>,
     #[cfg_attr(test, ts(type = "Record<string, TierLetter>"))]
@@ -131,7 +132,7 @@ pub(in crate::api) async fn diary_page_get(
     let mut hydration = ViewHydrationInput::default();
     let mut entry_ids = Vec::with_capacity(entries.len());
     for e in &entries {
-        hydration.push_entry(&e.entry, false);
+        hydration.push_entry(&e.entry, true);
         entry_ids.push(e.entry.id.clone());
     }
     let catalog_entries: Vec<CatalogEntry> = entries.iter().map(|e| e.entry.clone()).collect();
@@ -156,6 +157,7 @@ pub(in crate::api) async fn diary_page_get(
         has_songs,
         cadence_year,
         cadence_months,
+        reader_item_ids: meta.reader_item_ids,
         subscribed_feed_ids: meta.subscribed_feed_ids,
         artist_links: meta.artist_links,
         diary_tiers,

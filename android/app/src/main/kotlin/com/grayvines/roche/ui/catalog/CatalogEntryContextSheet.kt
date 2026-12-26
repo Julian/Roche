@@ -40,12 +40,19 @@ import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
+import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -66,6 +73,7 @@ internal data class CatalogEntryContextState(
     val rank: Int?,
     val tier: Char?,
     val isReadable: Boolean,
+    val readableEntry: InboxEntry? = null,
     val isSubscribedFeed: Boolean = false,
     val isStarred: Boolean,
     val isInWantQueue: Boolean,
@@ -85,6 +93,7 @@ internal fun CatalogEntryContextBottomSheet(
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean = LocalSmartTubeConnected.current,
 ) {
     val presentation = rememberEntryContextState(target, state)
     var pickerMode by
@@ -117,6 +126,7 @@ internal fun CatalogEntryContextBottomSheet(
         } else {
             CatalogEntryContextMainBody(
                 presentation = presentation,
+                isSmartTubeConnected = isSmartTubeConnected,
                 onOpenPicker = { pickerMode = it },
                 onAction = onAction,
                 onShareLink = onShareLink,
@@ -185,6 +195,7 @@ internal fun buildEntryContextState(
         rank = liveRank,
         tier = liveTier,
         isReadable = entry.id in state.readableEntryIds,
+        readableEntry = readableEntry,
         isSubscribedFeed = entry.id in state.subscribedFeedIds,
         isStarred = readableEntry?.isFavorite ?: (entry.id in state.catalog.starredEntryIds),
         isInWantQueue = entry.id in state.catalog.wantEntryIds,
@@ -271,17 +282,31 @@ private fun resolveLiveRankAndTier(
 @Composable
 private fun CatalogEntryContextMainBody(
     presentation: CatalogEntryContextState,
+    isSmartTubeConnected: Boolean,
     onOpenPicker: (CatalogListPickerMode) -> Unit,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val primaryGroup = buildPrimaryContextActions(presentation, colors.accentBlue, onAction)
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+    val primaryGroup =
+        buildPrimaryContextActions(
+            presentation = presentation,
+            accentBlue = colors.accentBlue,
+            onAction = onAction,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+        )
     val libraryGroup = buildLibraryContextActions(presentation, colors.accentBlue, onAction)
     val listGroup = buildListContextActions(presentation, onOpenPicker)
     val externalGroup =
-        buildExternalContextActions(presentation, onAction, onShareLink, onOpenExternalUrl)
+        buildExternalContextActions(
+            presentation = presentation,
+            onAction = onAction,
+            onShareLink = onShareLink,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     val removeGroup = buildRemoveContextActions(presentation, colors.accentIndianRed, onAction)
 
     Column(
@@ -387,11 +412,28 @@ private fun CatalogEntryContextRankBadge(rank: Int?, tier: Char?) {
 internal fun buildPrimaryContextActions(
     presentation: CatalogEntryContextState,
     accentBlue: Color,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
     onAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
     val playMusicAction = resolveEntryMusicLaunchAction(entry)
-    val hasPrimaryBeforeReader = presentation.isSubscribedFeed || playMusicAction != null
+    val castRequest = resolveCatalogCastRequest(presentation, isSmartTubeConnected)
+    val hasPrimaryBeforeReader =
+        presentation.isSubscribedFeed ||
+            playMusicAction != null ||
+            castRequest != null && onOpenVideo != null
+    if (castRequest != null && onOpenVideo != null) {
+        addSmartTubeSheetActions(
+            request = castRequest,
+            accentBlue = accentBlue,
+            castTestTag = "catalog_ctx_cast_tv_btn",
+            queueTestTag = "catalog_ctx_queue_tv_btn",
+            onBeforeAction = { onAction(MainAction.CloseCatalogEntryContextSheet) },
+            onOpenVideo = onOpenVideo,
+            onAction = onAction,
+        )
+    }
     addPrimaryLaunchActions(presentation, playMusicAction, accentBlue, onAction)
     if (presentation.isReadable) {
         add(
@@ -413,6 +455,35 @@ internal fun buildPrimaryContextActions(
     )
     addWantQueueCompletionActions(presentation, onAction)
     addPrimaryRankAction(presentation, onAction)
+}
+
+private fun resolveCatalogCleanExternalUrl(entry: CatalogEntryItem): String? =
+    entry.url
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
+        ?.let { raw ->
+            if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
+        }
+
+private fun resolveCatalogCastRequest(
+    presentation: CatalogEntryContextState,
+    isSmartTubeConnected: Boolean,
+): SmartTubeVideoRequest? {
+    val entry = presentation.entry
+    val cleanUrl = resolveCatalogCleanExternalUrl(entry)
+    if (!shouldCastVideoToSmartTube(isSmartTubeConnected, cleanUrl, entry.kind)) return null
+    val videoUrl = requireNotNull(cleanUrl)
+    val readable = presentation.readableEntry
+    return if (presentation.isReadable && readable != null) {
+        readable.toSmartTubeVideoRequest().copy(url = videoUrl)
+    } else {
+        SmartTubeVideoRequest(
+            entryId = entry.id.takeIf { presentation.isReadable },
+            url = videoUrl,
+            title = entry.title,
+            channel = entry.creators.firstOrNull(),
+        )
+    }
 }
 
 private fun MutableList<RocheSheetActionSpec>.addWantQueueCompletionActions(
@@ -631,20 +702,14 @@ internal fun buildListContextActions(
     }
 }
 
-private fun buildExternalContextActions(
+internal fun buildExternalContextActions(
     presentation: CatalogEntryContextState,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
-    val cleanUrl =
-        entry.url
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
-            ?.let { raw ->
-                if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
-            }
+    val cleanUrl = resolveCatalogCleanExternalUrl(entry)
     val wikiUrl = presentation.wikiUrl
     val shareUrl = cleanUrl ?: wikiUrl
     if (shareUrl != null) {

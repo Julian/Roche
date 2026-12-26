@@ -466,9 +466,17 @@ private fun buildReaderVideoRequest(
 ): SmartTubeVideoRequest {
     val targetVideo = simulcast.videoEntry ?: entry
     val baseReq = targetVideo.toSmartTubeVideoRequest()
-    val mergedProgress = maxOf(baseReq.readProgress, simulcast.bundle?.groupProgress ?: 0.0)
+    val mergedProgress = simulcast.bundle?.groupProgress ?: baseReq.readProgress
     return baseReq.copy(readProgress = mergedProgress)
 }
+
+private fun buildReaderQueueVideoAction(videoTarget: InboxEntry): MainAction.QueueVideoOnSmartTube =
+    MainAction.QueueVideoOnSmartTube(
+        url = videoTarget.url,
+        title = videoTarget.title,
+        entryId = videoTarget.id,
+        channel = videoTarget.feedTitle.ifBlank { videoTarget.author },
+    )
 
 private fun buildReaderArticleCallbacks(
     entry: InboxEntry,
@@ -517,11 +525,7 @@ private fun buildReaderArticleCallbacks(
         onOpenExternalUrl = onOpenExternalUrl,
         onWatchVideo = { onOpenVideo(buildReaderVideoRequest(entry, content.simulcast)) },
         isSmartTubeConnected = isSmartTubeConnected,
-        onQueueOnSmartTube = {
-            onAction(
-                MainAction.QueueVideoOnSmartTube(url = videoTarget.url, title = videoTarget.title)
-            )
-        },
+        onQueueOnSmartTube = { onAction(buildReaderQueueVideoAction(videoTarget)) },
         onJumpToAnchor = { anchorId ->
             jumpToReaderAnchor(
                 anchorId = anchorId,

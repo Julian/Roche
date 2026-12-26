@@ -16,6 +16,7 @@
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   export type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
 
@@ -226,7 +227,7 @@
       >
         <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
         {#if ctrl.canCastYouTube}
-          <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>
+          <TvCastMark />
         {:else if ctrl.opensExternally}
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}

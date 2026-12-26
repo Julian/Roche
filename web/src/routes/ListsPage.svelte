@@ -3,6 +3,7 @@
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -22,6 +23,7 @@
   import ListPreviewStrip from '../components/ListPreviewStrip.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
+  import TvCastMark from '../components/TvCastMark.svelte';
 
   const VIEW_KEY = 'roche_lists_view_v1';
 
@@ -72,6 +74,7 @@
   let qParam = $derived(router.route.query.get('q') ?? '');
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let dynamicIds = $derived(new Set(data?.dynamic_collection_ids ?? []));
+  let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
   let manualLists = $derived.by(() => {
@@ -285,25 +288,50 @@
         {:else}
           <ul class="catalog-search-list">
             {#each data.search_entries as entry (entry.id)}
-              {@const entryHref = resolveCatalogEntryHref(entry, { subscribedFeedIds })}
+              {@const entryHref = resolveCatalogEntryHref(entry, {
+                subscribedFeedIds,
+                readerItemIds: readerIds,
+                returnTo: router.fullPath,
+              })}
               {@const dearrowState = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
+              {@const hasReader = readerIds.has(entry.id)}
+              {@const tvLink = smartTube.resolveLink({
+                url: entry.url,
+                kind: entry.kind,
+                itemId: hasReader ? entry.id : null,
+                title: data.title_plain[entry.id] ?? entry.title,
+                channel: entry.creators[0] ?? null,
+                preferServerResume: hasReader,
+              })}
               <li class="catalog-search-row">
                 <RowThumbnail
                   src={dearrowState.thumbnailUrl}
                   fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   title={dearrowState.title}
                   href={entryHref}
+                  onclick={tvLink.onclick}
                 />
                 <div class="catalog-search-body">
-                  <a class="entry-link" href={entryHref}>
-                    <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />
+                  <a class="entry-link" href={entryHref} onclick={tvLink.onclick}>
+                    <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />{#if tvLink.canCast}<TvCastMark
+                        deviceName={tvLink.deviceName}
+                      />{/if}
                   </a>
                   <span class="badge">{entryKindLabel(entry.kind)}</span>
-                  {#if entry.creators.length > 0 || entry.release_year}
+                  {#if entry.creators.length > 0 || entry.release_year || tvLink.canCast}
                     <div class="entry-sub">
                       <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
                       {#if entry.release_year}
                         {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                      {/if}
+                      {#if tvLink.canCast}
+                        {#if entry.creators.length > 0 || entry.release_year} · {/if}<a
+                          class="meta-details-link"
+                          href={entryHref}
+                          aria-label={`Details for ${dearrowState.title}`}
+                        >
+                          Details
+                        </a>
                       {/if}
                     </div>
                   {/if}

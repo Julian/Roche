@@ -95,7 +95,7 @@
       {@html contentHtml}
     </div>
   {:else if summaryHtml}
-    <div class="reader-prose">
+    <div bind:this={proseEl} class="reader-prose">
       {@html summaryHtml}
     </div>
   {:else if !pdfMediaId && !hasVideoSrc}

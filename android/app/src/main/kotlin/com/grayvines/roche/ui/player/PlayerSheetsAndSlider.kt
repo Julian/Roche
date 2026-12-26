@@ -79,7 +79,11 @@ import com.grayvines.roche.playback.PodcastChapter
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
@@ -482,16 +486,33 @@ private fun PlayerChapterRow(
             fontSize = 11.5.sp,
         )
         if (safeLink != null) {
+            val isSmartTubeConnected = LocalSmartTubeConnected.current
+            val onOpenVideo = LocalOnOpenVideo.current
+            val willCastChapterLink =
+                onOpenVideo != null && shouldCastVideoToSmartTube(isSmartTubeConnected, safeLink)
             RocheIconActionButton(
-                contentDescription = "Open link for $cleanChapterTitle",
+                contentDescription =
+                    if (willCastChapterLink) {
+                        "Cast link for $cleanChapterTitle to TV"
+                    } else {
+                        "Open link for $cleanChapterTitle"
+                    },
                 outlined = false,
-                onClick = { onOpenExternalUrl(safeLink) },
+                onClick = {
+                    if (willCastChapterLink) {
+                        onOpenVideo(
+                            SmartTubeVideoRequest(url = safeLink, title = cleanChapterTitle)
+                        )
+                    } else {
+                        onOpenExternalUrl(safeLink)
+                    }
+                },
                 modifier = Modifier.testTag("chapter_link_btn_${chapter.index}"),
             ) {
                 Text(
-                    text = "↗",
-                    color = colors.textSecondary,
-                    fontSize = 14.sp,
+                    text = if (willCastChapterLink) "TV" else "↗",
+                    color = if (willCastChapterLink) colors.accentBlue else colors.textSecondary,
+                    fontSize = if (willCastChapterLink) 11.sp else 14.sp,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }

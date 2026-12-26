@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import type { TvDevice } from '../api/types';
-import { smartTube } from './smarttube.svelte';
+import { player } from '../stores/player.svelte';
+import { toast } from '../stores/toast.svelte';
+import { getCastableYouTubeVideoId, smartTube } from './smarttube.svelte';
 
 const TV_A: TvDevice = {
   id: 'tv-1',
@@ -193,5 +195,285 @@ describe('SmartTubeStore', () => {
 
     await expect(playPromise).resolves.toBe(false);
     expect(smartTube.activePlayback).toBeNull();
+  });
+
+  it('getCastableYouTubeVideoId extracts video IDs and skips channel entries', () => {
+    expect(getCastableYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'video')).toBe(
+      'dQw4w9WgXcQ',
+    );
+    expect(getCastableYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ', null)).toBe('dQw4w9WgXcQ');
+    expect(
+      getCastableYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'channel'),
+    ).toBeNull();
+    expect(getCastableYouTubeVideoId('https://vimeo.com/123456', 'video')).toBeNull();
+  });
+
+  it('sends explicit start_seconds: 0 when requested and pauses active podcast audio on cast', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      ok: true,
+      video_id: 'dQw4w9WgXcQ',
+      playback: null,
+    });
+    const pauseSpy = vi.spyOn(player, 'pause').mockImplementation(() => {});
+    player.isPlaying = true;
+    try {
+      await smartTube.playVideo({
+        videoId: 'dQw4w9WgXcQ',
+        itemId: 'item-1',
+        title: 'Chapter Test',
+        startSeconds: 0,
+        duration: 600,
+      });
+      expect(postSpy).toHaveBeenCalledWith(
+        '/api/v1/tv/devices/tv-1/play',
+        expect.objectContaining({
+          video_id: 'dQw4w9WgXcQ',
+          item_id: 'item-1',
+          start_seconds: 0,
+        }),
+      );
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      player.isPlaying = false;
+    }
+  });
+
+  it('ignores stale overlapping playVideo on the same TV and flushes previous progress on video switch', async () => {
+    const postSpy = vi.spyOn(api, 'post');
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+
+    // Seed active playback on Video A at 30/100s
+    postSpy.mockResolvedValueOnce({
+      ok: true,
+      video_id: 'videoAAAAAA',
+      playback: { state: 'playing', video_id: 'videoAAAAAA', current_time: 30, duration: 100 },
+    });
+    await smartTube.playVideo({
+      videoId: 'videoAAAAAA',
+      itemId: 'item-A',
+      title: 'Video A',
+      duration: 100,
+    });
+
+    let resolveSlowB: ((val: unknown) => void) | null = null;
+    postSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlowB = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        video_id: 'videoCCCCCC',
+        playback: { state: 'playing', video_id: 'videoCCCCCC', current_time: 0, duration: 200 },
+      });
+
+    const slowB = smartTube.playVideo({
+      videoId: 'videoBBBBBB',
+      itemId: 'item-B',
+      title: 'Video B',
+      duration: 150,
+    });
+    const fastC = smartTube.playVideo({
+      videoId: 'videoCCCCCC',
+      itemId: 'item-C',
+      title: 'Video C',
+      duration: 200,
+    });
+    await expect(fastC).resolves.toBe(true);
+    // Switching from Video A to Video C flushes Video A's progress before overwriting activePlayback
+    expect(patchSpy).toHaveBeenCalledWith(
+      '/api/v1/items/item-A',
+      { read_progress: 0.3, progress_source: 'video' },
+      expect.objectContaining({ keepalive: false }),
+    );
+
+    resolveSlowB!({
+      ok: true,
+      video_id: 'videoBBBBBB',
+      playback: { state: 'playing', video_id: 'videoBBBBBB', current_time: 0, duration: 150 },
+    });
+    await expect(slowB).resolves.toBe(false);
+    expect(smartTube.activePlayback?.videoId).toBe('videoCCCCCC');
+  });
+
+  it('ignores mismatched or idle playback returned from play() and flushes progress on pause', async () => {
+    vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        ok: true,
+        video_id: 'videoBBBBBB',
+        // Stale Video A metadata must be ignored
+        playback: { state: 'playing', video_id: 'videoAAAAAA', current_time: 90, duration: 600 },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        playback: null,
+      });
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+
+    await smartTube.playVideo({
+      videoId: 'videoBBBBBB',
+      itemId: 'item-B',
+      title: 'Video B',
+      startSeconds: 45,
+      duration: 300,
+    });
+    expect(smartTube.activePlayback?.videoId).toBe('videoBBBBBB');
+    expect(smartTube.activePlayback?.currentTime).toBe(45);
+    expect(smartTube.activePlayback?.duration).toBe(300);
+
+    await smartTube.control('pause');
+    expect(patchSpy).toHaveBeenCalledWith(
+      '/api/v1/items/item-B',
+      { read_progress: 0.15, progress_source: 'video' },
+      expect.objectContaining({ keepalive: false }),
+    );
+  });
+
+  it('resolveLink & handleYouTubeLinkClick intercept unmodified left-clicks, skip channels & modified clicks, and respect preferServerResume', () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      ok: true,
+      video_id: 'dQw4w9WgXcQ',
+      playback: null,
+    });
+
+    const channelLink = smartTube.resolveLink({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      kind: 'channel',
+      title: 'Channel',
+    });
+    expect(channelLink.canCast).toBe(false);
+    expect(channelLink.onclick).toBeUndefined();
+
+    const videoLink = smartTube.resolveLink({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      kind: 'video',
+      itemId: 'item-sim',
+      title: 'Simulcast Video',
+      readProgress: 0.1,
+      duration: 1000,
+      preferServerResume: true,
+    });
+    expect(videoLink.canCast).toBe(true);
+
+    const makeClickEvent = (overrides: Partial<MouseEvent> = {}) => {
+      const ev = {
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        button: 0,
+        defaultPrevented: false,
+        preventDefault() {
+          ev.defaultPrevented = true;
+        },
+        ...overrides,
+      };
+      return ev as unknown as MouseEvent;
+    };
+
+    // Modified click (metaKey) is not prevented
+    const modEvent = makeClickEvent({ metaKey: true });
+    videoLink.onclick?.(modEvent);
+    expect(modEvent.defaultPrevented).toBe(false);
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Unmodified primary click casts and omits start_seconds so server resolves group_progress
+    const leftEvent = makeClickEvent();
+    videoLink.onclick?.(leftEvent);
+    expect(leftEvent.defaultPrevented).toBe(true);
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/v1/tv/devices/tv-1/play',
+      expect.objectContaining({
+        video_id: 'dQw4w9WgXcQ',
+        item_id: 'item-sim',
+        start_seconds: undefined,
+      }),
+    );
+  });
+
+  it('ignores in-flight control, poll, and superseded playVideo errors after a newer cast starts', async () => {
+    const postSpy = vi.spyOn(api, 'post');
+    const getSpy = vi.spyOn(api, 'get');
+    const toastSpy = vi.spyOn(toast, 'show');
+
+    // Start Video A
+    postSpy.mockResolvedValueOnce({
+      ok: true,
+      video_id: 'videoAAAAAA',
+      playback: { state: 'playing', video_id: 'videoAAAAAA', current_time: 10, duration: 200 },
+    });
+    await smartTube.playVideo({
+      videoId: 'videoAAAAAA',
+      itemId: 'item-A',
+      title: 'Video A',
+      duration: 200,
+    });
+
+    let rejectControl: ((err: unknown) => void) | null = null;
+    let resolvePoll: ((val: unknown) => void) | null = null;
+    let rejectStalePlay: ((err: unknown) => void) | null = null;
+
+    postSpy.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectControl = reject;
+        }),
+    );
+    const controlPromise = smartTube.control('pause');
+
+    getSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePoll = resolve;
+        }),
+    );
+    const statusPromise = smartTube.refreshStatus(TV_A.id);
+
+    // Start superseded Video B (slow failing), then immediately cast Video C (succeeds)
+    postSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStalePlay = reject;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        video_id: 'videoCCCCCC',
+        playback: { state: 'playing', video_id: 'videoCCCCCC', current_time: 5, duration: 300 },
+      });
+
+    const stalePlayB = smartTube.playVideo({
+      videoId: 'videoBBBBBB',
+      itemId: 'item-B',
+      title: 'Video B',
+      duration: 150,
+    });
+    const castC = smartTube.playVideo({
+      videoId: 'videoCCCCCC',
+      itemId: 'item-C',
+      title: 'Video C',
+      duration: 300,
+    });
+    await expect(castC).resolves.toBe(true);
+    toastSpy.mockClear();
+
+    // Settle all three stale operations from before castC
+    rejectControl!(new Error('stale pause failed'));
+    await controlPromise;
+    resolvePoll!({
+      online: true,
+      playback: { state: 'paused', video_id: 'videoAAAAAA', current_time: 12, duration: 200 },
+    });
+    await statusPromise;
+    rejectStalePlay!(new Error('stale cast failed'));
+    await expect(stalePlayB).resolves.toBe(false);
+
+    // Active playback remains Video C (playing) and no stale error toast fired
+    expect(smartTube.activePlayback?.videoId).toBe('videoCCCCCC');
+    expect(smartTube.activePlayback?.state).toBe('playing');
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.any(String), { isError: true });
   });
 });

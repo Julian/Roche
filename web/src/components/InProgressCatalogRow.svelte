@@ -10,10 +10,10 @@
   import { distinctFeedTitle } from '../lib/utils/textSearch';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
-  import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     entry: CatalogEntry;
@@ -154,7 +154,8 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={handleVideoPrimaryClick}
         >
-          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
+            />{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
         </a>
         {#if finishedRankTarget}
           <span class="badge badge-finished">{meta.isVideo ? '✓ Watched' : '✓ Finished'}</span>
@@ -181,7 +182,7 @@
         <span class="byline-item">Started {formatShortDate(ts)}</span>
         {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
           <a
-            class="catalog-meta-link"
+            class="meta-details-link catalog-meta-link"
             href={meta.detailsHref}
             aria-label={`Details for ${meta.plainTitle}`}
           >

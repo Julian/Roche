@@ -94,11 +94,11 @@ private fun GenericCatalogDetailSections(
     val entry = model.entry
     val listsSection: @Composable () -> Unit = {
         CatalogListsSection(
-            model.appearances,
-            model.wikiUrl,
-            entry.url,
-            openList,
-            onOpenExternalUrl,
+            appearances = model.appearances,
+            wikiUrl = model.wikiUrl,
+            externalUrl = entry.url,
+            onOpenList = openList,
+            onOpenExternalUrl = onOpenExternalUrl,
         )
     }
     val diarySection: @Composable () -> Unit = {

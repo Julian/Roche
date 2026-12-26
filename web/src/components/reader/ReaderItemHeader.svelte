@@ -52,6 +52,7 @@
     onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
     onUnlinkSource: (entryId: string, sourceLabel: string) => void | Promise<void>;
     onSplitEntry: () => void | Promise<void>;
+    onBeforeCastLinkedSource?: () => void;
   }
 
   let {
@@ -94,6 +95,7 @@
     onOpenLinkModal,
     onUnlinkSource,
     onSplitEntry,
+    onBeforeCastLinkedSource,
   }: Props = $props();
 </script>
 
@@ -185,7 +187,7 @@
         <MathTitle
           html={displayTitlePlain !== undefined ? displayTitleHtml : data.title_html}
           text={displayTitlePlain ?? data.title_plain}
-        />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+        />{#if meta.isPrimaryTitleYouTube && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
       </a>
     {:else}
       <MathTitle
@@ -201,11 +203,13 @@
         sources={meta.linkedSources}
         currentFeedId={data.feed?.id ?? data.detail.feed_id}
         currentFaviconCandidates={data.favicon_candidates}
+        groupProgress={meta.effectiveProgress}
         canLinkMore={meta.canLinkMoreSources}
         busy={linkBusy}
         {onUnlinkSource}
         {onSplitEntry}
         {onOpenLinkModal}
+        onBeforeCast={onBeforeCastLinkedSource}
       />
     {:else if data.feed && meta.feedLabelText}
       <a

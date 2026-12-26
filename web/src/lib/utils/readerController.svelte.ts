@@ -651,18 +651,6 @@ export class ReaderController {
     }
   }
 
-  #pauseActiveGroupAudio(): void {
-    if (!this.data || !player.isPlaying || !player.track) return;
-    const playingId = player.track.itemId;
-    const isGroupTrack =
-      playingId === this.data.detail.id ||
-      playingId === this.meta.audioEntryId ||
-      this.data.linked_sources.some((s) => s.entry_id === playingId);
-    if (isGroupTrack) {
-      player.pause();
-    }
-  }
-
   handlePlayNextInQueue = async (): Promise<void> => {
     if (!this.data || this.audioQueueBusy) return;
     const targetId = this.meta.audioEntryId ?? this.data.detail.id;
@@ -887,11 +875,23 @@ export class ReaderController {
     });
   };
 
-  castCurrentVideo = (): void => {
+  castCurrentVideo = (startSeconds?: number): void => {
     if (!this.data) return;
-    if (smartTube.tryPlayUrl(buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName))) {
-      this.#pauseActiveGroupAudio();
+    if (typeof startSeconds === 'number' && Number.isFinite(startSeconds) && startSeconds >= 0) {
+      const videoId = this.meta.youtubeVideoId;
+      if (!videoId || !smartTube.activeDevice) return;
+      void smartTube.playVideo({
+        videoId,
+        itemId: this.meta.videoEntryId ?? this.data.detail.id,
+        title: this.data.title_plain,
+        channel: this.meta.videoChannelName,
+        startSeconds,
+        duration:
+          this.data.video_source?.duration ?? (this.meta.isVideo ? this.data.detail.duration : null),
+      });
+      return;
     }
+    smartTube.tryPlayUrl(buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName));
   };
 
   queueCurrentVideoOnTv = (): void => {
@@ -910,9 +910,6 @@ export class ReaderController {
       e,
       buildSmartTubeVideoTarget(this.data, this.meta.videoChannelName),
     );
-    if (e.defaultPrevented) {
-      this.#pauseActiveGroupAudio();
-    }
   };
 
   handleAudioAutoFinished = (finishedId: string): void => {

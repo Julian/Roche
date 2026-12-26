@@ -16,9 +16,9 @@
   } from '../lib/utils/viewMode';
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
-  import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     rows: RankedEntryRow[];
@@ -96,8 +96,8 @@
     } else if (opts.inProgressBadge) {
       parts.push(opts.inProgressBadge);
     }
-    if (opts.canCastTv && smartTube.activeDevice?.name) {
-      parts.push(`casts to ${smartTube.activeDevice.name}`);
+    if (opts.canCastTv) {
+      parts.push(`casts to ${smartTube.activeDeviceLabel}`);
     } else if (opts.opensExternally) {
       parts.push('opens in new tab');
     }
@@ -204,10 +204,8 @@
             rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
             onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
           >
-            <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
-                class="tv-cast-mark"
-                aria-hidden="true"><Icons name="tv" /></span
-              ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span
+            <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
+              />{:else if meta.opensExternally}<span
                 class="ext-link-mark"
                 aria-hidden="true">↗</span
               ><span class="sr-only"> (opens in new tab)</span>{/if}
@@ -340,7 +338,9 @@
 
           <div class="visual-gallery-scrim" aria-hidden="true">
             <span class="visual-scrim-title">
-              <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />
+              <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
+                  variant="scrim"
+                />{/if}
             </span>
             <span class="visual-scrim-meta">
               {#if showPriorityRank}

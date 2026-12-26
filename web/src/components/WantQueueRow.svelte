@@ -9,10 +9,10 @@
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
-  import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     row: RankedEntryRow;
@@ -121,10 +121,8 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
         >
-          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<span
-              class="tv-cast-mark"
-              aria-hidden="true"><Icons name="tv" /></span
-            ><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else if meta.opensExternally}<span
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
+            />{:else if meta.opensExternally}<span
               class="ext-link-mark"
               aria-hidden="true">↗</span
             ><span class="sr-only"> (opens in new tab)</span>{/if}
@@ -167,7 +165,7 @@
         {/if}
         {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
           <a
-            class="queue-meta-link"
+            class="meta-details-link queue-meta-link"
             href={meta.detailsHref}
             aria-label={`Details for ${meta.plainTitle}`}
           >

@@ -40,6 +40,7 @@ import com.grayvines.roche.ui.catalog.resolveMusicLaunchAction
 import com.grayvines.roche.ui.components.CastHeaderController
 import com.grayvines.roche.ui.components.LocalCastHeaderController
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.diary.DiaryScreen
 import com.grayvines.roche.ui.diary.diaryViewScopeKey
 import com.grayvines.roche.ui.feeds.FeedsAndTagsTabContent
@@ -147,6 +148,7 @@ fun MainScreen(
     CompositionLocalProvider(
         LocalIsAudioActuallyPlaying provides isAudioPlaying,
         LocalCastHeaderController provides castHeader,
+        LocalSmartTubeConnected provides smartTubeState.isConnected,
         LocalOnOpenVideo provides callbacks.onOpenVideo,
     ) {
         MainScreenBody(
@@ -405,6 +407,8 @@ private fun BoardReaderEntry(
         boardId = key.boardId,
         externalId = key.externalId,
         boardsStateFlow = stateEnv.slicesProvider().boardsState,
+        isSmartTubeConnected = stateEnv.smartTubeStateProvider().isConnected,
+        onOpenVideo = callbacks.onOpenVideo,
         onAction = callbacks.onAction,
         onShareLink = callbacks.onShareLink,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,
@@ -473,6 +477,7 @@ private fun rememberCastHeaderController(
         castState.isConnected,
         castState.connectedDeviceName,
         smartTubeState.isConnected,
+        smartTubeState.isCastingVideo,
         smartTubeState.connectedDevice?.name,
         onAction,
     ) {
@@ -485,6 +490,7 @@ private fun rememberCastHeaderController(
             isConnected = connectedNames.isNotEmpty(),
             connectedSummary = connectedNames.joinToString(" & ").ifBlank { null },
             onOpenCastPicker = { onAction(MainAction.OpenCastPicker) },
+            isActivelyCasting = castState.isConnected || smartTubeState.isCastingVideo,
         )
     }
 

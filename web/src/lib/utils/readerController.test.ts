@@ -811,7 +811,7 @@ describe('ReaderController', () => {
     expect(readerSpy).toHaveBeenCalledTimes(5);
   });
 
-  it('pauses active local audio for the same linked group when casting video to SmartTube', () => {
+  it('delegates SmartTube video casting without synchronously pausing local audio before cast succeeds', () => {
     const ctrl = new ReaderController();
     ctrl.data = makePayload({
       detail: makeDetail({ id: 'pod-1', content_type: 'audio', entry_kind: 'podcast_episode' }),
@@ -843,14 +843,14 @@ describe('ReaderController', () => {
     const pauseSpy = vi.spyOn(player, 'pause').mockImplementation(() => {});
     const tryPlaySpy = vi.spyOn(smartTube, 'tryPlayUrl').mockReturnValue(true);
 
-    // Unrelated track keeps playing
+    // Local audio (including same linked group) is paused by smartTube.playVideo only after cast succeeds
     player.track = {
-      itemId: 'other-episode',
-      feedId: 'other-feed',
-      title: 'Other',
+      itemId: 'pod-1',
+      feedId: 'pod-feed',
+      title: 'Episode',
       titleHtml: null,
-      feed: 'Other',
-      src: '/api/v1/items/other-episode/audio',
+      feed: 'Podcast',
+      src: '/api/v1/items/pod-1/audio',
       audioUrl: null,
       artworkUrl: null,
       currentTime: 10,
@@ -861,11 +861,6 @@ describe('ReaderController', () => {
     ctrl.castCurrentVideo();
     expect(tryPlaySpy).toHaveBeenCalledTimes(1);
     expect(pauseSpy).not.toHaveBeenCalled();
-
-    // Same linked group audio pauses when casting starts
-    player.track = { ...player.track, itemId: 'pod-1' };
-    ctrl.castCurrentVideo();
-    expect(pauseSpy).toHaveBeenCalledTimes(1);
 
     // Clean up player singleton state
     player.track = null;

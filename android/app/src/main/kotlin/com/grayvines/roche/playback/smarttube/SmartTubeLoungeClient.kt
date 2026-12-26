@@ -41,14 +41,44 @@ private const val MAX_VOLUME = 100
 private const val MAX_PLAYBACK_SECONDS = 1_000_000.0
 private const val LOUNGE_SECONDS_INT_EPSILON = 1e-6
 private const val MAX_LOUNGE_RESPONSE_BYTES = 256 * 1024
+private const val MAX_TV_NAME_CHARS = 120
+private const val PARAM_LOUNGE_TOKEN = "lounge_token"
 
-internal class SmartTubeUserException(
+internal open class SmartTubeUserException(
     val userMessage: String,
     cause: Throwable? = null,
 ) : IOException(userMessage, cause)
 
+internal class SmartTubeScreenDisconnectedException :
+    SmartTubeUserException("TV is offline or disconnected")
+
 internal fun sanitizeSmartTubeError(err: Throwable?, fallback: String): String =
     if (err is SmartTubeUserException) err.userMessage else fallback
+
+internal fun sanitizeCustomTvName(raw: String?): String? =
+    raw?.filterNot { it.isISOControl() }
+        ?.trim()
+        ?.take(MAX_TV_NAME_CHARS)
+        ?.takeIf { it.isNotEmpty() }
+
+private sealed interface BindSessionOutcome {
+    data class Bound(
+        val session: LoungeBindSession,
+        val state: ParsedLoungeBindState,
+    ) : BindSessionOutcome
+
+    data object ScreenDisconnected : BindSessionOutcome
+
+    data object RetryableAuthFailure : BindSessionOutcome
+}
+
+private sealed interface CommandSessionOutcome {
+    data class Succeeded(val state: ParsedLoungeBindState) : CommandSessionOutcome
+
+    data object ScreenDisconnected : CommandSessionOutcome
+
+    data object RetryableAuthFailure : CommandSessionOutcome
+}
 
 internal data class LoungeCommandResult(
     val device: PairedSmartTubeDevice,
@@ -79,7 +109,7 @@ internal class SmartTubeLoungeClient(
         val parsed =
             SmartTubeLoungeParser.parseGetScreenResponse(response.body, nowMs = clockMs())
                 ?: throw SmartTubeUserException("TV code was rejected or expired")
-        val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: parsed.name
+        val resolvedName = sanitizeCustomTvName(customName) ?: parsed.name
         return PairedSmartTubeDevice(
             id = "st-${parsed.screenId}",
             name = resolvedName,
@@ -100,14 +130,43 @@ internal class SmartTubeLoungeClient(
         val response =
             postForm(
                 url = GET_AVAILABILITY_URL,
-                formParams = mapOf("lounge_token" to loungeToken),
+                formParams = mapOf(PARAM_LOUNGE_TOKEN to loungeToken),
             )
-        if (response.statusCode !in HTTP_OK_MIN..HTTP_OK_MAX) return false
-        return SmartTubeLoungeParser.parseAvailabilityResponse(
-            body = response.body,
-            expectedScreenId = screenId,
-        )
+        return response.statusCode in HTTP_OK_MIN..HTTP_OK_MAX &&
+            SmartTubeLoungeParser.parseAvailabilityResponse(
+                body = response.body,
+                expectedScreenId = screenId,
+            )
     }
+
+    suspend fun checkAvailability(
+        device: PairedSmartTubeDevice,
+        onTokenRefreshed: (suspend (PairedSmartTubeDevice) -> Unit)? = null,
+    ): Pair<PairedSmartTubeDevice, Boolean> =
+        screenMutex(device.screenId).withLock {
+            var effective = ensureFreshTokenLocked(device, onTokenRefreshed)
+            var response =
+                postForm(
+                    url = GET_AVAILABILITY_URL,
+                    formParams = mapOf(PARAM_LOUNGE_TOKEN to effective.loungeToken),
+                )
+            if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) {
+                effective = refreshTokenLocked(effective)
+                onTokenRefreshed?.invoke(effective)
+                response =
+                    postForm(
+                        url = GET_AVAILABILITY_URL,
+                        formParams = mapOf(PARAM_LOUNGE_TOKEN to effective.loungeToken),
+                    )
+            }
+            val online =
+                response.statusCode in HTTP_OK_MIN..HTTP_OK_MAX &&
+                    SmartTubeLoungeParser.parseAvailabilityResponse(
+                        body = response.body,
+                        expectedScreenId = effective.screenId,
+                    )
+            effective to online
+        }
 
     suspend fun fetchNowPlaying(
         device: PairedSmartTubeDevice,
@@ -115,20 +174,37 @@ internal class SmartTubeLoungeClient(
     ): LoungeCommandResult =
         screenMutex(device.screenId).withLock {
             var effectiveDevice = ensureFreshTokenLocked(device, onTokenRefreshed)
-            val firstBind = bindFreshSessionOrNullLocked(effectiveDevice)
-            if (firstBind != null) {
-                LoungeCommandResult(
-                    device = effectiveDevice,
-                    bindState = firstBind.second,
-                )
-            } else {
-                effectiveDevice = refreshTokenLocked(effectiveDevice)
-                onTokenRefreshed?.invoke(effectiveDevice)
-                val retryBind =
-                    bindFreshSessionOrNullLocked(effectiveDevice)
-                        ?: throw SmartTubeUserException("Could not reach TV")
-                LoungeCommandResult(device = effectiveDevice, bindState = retryBind.second)
+            when (val firstBind = bindFreshSessionLocked(effectiveDevice)) {
+                is BindSessionOutcome.Bound -> {
+                    LoungeCommandResult(device = effectiveDevice, bindState = firstBind.state)
+                }
+                BindSessionOutcome.ScreenDisconnected -> {
+                    LoungeCommandResult(
+                        device = effectiveDevice,
+                        bindState = ParsedLoungeBindState(screenDisconnected = true),
+                    )
+                }
+                BindSessionOutcome.RetryableAuthFailure -> {
+                    effectiveDevice = refreshTokenLocked(effectiveDevice)
+                    onTokenRefreshed?.invoke(effectiveDevice)
+                    retryFetchNowPlayingLocked(effectiveDevice)
+                }
             }
+        }
+
+    private suspend fun retryFetchNowPlayingLocked(
+        device: PairedSmartTubeDevice
+    ): LoungeCommandResult =
+        when (val retryBind = bindFreshSessionLocked(device)) {
+            is BindSessionOutcome.Bound ->
+                LoungeCommandResult(device = device, bindState = retryBind.state)
+            BindSessionOutcome.ScreenDisconnected ->
+                LoungeCommandResult(
+                    device = device,
+                    bindState = ParsedLoungeBindState(screenDisconnected = true),
+                )
+            BindSessionOutcome.RetryableAuthFailure ->
+                throw SmartTubeUserException("Could not reach TV")
         }
 
     suspend fun bindAndSendCommand(
@@ -139,19 +215,38 @@ internal class SmartTubeLoungeClient(
     ): LoungeCommandResult =
         screenMutex(device.screenId).withLock {
             var effectiveDevice = ensureFreshTokenLocked(device, onTokenRefreshed)
-            val firstAttempt = executeCommandOnSessionLocked(effectiveDevice, command, params)
-            if (firstAttempt != null) {
-                LoungeCommandResult(
-                    device = effectiveDevice,
-                    bindState = firstAttempt,
-                )
-            } else {
-                effectiveDevice = refreshTokenLocked(effectiveDevice)
-                onTokenRefreshed?.invoke(effectiveDevice)
-                val retryState =
-                    executeCommandOnSessionLocked(effectiveDevice, command, params)
-                        ?: throw SmartTubeUserException("TV could not run command")
-                LoungeCommandResult(device = effectiveDevice, bindState = retryState)
+            when (
+                val firstAttempt = executeCommandOnSessionLocked(effectiveDevice, command, params)
+            ) {
+                is CommandSessionOutcome.Succeeded -> {
+                    LoungeCommandResult(device = effectiveDevice, bindState = firstAttempt.state)
+                }
+                CommandSessionOutcome.ScreenDisconnected -> {
+                    throw SmartTubeScreenDisconnectedException()
+                }
+                CommandSessionOutcome.RetryableAuthFailure -> {
+                    effectiveDevice = refreshTokenLocked(effectiveDevice)
+                    onTokenRefreshed?.invoke(effectiveDevice)
+                    retryCommandLocked(effectiveDevice, command, params)
+                }
+            }
+        }
+
+    private suspend fun retryCommandLocked(
+        device: PairedSmartTubeDevice,
+        command: String,
+        params: Map<String, String>,
+    ): LoungeCommandResult =
+        when (val retryAttempt = executeCommandOnSessionLocked(device, command, params)) {
+            is CommandSessionOutcome.Succeeded -> {
+                LoungeCommandResult(device = device, bindState = retryAttempt.state)
+            }
+            CommandSessionOutcome.ScreenDisconnected -> {
+                throw SmartTubeScreenDisconnectedException()
+            }
+            CommandSessionOutcome.RetryableAuthFailure -> {
+                sessionsByScreenId.remove(device.screenId)
+                throw SmartTubeUserException("TV could not run command")
             }
         }
 
@@ -197,28 +292,53 @@ internal class SmartTubeLoungeClient(
         device: PairedSmartTubeDevice,
         command: String,
         params: Map<String, String>,
-    ): ParsedLoungeBindState? {
+    ): CommandSessionOutcome {
+        val cached = sessionsByScreenId[device.screenId]
         val session =
-            sessionsByScreenId[device.screenId]
-                ?: bindFreshSessionOrNullLocked(device)?.first
-                ?: return null
-        val query = buildBoundQueryParams(clientId, session, session.nextRid())
-        val form = buildCommandForm(session.nextOfs(), command, params)
+            if (cached != null) {
+                cached
+            } else {
+                when (val bound = bindFreshSessionLocked(device)) {
+                    is BindSessionOutcome.Bound -> bound.session
+                    BindSessionOutcome.ScreenDisconnected ->
+                        return CommandSessionOutcome.ScreenDisconnected
+                    BindSessionOutcome.RetryableAuthFailure ->
+                        return CommandSessionOutcome.RetryableAuthFailure
+                }
+            }
+        return postCommandOnBoundSessionLocked(device, session, command, params)
+    }
+
+    private suspend fun postCommandOnBoundSessionLocked(
+        device: PairedSmartTubeDevice,
+        session: LoungeBindSession,
+        command: String,
+        params: Map<String, String>,
+    ): CommandSessionOutcome {
+        val query = buildBoundQueryParams(clientId, session, session.peekRid())
+        val form = buildCommandForm(session.peekOfs(), command, params)
         val response =
             postForm(
                 url = "$BIND_URL?$query",
                 formParams = form,
                 loungeTokenHeader = device.loungeToken,
             )
-        if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) return null
+        if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) {
+            sessionsByScreenId.remove(device.screenId)
+            return CommandSessionOutcome.RetryableAuthFailure
+        }
         ensureSuccessStatus(response, "TV command failed")
         val parsed = SmartTubeLoungeParser.parseLoungeBindChunks(response.body)
-        return if (parsed.screenDisconnected) null else parsed
+        return if (parsed.screenDisconnected) {
+            sessionsByScreenId.remove(device.screenId)
+            CommandSessionOutcome.ScreenDisconnected
+        } else {
+            session.commitCommand(newSid = parsed.sid, newGSessionId = parsed.gSessionId)
+            CommandSessionOutcome.Succeeded(parsed)
+        }
     }
 
-    private suspend fun bindFreshSessionOrNullLocked(
-        device: PairedSmartTubeDevice
-    ): Pair<LoungeBindSession, ParsedLoungeBindState>? {
+    private suspend fun bindFreshSessionLocked(device: PairedSmartTubeDevice): BindSessionOutcome {
         val query = buildInitialBindQueryParams(clientId, INITIAL_RID)
         val response =
             postForm(
@@ -226,17 +346,25 @@ internal class SmartTubeLoungeClient(
                 formParams = mapOf("count" to "0"),
                 loungeTokenHeader = device.loungeToken,
             )
-        if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) return null
+        if (response.statusCode in RETRYABLE_AUTH_STATUS_CODES) {
+            sessionsByScreenId.remove(device.screenId)
+            return BindSessionOutcome.RetryableAuthFailure
+        }
         ensureSuccessStatus(response, "Could not connect to TV")
         val parsed = SmartTubeLoungeParser.parseLoungeBindChunks(response.body)
+        if (parsed.screenDisconnected) {
+            sessionsByScreenId.remove(device.screenId)
+            return BindSessionOutcome.ScreenDisconnected
+        }
         val sid = parsed.sid
         val gSessionId = parsed.gSessionId
         return if (sid != null && gSessionId != null) {
             val session = LoungeBindSession(sid = sid, gSessionId = gSessionId)
             sessionsByScreenId[device.screenId] = session
-            session to parsed
+            BindSessionOutcome.Bound(session, parsed)
         } else {
-            null
+            sessionsByScreenId.remove(device.screenId)
+            BindSessionOutcome.RetryableAuthFailure
         }
     }
 
@@ -280,6 +408,7 @@ internal class SmartTubeLoungeClient(
         internal fun setPlaylistParams(videoId: String, startSeconds: Double): Map<String, String> =
             linkedMapOf(
                 "videoId" to videoId,
+                "videoIds" to videoId,
                 "currentTime" to formatLoungeSeconds(startSeconds),
                 "currentIndex" to "0",
                 "listId" to "",
@@ -308,13 +437,29 @@ internal class SmartTubeLoungeClient(
     }
 }
 
-internal class LoungeBindSession(val sid: String, val gSessionId: String) {
+internal class LoungeBindSession(sid: String, gSessionId: String) {
+    @Volatile
+    var sid: String = sid
+        private set
+
+    @Volatile
+    var gSessionId: String = gSessionId
+        private set
+
     private var rid: Int = INITIAL_RID + 1
     private var ofs: Int = 0
 
-    @Synchronized fun nextRid(): Int = rid++
+    @Synchronized fun peekRid(): Int = rid
 
-    @Synchronized fun nextOfs(): Int = ofs++
+    @Synchronized fun peekOfs(): Int = ofs
+
+    @Synchronized
+    fun commitCommand(newSid: String? = null, newGSessionId: String? = null) {
+        rid++
+        ofs++
+        if (!newSid.isNullOrBlank()) sid = newSid
+        if (!newGSessionId.isNullOrBlank()) gSessionId = newGSessionId
+    }
 
     override fun toString(): String = "LoungeBindSession(sid=<redacted>, gSessionId=<redacted>)"
 }
@@ -328,6 +473,8 @@ internal fun buildInitialBindQueryParams(clientId: String, rid: Int): String =
             "mdx-version" to "3",
             "VER" to "8",
             "v" to "2",
+            "t" to "1",
+            "ui" to "1",
             "RID" to rid.toString(),
             "CVER" to "1",
             "app" to "youtube-desktop",
@@ -347,9 +494,9 @@ internal fun buildBoundQueryParams(
             "mdx-version" to "3",
             "VER" to "8",
             "v" to "2",
+            "t" to "1",
             "SID" to session.sid,
             "RID" to rid.toString(),
-            "AID" to "0",
             "gsessionid" to session.gSessionId,
             "CVER" to "1",
             "app" to "youtube-desktop",

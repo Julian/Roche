@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { ReaderLinkedSource } from '../../lib/api/types';
+  import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import { safeHttpHref } from '../../lib/utils/format';
   import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
@@ -19,27 +20,32 @@
   import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
   import CollapsibleThumb from '../CollapsibleThumb.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
+  import Icons from '../Icons.svelte';
 
   interface Props {
     sources: ReaderLinkedSource[];
     currentFeedId: string | null;
     currentFaviconCandidates: readonly string[];
+    groupProgress?: number | null;
     canLinkMore: boolean;
     busy: boolean;
     onUnlinkSource: (entryId: string, sourceLabel: string) => void | Promise<void>;
     onSplitEntry: () => void | Promise<void>;
     onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
+    onBeforeCast?: () => void;
   }
 
   let {
     sources,
     currentFeedId,
     currentFaviconCandidates,
+    groupProgress = null,
     canLinkMore,
     busy,
     onUnlinkSource,
     onSplitEntry,
     onOpenLinkModal,
+    onBeforeCast,
   }: Props = $props();
 
   let popoverEl = $state<HTMLElement | null>(null);
@@ -93,6 +99,16 @@
     {@const formatTag = linkedSourceFormatTag(src)}
     {@const showFormatHint = hasDuplicateLinkedSourceLabel(sources, src)}
     {@const extHref = safeHttpHref(src.url)}
+    {@const tvLink = smartTube.resolveLink({
+      url: src.url,
+      kind: src.entry_kind,
+      itemId: src.entry_id,
+      title: src.title,
+      channel: label,
+      readProgress: groupProgress,
+      duration: src.duration,
+    })}
+    {@const tvLabel = tvLink.deviceName?.trim() || 'TV'}
     {@const pillFavicons =
       src.favicon_candidates.length > 0
         ? src.favicon_candidates
@@ -136,12 +152,24 @@
         <a
           class="linked-source-ext"
           href={extHref}
-          target="_blank"
+          target={tvLink.canCast ? undefined : '_blank'}
           rel="noopener noreferrer"
-          title={`Open ${accessibleLabel}`}
-          aria-label={`Open ${accessibleLabel} source (opens in new tab)`}
+          title={tvLink.canCast ? `Cast ${accessibleLabel} to ${tvLabel}` : `Open ${accessibleLabel}`}
+          aria-label={tvLink.canCast
+            ? `Cast ${accessibleLabel} to ${tvLabel}`
+            : `Open ${accessibleLabel} source (opens in new tab)`}
+          onclick={tvLink.onclick
+            ? (e) => {
+                tvLink.onclick?.(e);
+                if (e.defaultPrevented) onBeforeCast?.();
+              }
+            : undefined}
         >
-          <span aria-hidden="true">↗</span>
+          {#if tvLink.canCast}
+            <Icons name="tv" size={12} />
+          {:else}
+            <span aria-hidden="true">↗</span>
+          {/if}
         </a>
       {/if}
     </span>
@@ -205,6 +233,16 @@
           {@const dur = formatLinkedSourceDuration(src)}
           {@const originLabel = linkedSourceOriginLabel(src.link_origin)}
           {@const extHref = safeHttpHref(src.url)}
+          {@const tvLink = smartTube.resolveLink({
+            url: src.url,
+            kind: src.entry_kind,
+            itemId: src.entry_id,
+            title: src.title,
+            channel: label,
+            readProgress: groupProgress,
+            duration: src.duration,
+          })}
+          {@const tvLabel = tvLink.deviceName?.trim() || 'TV'}
           {@const rowFavicons =
             src.favicon_candidates.length > 0
               ? src.favicon_candidates
@@ -260,12 +298,28 @@
                 <a
                   class="btn btn-small btn-quiet"
                   href={extHref}
-                  target="_blank"
+                  target={tvLink.canCast ? undefined : '_blank'}
                   rel="noopener noreferrer"
-                  title={`Open ${accessibleLabel}`}
-                  aria-label={`Open ${accessibleLabel} source (opens in new tab)`}
+                  title={tvLink.canCast ? `Cast ${accessibleLabel} to ${tvLabel}` : `Open ${accessibleLabel}`}
+                  aria-label={tvLink.canCast
+                    ? `Cast ${accessibleLabel} to ${tvLabel}`
+                    : `Open ${accessibleLabel} source (opens in new tab)`}
+                  onclick={tvLink.onclick
+                    ? (e) => {
+                        tvLink.onclick?.(e);
+                        if (e.defaultPrevented) {
+                          popover.close(false);
+                          onBeforeCast?.();
+                        }
+                      }
+                    : undefined}
                 >
-                  ↗
+                  {#if tvLink.canCast}
+                    <Icons name="tv" size={13} />
+                    <span>Cast</span>
+                  {:else}
+                    ↗
+                  {/if}
                 </a>
               {/if}
               {#if !src.is_current}

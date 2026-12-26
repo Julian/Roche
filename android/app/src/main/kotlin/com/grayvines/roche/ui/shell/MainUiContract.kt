@@ -714,6 +714,7 @@ sealed interface MainAction {
         val boardId: String,
         val externalId: String,
         val item: BoardItemView,
+        val fromBoardReader: Boolean = false,
     ) : BoardUi
 
     data object CloseBoardStoryContextSheet : BoardUi
@@ -843,6 +844,8 @@ sealed interface MainAction {
     data class QueueVideoOnSmartTube(
         val url: String,
         val title: String = "",
+        val entryId: String? = null,
+        val channel: String? = null,
     ) : CastMutation
 
     data object SmartTubeTogglePlayPause : CastMutation

@@ -3,11 +3,14 @@ import {
   READER_AUTO_READ_THRESHOLD,
   type CatalogEntry,
 } from '../api/types';
-import type { CastableVideoTarget } from '../cast/smarttube.svelte';
+import {
+  getCastableYouTubeVideoId,
+  type CastableVideoTarget,
+} from '../cast/smarttube.svelte';
 import { isSubscribedPodcast, podcastEpisodesHref } from './entryDetail';
 import { formatClockDuration, formatShortDate } from './format';
 import { formatQueuedRelativeTime } from './queueFilter';
-import { externalOnlyVideoHref, extractYouTubeVideoId, isVideoItem } from './video';
+import { externalOnlyVideoHref, isVideoItem } from './video';
 
 export interface WantEntryMetaInput {
   entry: CatalogEntry;
@@ -58,7 +61,7 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
     : baseDetails;
   const isVideo = isVideoItem(entry);
   const extVideoHref = externalOnlyVideoHref(entry);
-  const ytVideoId = extractYouTubeVideoId(entry.url);
+  const ytVideoId = getCastableYouTubeVideoId(entry.url, entry.kind);
   const canCastTv = Boolean(input.hasActiveTvDevice && ytVideoId);
   const opensExternally = Boolean(extVideoHref);
   const primaryHref = isPodcastFeed
@@ -75,11 +78,13 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
   const inProgressFraction = input.inProgressFraction ?? 0;
   const tvCastTarget: CastableVideoTarget = {
     url: entry.url,
+    kind: entry.kind,
     itemId: input.isReader ? entry.id : null,
     title: input.castTitle ?? plainTitle,
     channel: entry.creators[0] ?? null,
     readProgress: input.inProgressFraction !== undefined ? inProgressFraction : undefined,
     duration: durationSeconds,
+    preferServerResume: Boolean(input.isReader),
   };
   const queuedTime = formatQueuedRelativeTime(input.addedAt ?? entry.created_at);
   const publishedLabel =

@@ -83,9 +83,13 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -500,6 +504,8 @@ private fun SearchResultsList(
                 sections.catalogTotalCount > sections.catalogMatches.size,
         onShowMore = onShowMoreCatalog,
     )
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = LocalOnOpenVideo.current
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag("search_results_list"),
@@ -509,6 +515,8 @@ private fun SearchResultsList(
             sections = sections,
             surfaceColor = colors.surface,
             borderColor = colors.border,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
             onSelectFeedsScope = onSelectFeedsScope,
             onAction = onAction,
         )
@@ -529,6 +537,8 @@ private fun LazyListScope.searchUpperMatchSections(
     sections: SearchUpperSectionsData,
     surfaceColor: Color,
     borderColor: Color,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
     onSelectFeedsScope: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
@@ -558,15 +568,28 @@ private fun LazyListScope.searchUpperMatchSections(
             totalCount = sections.catalogTotalCount,
             surfaceColor = surfaceColor,
             borderColor = borderColor,
-            onOpenEntry = {
-                onAction(resolveSearchCatalogOpenAction(it.entry, sections.state.subscribedFeedIds))
+            onOpenEntry = { match ->
+                openSearchCatalogMatch(
+                    entry = match.entry,
+                    readableEntryIds = sections.state.readableEntryIds,
+                    subscribedFeedIds = sections.state.subscribedFeedIds,
+                    isSmartTubeConnected = isSmartTubeConnected,
+                    onOpenVideo = onOpenVideo,
+                    onAction = onAction,
+                )
             },
             onLongPressEntry = { onAction(searchCatalogContextAction(it)) },
         )
     }
     if (sections.diaryMatches.isNotEmpty()) {
         item(key = "search_diary_section") {
-            SearchDiaryMatchesSection(sections.diaryMatches, sections.state, onAction)
+            SearchDiaryMatchesSection(
+                diaryMatches = sections.diaryMatches,
+                state = sections.state,
+                isSmartTubeConnected = isSmartTubeConnected,
+                onOpenVideo = onOpenVideo,
+                onAction = onAction,
+            )
         }
     }
 }
@@ -709,6 +732,8 @@ private fun SearchListMatchRow(
 private fun SearchDiaryMatchesSection(
     diaryMatches: List<DiaryEntryItem>,
     state: SearchUiState,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -733,12 +758,13 @@ private fun SearchDiaryMatchesSection(
                 SearchDiaryMatchRow(
                     log = log,
                     onClick = {
-                        onAction(
-                            resolveSearchDiaryOpenAction(
-                                log = log,
-                                readableEntryIds = state.readableEntryIds,
-                                subscribedFeedIds = state.subscribedFeedIds,
-                            )
+                        openSearchDiaryMatch(
+                            log = log,
+                            readableEntryIds = state.readableEntryIds,
+                            subscribedFeedIds = state.subscribedFeedIds,
+                            isSmartTubeConnected = isSmartTubeConnected,
+                            onOpenVideo = onOpenVideo,
+                            onAction = onAction,
                         )
                     },
                 )
@@ -1236,6 +1262,57 @@ private fun SearchQuickTagChip(
             )
         }
     }
+}
+
+internal fun openSearchCatalogMatch(
+    entry: CatalogEntryItem,
+    readableEntryIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
+    onAction: (MainAction) -> Unit,
+) {
+    val cleanUrl = entry.url?.trim()?.takeIf { it.isNotEmpty() }
+    if (
+        onOpenVideo != null &&
+            shouldCastVideoToSmartTube(isSmartTubeConnected, cleanUrl, entry.kind)
+    ) {
+        onOpenVideo(
+            SmartTubeVideoRequest(
+                entryId = entry.id.takeIf { it in readableEntryIds },
+                url = requireNotNull(cleanUrl),
+                title = entry.title,
+                channel = entry.creators.firstOrNull(),
+            )
+        )
+        return
+    }
+    onAction(resolveSearchCatalogOpenAction(entry, subscribedFeedIds))
+}
+
+internal fun openSearchDiaryMatch(
+    log: DiaryEntryItem,
+    readableEntryIds: Set<String>,
+    subscribedFeedIds: Set<String>,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
+    onAction: (MainAction) -> Unit,
+) {
+    val cleanUrl = log.url?.trim()?.takeIf { it.isNotEmpty() }
+    if (
+        onOpenVideo != null && shouldCastVideoToSmartTube(isSmartTubeConnected, cleanUrl, log.kind)
+    ) {
+        onOpenVideo(
+            SmartTubeVideoRequest(
+                entryId = log.entryId.takeIf { it in readableEntryIds },
+                url = requireNotNull(cleanUrl),
+                title = log.title,
+                channel = log.creators.firstOrNull(),
+            )
+        )
+        return
+    }
+    onAction(resolveSearchDiaryOpenAction(log, readableEntryIds, subscribedFeedIds))
 }
 
 internal fun resolveSearchCatalogOpenAction(

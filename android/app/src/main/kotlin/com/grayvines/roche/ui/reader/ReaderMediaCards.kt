@@ -57,6 +57,7 @@ import com.grayvines.roche.media.buildEntryImageModels
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.PlayPauseIcon
@@ -103,7 +104,8 @@ internal fun ReaderVideoHeroCard(
 ) {
     val externalUrl = entry.url.takeIf { it.isNotBlank() }
     val canCastYoutube =
-        isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
+        externalUrl != null &&
+            shouldCastVideoToSmartTube(isSmartTubeConnected, externalUrl, entry.entryKind)
     val baseHeroUrl = resolveVideoHeroThumbnailUrl(entry)
     val deArrow =
         rememberDeArrowUi(

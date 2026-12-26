@@ -295,6 +295,7 @@ private fun reduceBoardModalAction(
                             boardId = action.boardId,
                             externalId = action.externalId,
                             item = action.item,
+                            fromBoardReader = action.fromBoardReader,
                         )
                     )
             )

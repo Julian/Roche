@@ -526,7 +526,7 @@ private fun FullscreenPlayerTopBar(
         ) {
             RocheIconActionButton(
                 contentDescription =
-                    if (isCasting) "Casting to $castDeviceName" else "Cast to speaker or TV",
+                    if (isCasting) "Casting to $castDeviceName" else "Cast podcast audio",
                 outlined = false,
                 onClick = { onAction(MainAction.OpenCastPicker) },
                 modifier = Modifier.testTag("player_cast_btn"),

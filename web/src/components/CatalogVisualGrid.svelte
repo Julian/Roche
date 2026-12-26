@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow, TierLetter } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
@@ -15,6 +16,7 @@
   import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     rows: RankedEntryRow[];
@@ -33,6 +35,7 @@
     subscribedFeedIds?: ReadonlySet<string>;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
+    entryFeedTitles?: Record<string, string>;
     showRemove?: boolean;
     onRemove?: (entryId: string, title: string) => void;
   }
@@ -54,6 +57,7 @@
     subscribedFeedIds = new Set(),
     titleHtml = {},
     titlePlain = {},
+    entryFeedTitles = {},
     showRemove = false,
     onRemove,
   }: Props = $props();
@@ -61,7 +65,11 @@
   let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
   let tierGroups = $derived(groupByTier ? groupRowsByTier(rows) : null);
 
-  function buildGalleryAriaLabel(row: RankedEntryRow, plainTitle: string): string {
+  function buildGalleryAriaLabel(
+    row: RankedEntryRow,
+    plainTitle: string,
+    canCastTv: boolean,
+  ): string {
     const parts: string[] = [plainTitle];
     if (row.entry.creators.length > 0) {
       parts.push(row.entry.creators.join(', '));
@@ -71,6 +79,9 @@
     }
     if (rankedMode && !row.is_unranked) {
       parts.push(row.tier ? `#${row.rank} Tier ${row.tier}` : `#${row.rank}`);
+    }
+    if (canCastTv) {
+      parts.push(`casts to ${smartTube.activeDeviceLabel}`);
     }
     return parts.join(' — ');
   }
@@ -95,6 +106,14 @@
       {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
       {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
       {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
+      {@const tvLink = smartTube.resolveLink({
+        url: row.entry.url,
+        kind: row.entry.kind,
+        itemId: hasReader ? row.entry.id : null,
+        title: titlePlain[row.entry.id] ?? row.entry.title,
+        channel: row.entry.creators[0] ?? entryFeedTitles[row.entry.id] ?? null,
+        preferServerResume: hasReader,
+      })}
       {@const dearrowState = dearrow.resolve({
         url: row.entry.url,
         originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
@@ -123,6 +142,7 @@
             href={primaryHref}
             tabindex="-1"
             aria-hidden="true"
+            onclick={tvLink.onclick}
           >
             <ArtworkTileFrame
               src={dearrowState.thumbnailUrl}
@@ -138,8 +158,14 @@
 
           <div class="visual-grid-caption catalog-caption">
             <div class="catalog-title-row">
-              <a class="visual-grid-title catalog-title-link" href={primaryHref}>
-                <MathTitle html={resolvedTitleHtml} text={plainTitle} />
+              <a
+                class="visual-grid-title catalog-title-link"
+                href={primaryHref}
+                onclick={tvLink.onclick}
+              >
+                <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                    deviceName={tvLink.deviceName}
+                  />{/if}
               </a>
               {#if showRemove}
                 <button
@@ -171,17 +197,18 @@
                 </span>
               {/if}
 
-              {#if isPodcastFeed}
+              {#if isPodcastFeed || tvLink.canCast}
                 <a
-                  class="badge catalog-aux-link"
+                  class="badge aux-badge-link"
                   href={entryHref}
                   aria-label={`Details for ${plainTitle}`}
                 >
                   Details
                 </a>
-              {:else if hasReader}
+              {/if}
+              {#if hasReader}
                 <a
-                  class="badge catalog-aux-link"
+                  class="badge aux-badge-link"
                   href={`/reader/${encodeURIComponent(row.entry.id)}`}
                 >
                   Read →
@@ -209,14 +236,17 @@
             <a
               class="visual-gallery-cover-link catalog-gallery-cover-link"
               href={primaryHref}
-              aria-label={buildGalleryAriaLabel(row, plainTitle)}
+              aria-label={buildGalleryAriaLabel(row, plainTitle, tvLink.canCast)}
+              onclick={tvLink.onclick}
             >
               <span class="sr-only">{plainTitle}</span>
             </a>
 
             <div class="visual-gallery-scrim" aria-hidden="true">
               <span class="visual-scrim-title">
-                <MathTitle html={resolvedTitleHtml} text={plainTitle} />
+                <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                    variant="scrim"
+                  />{/if}
               </span>
               <span class="visual-scrim-meta">
                 {#if rankedMode && !row.is_unranked}
@@ -237,9 +267,9 @@
               </span>
             </div>
 
-            {#if isPodcastFeed || hasReader || showRemove}
+            {#if isPodcastFeed || hasReader || tvLink.canCast || showRemove}
               <div class="visual-gallery-actions catalog-gallery-actions">
-                {#if isPodcastFeed}
+                {#if isPodcastFeed || tvLink.canCast}
                   <a
                     class="art-overlay-btn"
                     href={entryHref}
@@ -247,7 +277,8 @@
                   >
                     Details
                   </a>
-                {:else if hasReader}
+                {/if}
+                {#if hasReader}
                   <a
                     class="art-overlay-btn"
                     href={`/reader/${encodeURIComponent(row.entry.id)}`}
@@ -354,25 +385,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .catalog-aux-link {
-    min-height: 24px;
-    text-decoration: none;
-    flex-shrink: 0;
-  }
-
-  .catalog-aux-link:hover {
-    border-color: var(--ink-soft);
-    color: var(--ink);
-    text-decoration: none;
-  }
-
   @media (pointer: coarse) {
     .catalog-remove-btn {
       min-width: 44px;
-      min-height: 44px;
-    }
-
-    .catalog-aux-link {
       min-height: 44px;
     }
   }

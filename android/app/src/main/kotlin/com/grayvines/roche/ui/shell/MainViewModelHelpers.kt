@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.savedstate.serialization.decodeFromSavedState
+import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.toSqlFormatMode
@@ -14,6 +16,8 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
@@ -334,7 +338,42 @@ internal fun createCastControllerForHost(
                 host.playerController.togglePlayPause(smartRewindEnabled = false)
             }
         },
+        hydrateVideoRequest = { request -> hydrateSmartTubeVideoRequest(host, request) },
     )
+
+private suspend fun hydrateSmartTubeVideoRequest(
+    host: MainViewModel,
+    request: SmartTubeVideoRequest,
+): SmartTubeVideoRequest {
+    val entryId = request.entryId?.takeIf { it.isNotBlank() } ?: return request
+    val entry =
+        host.peekCachedEntry(entryId)
+            ?: host.repository.inbox.loadInboxEntry(entryId)
+            ?: return request.copy(entryId = null)
+    val bundle =
+        if (entry.linkedCount > 0 || entry.hasLinkedAudio || entry.hasLinkedVideo) {
+            runSuspendCatching { host.repository.simulcast.loadReaderSimulcastBundle(entry.id) }
+                .getOrNull()
+        } else {
+            null
+        }
+    val resolvedDuration =
+        request.durationSeconds
+            ?: parseDurationToSecondsLong(entry.duration)
+            ?: parseDurationToSecondsLong(bundle?.videoEntry?.duration)
+    val resolvedProgress =
+        bundle?.groupProgress
+            ?: if (request.readProgress > 0.0) request.readProgress else entry.readProgress
+    val resolvedChannel =
+        request.channel?.takeIf { it.isNotBlank() }
+            ?: entry.feedTitle.takeIf { it.isNotBlank() }
+            ?: entry.author?.takeIf { it.isNotBlank() }
+    return request.copy(
+        channel = resolvedChannel,
+        readProgress = resolvedProgress,
+        durationSeconds = resolvedDuration,
+    )
+}
 
 internal fun hasRestoredSelection(
     restored: SavedNavigationUiState,
@@ -510,8 +549,27 @@ private fun dispatchCollectionDrawLaunch(
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
 ) {
+    val draw = action.draw
+    val drawUrl = draw.primaryExternalUrl
+    if (
+        shouldCastVideoToSmartTube(
+            isSmartTubeConnected = host.smartTubeState.value.isConnected,
+            url = drawUrl,
+            entryKind = draw.kind,
+        ) && !drawUrl.isNullOrBlank()
+    ) {
+        host.dispatch(
+            MainAction.OpenVideo(
+                entryId = draw.entryId.takeIf { it in readableIds },
+                url = drawUrl,
+                title = draw.title,
+                channel = draw.creator.takeIf { it.isNotBlank() },
+            )
+        )
+        return
+    }
     host.drawLauncherFeature.launchCollectionDraw(
-        draw = action.draw,
+        draw = draw,
         readableEntryIds = readableIds,
         onOpenReader = { entryId -> host.dispatch(MainAction.OpenReader(entryId)) },
         onOpenList = { colId -> host.dispatch(MainAction.OpenCatalogCollection(colId)) },

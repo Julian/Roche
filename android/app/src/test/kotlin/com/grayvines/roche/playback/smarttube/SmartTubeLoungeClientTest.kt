@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SmartTubeLoungeClientTest {
@@ -200,7 +201,136 @@ class SmartTubeLoungeClientTest {
         assertEquals("12.25", SmartTubeLoungeClient.formatLoungeSeconds(12.25))
         assertEquals("13", SmartTubeLoungeClient.formatLoungeSeconds(12.999))
         assertEquals("1000000", SmartTubeLoungeClient.formatLoungeSeconds(2_000_000.0))
+
+        val playlist = SmartTubeLoungeClient.setPlaylistParams("dQw4w9WgXcQ", 42.0)
+        assertEquals("dQw4w9WgXcQ", playlist["videoId"])
+        assertEquals("dQw4w9WgXcQ", playlist["videoIds"])
+        assertEquals("42", playlist["currentTime"])
+        assertEquals("0", playlist["currentIndex"])
+        assertEquals("Living Room", sanitizeCustomTvName("Living\u0000 Room\n"))
+        assertEquals(120, sanitizeCustomTvName("a".repeat(200))?.length)
     }
+
+    @Test
+    fun `bindAndSendCommand encodes videoId and videoIds with t=1 and no AID=0`() = runTest {
+        val captured = CopyOnWriteArrayList<HttpRequest>()
+        val transport = HttpTransport { req ->
+            captured.add(req)
+            if (req.body == "count=0") {
+                val c = """[[0,["c","SID_P","",8]],[1,["S","GS_P"]]]"""
+                HttpResponse(statusCode = 200, body = "${c.length}\n$c")
+            } else {
+                HttpResponse(statusCode = 200, body = "")
+            }
+        }
+        val client = SmartTubeLoungeClient(transport = transport, clockMs = { 10_000L })
+        client.bindAndSendCommand(
+            device = sampleDevice(),
+            command = SmartTubeLoungeClient.CMD_SET_PLAYLIST,
+            params = SmartTubeLoungeClient.setPlaylistParams("dQw4w9WgXcQ", 30.0),
+        )
+
+        assertEquals(2, captured.size)
+        val bindReq = captured[0]
+        assertTrue(bindReq.url.contains("t=1"))
+        assertTrue(bindReq.url.contains("ui=1"))
+        val cmdReq = captured[1]
+        assertTrue(cmdReq.url.contains("t=1"))
+        assertFalse(cmdReq.url.contains("AID="))
+        assertTrue(cmdReq.body?.contains("req0_videoId=dQw4w9WgXcQ") == true)
+        assertTrue(cmdReq.body?.contains("req0_videoIds=dQw4w9WgXcQ") == true)
+        assertTrue(cmdReq.body?.contains("req0_currentTime=30") == true)
+    }
+
+    @Test
+    fun `loungeScreenDisconnected on initial bind fails fast without sending command or refreshing token`() =
+        runTest {
+            val captured = CopyOnWriteArrayList<HttpRequest>()
+            val transport = HttpTransport { req ->
+                captured.add(req)
+                val c =
+                    """[[0,["c","SID_D","",8]],[1,["S","GS_D"]],[2,["loungeScreenDisconnected",{}]]]"""
+                HttpResponse(statusCode = 200, body = "${c.length}\n$c")
+            }
+            val client = SmartTubeLoungeClient(transport = transport, clockMs = { 10_000L })
+            val err = runCatching {
+                client.bindAndSendCommand(
+                    device = sampleDevice(),
+                    command = SmartTubeLoungeClient.CMD_SET_PLAYLIST,
+                    params = SmartTubeLoungeClient.setPlaylistParams("dQw4w9WgXcQ", 0.0),
+                )
+            }
+                .exceptionOrNull()
+            assertTrue(err is SmartTubeScreenDisconnectedException)
+            assertEquals(1, captured.size)
+
+            val pollResult = client.fetchNowPlaying(sampleDevice())
+            assertTrue(pollResult.bindState.screenDisconnected)
+            assertEquals(2, captured.size)
+        }
+
+    @Test
+    fun `transient transport failure does not advance ofs or RID on cached session`() = runTest {
+        val captured = CopyOnWriteArrayList<HttpRequest>()
+        val cmdAttempts = AtomicInteger(0)
+        val transport = HttpTransport { req ->
+            captured.add(req)
+            if (req.body == "count=0") {
+                val c = """[[0,["c","SID_OFS","",8]],[1,["S","GS_OFS"]]]"""
+                HttpResponse(statusCode = 200, body = "${c.length}\n$c")
+            } else if (cmdAttempts.incrementAndGet() == 1) {
+                throw IOException("transient timeout")
+            } else {
+                HttpResponse(statusCode = 200, body = "")
+            }
+        }
+        val client = SmartTubeLoungeClient(transport = transport, clockMs = { 10_000L })
+        val device = sampleDevice()
+
+        val firstErr = runCatching {
+            client.bindAndSendCommand(device, SmartTubeLoungeClient.CMD_PAUSE)
+        }
+            .exceptionOrNull()
+        assertTrue(firstErr is IOException)
+
+        client.bindAndSendCommand(device, SmartTubeLoungeClient.CMD_PAUSE)
+        val failedCmd = captured[1]
+        val retryCmd = captured[2]
+        assertTrue(failedCmd.body?.contains("ofs=0") == true)
+        assertTrue(retryCmd.body?.contains("ofs=0") == true)
+    }
+
+    @Test
+    fun `checkAvailability refreshes expired token on HTTP 401 and succeeds without screenId`() =
+        runTest {
+            val attempts = AtomicInteger(0)
+            val transport = HttpTransport { req ->
+                when {
+                    req.url.contains("/pairing/get_lounge_token_batch") ->
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                """{"screens":[{"screenId":"scr-1","loungeToken":"fresh-avail","expiration":9000000000000}]}""",
+                        )
+                    attempts.incrementAndGet() == 1 -> HttpResponse(statusCode = 401, body = "")
+                    else ->
+                        HttpResponse(
+                            statusCode = 200,
+                            body = """{"screens":[{"status":"online"}]}""",
+                        )
+                }
+            }
+            val client = SmartTubeLoungeClient(transport = transport, clockMs = { 10_000L })
+            var savedToken: String? = null
+            val (updated, online) =
+                client.checkAvailability(
+                    device = sampleDevice(loungeToken = "expired"),
+                    onTokenRefreshed = { savedToken = it.loungeToken },
+                )
+            assertTrue(online)
+            assertEquals("fresh-avail", updated.loungeToken)
+            assertEquals("fresh-avail", savedToken)
+        }
 
     internal fun sampleDevice(loungeToken: String = "valid-tok"): PairedSmartTubeDevice =
         PairedSmartTubeDevice(

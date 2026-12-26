@@ -106,7 +106,7 @@
     {/if}
 
     <section class="cast-section" aria-labelledby="cast-tv-heading">
-      <h3 id="cast-tv-heading" class="mt-0">Linked TVs</h3>
+      <h3 id="cast-tv-heading" class="mt-0">Linked TVs (YouTube Videos)</h3>
 
       {#if smartTube.devices.length === 0}
         <p class="cast-note">
@@ -142,17 +142,19 @@
                   class="btn btn-small"
                   class:btn-primary={!isSelected}
                   class:btn-ghost={isSelected}
+                  aria-label={`${isSelected ? 'Disconnect' : 'Connect'} ${device.name}`}
                   onclick={() => smartTube.selectDevice(isSelected ? null : device.id)}
                 >
-                  {isSelected ? 'Disconnect' : 'Connect'}<span class="sr-only"> {device.name}</span>
+                  {isSelected ? 'Disconnect' : 'Connect'}
                 </button>
                 <button
                   type="button"
                   class="btn btn-small btn-ghost"
+                  aria-label={`Check status for ${device.name}`}
                   disabled={smartTube.checkingStatusId === device.id}
                   onclick={() => void handleCheckStatus(device.id, device.name)}
                 >
-                  {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}<span class="sr-only"> for {device.name}</span>
+                  {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}
                 </button>
                 <button
                   type="button"
@@ -208,7 +210,7 @@
     </section>
 
     <section class="cast-section" aria-labelledby="cast-chromecast-heading">
-      <h3 id="cast-chromecast-heading">Podcast Chromecast</h3>
+      <h3 id="cast-chromecast-heading">Podcast Audio (Chromecast)</h3>
 
       {#if chromecast.isConnected}
         <div class="cast-chromecast-active">
@@ -217,20 +219,25 @@
               <Icons name="cast" />
               <span>{chromecast.deviceName ?? 'Chromecast'}</span>
             </span>
-            <span class="badge badge-finished">Casting</span>
+            <span class="badge badge-finished">Podcast audio only</span>
           </div>
           <button
             type="button"
             class="btn btn-small btn-ghost"
+            aria-label={`Disconnect ${chromecast.deviceName ?? 'Chromecast'}`}
             onclick={() => chromecast.disconnect(true)}
           >
             Disconnect
           </button>
         </div>
+        <p class="cast-hint cast-chromecast-hint">
+          Chromecast plays podcast audio only. To cast YouTube videos to a TV, connect a Linked TV
+          above.
+        </p>
       {:else}
         <p class="cast-note">
           Start playing a podcast episode and click the Cast button in the audio player bar to send
-          audio to a Chromecast device.
+          podcast audio to a Chromecast device. YouTube videos require a Linked TV above.
         </p>
         {#if !chromecast.isSupportedEnvironment}
           <p class="cast-hint">
@@ -353,5 +360,9 @@
     background: var(--paper-deep);
     border: 1px solid var(--accent);
     border-radius: 2px;
+  }
+
+  .cast-chromecast-hint {
+    margin-top: 0.5rem;
   }
 </style>

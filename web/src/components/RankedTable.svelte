@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
   import { entryKindLabel } from '../lib/utils/format';
@@ -8,6 +9,7 @@
   import MathTitle from './MathTitle.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
   import ScoreMark from './ScoreMark.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     rows: RankedEntryRow[];
@@ -60,6 +62,18 @@
       {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
       {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
       {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
+      {@const feedTitle = distinctFeedTitle(
+        entryFeedTitles[row.entry.id],
+        row.entry.creators,
+      )}
+      {@const tvLink = smartTube.resolveLink({
+        url: row.entry.url,
+        kind: row.entry.kind,
+        itemId: hasReader ? row.entry.id : null,
+        title: titlePlain[row.entry.id] ?? row.entry.title,
+        channel: row.entry.creators[0] ?? feedTitle ?? null,
+        preferServerResume: hasReader,
+      })}
       {@const dearrowState = dearrow.resolve({
         url: row.entry.url,
         originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
@@ -67,10 +81,6 @@
         titleHtml: titleHtml[row.entry.id],
       })}
       {@const plainTitle = dearrowState.title}
-      {@const feedTitle = distinctFeedTitle(
-        entryFeedTitles[row.entry.id],
-        row.entry.creators,
-      )}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
           {#if row.is_unranked}
@@ -95,23 +105,31 @@
               fallbackSrc={dearrowState.fallbackThumbnailUrl}
               title={plainTitle}
               href={primaryHref}
+              onclick={tvLink.onclick}
             />
             <div class="work-info">
               <div class="work-title-row">
-                <a class="work-title" href={primaryHref}>
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
+                <a
+                  class="work-title"
+                  href={primaryHref}
+                  onclick={tvLink.onclick}
+                >
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{/if}
                 </a>
-                {#if isPodcastFeed}
+                {#if isPodcastFeed || tvLink.canCast}
                   <a
-                    class="badge"
+                    class="badge aux-badge-link"
                     href={entryHref}
                     aria-label={`Details for ${plainTitle}`}
                   >
                     Details
                   </a>
-                {:else if hasReader}
+                {/if}
+                {#if hasReader}
                   <a
-                    class="badge"
+                    class="badge aux-badge-link"
                     href={`/reader/${encodeURIComponent(row.entry.id)}`}
                   >
                     Read →

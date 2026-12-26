@@ -43,6 +43,8 @@ import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ViewModeConfig
 import com.grayvines.roche.model.inferContentType
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.ArchivalTypographicSleeve
 import com.grayvines.roche.ui.components.AutoLoadMoreGridEffect
 import com.grayvines.roche.ui.components.CoverArtworkFrame
@@ -51,6 +53,8 @@ import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
 import com.grayvines.roche.ui.components.LoadedImageState
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
@@ -237,7 +241,17 @@ private fun BoardCoverGridTileHost(
     val baseAccessibility = remember(item) { buildBoardTileContentDescription(item) }
     val accessibilityLabel =
         replaceAccessibilityTitle(baseAccessibility, item.title, deArrow.displayTitle)
-    val onOpen = { openBoardStoryItem(boardId = boardId, item = item, onAction = onAction) }
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = LocalOnOpenVideo.current
+    val onOpen = {
+        openBoardStoryItem(
+            boardId = boardId,
+            item = item,
+            onAction = onAction,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+        )
+    }
     val onLongPress = {
         onAction(MainAction.OpenBoardStoryContextSheet(boardId, item.externalId, item))
     }
@@ -512,7 +526,16 @@ internal fun openBoardStoryItem(
     boardId: String,
     item: BoardItemView,
     onAction: (MainAction) -> Unit,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
 ) {
+    if (shouldCastVideoToSmartTube(isSmartTubeConnected, item.url) && onOpenVideo != null) {
+        if (!item.isSeen) {
+            onAction(MainAction.MarkBoardItemSeen(boardId, item.externalId))
+        }
+        onOpenVideo(item.toSmartTubeVideoRequest())
+        return
+    }
     val linkedEntryId = item.linkedEntryId
     if (item.isInFeed && !linkedEntryId.isNullOrBlank()) {
         if (!item.isSeen) {

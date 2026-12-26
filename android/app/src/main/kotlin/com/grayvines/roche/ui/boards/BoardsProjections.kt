@@ -63,6 +63,7 @@ data class BoardStoryContextTarget(
     val boardId: String,
     val externalId: String,
     val item: BoardItemView,
+    val fromBoardReader: Boolean = false,
 )
 
 internal data class VisibleBoardStream(

@@ -4,7 +4,7 @@ import {
   type FeedType,
   type Item,
 } from '../api/types';
-import { smartTube } from '../cast/smarttube.svelte';
+import { getCastableYouTubeVideoId, smartTube } from '../cast/smarttube.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
 import { isPlayableAudioItem } from './audio';
@@ -27,7 +27,7 @@ import {
 } from './itemActions';
 import type { FinishedRowTarget } from './queueState';
 import { linkedFormatBadgeLabel } from './simulcast';
-import { externalOnlyVideoHref, extractYouTubeVideoId, isVideoItem } from './video';
+import { externalOnlyVideoHref, isVideoItem } from './video';
 
 export interface StreamItemControllerProps {
   item: Item;
@@ -64,7 +64,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
 
     isVideo = $derived(isVideoItem(props.item));
     externalVideoHref = $derived(externalOnlyVideoHref(props.item));
-    youtubeVideoId = $derived(extractYouTubeVideoId(props.item.url));
+    youtubeVideoId = $derived(getCastableYouTubeVideoId(props.item.url, props.item.entry_kind));
     canCastYouTube = $derived(Boolean(smartTube.activeDevice && this.youtubeVideoId));
     opensExternally = $derived(Boolean(this.externalVideoHref));
     primaryHref = $derived(this.externalVideoHref ?? this.readerHref);
@@ -296,11 +296,13 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       const item = props.item;
       smartTube.handleYouTubeLinkClick(e, {
         url: item.url,
+        kind: item.entry_kind,
         itemId: item.id,
         title: this.#basePlainTitle,
         channel: this.feedTitleText || (item.author?.trim() || null),
         readProgress: item.read_progress,
         duration: item.duration,
+        preferServerResume: true,
       });
     };
 

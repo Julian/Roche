@@ -7,6 +7,7 @@
     DiaryPagePayload,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -42,6 +43,7 @@
   import Pagination from '../components/Pagination.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
+  import TvCastMark from '../components/TvCastMark.svelte';
   import ViewModeControls from '../components/ViewModeControls.svelte';
 
   const diaryFetch = createRouteFetch({
@@ -80,6 +82,7 @@
     getAspect: () => diaryAspect,
   });
 
+  let readerIds = $derived(new Set(data?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
   let hasActiveFilters = $derived(
     Boolean(yearParam || normalizedKindParam || localFilter.trim() || statusParam !== 'consumed'),
@@ -380,7 +383,17 @@
               )}
               {@const entryHref = resolveCatalogEntryHref(log.entry, {
                 subscribedFeedIds,
+                readerItemIds: readerIds,
                 returnTo: router.fullPath,
+              })}
+              {@const hasReader = readerIds.has(log.entry.id)}
+              {@const tvLink = smartTube.resolveLink({
+                url: log.entry.url,
+                kind: log.entry.kind,
+                itemId: hasReader ? log.entry.id : null,
+                title: data.title_plain[log.entry.id] ?? log.entry.title,
+                channel: log.entry.creators[0] ?? feedTitle ?? null,
+                preferServerResume: hasReader,
               })}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
@@ -390,6 +403,7 @@
                   fallbackSrc={dearrowState.fallbackThumbnailUrl}
                   title={plainTitle}
                   href={entryHref}
+                  onclick={tvLink.onclick}
                   class="diary-thumb-slot"
                 />
 
@@ -398,8 +412,11 @@
                     <a
                       class="diary-title"
                       href={entryHref}
+                      onclick={tvLink.onclick}
                     >
-                      <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
+                      <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                          deviceName={tvLink.deviceName}
+                        />{/if}
                     </a>
                     {#if log.status !== 'consumed'}
                       <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
@@ -417,6 +434,15 @@
                       ·
                     {/if}
                     <span>{entryKindLabel(log.entry.kind)}</span>
+                    {#if tvLink.canCast}
+                      · <a
+                        class="meta-details-link diary-details-link"
+                        href={entryHref}
+                        aria-label={`Details for ${plainTitle}`}
+                      >
+                        Details
+                      </a>
+                    {/if}
                   </div>
                   {#if log.notes}
                     <p class="diary-notes">{log.notes}</p>
@@ -458,6 +484,7 @@
           pageKindCounts={countRowKinds(data.entries)}
           diaryTiers={data.diary_tiers}
           artistLinks={data.artist_links}
+          readerItemIds={readerIds}
           {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
@@ -667,6 +694,14 @@
     font-size: 0.8rem;
     color: var(--ink-faint);
     margin-top: 0.12rem;
+  }
+
+  .diary-details-link {
+    color: var(--link);
+  }
+
+  .diary-details-link:hover {
+    color: var(--link-hover);
   }
 
   .diary-notes {
