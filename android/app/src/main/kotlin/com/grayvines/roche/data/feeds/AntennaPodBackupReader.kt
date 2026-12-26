@@ -8,12 +8,10 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_URI
-import androidx.sqlite.execSQL
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import java.io.File
 import java.io.IOException
-import java.util.Locale
 import uniffi.roche_core.MappedAntennaPodFeed
 import uniffi.roche_core.PodcastChapter as CorePodcastChapter
 import uniffi.roche_core.RawAntennaPodEpisode
@@ -46,7 +44,6 @@ private const val COL_DOWNLOAD_URL = "download_url"
 private const val COL_DESCRIPTION = "description"
 private const val COL_START = "start"
 private const val SQL_SELECT = "SELECT "
-private const val SQL_ORDER_BY_ID_ASC = "ORDER BY id ASC"
 
 internal class InvalidAntennaPodBackupException(
     message: String,
@@ -101,9 +98,22 @@ private data class ParsedAntennaPodBackup(
     val warnings: List<String>,
 )
 
+private data class IndexedChapter(
+    val chapterId: Long,
+    val chapter: CorePodcastChapter,
+)
+
+private data class QueuedItemRow(
+    val queueId: Long?,
+    val seq: Int,
+    val feedItemId: Long,
+)
+
 private data class ReadTableContext(
     val conn: SQLiteConnection,
+    val totalBytes: Long,
     val importNowMs: Long,
+    val budget: AntennaPodReadBudget,
     val touchedFeedIds: MutableSet<Long> = HashSet(),
     val warnings: MutableList<String> = ArrayList(),
 )
@@ -111,13 +121,32 @@ private data class ReadTableContext(
 internal fun readAndPrepareAntennaPodBackup(
     backupFile: File,
     importNowMs: Long = System.currentTimeMillis(),
+): PreparedAntennaPodImport =
+    readAndPrepareAntennaPodBackupWithLimits(
+        backupFile = backupFile,
+        importNowMs = importNowMs,
+        maxTextBytes = MAX_ANTENNAPOD_TOTAL_TEXT_BYTES,
+        timeoutMs = ANTENNAPOD_READ_TIMEOUT_MS,
+    )
+
+internal fun readAndPrepareAntennaPodBackupWithLimits(
+    backupFile: File,
+    importNowMs: Long = System.currentTimeMillis(),
+    maxTextBytes: Long = MAX_ANTENNAPOD_TOTAL_TEXT_BYTES,
+    timeoutMs: Long = ANTENNAPOD_READ_TIMEOUT_MS,
 ): PreparedAntennaPodImport {
-    validateBackupFileHeader(backupFile)
-    val backup = openAndReadBackupTables(backupFile, importNowMs)
+    val totalBytes = validateBackupFileHeader(backupFile)
+    val backup =
+        openAndReadBackupTables(
+            backupFile = backupFile,
+            totalBytes = totalBytes,
+            importNowMs = importNowMs,
+            budget = AntennaPodReadBudget(maxTextBytes = maxTextBytes, timeoutMs = timeoutMs),
+        )
     return mapBackupRowsViaFfi(backup)
 }
 
-private fun validateBackupFileHeader(backupFile: File) {
+private fun validateBackupFileHeader(backupFile: File): Long {
     if (!backupFile.exists() || !backupFile.isFile) {
         throw InvalidAntennaPodBackupException("Backup file not found")
     }
@@ -128,6 +157,7 @@ private fun validateBackupFileHeader(backupFile: File) {
     } catch (err: FfiFeedException) {
         throw InvalidAntennaPodBackupException(err.message ?: "Invalid AntennaPod backup", err)
     }
+    return totalBytes
 }
 
 private fun readBackupHeaderBytes(backupFile: File): ByteArray =
@@ -151,7 +181,9 @@ private fun readBackupHeaderBytes(backupFile: File): ByteArray =
 
 private fun openAndReadBackupTables(
     backupFile: File,
+    totalBytes: Long,
     importNowMs: Long,
+    budget: AntennaPodReadBudget,
 ): ParsedAntennaPodBackup {
     val conn =
         try {
@@ -164,8 +196,14 @@ private fun openAndReadBackupTables(
             )
         }
     return try {
-        conn.execSQL("PRAGMA query_only = ON")
-        readAllBackupTables(ReadTableContext(conn = conn, importNowMs = importNowMs))
+        readAllBackupTables(
+            ReadTableContext(
+                conn = conn,
+                totalBytes = totalBytes,
+                importNowMs = importNowMs,
+                budget = budget,
+            )
+        )
     } catch (err: SQLiteException) {
         throw InvalidAntennaPodBackupException(
             "Failed reading AntennaPod SQLite database: ${err.message ?: "corrupt database"}",
@@ -177,33 +215,35 @@ private fun openAndReadBackupTables(
 }
 
 private fun readAllBackupTables(ctx: ReadTableContext): ParsedAntennaPodBackup {
-    val feedCols = readTableColumns(ctx.conn, "Feeds")
-    val itemCols = readTableColumns(ctx.conn, "FeedItems")
-    if (feedCols.isEmpty() || itemCols.isEmpty()) {
+    val presentTables = configureAndValidateAntennaPodSqlite(ctx.conn, ctx.totalBytes, ctx.budget)
+    val feedSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "Feeds")
+    val itemSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "FeedItems")
+    if (feedSchema.cols.isEmpty() || itemSchema.cols.isEmpty()) {
         throw InvalidAntennaPodBackupException(
             "Not a valid AntennaPod backup: missing required Feeds or FeedItems table"
         )
     }
-    val mediaCols = readTableColumns(ctx.conn, "FeedMedia")
-    val chapterCols = readTableColumns(ctx.conn, "SimpleChapters")
-    val favCols = readTableColumns(ctx.conn, "Favorites")
-    val queueCols = readTableColumns(ctx.conn, "Queue")
+    val mediaSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "FeedMedia")
+    val chapterSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "SimpleChapters")
+    val favSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "Favorites")
+    val queueSchema = inspectAndVerifyTargetTable(ctx.conn, presentTables, "Queue")
 
-    val favoriteItemIds = readFavorites(ctx, favCols)
-    val queueItemIds = readQueue(ctx, queueCols)
-    val (mediaByItem, mediaById) = readFeedMedia(ctx.conn, mediaCols)
-    val chaptersByItem = readSimpleChapters(ctx, chapterCols)
+    val favoriteItemIds = readFavorites(ctx, favSchema.cols)
+    val queueItemIds = readQueue(ctx, queueSchema)
+    val (mediaByItem, mediaById) = readFeedMedia(ctx, mediaSchema.cols)
+    val chaptersByItem = readSimpleChapters(ctx, chapterSchema)
     val items =
         readFeedItems(
             ctx = ctx,
-            itemCols = itemCols,
+            itemSchema = itemSchema,
             favSet = favoriteItemIds.toHashSet(),
             queueSet = queueItemIds.toHashSet(),
             mediaByItem = mediaByItem,
             mediaById = mediaById,
             chaptersByItem = chaptersByItem,
         )
-    val feeds = readFeeds(ctx, feedCols)
+    val feeds = readFeeds(ctx, feedSchema)
+    accountFeedFallbackFanout(feeds, items, ctx.budget)
     return ParsedAntennaPodBackup(
         feeds = feeds,
         items = items,
@@ -213,27 +253,33 @@ private fun readAllBackupTables(ctx: ReadTableContext): ParsedAntennaPodBackup {
     )
 }
 
-private fun readTableColumns(conn: SQLiteConnection, tableName: String): Set<String> {
-    val cols = HashSet<String>()
-    conn.prepare("PRAGMA table_info(\"$tableName\")").use { stmt ->
-        while (stmt.step()) {
-            // PRAGMA table_info columns: 0=cid, 1=name
-            if (!stmt.isNull(1)) {
-                cols.add(stmt.getText(1).lowercase(Locale.ROOT))
-            }
+private fun accountFeedFallbackFanout(
+    feeds: List<ParsedAntennaPodFeedRow>,
+    items: List<ParsedAntennaPodItemRow>,
+    budget: AntennaPodReadBudget,
+) {
+    val fallbackCharsByFeed = HashMap<Long, Int>(feeds.size)
+    for (feed in feeds) {
+        val chars = (feed.raw.author?.length ?: 0) + (feed.raw.imageUrl?.length ?: 0)
+        if (chars > 0) {
+            fallbackCharsByFeed[feed.id] = chars
         }
     }
-    return cols
+    for (item in items) {
+        fallbackCharsByFeed[item.feedId]?.let(budget::accountCharCount)
+    }
 }
 
 private fun readFavorites(ctx: ReadTableContext, favCols: Set<String>): List<Long> {
     if (COL_FEEDITEM !in favCols) return emptyList()
     val sql =
-        "SELECT $COL_FEEDITEM AS $COL_FEEDITEM, ${optCol(favCols, COL_FEED)} " +
-            "FROM Favorites LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
+        SQL_SELECT +
+            "${optIntColSql(favCols, COL_FEEDITEM)}, ${optIntColSql(favCols, COL_FEED)} " +
+            "FROM Favorites NOT INDEXED LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
     val ids = ArrayList<Long>()
     ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step() && ids.size < MAX_ANTENNAPOD_ITEMS) {
+            ctx.budget.checkRow()
             getOptLong(stmt, 0)?.let(ids::add)
             getOptLong(stmt, 1)?.let(ctx.touchedFeedIds::add)
         }
@@ -241,16 +287,22 @@ private fun readFavorites(ctx: ReadTableContext, favCols: Set<String>): List<Lon
     return ids
 }
 
-private fun readQueue(ctx: ReadTableContext, queueCols: Set<String>): List<Long> {
+private fun readQueue(ctx: ReadTableContext, queueSchema: AntennaPodTableSchema): List<Long> {
+    val queueCols = queueSchema.cols
     if (COL_FEEDITEM !in queueCols) return emptyList()
-    val orderClause = if (COL_ID in queueCols) SQL_ORDER_BY_ID_ASC else ""
+    val orderClause = queueSchema.orderByIdClause("Queue")
+    val sortInMemory = !queueSchema.hasRowidPrimaryKeyId && COL_ID in queueCols
     val sql =
-        "SELECT $COL_FEEDITEM AS $COL_FEEDITEM, ${optCol(queueCols, COL_FEED)} " +
-            "FROM Queue $orderClause LIMIT ${MAX_ANTENNAPOD_QUEUE_ITEMS + 1}"
-    val ids = ArrayList<Long>()
+        SQL_SELECT +
+            "${optIntColSql(queueCols, COL_ID)}, " +
+            "${optIntColSql(queueCols, COL_FEEDITEM)}, " +
+            "${optIntColSql(queueCols, COL_FEED)} " +
+            "FROM Queue NOT INDEXED $orderClause LIMIT ${MAX_ANTENNAPOD_QUEUE_ITEMS + 1}"
+    val rows = ArrayList<QueuedItemRow>()
     var totalRows = 0
     ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step()) {
+            ctx.budget.checkRow()
             totalRows++
             if (totalRows > MAX_ANTENNAPOD_QUEUE_ITEMS) {
                 ctx.warnings.add(
@@ -258,15 +310,19 @@ private fun readQueue(ctx: ReadTableContext, queueCols: Set<String>): List<Long>
                 )
                 break
             }
-            getOptLong(stmt, 0)?.let(ids::add)
-            getOptLong(stmt, 1)?.let(ctx.touchedFeedIds::add)
+            val queueId = getOptLong(stmt, 0)
+            getOptLong(stmt, 1)?.let { fi -> rows.add(QueuedItemRow(queueId, totalRows, fi)) }
+            getOptLong(stmt, 2)?.let(ctx.touchedFeedIds::add)
         }
     }
-    return ids
+    if (sortInMemory) {
+        rows.sortWith(compareBy<QueuedItemRow>({ it.queueId ?: Long.MIN_VALUE }, { it.seq }))
+    }
+    return rows.map { it.feedItemId }
 }
 
 private fun readFeedMedia(
-    conn: SQLiteConnection,
+    ctx: ReadTableContext,
     mediaCols: Set<String>,
 ): Pair<Map<Long, RawFeedMediaRow>, Map<Long, RawFeedMediaRow>> {
     val byItem = HashMap<Long, RawFeedMediaRow>()
@@ -274,30 +330,31 @@ private fun readFeedMedia(
     if (mediaCols.isEmpty()) return byItem to byId
     val sql =
         SQL_SELECT +
-            "${defaultIntCol(mediaCols, COL_ID, 0)}, " +
-            "${optCol(mediaCols, COL_FEEDITEM)}, " +
-            "${optCol(mediaCols, COL_DOWNLOAD_URL)}, " +
-            "${optCol(mediaCols, "duration")}, " +
-            "${optCol(mediaCols, "position")}, " +
-            "${optCol(mediaCols, "filesize")}, " +
-            "${optCol(mediaCols, "mime_type")}, " +
-            "${optCol(mediaCols, "playback_completion_date")}, " +
-            "${optCol(mediaCols, "last_played_time")}, " +
-            "${optCol(mediaCols, "played_duration")} " +
-            "FROM FeedMedia LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
+            "${defaultIntColSql(mediaCols, COL_ID, 0)}, " +
+            "${optIntColSql(mediaCols, COL_FEEDITEM)}, " +
+            "${optTextColSql(mediaCols, COL_DOWNLOAD_URL, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optIntColSql(mediaCols, "duration")}, " +
+            "${optIntColSql(mediaCols, "position")}, " +
+            "${optIntColSql(mediaCols, "filesize")}, " +
+            "${optTextColSql(mediaCols, "mime_type", MAX_ANTENNAPOD_TINY_TEXT_CHARS)}, " +
+            "${optIntColSql(mediaCols, "playback_completion_date")}, " +
+            "${optIntColSql(mediaCols, "last_played_time")}, " +
+            "${optIntColSql(mediaCols, "played_duration")} " +
+            "FROM FeedMedia NOT INDEXED LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
     var count = 0
-    conn.prepare(sql).use { stmt ->
+    ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step() && count < MAX_ANTENNAPOD_ITEMS) {
+            ctx.budget.checkRow()
             count++
             val row =
                 RawFeedMediaRow(
                     id = getOptLong(stmt, 0) ?: 0L,
                     feedItemId = getOptLong(stmt, 1),
-                    downloadUrl = getOptText(stmt, 2),
+                    downloadUrl = getOptText(stmt, 2, ctx.budget),
                     durationMs = getOptLong(stmt, 3),
                     positionMs = getOptLong(stmt, 4),
                     fileSize = getOptLong(stmt, 5),
-                    mimeType = getOptText(stmt, 6),
+                    mimeType = getOptText(stmt, 6, ctx.budget),
                     playbackCompletionMs = getOptLong(stmt, 7),
                     lastPlayedMs = getOptLong(stmt, 8),
                     playedDurationMs = getOptLong(stmt, 9),
@@ -313,24 +370,25 @@ private fun readFeedMedia(
 
 private fun readSimpleChapters(
     ctx: ReadTableContext,
-    chapterCols: Set<String>,
+    chapterSchema: AntennaPodTableSchema,
 ): MutableMap<Long, MutableList<CorePodcastChapter>> {
-    val chaptersByItem = HashMap<Long, MutableList<CorePodcastChapter>>()
-    if (COL_FEEDITEM !in chapterCols || COL_START !in chapterCols) return chaptersByItem
-    val orderClause =
-        if (COL_ID in chapterCols) {
-            "ORDER BY $COL_START ASC, $COL_ID ASC"
-        } else {
-            "ORDER BY $COL_START ASC"
-        }
+    val chapterCols = chapterSchema.cols
+    if (COL_FEEDITEM !in chapterCols || COL_START !in chapterCols) return HashMap()
+    val rawByItem = HashMap<Long, MutableList<IndexedChapter>>()
+    val orderClause = chapterSchema.orderByIdClause("SimpleChapters")
     val sql =
-        "SELECT $COL_FEEDITEM AS $COL_FEEDITEM, ${optCol(chapterCols, COL_TITLE)}, " +
-            "$COL_START AS $COL_START, " +
-            "${optCol(chapterCols, COL_LINK)}, ${optCol(chapterCols, COL_IMAGE_URL)} " +
-            "FROM SimpleChapters $orderClause LIMIT ${MAX_ANTENNAPOD_CHAPTERS + 1}"
+        SQL_SELECT +
+            "${optIntColSql(chapterCols, COL_ID)}, " +
+            "${optIntColSql(chapterCols, COL_FEEDITEM)}, " +
+            "${optTextColSql(chapterCols, COL_TITLE, MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optIntColSql(chapterCols, COL_START)}, " +
+            "${optTextColSql(chapterCols, COL_LINK, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(chapterCols, COL_IMAGE_URL, MAX_ANTENNAPOD_URL_CHARS)} " +
+            "FROM SimpleChapters NOT INDEXED $orderClause LIMIT ${MAX_ANTENNAPOD_CHAPTERS + 1}"
     var totalRows = 0
     ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step()) {
+            ctx.budget.checkRow()
             totalRows++
             if (totalRows > MAX_ANTENNAPOD_CHAPTERS) {
                 ctx.warnings.add(
@@ -338,63 +396,85 @@ private fun readSimpleChapters(
                 )
                 break
             }
-            appendChapterRow(stmt, chaptersByItem)
+            appendChapterRow(stmt, totalRows.toLong(), ctx.budget, rawByItem)
         }
+    }
+    val chaptersByItem = HashMap<Long, MutableList<CorePodcastChapter>>(rawByItem.size)
+    for ((feedItemId, list) in rawByItem) {
+        compactItemChapters(list)
+        chaptersByItem[feedItemId] = list.mapTo(ArrayList(list.size)) { it.chapter }
     }
     return chaptersByItem
 }
 
 private fun appendChapterRow(
     stmt: SQLiteStatement,
-    chaptersByItem: MutableMap<Long, MutableList<CorePodcastChapter>>,
+    rowSeq: Long,
+    budget: AntennaPodReadBudget,
+    chaptersByItem: MutableMap<Long, MutableList<IndexedChapter>>,
 ) {
-    val feedItemId = getOptLong(stmt, 0)
-    val startMs = getOptLong(stmt, 2)
+    val feedItemId = getOptLong(stmt, 1)
+    val startMs = getOptLong(stmt, 3)
     if (feedItemId != null && startMs != null) {
+        val chapterId = getOptLong(stmt, 0) ?: rowSeq
         val list = chaptersByItem.getOrPut(feedItemId) { ArrayList() }
-        if (list.size < MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) {
-            list.add(
-                CorePodcastChapter(
-                    title = getOptText(stmt, 1).orEmpty(),
-                    startMs = startMs,
-                    link = getOptText(stmt, 3),
-                    imageUrl = getOptText(stmt, 4),
-                )
+        list.add(
+            IndexedChapter(
+                chapterId = chapterId,
+                chapter =
+                    CorePodcastChapter(
+                        title = getOptText(stmt, 2, budget).orEmpty(),
+                        startMs = startMs,
+                        link = getOptText(stmt, 4, budget),
+                        imageUrl = getOptText(stmt, 5, budget),
+                    ),
             )
+        )
+        if (list.size >= MAX_ANTENNAPOD_CHAPTERS_PER_ITEM * 2) {
+            compactItemChapters(list)
         }
+    }
+}
+
+private fun compactItemChapters(chapters: MutableList<IndexedChapter>) {
+    chapters.sortWith(compareBy<IndexedChapter>({ it.chapter.startMs }, { it.chapterId }))
+    if (chapters.size > MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) {
+        chapters.subList(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, chapters.size).clear()
     }
 }
 
 private fun readFeedItems(
     ctx: ReadTableContext,
-    itemCols: Set<String>,
+    itemSchema: AntennaPodTableSchema,
     favSet: Set<Long>,
     queueSet: Set<Long>,
     mediaByItem: Map<Long, RawFeedMediaRow>,
     mediaById: Map<Long, RawFeedMediaRow>,
     chaptersByItem: MutableMap<Long, MutableList<CorePodcastChapter>>,
 ): List<ParsedAntennaPodItemRow> {
-    val orderClause = if (COL_ID in itemCols) SQL_ORDER_BY_ID_ASC else ""
+    val itemCols = itemSchema.cols
+    val orderClause = itemSchema.orderByIdClause("FeedItems")
     val sql =
         SQL_SELECT +
-            "${defaultIntCol(itemCols, COL_ID, 0)}, " +
-            "${defaultIntCol(itemCols, COL_FEED, 0)}, " +
-            "${optCol(itemCols, COL_TITLE)}, " +
-            "${optCol(itemCols, "pubdate")}, " +
-            "${defaultIntCol(itemCols, "read", 0)}, " +
-            "${optCol(itemCols, COL_LINK)}, " +
-            "${optCol(itemCols, COL_DESCRIPTION)}, " +
-            "${optCol(itemCols, "media")}, " +
-            "${optCol(itemCols, "item_identifier")}, " +
-            "${optCol(itemCols, COL_IMAGE_URL)}, " +
-            "${optCol(itemCols, "podcastindex_chapter_url")}, " +
-            "${optCol(itemCols, "podcastindex_transcript_url")}, " +
-            "${optCol(itemCols, "podcastindex_transcript_type")} " +
-            "FROM FeedItems $orderClause LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
+            "${defaultIntColSql(itemCols, COL_ID, 0)}, " +
+            "${defaultIntColSql(itemCols, COL_FEED, 0)}, " +
+            "${optTextColSql(itemCols, COL_TITLE, MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optIntColSql(itemCols, "pubdate")}, " +
+            "${defaultIntColSql(itemCols, "read", 0)}, " +
+            "${optTextColSql(itemCols, COL_LINK, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(itemCols, COL_DESCRIPTION, MAX_ANTENNAPOD_ITEM_DESC_CHARS)}, " +
+            "${optIntColSql(itemCols, "media")}, " +
+            "${optTextColSql(itemCols, "item_identifier", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optTextColSql(itemCols, COL_IMAGE_URL, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(itemCols, "podcastindex_chapter_url", MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(itemCols, "podcastindex_transcript_url", MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(itemCols, "podcastindex_transcript_type", MAX_ANTENNAPOD_TINY_TEXT_CHARS)} " +
+            "FROM FeedItems NOT INDEXED $orderClause LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
     val items = ArrayList<ParsedAntennaPodItemRow>()
     var totalRows = 0
     ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step()) {
+            ctx.budget.checkRow()
             totalRows++
             if (totalRows > MAX_ANTENNAPOD_ITEMS) {
                 ctx.warnings.add(
@@ -435,29 +515,31 @@ private fun extractItemRow(
     if (isUserTouchedItem(read, media, itemId, favSet, queueSet)) {
         ctx.touchedFeedIds.add(feedId)
     }
+    val mediaDownloadUrl = ctx.budget.accountText(media?.downloadUrl)
+    val mediaMimeType = ctx.budget.accountText(media?.mimeType)
     val chapters = chaptersByItem.remove(itemId).orEmpty()
     return ParsedAntennaPodItemRow(
         id = itemId,
         feedId = feedId,
         raw =
             RawAntennaPodEpisode(
-                title = getOptText(stmt, 2),
+                title = getOptText(stmt, 2, ctx.budget),
                 pubDateMs = getOptLong(stmt, 3),
                 read = read,
                 inQueue = itemId in queueSet,
                 isSharedLink = false,
-                link = getOptText(stmt, 5),
-                description = getOptText(stmt, 6),
-                itemIdentifier = getOptText(stmt, 8),
-                imageUrl = getOptText(stmt, 9),
-                podcastindexChapterUrl = getOptText(stmt, 10),
-                podcastindexTranscriptUrl = getOptText(stmt, 11),
-                podcastindexTranscriptType = getOptText(stmt, 12),
-                mediaDownloadUrl = media?.downloadUrl,
+                link = getOptText(stmt, 5, ctx.budget),
+                description = getOptText(stmt, 6, ctx.budget),
+                itemIdentifier = getOptText(stmt, 8, ctx.budget),
+                imageUrl = getOptText(stmt, 9, ctx.budget),
+                podcastindexChapterUrl = getOptText(stmt, 10, ctx.budget),
+                podcastindexTranscriptUrl = getOptText(stmt, 11, ctx.budget),
+                podcastindexTranscriptType = getOptText(stmt, 12, ctx.budget),
+                mediaDownloadUrl = mediaDownloadUrl,
                 mediaDurationMs = media?.durationMs,
                 mediaPositionMs = media?.positionMs,
                 mediaFilesize = media?.fileSize,
-                mediaMimeType = media?.mimeType,
+                mediaMimeType = mediaMimeType,
                 mediaPlaybackCompletionMs = media?.playbackCompletionMs,
                 mediaLastPlayedMs = media?.lastPlayedMs,
                 mediaPlayedDurationMs = media?.playedDurationMs,
@@ -484,40 +566,42 @@ private fun isUserTouchedItem(
 
 private fun readFeeds(
     ctx: ReadTableContext,
-    feedCols: Set<String>,
+    feedSchema: AntennaPodTableSchema,
 ): List<ParsedAntennaPodFeedRow> {
-    val orderClause = if (COL_ID in feedCols) SQL_ORDER_BY_ID_ASC else ""
+    val feedCols = feedSchema.cols
+    val orderClause = feedSchema.orderByIdClause("Feeds")
     val sql =
         SQL_SELECT +
-            "${defaultIntCol(feedCols, COL_ID, 0)}, " +
-            "${optCol(feedCols, COL_TITLE)}, " +
-            "${optCol(feedCols, "custom_title")}, " +
-            "${optCol(feedCols, COL_DOWNLOAD_URL)}, " +
-            "${optCol(feedCols, COL_LINK)}, " +
-            "${optCol(feedCols, COL_DESCRIPTION)}, " +
-            "${optCol(feedCols, "language")}, " +
-            "${optCol(feedCols, "author")}, " +
-            "${optCol(feedCols, COL_IMAGE_URL)}, " +
-            "${optCol(feedCols, "username")}, " +
-            "${optCol(feedCols, "password")}, " +
-            "${defaultIntCol(feedCols, "auto_download", 0)}, " +
-            "${optCol(feedCols, "include_filter")}, " +
-            "${optCol(feedCols, "exclude_filter")}, " +
-            "${optCol(feedCols, "minimal_duration_filter")}, " +
-            "${defaultIntCol(feedCols, "keep_updated", 1)}, " +
-            "${optCol(feedCols, "feed_playback_speed")}, " +
-            "${defaultIntCol(feedCols, "feed_skip_intro", 0)}, " +
-            "${defaultIntCol(feedCols, "feed_skip_ending", 0)}, " +
-            "${defaultIntCol(feedCols, "new_episodes_action", 0)}, " +
-            "${optCol(feedCols, "feed_skip_silence")}, " +
-            "${optCol(feedCols, "tags")}, " +
-            "${defaultIntCol(feedCols, "state", 0)}, " +
-            "${optCol(feedCols, "feed_volume_adaption")} " +
-            "FROM Feeds $orderClause LIMIT ${MAX_ANTENNAPOD_FEEDS + 1}"
+            "${defaultIntColSql(feedCols, COL_ID, 0)}, " +
+            "${optTextColSql(feedCols, COL_TITLE, MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, "custom_title", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, COL_DOWNLOAD_URL, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(feedCols, COL_LINK, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(feedCols, COL_DESCRIPTION, MAX_ANTENNAPOD_FEED_DESC_CHARS)}, " +
+            "${optTextColSql(feedCols, "language", MAX_ANTENNAPOD_TINY_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, "author", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, COL_IMAGE_URL, MAX_ANTENNAPOD_URL_CHARS)}, " +
+            "${optTextColSql(feedCols, "username", MAX_ANTENNAPOD_TINY_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, "password", MAX_ANTENNAPOD_TINY_TEXT_CHARS)}, " +
+            "${defaultIntColSql(feedCols, "auto_download", 0)}, " +
+            "${optTextColSql(feedCols, "include_filter", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optTextColSql(feedCols, "exclude_filter", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${optIntColSql(feedCols, "minimal_duration_filter")}, " +
+            "${defaultIntColSql(feedCols, "keep_updated", 1)}, " +
+            "${optRealColSql(feedCols, "feed_playback_speed")}, " +
+            "${defaultIntColSql(feedCols, "feed_skip_intro", 0)}, " +
+            "${defaultIntColSql(feedCols, "feed_skip_ending", 0)}, " +
+            "${defaultIntColSql(feedCols, "new_episodes_action", 0)}, " +
+            "${optIntColSql(feedCols, "feed_skip_silence")}, " +
+            "${optTextColSql(feedCols, "tags", MAX_ANTENNAPOD_SHORT_TEXT_CHARS)}, " +
+            "${defaultIntColSql(feedCols, "state", 0)}, " +
+            "${optIntColSql(feedCols, "feed_volume_adaption")} " +
+            "FROM Feeds NOT INDEXED $orderClause LIMIT ${MAX_ANTENNAPOD_FEEDS + 1}"
     val feeds = ArrayList<ParsedAntennaPodFeedRow>()
     var totalRows = 0
     ctx.conn.prepare(sql).use { stmt ->
         while (stmt.step()) {
+            ctx.budget.checkRow()
             totalRows++
             if (totalRows > MAX_ANTENNAPOD_FEEDS) {
                 ctx.warnings.add(
@@ -525,7 +609,7 @@ private fun readFeeds(
                 )
                 break
             }
-            feeds.add(extractFeedRow(stmt, ctx.touchedFeedIds))
+            feeds.add(extractFeedRow(stmt, ctx.touchedFeedIds, ctx.budget))
         }
     }
     return feeds
@@ -534,25 +618,26 @@ private fun readFeeds(
 private fun extractFeedRow(
     stmt: SQLiteStatement,
     touchedFeedIds: Set<Long>,
+    budget: AntennaPodReadBudget,
 ): ParsedAntennaPodFeedRow {
     val feedId = getOptLong(stmt, 0) ?: 0L
     return ParsedAntennaPodFeedRow(
         id = feedId,
         raw =
             RawAntennaPodFeed(
-                title = getOptText(stmt, 1),
-                customTitle = getOptText(stmt, 2),
-                downloadUrl = getOptText(stmt, 3),
-                link = getOptText(stmt, 4),
-                description = getOptText(stmt, 5),
-                language = getOptText(stmt, 6),
-                author = getOptText(stmt, 7),
-                imageUrl = getOptText(stmt, 8),
-                username = getOptText(stmt, 9),
-                password = getOptText(stmt, 10),
+                title = getOptText(stmt, 1, budget),
+                customTitle = getOptText(stmt, 2, budget),
+                downloadUrl = getOptText(stmt, 3, budget),
+                link = getOptText(stmt, 4, budget),
+                description = getOptText(stmt, 5, budget),
+                language = getOptText(stmt, 6, budget),
+                author = getOptText(stmt, 7, budget),
+                imageUrl = getOptText(stmt, 8, budget),
+                username = getOptText(stmt, 9, budget),
+                password = getOptText(stmt, 10, budget),
                 autoDownload = getOptLong(stmt, 11) ?: 0L,
-                includeFilter = getOptText(stmt, 12),
-                excludeFilter = getOptText(stmt, 13),
+                includeFilter = getOptText(stmt, 12, budget),
+                excludeFilter = getOptText(stmt, 13, budget),
                 minimalDurationFilter = getOptLong(stmt, 14),
                 keepUpdated = getOptLong(stmt, 15) ?: 1L,
                 feedPlaybackSpeed = getOptDouble(stmt, 16),
@@ -561,7 +646,7 @@ private fun extractFeedRow(
                 newEpisodesAction = getOptLong(stmt, 19) ?: 0L,
                 feedSkipSilence = getOptLong(stmt, 20),
                 feedVolumeAdaption = getOptLong(stmt, 23),
-                tags = getOptText(stmt, 21),
+                tags = getOptText(stmt, 21, budget),
                 state = getOptLong(stmt, 22) ?: 0L,
                 hasUserTouchedEpisodes = feedId in touchedFeedIds,
             ),
@@ -692,14 +777,16 @@ private fun markRepeatingMappedUrlsAsShared(
 private fun canonicalPublicLinkOrNull(rawLink: String?): String? =
     sanitizePublicHttpUrl(rawLink)?.let(::canonicalizeSyncUrl)?.takeIf { it.isNotEmpty() }
 
-private fun optCol(cols: Set<String>, col: String): String =
-    if (col in cols) "$col AS $col" else "NULL AS $col"
-
-private fun defaultIntCol(cols: Set<String>, col: String, defaultVal: Long): String =
-    if (col in cols) "COALESCE($col, $defaultVal) AS $col" else "$defaultVal AS $col"
-
-private fun getOptText(stmt: SQLiteStatement, index: Int): String? =
-    if (stmt.isNull(index)) null else runCatching { stmt.getText(index) }.getOrNull()
+private fun getOptText(
+    stmt: SQLiteStatement,
+    index: Int,
+    budget: AntennaPodReadBudget,
+): String? =
+    if (stmt.isNull(index)) {
+        null
+    } else {
+        budget.accountText(runCatching { stmt.getText(index) }.getOrNull())
+    }
 
 private fun getOptLong(stmt: SQLiteStatement, index: Int): Long? =
     if (stmt.isNull(index)) null else runCatching { stmt.getLong(index) }.getOrNull()

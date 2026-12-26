@@ -10,7 +10,10 @@ use axum::{
 use futures_util::StreamExt as _;
 use roche_core::{
     UtcDateTime,
-    feeds::{AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, validate_antennapod_db_header},
+    feeds::{
+        AntennaPodImportReport, MAX_ANTENNAPOD_DB_BYTES, MIN_ANTENNAPOD_DB_BYTES,
+        validate_antennapod_db_header,
+    },
     math::strip_inline_math_delimiters,
 };
 use serde::{Deserialize, Serialize};
@@ -238,21 +241,21 @@ pub(super) struct AntennaPodImportQuery {
     background: bool,
 }
 
-const ANTENNAPOD_HEADER_PROBE_BYTES: usize = 64;
+const ANTENNAPOD_HEADER_PROBE_BYTES: usize = 100;
+const _: () = assert!(ANTENNAPOD_HEADER_PROBE_BYTES as u64 == MIN_ANTENNAPOD_DB_BYTES);
 
 pub(super) async fn import_antennapod(
     State(service): State<Arc<RocheService>>,
     ProblemQuery(q): ProblemQuery<AntennaPodImportQuery>,
     body: Body,
 ) -> Result<Json<AntennaPodImportReport>, ApiError> {
-    let tmp = tokio::task::spawn_blocking(tempfile::NamedTempFile::new)
-        .await
-        .map_err(|e| ApiError::internal(anyhow::anyhow!("AntennaPod temp file task failed: {e}")))?
-        .map_err(|e| {
-            ApiError::internal(anyhow::anyhow!("Failed to create AntennaPod temp file: {e}"))
+    let _import_permit = service.try_acquire_antennapod_import_permit()?;
+    let tmp =
+        service.media_store().create_private_staging_file("antennapod").await.map_err(|e| {
+            ApiError::internal(anyhow::anyhow!("Failed to create AntennaPod staging file: {e}"))
         })?;
     let async_std_file = tmp.reopen().map_err(|e| {
-        ApiError::internal(anyhow::anyhow!("Failed to open AntennaPod temp file: {e}"))
+        ApiError::internal(anyhow::anyhow!("Failed to open AntennaPod staging file: {e}"))
     })?;
     let mut writer = tokio::fs::File::from_std(async_std_file);
 
@@ -300,8 +303,9 @@ pub(super) async fn import_antennapod(
     })?;
     drop(writer);
 
-    let report = service.feeds().import_antennapod_db(tmp.path(), q.dry_run).await?;
-    drop(tmp);
+    let report = service.feeds().import_antennapod_db(tmp.path(), q.dry_run).await;
+    let _ = tokio::task::spawn_blocking(move || drop(tmp)).await;
+    let report = report?;
 
     if !q.dry_run && q.background && report.feeds_created > 0 {
         let _ = service.feeds().refresh_all_in_background().await;

@@ -23,9 +23,23 @@ use crate::{
 /// Standard 16-byte SQLite 3 database header magic bytes.
 pub const ANTENNAPOD_SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// Minimum valid SQLite 3 header size (100 bytes).
-const MIN_SQLITE_DB_BYTES: u64 = 100;
+pub const MIN_ANTENNAPOD_DB_BYTES: u64 = 100;
 /// Maximum accepted `AntennaPod` `.db` backup file size (512 MiB).
 pub const MAX_ANTENNAPOD_DB_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum character length read from URL columns in an `AntennaPod` SQLite backup.
+pub const MAX_ANTENNAPOD_URL_CHARS: usize = 4_096;
+/// Maximum character length read from titles, authors, tags, filters, and GUID columns.
+pub const MAX_ANTENNAPOD_SHORT_TEXT_CHARS: usize = 4_096;
+/// Maximum character length read from compact metadata columns (language, MIME type, credentials).
+pub const MAX_ANTENNAPOD_TINY_TEXT_CHARS: usize = 256;
+/// Maximum character length read from `Feeds.description`.
+pub const MAX_ANTENNAPOD_FEED_DESC_CHARS: usize = 65_536;
+/// Maximum character length read from `FeedItems.description` (episode show notes HTML).
+pub const MAX_ANTENNAPOD_ITEM_DESC_CHARS: usize = 262_144;
+/// Maximum character length accepted for a single `sqlite_master.sql` DDL statement.
+pub const MAX_ANTENNAPOD_SCHEMA_SQL_CHARS: usize = 65_536;
+/// Maximum cumulative decoded text bytes read across all tables of an `AntennaPod` backup.
+pub const MAX_ANTENNAPOD_TOTAL_TEXT_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum number of feeds read from a single `AntennaPod` backup.
 pub const MAX_ANTENNAPOD_FEEDS: usize = 5_000;
 /// Maximum number of episode rows read from a single `AntennaPod` backup.
@@ -122,10 +136,75 @@ pub fn validate_antennapod_db_header(header: &[u8], total_bytes: u64) -> Result<
              Export a backup via AntennaPod Settings → Import/Export → Database Export."
         );
     }
-    if total_bytes < MIN_SQLITE_DB_BYTES {
+    if total_bytes < MIN_ANTENNAPOD_DB_BYTES {
         anyhow::bail!("SQLite database file is truncated");
     }
     Ok(())
+}
+
+const fn is_sqlite_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+}
+
+fn skip_sqlite_ws_and_comments(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        while pos < bytes.len() && is_sqlite_whitespace(bytes[pos]) {
+            pos += 1;
+        }
+        if bytes.get(pos..pos + 2) == Some(b"--") {
+            pos += 2;
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if bytes.get(pos..pos + 2) == Some(b"/*") {
+            pos += 2;
+            let mut closed = false;
+            while pos + 1 < bytes.len() {
+                if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    pos += 2;
+                    closed = true;
+                    break;
+                }
+                pos += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        return Some(pos);
+    }
+}
+
+/// Returns `true` when `sql` from `sqlite_master` declares an ordinary `CREATE TABLE`
+/// (rejecting `CREATE VIRTUAL TABLE`, views, triggers, and malformed/unterminated DDL).
+#[must_use]
+pub fn is_plain_sqlite_table_ddl(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let Some(pos) = skip_sqlite_ws_and_comments(bytes, 0) else {
+        return false;
+    };
+    let Some(after_create) =
+        bytes.get(pos..pos + 6).filter(|tok| tok.eq_ignore_ascii_case(b"create")).map(|_| pos + 6)
+    else {
+        return false;
+    };
+    let Some(ws_after_create) = skip_sqlite_ws_and_comments(bytes, after_create) else {
+        return false;
+    };
+    if ws_after_create == after_create {
+        return false;
+    }
+    let Some(after_table) = bytes
+        .get(ws_after_create..ws_after_create + 5)
+        .filter(|tok| tok.eq_ignore_ascii_case(b"table"))
+        .map(|_| ws_after_create + 5)
+    else {
+        return false;
+    };
+    bytes.get(after_table).is_some_and(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 /// Raw row extracted from `AntennaPod`'s `Feeds` table.
@@ -1103,5 +1182,27 @@ mod tests {
             ),
             2
         );
+    }
+
+    #[test]
+    fn test_is_plain_sqlite_table_ddl() {
+        assert!(is_plain_sqlite_table_ddl("CREATE TABLE Feeds (id INTEGER PRIMARY KEY)"));
+        assert!(is_plain_sqlite_table_ddl("  create\n\tTABLE \"Feeds\" (id INT)"));
+        assert!(is_plain_sqlite_table_ddl("CREATE\x0BTABLE\x0CFeeds (id INT)"));
+        assert!(is_plain_sqlite_table_ddl("CREATE TABLE[Feeds](id INT)"));
+        assert!(is_plain_sqlite_table_ddl("CREATE TABLE`Feeds`(id INT)"));
+        assert!(is_plain_sqlite_table_ddl("/* note */ CREATE -- line\n TABLE Feeds (id INT)"));
+
+        assert!(!is_plain_sqlite_table_ddl("CREATE\u{00A0}TABLE Feeds (id INT)"));
+        assert!(!is_plain_sqlite_table_ddl("CREATE VIRTUAL TABLE Feeds USING fts5(title)"));
+        assert!(!is_plain_sqlite_table_ddl(
+            "CREATE /* sneak */ VIRTUAL TABLE Feeds USING rtree(id, x0, x1)"
+        ));
+        assert!(!is_plain_sqlite_table_ddl("CREATE VIEW Feeds AS SELECT 1"));
+        assert!(!is_plain_sqlite_table_ddl("CREATE TEMP TABLE Feeds (id INT)"));
+        assert!(!is_plain_sqlite_table_ddl("CREATE TABLE_EVIL (id INT)"));
+        assert!(!is_plain_sqlite_table_ddl("/* unterminated CREATE TABLE Feeds (id INT)"));
+        assert!(!is_plain_sqlite_table_ddl("CREATE TABLE"));
+        assert!(!is_plain_sqlite_table_ddl(""));
     }
 }

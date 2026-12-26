@@ -1196,3 +1196,431 @@ async fn test_antennapod_dry_run_rolls_back_all_tables_hlc_and_sync_seq_with_exa
         "commit must prune newly-finished episode from Up Next"
     );
 }
+
+#[tokio::test]
+async fn test_antennapod_rejects_views_virtual_tables_generated_cols_and_enforces_budgets() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Recursive-CTE VIEW disguised as `Feeds` must be rejected before evaluation
+    let view_feeds = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(view_feeds.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE VIEW Feeds AS \
+             WITH RECURSIVE bomb(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM bomb) \
+             SELECT n AS id, 'Evil' AS title, 'https://evil.example/rss.xml' AS download_url \
+             FROM bomb WHERE n = -1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, view_feeds.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+
+    // 2. Optional target (`Queue`) disguised as a VIEW must also be rejected
+    let view_queue = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(view_queue.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE VIEW Queue AS SELECT 1 AS id, 1 AS feeditem, 1 AS feed")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, view_queue.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+
+    // 3. VIRTUAL TABLE (both as target table and unrelated schema table) must be rejected
+    let vtab_db = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(vtab_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE VIRTUAL TABLE Feeds USING fts5(title, download_url)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, vtab_db.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+
+    let extra_vtab_db = NamedTempFile::new().unwrap();
+    {
+        let opts =
+            SqliteConnectOptions::new().filename(extra_vtab_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE VIRTUAL TABLE ExtraFts USING fts5(body)").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, extra_vtab_db.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+
+    // 4. Generated columns on target tables with live rows must be rejected BEFORE quick_check
+    //    (so the overflowing virtual column expression is never evaluated)
+    let gen_col_db = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(gen_col_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO Feeds (id, title, download_url) \
+             VALUES (1, 'Safe Pod', 'https://safe.example.com/rss.xml')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedItems (id, title, link, feed) \
+             VALUES (1, 'Ep 1', 'https://safe.example.com/ep1', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA writable_schema = ON").execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE sqlite_master SET sql = \
+             'CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER, \
+              boom INTEGER GENERATED ALWAYS AS (abs(-9223372036854775808)) VIRTUAL)' \
+             WHERE name = 'FeedItems'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA writable_schema = RESET").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, gen_col_db.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+    assert!(
+        err.to_string().contains("generated or hidden columns"),
+        "expected table_xinfo rejection before quick_check, got: {err}"
+    );
+
+    // 5. `sqlite_`-prefixed virtual tables must NOT bypass schema validation
+    let sqlite_vtab_db = NamedTempFile::new().unwrap();
+    {
+        let opts =
+            SqliteConnectOptions::new().filename(sqlite_vtab_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA writable_schema = ON").execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) \
+             VALUES ('table', 'sqlite_fts', 'sqlite_fts', 0, \
+                     'CREATE VIRTUAL TABLE sqlite_fts USING fts5(x)')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA writable_schema = RESET").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, sqlite_vtab_db.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+    assert!(err.to_string().contains("unsupported virtual table"), "got: {err}");
+
+    // 6. Oversized sqlite_master.sql DDL (> 65,536 chars) must be rejected before loading into RAM
+    let huge_ddl_db = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(huge_ddl_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        let huge_comment = "A".repeat(roche_core::feeds::MAX_ANTENNAPOD_SCHEMA_SQL_CHARS + 64);
+        let ddl = format!(
+            "CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT /* {huge_comment} */)"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(ddl)).execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, link TEXT, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+    let err = import_antennapod_db(&db, huge_ddl_db.path(), true).await.unwrap_err();
+    assert!(matches!(err, ImportAntennaPodError::InvalidBackup(_)), "got: {err}");
+    assert!(err.to_string().contains("schema DDL exceeds maximum allowed length"), "got: {err}");
+
+    // 7. BLOB payloads, genuinely violated CHECK constraints, legitimate sqlite_sequence /
+    //    sqlite_stat1 internal tables, and unrelated tables with overflowing virtual generated
+    //    columns must all be handled safely without triggering evaluation or failure
+    let blob_and_budget_db = NamedTempFile::new().unwrap();
+    {
+        let opts =
+            SqliteConnectOptions::new().filename(blob_and_budget_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (\
+                id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                title TEXT CHECK(length(title) > 0), \
+                download_url TEXT\
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (\
+                id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER, \
+                link TEXT, description TEXT, feed INTEGER\
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE EvilUnrelated (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO EvilUnrelated (id) VALUES (1)").execute(&pool).await.unwrap();
+        sqlx::query("PRAGMA writable_schema = ON").execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE sqlite_master SET sql = \
+             'CREATE TABLE EvilUnrelated (id INTEGER PRIMARY KEY, \
+              boom INTEGER GENERATED ALWAYS AS (abs(-9223372036854775808)) VIRTUAL)' \
+             WHERE name = 'EvilUnrelated'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA writable_schema = RESET").execute(&pool).await.unwrap();
+        // Empty title genuinely violates CHECK(length(title) > 0)
+        sqlx::query(
+            "INSERT INTO Feeds (id, title, download_url) \
+             VALUES (1, '', 'https://safe.example.com/rss.xml')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedItems (id, title, pubDate, read, link, description, feed) \
+             VALUES (10, 'Blob Test', zeroblob(4096), 0, 'https://safe.example.com/ep10', zeroblob(65536), 1), \
+                    (11, 'Budget Test', 1700000000000, 0, 'https://safe.example.com/ep11', ?, 1)",
+        )
+        .bind("A".repeat(4_000))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE Feeds").execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+    let report = import_antennapod_db(&db, blob_and_budget_db.path(), true).await.unwrap();
+    assert_eq!(report.feeds_created, 1);
+    assert_eq!(report.episodes_created, 2);
+
+    let budget_err = super::reader::read_antennapod_backup_with_limits(
+        blob_and_budget_db.path(),
+        1_700_000_000_000,
+        1_024,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(budget_err, ImportAntennaPodError::InvalidBackup(_)), "got: {budget_err}");
+
+    // 8. Corrupt page geometry (forged huge page_count in header) is rejected cleanly
+    let mut forged_bytes = std::fs::read(blob_and_budget_db.path()).unwrap();
+    // Bytes 28..32 are big-endian SQLite database size in pages (`page_count`).
+    forged_bytes[28..32].copy_from_slice(&0x00ff_ffff_u32.to_be_bytes());
+    let forged_db = NamedTempFile::new().unwrap();
+    std::fs::write(forged_db.path(), &forged_bytes).unwrap();
+    let forged_err = import_antennapod_db(&db, forged_db.path(), true).await.unwrap_err();
+    assert!(matches!(forged_err, ImportAntennaPodError::InvalidBackup(_)), "got: {forged_err}");
+}
+
+#[tokio::test]
+async fn test_antennapod_fanout_budget_out_of_order_chapters_and_streaming_plans() {
+    // 1. FeedMedia fan-out (1 media row cloned across many items) must count against ReadBudget
+    let fanout_db = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(fanout_db.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (\
+                id INTEGER PRIMARY KEY, feed INTEGER, title TEXT, link TEXT, media INTEGER\
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (\
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, mime_type TEXT\
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE SimpleChapters (\
+                id INTEGER PRIMARY KEY, feeditem INTEGER, title TEXT, start INTEGER\
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE Queue (id INT, feeditem INTEGER, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO Feeds (id, title, download_url) \
+             VALUES (1, 'Fanout Pod', 'https://fanout.example.com/rss.xml')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let long_media_url = format!("https://cdn.example.com/{}.mp3", "a".repeat(600));
+        sqlx::query(
+            "INSERT INTO FeedMedia (id, feeditem, download_url, mime_type) \
+             VALUES (1, NULL, ?, 'audio/mpeg')",
+        )
+        .bind(&long_media_url)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for i in 1_i64..=20 {
+            sqlx::query(
+                "INSERT INTO FeedItems (id, feed, title, link, media) VALUES (?, 1, ?, ?, 1)",
+            )
+            .bind(i)
+            .bind(format!("E{i}"))
+            .bind(format!("https://f.example/{i}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Out-of-order Queue without PRIMARY KEY must still sort by Queue.id in memory
+        sqlx::query(
+            "INSERT INTO Queue (id, feeditem, feed) VALUES (30, 3, 1), (10, 1, 1), (20, 2, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Out-of-order SimpleChapters (> MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) must keep earliest 500
+        let total_chapters =
+            i64::try_from(roche_core::feeds::MAX_ANTENNAPOD_CHAPTERS_PER_ITEM + 12).unwrap();
+        for i in 1_i64..=total_chapters {
+            let reverse_start = (total_chapters + 1 - i) * 1_000;
+            sqlx::query(
+                "INSERT INTO SimpleChapters (id, feeditem, title, start) VALUES (?, 1, ?, ?)",
+            )
+            .bind(i)
+            .bind(format!("Ch-{reverse_start}"))
+            .bind(reverse_start)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // Verify table-qualified ORDER BY on INTEGER PRIMARY KEY avoids TEMP B-TREE
+        let plan_rows: Vec<String> = sqlx::query(
+            "EXPLAIN QUERY PLAN \
+             SELECT CASE WHEN typeof(id) = 'integer' THEN id ELSE 0 END AS id, title \
+             FROM Feeds NOT INDEXED ORDER BY Feeds.id ASC LIMIT 5001",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| sqlx::Row::try_get::<String, _>(&row, "detail").unwrap())
+        .collect();
+        assert_ne!(plan_rows.len(), 0);
+        assert!(
+            plan_rows.iter().all(|detail| !detail.to_ascii_uppercase().contains("TEMP B-TREE")),
+            "unexpected TEMP B-TREE in query plan: {plan_rows:?}"
+        );
+        pool.close().await;
+    }
+
+    // Raw FeedMedia text is ~610 B, but 20 fan-out clones exceed 4,096 B
+    let fanout_err = super::reader::read_antennapod_backup_with_limits(
+        fanout_db.path(),
+        1_700_000_000_000,
+        4_096,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(fanout_err, ImportAntennaPodError::InvalidBackup(_)), "got: {fanout_err}");
+    assert!(fanout_err.to_string().contains("text payload size"), "got: {fanout_err}");
+
+    // With sufficient budget, out-of-order chapters keep the earliest 500 sorted ascending,
+    // and non-PK Queue rows are restored in ascending Queue.id order
+    let parsed = super::reader::read_antennapod_backup_with_limits(
+        fanout_db.path(),
+        1_700_000_000_000,
+        1024 * 1024,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(parsed.queue_item_ids, vec![1, 2, 3]);
+    let item1 = parsed.items.iter().find(|it| it.id == 1).unwrap();
+    assert_eq!(item1.raw.chapters.len(), roche_core::feeds::MAX_ANTENNAPOD_CHAPTERS_PER_ITEM);
+    assert_eq!(item1.raw.chapters[0].start_ms, 1_000);
+    assert_eq!(item1.raw.chapters[0].title, "Ch-1000");
+    assert_eq!(
+        item1.raw.chapters.last().unwrap().start_ms,
+        i64::try_from(roche_core::feeds::MAX_ANTENNAPOD_CHAPTERS_PER_ITEM).unwrap() * 1_000
+    );
+}

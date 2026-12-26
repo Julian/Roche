@@ -233,6 +233,7 @@ pub struct RocheService {
     download_semaphore: Arc<Semaphore>,
     poll_semaphore: Arc<Semaphore>,
     simulcast_scan_semaphore: Arc<Semaphore>,
+    antennapod_import_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
     favicon_cooldown: FaviconDiscoveryCooldown,
@@ -264,6 +265,7 @@ impl RocheService {
             download_semaphore,
             poll_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             simulcast_scan_semaphore: Arc::new(Semaphore::new(1)),
+            antennapod_import_semaphore: Arc::new(Semaphore::new(1)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
             favicon_cooldown: FaviconDiscoveryCooldown::new(),
@@ -398,6 +400,14 @@ impl RocheService {
     #[must_use]
     pub const fn feeds(&self) -> FeedService<'_> {
         FeedService { service: self }
+    }
+
+    pub fn try_acquire_antennapod_import_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, AppError> {
+        Arc::clone(&self.antennapod_import_semaphore).try_acquire_owned().map_err(|_| {
+            AppError::Conflict("An AntennaPod import is already in progress".to_owned())
+        })
     }
 
     #[must_use]
