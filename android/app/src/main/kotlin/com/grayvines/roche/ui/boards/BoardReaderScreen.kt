@@ -68,6 +68,8 @@ import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.buildPublicImageModels
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.inferContentType
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.ui.components.CommentBubbleIcon
 import com.grayvines.roche.ui.components.DeArrowToggleButton
@@ -134,6 +136,9 @@ private data class BoardReaderCallbacks(
     val onRetry: () -> Unit,
     val onShare: () -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
+    val isSmartTubeConnected: Boolean = false,
+    val onWatchVideo: () -> Unit = {},
+    val onQueueOnSmartTube: () -> Unit = {},
 )
 
 @Composable
@@ -192,6 +197,8 @@ fun BoardReaderScreen(
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
 ) {
     val bundle = rememberBoardReaderBundle(board, item, readerState)
     var showTypographyDrawer by rememberSaveable(bundle.itemKey) { mutableStateOf(false) }
@@ -211,6 +218,8 @@ fun BoardReaderScreen(
             onAction = onAction,
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
         )
 
     BoardReaderAutoFinishEffect(
@@ -248,6 +257,8 @@ private fun buildBoardReaderCallbacks(
     onAction: (MainAction) -> Unit,
     onShareLink: (String, String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
 ): BoardReaderCallbacks =
     BoardReaderCallbacks(
         onJumpToAnchor = { anchorId ->
@@ -291,6 +302,22 @@ private fun buildBoardReaderCallbacks(
         },
         onShare = { shareBoardReaderItem(item, onShareLink) },
         onOpenExternalUrl = onOpenExternalUrl,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onWatchVideo = { item?.let { onOpenVideo(it.toSmartTubeVideoRequest()) } },
+        onQueueOnSmartTube = {
+            item?.let {
+                onAction(
+                    MainAction.QueueVideoOnSmartTube(
+                        url = it.url,
+                        title = it.title,
+                        entryId = it.linkedEntryId,
+                        channel =
+                            it.linkedFeedTitle?.takeIf(String::isNotBlank)
+                                ?: it.author?.takeIf(String::isNotBlank),
+                    )
+                )
+            }
+        },
     )
 
 private fun openBoardStoryContextSheet(
@@ -299,7 +326,14 @@ private fun openBoardStoryContextSheet(
     onAction: (MainAction) -> Unit,
 ) {
     val target = item ?: return
-    onAction(MainAction.OpenBoardStoryContextSheet(bundle.boardId, bundle.externalId, target))
+    onAction(
+        MainAction.OpenBoardStoryContextSheet(
+            boardId = bundle.boardId,
+            externalId = bundle.externalId,
+            item = target,
+            fromBoardReader = true,
+        )
+    )
 }
 
 private fun shareBoardReaderItem(
@@ -1046,6 +1080,7 @@ private fun BoardReaderVideoHeroCard(
     val discussionUrl = item.discussionUrl?.takeIf { it.isNotBlank() }
     val cleanTitle =
         remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
+    val canCastYoutube = shouldCastVideoToSmartTube(callbacks.isSmartTubeConnected, item.url)
 
     RocheSurfaceCard(modifier = Modifier.testTag("board_reader_video_hero_card")) {
         Column(
@@ -1055,12 +1090,16 @@ private fun BoardReaderVideoHeroCard(
             BoardVideoHeroThumbnailBox(
                 heroPainter = heroPainter,
                 cleanTitle = cleanTitle,
-                onClick = { callbacks.onOpenExternalUrl(item.url) },
+                canCastYoutube = canCastYoutube,
+                onClick = callbacks.onWatchVideo,
             )
             BoardVideoHeroActionRow(
-                item = item,
                 discussionUrl = discussionUrl,
+                commentCount = item.commentCount,
                 deArrow = deArrow,
+                canCastYoutube = canCastYoutube,
+                onWatchVideo = callbacks.onWatchVideo,
+                onQueueOnSmartTube = callbacks.onQueueOnSmartTube,
                 onOpenExternalUrl = callbacks.onOpenExternalUrl,
             )
             if (showPromotionButtons) {
@@ -1075,10 +1114,13 @@ private fun BoardReaderVideoHeroCard(
 private fun BoardVideoHeroThumbnailBox(
     heroPainter: androidx.compose.ui.graphics.painter.Painter?,
     cleanTitle: String,
+    canCastYoutube: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Control
+    val actionDesc =
+        if (canCastYoutube) "Cast video to TV: $cleanTitle" else "Watch video: $cleanTitle"
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -1090,7 +1132,7 @@ private fun BoardVideoHeroThumbnailBox(
                 .clickable(onClick = onClick)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Watch video: $cleanTitle"
+                    contentDescription = actionDesc
                 },
     ) {
         if (heroPainter != null) {
@@ -1117,9 +1159,12 @@ private fun BoardVideoHeroThumbnailBox(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoardVideoHeroActionRow(
-    item: BoardItemView,
     discussionUrl: String?,
+    commentCount: Int?,
     deArrow: DeArrowUiResult,
+    canCastYoutube: Boolean,
+    onWatchVideo: () -> Unit,
+    onQueueOnSmartTube: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     FlowRow(
@@ -1127,14 +1172,22 @@ private fun BoardVideoHeroActionRow(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HeaderActionButton(
-            label = "Watch Video ↗",
+            label = if (canCastYoutube) LABEL_CAST_TO_TV else "Watch Video ↗",
             style = RocheButtonStyle.PRIMARY,
-            onClick = { onOpenExternalUrl(item.url) },
+            onClick = onWatchVideo,
             modifier = Modifier.testTag("board_reader_watch_video_btn"),
         )
+        if (canCastYoutube) {
+            HeaderActionButton(
+                label = "Queue on TV",
+                style = RocheButtonStyle.SECONDARY,
+                onClick = onQueueOnSmartTube,
+                modifier = Modifier.testTag("board_reader_queue_smarttube_btn"),
+            )
+        }
         if (discussionUrl != null) {
             BoardFallbackDiscussionButton(
-                commentCount = item.commentCount,
+                commentCount = commentCount,
                 discussionUrl = discussionUrl,
                 isPrimary = false,
                 onOpenExternalUrl = onOpenExternalUrl,
@@ -1161,6 +1214,8 @@ private fun BoardReaderFallbackCard(
     val colors = LocalRocheColors.current
     val fallback = remember(item, errorMessage) { resolveBoardFallbackModel(item, errorMessage) }
     val previewPainter = rememberBoardFallbackPreviewPainter(item = item, content = content)
+    val canCastFallbackYoutube =
+        item != null && shouldCastVideoToSmartTube(callbacks.isSmartTubeConnected, item.url)
 
     RocheSurfaceCard(modifier = Modifier.testTag("board_reader_fallback_card")) {
         Column(
@@ -1171,7 +1226,14 @@ private fun BoardReaderFallbackCard(
                 val openUrl = item?.url?.takeIf { url -> url.isNotBlank() }
                 BoardFallbackPreviewImage(
                     painter = it,
-                    onClick = openUrl?.let { url -> { callbacks.onOpenExternalUrl(url) } },
+                    onClick =
+                        if (canCastFallbackYoutube) {
+                            callbacks.onWatchVideo
+                        } else {
+                            openUrl?.let { url -> { callbacks.onOpenExternalUrl(url) } }
+                        },
+                    clickDescription =
+                        if (canCastFallbackYoutube) LABEL_CAST_TO_TV else "Open original link",
                 )
             }
             Text(
@@ -1190,7 +1252,9 @@ private fun BoardReaderFallbackCard(
             BoardFallbackPrimaryActions(
                 item = item,
                 fallback = fallback,
+                canCastYoutube = canCastFallbackYoutube,
                 onRetry = callbacks.onRetry,
+                onWatchVideo = callbacks.onWatchVideo,
                 onOpenExternalUrl = callbacks.onOpenExternalUrl,
             )
             if (item != null) {
@@ -1229,12 +1293,13 @@ private fun rememberBoardFallbackPreviewPainter(
 private fun BoardFallbackPreviewImage(
     painter: Painter,
     onClick: (() -> Unit)? = null,
+    clickDescription: String = "Open original link",
 ) {
     RocheFallbackPreviewImage(
         painter = painter,
         aspectRatio = BOARD_PREVIEW_ASPECT_RATIO,
         onClick = onClick,
-        clickDescription = "Open original link",
+        clickDescription = clickDescription,
         modifier = Modifier.testTag("board_reader_fallback_preview_img"),
     )
 }
@@ -1244,7 +1309,9 @@ private fun BoardFallbackPreviewImage(
 private fun BoardFallbackPrimaryActions(
     item: BoardItemView?,
     fallback: BoardFallbackModel,
+    canCastYoutube: Boolean,
     onRetry: () -> Unit,
+    onWatchVideo: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val discussionUrl = item?.discussionUrl?.takeIf { it.isNotBlank() }
@@ -1252,10 +1319,19 @@ private fun BoardFallbackPrimaryActions(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (canCastYoutube) {
+            HeaderActionButton(
+                label = LABEL_CAST_TO_TV,
+                style = RocheButtonStyle.PRIMARY,
+                onClick = onWatchVideo,
+                modifier = Modifier.testTag("board_reader_fallback_cast_btn"),
+            )
+        }
         if (fallback.showRetryPrimary) {
             HeaderActionButton(
                 label = "Retry",
-                style = RocheButtonStyle.PRIMARY,
+                style =
+                    if (canCastYoutube) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
                 onClick = onRetry,
                 modifier = Modifier.testTag("board_reader_retry_btn"),
             )
@@ -1263,7 +1339,7 @@ private fun BoardFallbackPrimaryActions(
         if (fallback.showOriginalLink && item != null) {
             BoardFallbackOriginalButton(
                 url = item.url,
-                isSecondary = fallback.showRetryPrimary,
+                isSecondary = fallback.showRetryPrimary || canCastYoutube,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
         }
@@ -1412,6 +1488,7 @@ private fun BoardReaderPromotionButtons(
 
 private const val BOARD_READER_HEADER_ITEMS = 1
 private const val BOARD_PREVIEW_ASPECT_RATIO = 16f / 9f
+private const val LABEL_CAST_TO_TV = "Cast to TV"
 private val BOARD_VIDEO_HERO_BG = Color(0xFF1A2226)
 private val BOARD_VIDEO_PLAY_SCRIM = Color(0xCC141413)
 private val BOARD_VIDEO_PLAY_RING = Color(0xFFD6CEC6)

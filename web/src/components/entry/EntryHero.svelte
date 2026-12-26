@@ -287,7 +287,7 @@
             rel="noopener noreferrer"
             onclick={onTitleLinkClick}
           >
-            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />{#if canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />{#if canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
           </a>
         {:else}
           <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />

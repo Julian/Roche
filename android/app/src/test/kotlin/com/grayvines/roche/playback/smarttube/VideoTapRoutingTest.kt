@@ -1,11 +1,14 @@
 package com.grayvines.roche.playback.smarttube
 
+import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.ui.boards.openBoardStoryItem
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
+import com.grayvines.roche.ui.shell.MainAction
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -98,6 +101,79 @@ class VideoTapRoutingTest {
         assertEquals("Catalog Talk", videoRequests.single().title)
         assertEquals("Creator", videoRequests.single().channel)
         assertEquals(500L, videoRequests.single().durationSeconds)
+    }
+
+    @Test
+    fun `openBoardStoryItem casts YouTube board stories when TV is connected and falls back otherwise`() {
+        val ytStory =
+            BoardItemView(
+                boardId = "board-1",
+                externalId = "hn-101",
+                rank = 1,
+                title = "Systems Talk",
+                url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                discussionUrl = "https://news.ycombinator.com/item?id=101",
+                author = "Speaker",
+                domain = "youtube.com",
+                publishedAt = "2026-06-01T00:00:00Z",
+                score = 120,
+                commentCount = 45,
+                summary = null,
+                selfTextHtml = null,
+                linkedEntryId = "entry-yt-1",
+                linkedFeedId = "feed-1",
+                linkedReadProgress = 0.4,
+            )
+        val articleStory =
+            ytStory.copy(
+                externalId = "hn-102",
+                url = "https://example.com/post",
+                domain = "example.com",
+                linkedEntryId = null,
+                linkedFeedId = null,
+            )
+
+        val actions = mutableListOf<MainAction>()
+        val videoRequests = mutableListOf<SmartTubeVideoRequest>()
+
+        // Connected TV + YouTube board story -> marks seen & casts directly
+        openBoardStoryItem(
+            boardId = "board-1",
+            item = ytStory,
+            onAction = actions::add,
+            isSmartTubeConnected = true,
+            onOpenVideo = videoRequests::add,
+        )
+        assertEquals(1, videoRequests.size)
+        assertEquals("entry-yt-1", videoRequests.single().entryId)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", videoRequests.single().url)
+        assertEquals(0.4, videoRequests.single().readProgress, 0.001)
+        assertEquals(listOf(MainAction.MarkBoardItemSeen("board-1", "hn-101")), actions)
+
+        // Connected TV + non-YouTube article story -> still opens BoardReader
+        actions.clear()
+        videoRequests.clear()
+        openBoardStoryItem(
+            boardId = "board-1",
+            item = articleStory,
+            onAction = actions::add,
+            isSmartTubeConnected = true,
+            onOpenVideo = videoRequests::add,
+        )
+        assertTrue(videoRequests.isEmpty())
+        assertTrue(actions.single() is MainAction.OpenBoardReader)
+
+        // Disconnected TV + YouTube story -> opens Reader / BoardReader
+        actions.clear()
+        openBoardStoryItem(
+            boardId = "board-1",
+            item = ytStory,
+            onAction = actions::add,
+            isSmartTubeConnected = false,
+            onOpenVideo = videoRequests::add,
+        )
+        assertTrue(videoRequests.isEmpty())
+        assertTrue(actions.any { it is MainAction.OpenReader })
     }
 
     private fun buildSampleVideoEntry(): InboxEntry =

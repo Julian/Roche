@@ -606,6 +606,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const realYtEntryId = decodeURIComponent(
       new URL(page.url()).pathname.replace(/^\/reader\//, ''),
     );
+    expect(realYtEntryId).toBeTruthy();
     const facadeBtn = page.locator('.video-facade-btn');
     await expect(facadeBtn).toBeVisible();
     await expect(page.locator('.video-facade-resume')).toHaveText('Resume 7:03');
@@ -839,6 +840,256 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       } finally {
         await page.setViewportSize(origViewport);
       }
+    }
+  });
+
+  test('Connected Linked TV casts from Reader facade Play button and Search results with Play here fallback and WCAG AA compliance', async ({
+    page,
+  }) => {
+    await ctx.authenticatePage(page);
+    const { baseUrl, serverBin, dataDir } = ctx.server;
+    const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-linked-tv');
+    const nowIso = new Date().toISOString();
+    const hlcMs = String(Date.now()).padStart(15, '0');
+    const tvFeedId = 'a11y-tv-cast-channel';
+    const tvVideoSyncId = 'a11y-tv-cast-video-1';
+    const tvVideoTitle = 'Linked TV Lounge Casting Walkthrough';
+
+    await pushPeerSync(baseUrl, token, {
+      peer_id: 'a11y-linked-tv-seeder',
+      entries: [
+        makeFeedSyncEntry({
+          id: tvFeedId,
+          kind: 'channel',
+          sourceType: 'youtube',
+          title: 'Lounge Cast Channel',
+          url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCLTVCAST00000000000001',
+          createdAt: nowIso,
+          hlc: `${hlcMs}-0001-a11y-tv`,
+        }),
+        {
+          id: tvVideoSyncId,
+          kind: 'video',
+          title: tvVideoTitle,
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          summary: 'Self-contained YouTube video for Linked TV casting verification.',
+          published_at: nowIso,
+          created_at: nowIso,
+          updated_at: nowIso,
+          hlc: `${hlcMs}-0002-a11y-tv`,
+          content: {
+            content_type: 'video',
+            duration: 942,
+          },
+          state: {
+            inbox_state: 'unread',
+            progress: 0.45,
+            interaction_updated_at: nowIso,
+            hlc: `${hlcMs}-0002-a11y-tv`,
+          },
+        },
+      ],
+      collection_entries: [
+        {
+          collection_id: tvFeedId,
+          entry_id: tvVideoSyncId,
+          added_at: nowIso,
+          hlc: `${hlcMs}-0003-a11y-tv`,
+        },
+      ],
+    });
+
+    const lookupRes = await fetch(
+      `${baseUrl}/api/v1/items/inbox?status=all&q=${encodeURIComponent(tvVideoTitle)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(lookupRes.status).toBe(200);
+    const lookupPayload = (await lookupRes.json()) as {
+      items: Array<{ id: string; title: string }>;
+    };
+    const ytEntryId = lookupPayload.items.find((i) => i.title === tvVideoTitle)?.id ?? '';
+    expect(ytEntryId).toBeTruthy();
+
+    const castPlayPayloads: Array<{
+      video_id?: string;
+      item_id?: string;
+      start_seconds?: number;
+    }> = [];
+    const castControlActions: string[] = [];
+    let mockTvPlayback: {
+      state: 'playing' | 'paused';
+      video_id: string;
+      current_time: number;
+      duration: number;
+    } | null = null;
+    const mockTvDevice = {
+      id: 'tv-a11y-1',
+      name: 'Living Room TV',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    const releaseYtMock = await ctx.mockExternalRoute(
+      page,
+      (req) =>
+        req.resourceType() === 'document' &&
+        req.url().startsWith('https://www.youtube-nocookie.com/embed/'),
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><html lang="en"><body>stub player</body></html>',
+        });
+      },
+    );
+    await page.route('**/api/v1/tv/devices', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ devices: [mockTvDevice] }),
+      });
+    });
+    await page.route('**/api/v1/tv/devices/tv-a11y-1/play', async (route) => {
+      const body = route.request().postDataJSON() as {
+        video_id?: string;
+        item_id?: string;
+        start_seconds?: number;
+      };
+      castPlayPayloads.push(body);
+      mockTvPlayback = {
+        state: 'playing',
+        video_id: body.video_id ?? 'dQw4w9WgXcQ',
+        current_time: body.start_seconds ?? 10,
+        duration: 942,
+      };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          video_id: mockTvPlayback.video_id,
+          playback: mockTvPlayback,
+        }),
+      });
+    });
+    await page.route('**/api/v1/tv/devices/tv-a11y-1/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          online: true,
+          playback: mockTvPlayback,
+        }),
+      });
+    });
+    await page.route('**/api/v1/tv/devices/tv-a11y-1/control', async (route) => {
+      const body = route.request().postDataJSON() as { action?: string };
+      if (body.action) castControlActions.push(body.action);
+      if (body.action === 'pause' && mockTvPlayback) {
+        mockTvPlayback = { ...mockTvPlayback, state: 'paused' };
+      } else if (body.action === 'play' && mockTvPlayback) {
+        mockTvPlayback = { ...mockTvPlayback, state: 'playing' };
+      } else if (body.action === 'stop') {
+        mockTvPlayback = null;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, playback: mockTvPlayback }),
+      });
+    });
+
+    try {
+      await gotoAndAssertOk(page, baseUrl, '/', '/');
+      await page.locator('#roche-cast-btn').click();
+      const castDialog = page.locator('#roche-cast-dialog');
+      await expect(castDialog).toBeVisible();
+      await expect(castDialog.locator('#cast-tv-heading')).toContainText('Linked TVs');
+      await expect(castDialog.locator('#cast-chromecast-heading')).toContainText('Podcast Audio');
+      await assertNoHorizontalOverflow(page, 'CastModal (Linked TVs + Chromecast, light)');
+      await assertAccessible(page, 'CastModal (Linked TVs + Chromecast, light)');
+      await castDialog.getByRole('button', { name: 'Connect Living Room TV' }).click();
+      await castDialog.locator('.js-modal-close').click();
+      await expect(castDialog).not.toBeVisible();
+
+      await gotoAndAssertOk(
+        page,
+        baseUrl,
+        `/reader/${encodeURIComponent(ytEntryId)}`,
+        `/reader/${encodeURIComponent(ytEntryId)}`,
+      );
+      const castFacadeBtn = page.locator('.video-facade-btn');
+      await expect(castFacadeBtn).toBeVisible();
+      await expect(page.locator('.video-facade-cast')).toContainText('Cast to Living Room TV');
+      await assertNoHorizontalOverflow(page, '/reader/<youtube> (TV connected facade, light)');
+      await assertAccessible(page, '/reader/<youtube> (TV connected facade, light)');
+
+      await page.locator('#roche-theme-toggle').click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await flushCssTransitions(page);
+      await assertAccessible(page, '/reader/<youtube> (TV connected facade, dark)');
+      await page.locator('#roche-theme-toggle').click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      await flushCssTransitions(page);
+
+      // TV bar is not visible until casting actually starts
+      await expect(page.locator('#roche-tv-bar')).toHaveCount(0);
+
+      // Clicking main facade Play casts to TV with resume offset instead of mounting local embed
+      await castFacadeBtn.click();
+      await expect.poll(() => castPlayPayloads.length).toBe(1);
+      expect(castPlayPayloads[0]?.video_id).toBe('dQw4w9WgXcQ');
+      expect(castPlayPayloads[0]?.item_id).toBe(ytEntryId);
+      expect(castPlayPayloads[0]?.start_seconds).toBe(423);
+      await expect(page.locator('iframe.yt-embed-frame')).toHaveCount(0);
+      await expect(page.locator('#roche-tv-bar')).toBeVisible();
+
+      // Explicit "Play here" button pauses TV and mounts local embed at TV timestamp without disconnecting TV
+      await page.locator('.video-embed-bar button', { hasText: 'Play here' }).click();
+      const ytFrame = page.locator('iframe.yt-embed-frame');
+      await expect(ytFrame).toBeVisible();
+      await expect(ytFrame).toHaveAttribute('src', /start=423/);
+      await expect.poll(() => castControlActions.includes('pause')).toBe(true);
+
+      // Clicking "Cast to Living Room TV" while embed is mounted unmounts local iframe and casts
+      await page
+        .locator('.video-embed-bar button', { hasText: 'Cast to Living Room TV' })
+        .click();
+      await expect.poll(() => castPlayPayloads.length).toBe(2);
+      await expect(page.locator('iframe.yt-embed-frame')).toHaveCount(0);
+
+      // Search YouTube results intercept clicks to cast when TV is connected and keep Details reachable
+      await gotoAndAssertOk(
+        page,
+        baseUrl,
+        `/search?q=${encodeURIComponent(tvVideoTitle)}`,
+        '/search',
+      );
+      await assertNoHorizontalOverflow(page, '/search (TV connected, light)');
+      await assertAccessible(page, '/search (TV connected, light)');
+      const searchYtLink = page.locator('#search-inbox a.result-title').first();
+      await expect(searchYtLink).toBeVisible();
+      await expect(searchYtLink.locator('.tv-cast-mark')).toBeVisible();
+      const searchDetailsLink = page.locator('#search-inbox a.result-details-link').first();
+      await expect(searchDetailsLink).toBeVisible();
+      await searchYtLink.click();
+      await expect.poll(() => castPlayPayloads.length).toBe(3);
+      expect(castPlayPayloads[2]?.video_id).toBe('dQw4w9WgXcQ');
+      expect(castPlayPayloads[2]?.item_id).toBe(ytEntryId);
+      expect(new URL(page.url()).pathname).toBe('/search');
+
+      // Clicking Details navigates into the Reader page instead of casting
+      await searchDetailsLink.click();
+      await page.waitForURL((u) => u.pathname === `/reader/${ytEntryId}`);
+
+      await page.locator('#roche-tv-bar button[aria-label="Stop and close TV bar"]').click();
+      await expect(page.locator('#roche-tv-bar')).toHaveCount(0);
+      await page.locator('#roche-cast-btn').click();
+      await expect(castDialog).toBeVisible();
+      await castDialog.getByRole('button', { name: 'Disconnect Living Room TV' }).click();
+      await castDialog.locator('.js-modal-close').click();
+      await expect(castDialog).not.toBeVisible();
+    } finally {
+      await releaseYtMock();
     }
   });
 

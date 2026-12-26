@@ -312,6 +312,214 @@ class SmartTubeControllerTest {
         return device
     }
 
+    @Test
+    fun `castVideo ignores stale previous video ACK and queueVideo preserves entryId on auto-advance`() =
+        runTest {
+            val nextBind =
+                AtomicReference(bindChunk("""[[0,["c","SID_1","",8]],[1,["S","GS_1"]]]"""))
+            val cmdAck =
+                AtomicReference(
+                    bindChunk(
+                        """[[2,["nowPlaying",{"videoId":"aaaaaaaaaaa","currentTime":"95.0","duration":"600.0","state":"1"}]]]"""
+                    )
+                )
+            val harness =
+                createHarness(
+                    testName = "stale_ack_and_queue_meta",
+                    scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                    handler = { req ->
+                        if (req.body == "count=0") {
+                            HttpResponse(statusCode = 200, body = nextBind.get())
+                        } else {
+                            HttpResponse(statusCode = 200, body = cmdAck.get())
+                        }
+                    },
+                )
+            try {
+                seedConnectedDevice(harness)
+                harness.controller.castVideo(
+                    videoRequest(
+                        entryId = "entry-b",
+                        videoId = "bbbbbbbbbbb",
+                        title = "Video B",
+                        durationSeconds = 300L,
+                        readProgress = 0.2,
+                    )
+                )
+                val pb = harness.controller.state.value.playback
+                assertEquals("bbbbbbbbbbb", pb.videoId)
+                assertEquals("entry-b", pb.entryId)
+                assertEquals("Video B", pb.title)
+                assertEquals(60.0, pb.currentTimeSec, 0.001)
+                assertEquals(300.0, pb.durationSec, 0.001)
+
+                cmdAck.set("")
+                harness.controller.queueVideo(
+                    url = "https://www.youtube.com/watch?v=ccccccccccc",
+                    title = "Queued C",
+                    entryId = "entry-c",
+                    channel = "Channel C",
+                )
+                nextBind.set(
+                    bindChunk(
+                        """[[0,["c","SID_2","",8]],[1,["S","GS_2"]],[2,["nowPlaying",{"videoId":"ccccccccccc","currentTime":"100.0","duration":"400.0","state":"1"}]]]"""
+                    )
+                )
+                harness.controller.pollOnce()
+                val nextPb = harness.controller.state.value.playback
+                assertEquals("ccccccccccc", nextPb.videoId)
+                assertEquals("entry-c", nextPb.entryId)
+                assertEquals("Queued C", nextPb.title)
+                assertEquals("Channel C", nextPb.channel)
+                assertTrue(harness.savedProgress.any { it.first == "entry-c" && it.second >= 0.24 })
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `re-pairing same screen without customName preserves existing custom TV name`() = runTest {
+        val harness =
+            createHarness(
+                testName = "repair_preserve_name",
+                scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                handler = { _ ->
+                    HttpResponse(
+                        statusCode = 200,
+                        body =
+                            """{"screen":{"screenId":"scr-same","loungeToken":"tok-new","name":"SmartTube Default","expiration":9000000000000}}""",
+                    )
+                },
+            )
+        try {
+            val first = harness.controller.pair(code = "123456789012", customName = "Den TV")
+            assertEquals("Den TV", first.getOrThrow().name)
+            val second = harness.controller.pair(code = "123456789012", customName = null)
+            assertEquals("Den TV", second.getOrThrow().name)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun `stop queueVideo and setVolume handle disconnect, ignore videoId-less ACK, and flush switch`() =
+        runTest {
+            val nextBind =
+                AtomicReference(bindChunk("""[[0,["c","SID_1","",8]],[1,["S","GS_1"]]]"""))
+            val cmdAck =
+                AtomicReference(
+                    bindChunk(
+                        """[[2,["onStateChange",{"currentTime":"95.0","duration":"600.0","state":"1"}]]]"""
+                    )
+                )
+            val harness =
+                createHarness(
+                    testName = "disconnect_and_switch_flush",
+                    scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                    handler = { req ->
+                        if (req.body == "count=0") {
+                            HttpResponse(200, nextBind.get())
+                        } else {
+                            HttpResponse(200, cmdAck.get())
+                        }
+                    },
+                )
+            try {
+                val dev = seedConnectedDevice(harness)
+                assertTrue(
+                    harness.controller
+                        .castVideo(
+                            videoRequest(
+                                "e-a",
+                                "aaaaaaaaaaa",
+                                durationSeconds = 300L,
+                                readProgress = 0.2,
+                            )
+                        )
+                        .getOrThrow()
+                )
+                assertEquals(60.0, harness.controller.state.value.playback.currentTimeSec, 0.001)
+                cmdAck.set("")
+                harness.controller.castVideo(
+                    videoRequest("e-b", "bbbbbbbbbbb", durationSeconds = 200L)
+                )
+                assertTrue(harness.savedProgress.any { it.first == "e-a" && it.second >= 0.19 })
+                cmdAck.set(bindChunk("""[[2,["loungeScreenDisconnected",{}]]]"""))
+                assertTrue(harness.controller.queueVideo("https://youtu.be/ccccccccccc").isFailure)
+                assertEquals(false, harness.controller.state.value.availabilityByDeviceId[dev.id])
+                assertFalse(harness.controller.state.value.playback.isActive)
+                cmdAck.set("")
+                assertTrue(
+                    harness.controller.castVideo(videoRequest("e-c", "ccccccccccc")).getOrThrow()
+                )
+                assertEquals(true, harness.controller.state.value.availabilityByDeviceId[dev.id])
+                cmdAck.set(bindChunk("""[[2,["loungeScreenDisconnected",{}]]]"""))
+                assertTrue(harness.controller.setVolume(40).isFailure)
+                assertEquals(false, harness.controller.state.value.availabilityByDeviceId[dev.id])
+                cmdAck.set("")
+                assertTrue(
+                    harness.controller.castVideo(videoRequest("e-d", "ddddddddddd")).getOrThrow()
+                )
+                cmdAck.set(bindChunk("""[[2,["loungeScreenDisconnected",{}]]]"""))
+                assertTrue(harness.controller.stop().isFailure)
+                assertFalse(harness.controller.state.value.playback.isActive)
+                assertEquals(false, harness.controller.state.value.availabilityByDeviceId[dev.id])
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `superseded castVideo failure returns false without clobbering active playback`() =
+        runTest {
+            val startedA = CompletableDeferred<Unit>()
+            val releaseA = CompletableDeferred<Unit>()
+            val harness =
+                createHarness(
+                    testName = "superseded_cast_failure",
+                    scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+                    handler = { req ->
+                        when {
+                            req.body?.contains("aaaaaaaaaaa") == true -> {
+                                startedA.complete(Unit)
+                                releaseA.await()
+                                HttpResponse(
+                                    200,
+                                    bindChunk("""[[2,["loungeScreenDisconnected",{}]]]"""),
+                                )
+                            }
+                            req.body == "count=0" -> {
+                                HttpResponse(
+                                    200,
+                                    bindChunk("""[[0,["c","SID_1","",8]],[1,["S","GS_1"]]]"""),
+                                )
+                            }
+                            else -> {
+                                HttpResponse(200, "")
+                            }
+                        }
+                    },
+                )
+            try {
+                seedConnectedDevice(harness)
+                val castA = async {
+                    harness.controller.castVideo(videoRequest("e-a", "aaaaaaaaaaa"))
+                }
+                startedA.await()
+                val castB = async {
+                    harness.controller.castVideo(videoRequest("e-b", "bbbbbbbbbbb"))
+                }
+                runCurrent()
+                releaseA.complete(Unit)
+                assertEquals(Result.success(false), castA.await())
+                assertEquals(Result.success(true), castB.await())
+                assertEquals("bbbbbbbbbbb", harness.controller.state.value.playback.videoId)
+                assertNull(harness.controller.state.value.lastError)
+            } finally {
+                harness.close()
+            }
+        }
+
     internal fun videoRequest(
         entryId: String,
         videoId: String,

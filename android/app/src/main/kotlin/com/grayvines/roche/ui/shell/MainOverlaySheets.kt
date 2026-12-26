@@ -80,8 +80,21 @@ internal fun MainOverlaySheets(
     AddUrlOrFeedSheetSlot(state, onAction)
     PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
     AntennaPodImportSheetSlot(state, onImportAntennaPod, onAction)
-    CatalogOverlaySheetSlots(state, onAction, onShareLink, onOpenCollectionDraw, onOpenExternalUrl)
-    BoardOverlaySheetSlots(state, onAction, onShareLink, onOpenExternalUrl)
+    CatalogOverlaySheetSlots(
+        state,
+        smartTubeState.isConnected,
+        onAction,
+        onShareLink,
+        onOpenCollectionDraw,
+        onOpenExternalUrl,
+    )
+    BoardOverlaySheetSlots(
+        state,
+        smartTubeState.isConnected,
+        onAction,
+        onShareLink,
+        onOpenExternalUrl,
+    )
 }
 
 @Composable
@@ -281,6 +294,7 @@ private fun AntennaPodImportSheetSlot(
 @Composable
 private fun CatalogOverlaySheetSlots(
     state: ModalUiState,
+    isSmartTubeConnected: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
@@ -302,6 +316,7 @@ private fun CatalogOverlaySheetSlots(
             onAction = onAction,
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
+            isSmartTubeConnected = isSmartTubeConnected,
         )
     }
     val catalogDetailId = state.catalogDetailEntryId
@@ -352,6 +367,7 @@ private fun QuickLogSheetSlot(state: ModalUiState, onAction: (MainAction) -> Uni
 @Composable
 private fun BoardOverlaySheetSlots(
     state: ModalUiState,
+    isSmartTubeConnected: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -386,6 +402,7 @@ private fun BoardOverlaySheetSlots(
         BoardStoryContextSheetSlot(
             state,
             boardContextTarget,
+            isSmartTubeConnected,
             onAction,
             onShareLink,
             onOpenExternalUrl,
@@ -397,6 +414,7 @@ private fun BoardOverlaySheetSlots(
 private fun BoardStoryContextSheetSlot(
     state: ModalUiState,
     target: BoardStoryContextTarget,
+    isSmartTubeConnected: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -411,5 +429,7 @@ private fun BoardStoryContextSheetSlot(
         onAction = onAction,
         onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
+        isSmartTubeConnected = isSmartTubeConnected,
+        isViewingInBoardReader = target.fromBoardReader,
     )
 }

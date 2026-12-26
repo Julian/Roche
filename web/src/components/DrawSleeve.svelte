@@ -3,6 +3,7 @@
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -13,13 +14,16 @@
   import CreatorLinks from './CreatorLinks.svelte';
   import Icons from './Icons.svelte';
   import MathTitle from './MathTitle.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     generator: CollectionGeneratorState;
     externalLinks?: WebExternalLink[];
     tags?: string[];
     artistLinks?: Record<string, string>;
+    readerItemIds?: ReadonlySet<string>;
     subscribedFeedIds?: ReadonlySet<string>;
+    returnTo?: string;
     titleHtml?: Record<string, string>;
     titlePlain?: Record<string, string>;
     onUpdated?: () => void | Promise<void>;
@@ -30,7 +34,9 @@
     externalLinks = [],
     tags = [],
     artistLinks = {},
+    readerItemIds = new Set(),
     subscribedFeedIds = new Set(),
+    returnTo = undefined,
     titleHtml = {},
     titlePlain = {},
     onUpdated,
@@ -104,12 +110,32 @@
     });
   });
   let drawnHref = $derived(
-    drawn ? resolveCatalogEntryHref(drawn, { subscribedFeedIds }) : '',
+    drawn
+      ? resolveCatalogEntryHref(drawn, {
+          subscribedFeedIds,
+          readerItemIds,
+          returnTo,
+        })
+      : '',
   );
   let drawnDearrow = $derived(
     drawn ? dearrow.resolveEntry(drawn, titlePlain, titleHtml) : null,
   );
   let drawnPlainTitle = $derived(drawnDearrow?.title ?? '');
+  let drawnTvLink = $derived.by(() => {
+    if (!drawn) {
+      return { videoId: null, canCast: false, deviceName: null, onclick: undefined };
+    }
+    const hasReader = readerItemIds.has(drawn.id);
+    return smartTube.resolveLink({
+      url: drawn.url,
+      kind: drawn.kind,
+      itemId: hasReader ? drawn.id : null,
+      title: titlePlain[drawn.id] ?? drawn.title,
+      channel: drawn.creators[0] ?? null,
+      preferServerResume: hasReader,
+    });
+  });
   const coverImg = createFallbackImageState({
     getSrc: () => drawnDearrow?.thumbnailUrl ?? null,
     getFallbackSrc: () => drawnDearrow?.fallbackThumbnailUrl ?? null,
@@ -202,7 +228,10 @@
         <a
           href={drawnHref}
           class="sleeve-art-link"
-          aria-label={drawnPlainTitle}
+          aria-label={drawnTvLink.canCast
+            ? `${drawnPlainTitle} (casts to ${drawnTvLink.deviceName?.trim() || 'TV'})`
+            : drawnPlainTitle}
+          onclick={drawnTvLink.onclick}
         >
           {#if coverImg.hasImage && coverImg.activeSrc}
             {#key coverImg.activeSrc}
@@ -225,12 +254,14 @@
 
         <div class="sleeve-info">
           <h3 class="album-title">
-            <a href={drawnHref}>
-              <MathTitle html={drawnDearrow?.titleHtml} text={drawnPlainTitle} />
+            <a href={drawnHref} onclick={drawnTvLink.onclick}>
+              <MathTitle html={drawnDearrow?.titleHtml} text={drawnPlainTitle} />{#if drawnTvLink.canCast}<TvCastMark
+                  deviceName={drawnTvLink.deviceName}
+                />{/if}
             </a>
           </h3>
 
-          {#if drawn.creators.length > 0 || drawn.release_year}
+          {#if drawn.creators.length > 0 || drawn.release_year || drawnTvLink.canCast}
             <div class="sleeve-meta">
               {#if drawn.creators.length > 0}
                 <CreatorLinks creators={drawn.creators} {artistLinks} />
@@ -238,6 +269,16 @@
               {#if drawn.release_year}
                 {#if drawn.creators.length > 0} · {/if}
                 {drawn.release_year}
+              {/if}
+              {#if drawnTvLink.canCast}
+                {#if drawn.creators.length > 0 || drawn.release_year} · {/if}
+                <a
+                  class="meta-details-link"
+                  href={drawnHref}
+                  aria-label={`Details for ${drawnPlainTitle}`}
+                >
+                  Details
+                </a>
               {/if}
             </div>
           {/if}
@@ -275,14 +316,23 @@
                 </a>
               {/if}
               {#each otherLinks.slice(0, 2) as lnk (lnk.href)}
+                {@const extTvLink = smartTube.resolveLink({
+                  url: lnk.href,
+                  kind: drawn.kind,
+                  itemId: readerItemIds.has(drawn.id) ? drawn.id : null,
+                  title: titlePlain[drawn.id] ?? drawn.title,
+                  channel: drawn.creators[0] ?? null,
+                  preferServerResume: readerItemIds.has(drawn.id),
+                })}
                 <a
                   href={lnk.href}
-                  target="_blank"
+                  target={extTvLink.canCast ? undefined : '_blank'}
                   rel="noopener noreferrer"
                   class="btn btn-small btn-ghost"
+                  onclick={extTvLink.onclick}
                 >
-                  <Icons name={lnk.icon} size={14} />
-                  <span>{lnk.label}</span>
+                  <Icons name={extTvLink.canCast ? 'tv' : lnk.icon} size={14} />
+                  <span>{extTvLink.canCast ? `Cast to ${extTvLink.deviceName?.trim() || 'TV'}` : lnk.label}</span>
                 </a>
               {/each}
             </div>

@@ -81,6 +81,7 @@ import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.boardsViewModeScopeKey
 import com.grayvines.roche.model.defaultBoardsViewConfig
 import com.grayvines.roche.model.resolveViewModeConfig
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CommentBubbleIcon
@@ -89,6 +90,8 @@ import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LoadedImageState
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
@@ -700,6 +703,8 @@ private fun BoardsStoryLazyColumn(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = LocalOnOpenVideo.current
     val isUnfilteredActive =
         state.filterQuery.isBlank() && state.streamFilter == BoardStreamFilter.ACTIVE
     val isInitialBoardLoad =
@@ -724,32 +729,18 @@ private fun BoardsStoryLazyColumn(
         contentPadding = PaddingValues(bottom = SINGLE_FAB_LIST_BOTTOM_PADDING),
     ) {
         boardStatusBannerItems(activeBoard = activeBoard, onAction = onAction)
-        when {
-            isInitialBoardLoad ->
-                item(key = "board_initial_loading") {
-                    BoardInitialLoadingCard(boardTitle = activeBoard.title)
-                }
-            stream.items.isEmpty() ->
-                item(key = "board_stream_empty") {
-                    BoardStreamEmptyCard(
-                        board = activeBoard,
-                        streamFilter = state.streamFilter,
-                        filterQuery = state.filterQuery,
-                        dismissedCount = stream.dismissedCount,
-                        onAction = onAction,
-                    )
-                }
-            else ->
-                boardStoryListItems(
-                    boardId = activeBoard.id,
-                    items = stream.items,
-                    swipeEnabled = swipeEnabled,
-                    ultraDense = state.settings.ultraDenseRows,
-                    dividerColor = colors.border,
-                    onAction = onAction,
-                    onOpenExternalUrl = onOpenExternalUrl,
-                )
-        }
+        boardStoryBodyItems(
+            state = state,
+            activeBoard = activeBoard,
+            stream = stream,
+            isInitialBoardLoad = isInitialBoardLoad,
+            swipeEnabled = swipeEnabled,
+            dividerColor = colors.border,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
         if (isUnfilteredActive && !isInitialBoardLoad) {
             boardLoadMoreFooterItem(
                 stream = stream,
@@ -759,12 +750,56 @@ private fun BoardsStoryLazyColumn(
     }
 }
 
+private fun LazyListScope.boardStoryBodyItems(
+    state: BoardsUiState,
+    activeBoard: BoardSummary,
+    stream: VisibleBoardStream,
+    isInitialBoardLoad: Boolean,
+    swipeEnabled: Boolean,
+    dividerColor: Color,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    when {
+        isInitialBoardLoad ->
+            item(key = "board_initial_loading") {
+                BoardInitialLoadingCard(boardTitle = activeBoard.title)
+            }
+        stream.items.isEmpty() ->
+            item(key = "board_stream_empty") {
+                BoardStreamEmptyCard(
+                    board = activeBoard,
+                    streamFilter = state.streamFilter,
+                    filterQuery = state.filterQuery,
+                    dismissedCount = stream.dismissedCount,
+                    onAction = onAction,
+                )
+            }
+        else ->
+            boardStoryListItems(
+                boardId = activeBoard.id,
+                items = stream.items,
+                swipeEnabled = swipeEnabled,
+                ultraDense = state.settings.ultraDenseRows,
+                dividerColor = dividerColor,
+                isSmartTubeConnected = isSmartTubeConnected,
+                onOpenVideo = onOpenVideo,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+    }
+}
+
 private fun LazyListScope.boardStoryListItems(
     boardId: String,
     items: List<BoardItemView>,
     swipeEnabled: Boolean,
     ultraDense: Boolean,
     dividerColor: Color,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -775,15 +810,13 @@ private fun LazyListScope.boardStoryListItems(
                 swipeToDismissEnabled = swipeEnabled,
                 ultraDense = ultraDense,
                 onOpenReader = {
-                    val linkedEntryId = item.linkedEntryId
-                    if (item.isInFeed && !linkedEntryId.isNullOrBlank()) {
-                        if (!item.isSeen) {
-                            onAction(MainAction.MarkBoardItemSeen(boardId, item.externalId))
-                        }
-                        onAction(MainAction.OpenReader(linkedEntryId))
-                    } else {
-                        onAction(MainAction.OpenBoardReader(boardId, item.externalId, item))
-                    }
+                    openBoardStoryItem(
+                        boardId = boardId,
+                        item = item,
+                        onAction = onAction,
+                        isSmartTubeConnected = isSmartTubeConnected,
+                        onOpenVideo = onOpenVideo,
+                    )
                 },
                 onOpenComments = onOpenExternalUrl,
                 onToggleStar = {

@@ -59,6 +59,7 @@ export class ReaderDwellController {
   #options: ReaderDwellOptions;
   #shortDwellTimer: ReturnType<typeof setTimeout> | null = null;
   #pauseProseVideos: (() => void) | null = null;
+  #updateVideoPosterLabels: ((tvDeviceName: string | null) => void) | null = null;
   #unmounted = false;
 
   constructor(options: ReaderDwellOptions) {
@@ -138,6 +139,10 @@ export class ReaderDwellController {
     this.#pauseProseVideos?.();
   };
 
+  syncVideoPosterLabels = (tvDeviceName: string | null): void => {
+    this.#updateVideoPosterLabels?.(tvDeviceName);
+  };
+
   bindProse(
     proseEl: HTMLElement | null,
     contentHtml: string | null | undefined,
@@ -145,6 +150,7 @@ export class ReaderDwellController {
   ): (() => void) | undefined {
     this.activeTocId = null;
     this.#pauseProseVideos = null;
+    this.#updateVideoPosterLabels = null;
     if (!proseEl || !contentHtml) {
       this.tocItems = [];
       return undefined;
@@ -152,11 +158,13 @@ export class ReaderDwellController {
     const result = processReaderProse(proseEl, {
       idPrefix: opts.idPrefix ?? 'sec',
       getFallbackTitle: opts.getFallbackTitle,
+      tvDeviceName: untrack(() => smartTube.activeDevice?.name ?? null),
       onYouTubeClick: (e, target) => {
         if (!smartTube.activeDevice) return;
         smartTube.handleYouTubeLinkClick(e, target);
         if (e.defaultPrevented) {
           this.pauseProseVideos();
+          this.#options.onProseVideoPlay?.();
         }
       },
       onEmbedPlay: () => {
@@ -171,9 +179,13 @@ export class ReaderDwellController {
     });
     this.tocItems = result.tocItems;
     this.#pauseProseVideos = result.pauseVideoEmbeds;
+    this.#updateVideoPosterLabels = result.updateVideoPosterLabels;
     return () => {
       if (this.#pauseProseVideos === result.pauseVideoEmbeds) {
         this.#pauseProseVideos = null;
+      }
+      if (this.#updateVideoPosterLabels === result.updateVideoPosterLabels) {
+        this.#updateVideoPosterLabels = null;
       }
       result.cleanup();
     };
@@ -183,6 +195,7 @@ export class ReaderDwellController {
     this.#options.onFlushProgress?.(true);
     this.#unmounted = true;
     this.#pauseProseVideos = null;
+    this.#updateVideoPosterLabels = null;
     this.clearShortDwell();
   }
 
@@ -208,6 +221,9 @@ export function createReaderDwell(options: ReaderDwellOptions): ReaderDwellContr
       controller.pauseProseVideos();
     }
     wasAudioPlaying = audioPlaying;
+  });
+  $effect(() => {
+    controller.syncVideoPosterLabels(smartTube.activeDevice?.name ?? null);
   });
   onMount(() => {
     controller.initFontSize();

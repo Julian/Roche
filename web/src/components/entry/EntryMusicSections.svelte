@@ -7,6 +7,7 @@
     EntryDetailRichPayload,
     TierLetter,
   } from '../../lib/api/types';
+  import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { formatTrackDuration } from '../../lib/utils/dates';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
@@ -32,6 +33,7 @@
   import ArtworkTileFrame from '../ArtworkTileFrame.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
+  import TvCastMark from '../TvCastMark.svelte';
 
   interface Props {
     data: EntryDetailRichPayload;
@@ -120,11 +122,22 @@
   {@const childDearrow = dearrow.resolveEntry(child, data.child_title_plain, data.child_title_html)}
   {@const plainTitle = childDearrow.title}
   {@const useContain = aspectForEntryKind(child.kind) !== sectionAspect}
+  {@const cardHref = customHref ?? buildEntryReturnHref(child.id, returnPathname)}
+  {@const hasReader = childReaderIds.has(child.id)}
+  {@const tvLink = smartTube.resolveLink({
+    url: child.url,
+    kind: child.kind,
+    itemId: hasReader ? child.id : null,
+    title: data.child_title_plain[child.id] ?? child.title,
+    channel: child.creators[0] ?? null,
+    preferServerResume: hasReader,
+  })}
   <li class="disco-tile">
     <a
       class="disco-link"
-      href={customHref ?? buildEntryReturnHref(child.id, returnPathname)}
+      href={cardHref}
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
+      onclick={tvLink.onclick}
     >
       <ArtworkTileFrame
         src={childDearrow.thumbnailUrl}
@@ -137,7 +150,9 @@
       />
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle html={childDearrow.titleHtml} text={plainTitle} />
+          <MathTitle html={childDearrow.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+              deviceName={tvLink.deviceName}
+            />{/if}
         </div>
         <div class="disco-sub byline-tabular">
           {formatReleaseMeta(releaseType, child.release_year, child.kind)}
@@ -153,6 +168,17 @@
         </div>
       </div>
     </a>
+    {#if tvLink.canCast}
+      <div class="disco-card-aux">
+        <a
+          class="meta-details-link"
+          href={cardHref}
+          aria-label={`Details for ${plainTitle}`}
+        >
+          Details
+        </a>
+      </div>
+    {/if}
   </li>
 {/snippet}
 
@@ -504,6 +530,11 @@
     font-size: 0.76rem;
     color: var(--ink-faint);
     line-height: 1.3;
+  }
+
+  .disco-card-aux {
+    margin-top: 0.15rem;
+    font-size: 0.76rem;
   }
 
   .disco-footer {

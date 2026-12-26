@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.player
 
-import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -8,7 +7,6 @@ import com.grayvines.roche.playback.smarttube.VideoTapDestination
 import com.grayvines.roche.playback.smarttube.resolveVideoTapDestination
 import com.grayvines.roche.playback.smarttube.sanitizeSmartTubeError
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -23,6 +21,9 @@ internal class CastFeatureController(
     private val showStatusMessage: (String) -> Unit,
     private val onCloseContextSheet: () -> Unit,
     private val onPauseLocalAudio: () -> Unit = {},
+    private val hydrateVideoRequest: suspend (SmartTubeVideoRequest) -> SmartTubeVideoRequest = {
+        it
+    },
 ) {
     private val externalEffects = Channel<VideoLaunchEffect>(Channel.BUFFERED)
     val videoLaunchEffects: Flow<VideoLaunchEffect> = externalEffects.receiveAsFlow()
@@ -36,7 +37,7 @@ internal class CastFeatureController(
             is MainAction.RemoveSmartTubeDevice -> performRemoveSmartTube(action.deviceId)
             is MainAction.RefreshSmartTubeAvailability -> smartTubeController?.refreshAvailability()
             is MainAction.OpenVideo -> performOpenVideo(action)
-            is MainAction.QueueVideoOnSmartTube -> performQueueVideo(action.url, action.title)
+            is MainAction.QueueVideoOnSmartTube -> performQueueVideo(action)
             else -> executeSmartTubeControl(action)
         }
     }
@@ -114,7 +115,7 @@ internal class CastFeatureController(
     }
 
     private suspend fun performOpenVideo(action: MainAction.OpenVideo) {
-        val request =
+        val rawRequest =
             SmartTubeVideoRequest(
                 entryId = action.entryId,
                 url = action.url,
@@ -124,13 +125,19 @@ internal class CastFeatureController(
                 durationSeconds = action.durationSeconds,
             )
         val controller = smartTubeController
-        when (resolveVideoTapDestination(controller?.isConnected == true, request)) {
+        val isConnected = controller?.isConnected == true
+        val request = if (isConnected) hydrateVideoRequest(rawRequest) else rawRequest
+        when (resolveVideoTapDestination(isConnected, request)) {
             is VideoTapDestination.CastToSmartTube -> {
-                onPauseLocalAudio()
                 val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
                 controller
                     ?.castVideo(request)
-                    ?.onSuccess { showStatusMessage("Casting to $tvName") }
+                    ?.onSuccess { applied ->
+                        if (applied) {
+                            onPauseLocalAudio()
+                            showStatusMessage("Casting to $tvName")
+                        }
+                    }
                     ?.onFailure { err ->
                         showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
                     }
@@ -141,24 +148,31 @@ internal class CastFeatureController(
         }
     }
 
-    private suspend fun performQueueVideo(url: String, title: String) {
+    private suspend fun performQueueVideo(action: MainAction.QueueVideoOnSmartTube) {
         onCloseContextSheet()
         val controller = smartTubeController
         if (controller == null || !controller.isConnected) {
             showStatusMessage("Connect a linked TV first")
             return
         }
+        val hydrated =
+            hydrateVideoRequest(
+                SmartTubeVideoRequest(
+                    entryId = action.entryId,
+                    url = action.url,
+                    title = action.title,
+                    channel = action.channel,
+                )
+            )
         val tvName = controller.state.value.connectedDevice?.name ?: DEFAULT_TV_LABEL
         controller
-            .queueVideo(url = url, title = title)
-            .onSuccess {
-                val label =
-                    stripInlineMathDelimiters(title)
-                        .take(SNACKBAR_TITLE_LIMIT)
-                        .takeIf(String::isNotBlank)
-                val suffix = label?.let { " · $it" }.orEmpty()
-                showStatusMessage("Queued on $tvName$suffix")
-            }
+            .queueVideo(
+                url = hydrated.url,
+                title = hydrated.title,
+                entryId = hydrated.entryId,
+                channel = hydrated.channel.orEmpty(),
+            )
+            .onSuccess { showStatusMessage("Queued on $tvName") }
             .onFailure { err ->
                 showStatusMessage(sanitizeSmartTubeError(err, "Could not queue video on TV"))
             }

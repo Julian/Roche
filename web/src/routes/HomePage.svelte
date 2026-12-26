@@ -646,11 +646,13 @@
           if (
             smartTube.tryPlayUrl({
               url: item.url,
+              kind: item.entry_kind,
               itemId: item.id,
               title: streamTitlePlain[item.id] ?? item.title,
               channel: item.feed_title ?? item.author ?? null,
               readProgress: item.read_progress,
               duration: item.duration,
+              preferServerResume: true,
             })
           ) {
             return;

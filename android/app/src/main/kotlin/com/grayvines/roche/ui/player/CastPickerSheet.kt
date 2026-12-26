@@ -152,14 +152,14 @@ internal fun CastDevicesPanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        SmartTubeSection(
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+        )
         ChromecastSection(
             castState = castState,
             shouldOpenPermissionSettings = shouldOpenPermissionSettings,
             onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
-            onAction = onAction,
-        )
-        SmartTubeSection(
-            smartTubeState = smartTubeState,
             onAction = onAction,
         )
     }
@@ -221,7 +221,7 @@ private fun ChromecastSection(
             !isScanning
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RocheSectionHeader(
-            label = "Podcast Speakers & TVs (Chromecast)",
+            label = "Podcast Audio (Chromecast)",
             actionLabel = if (canRescan) "Scan again" else null,
             actionTestTag = if (canRescan) "cast_rescan_btn" else null,
             onActionClick =
@@ -230,6 +230,13 @@ private fun ChromecastSection(
                 } else {
                     null
                 },
+        )
+        Text(
+            text =
+                "Plays podcast audio only. To cast YouTube videos to a TV, use Linked TVs above.",
+            color = colors.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
         )
         RocheSurfaceCard {
             if (!castState.isAvailable) {
@@ -306,7 +313,8 @@ private fun ChromecastPermissionBlock(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "Allow local network access to find Chromecast speakers & TVs on your Wi-Fi.",
+            text =
+                "Allow local network access to find Chromecast devices on your Wi-Fi for podcast audio.",
             color = colors.textSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,
@@ -336,7 +344,7 @@ private fun ChromecastSearchingRow() {
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = "Searching for Chromecast speakers & TVs…",
+            text = "Searching for Chromecast devices…",
             color = colors.textMuted,
             fontSize = 13.sp,
         )
@@ -351,7 +359,7 @@ private fun ChromecastNoDevicesBlock() {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            text = "No Chromecast speakers or TVs found.",
+            text = "No Chromecast devices found.",
             color = colors.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
@@ -359,7 +367,7 @@ private fun ChromecastNoDevicesBlock() {
         Text(
             text =
                 "Make sure this phone and your Chromecast device are on the same Wi-Fi network. " +
-                    "For TV video apps, use Linked TVs below.",
+                    "For YouTube videos on a TV, use Linked TVs above.",
             color = colors.textMuted,
             fontSize = 12.sp,
             lineHeight = 17.sp,
@@ -408,7 +416,11 @@ private fun ConnectedChromecastBlock(
                     )
                     Text(
                         text =
-                            if (castState.isConnecting) "Connecting…" else "Connected · Podcasts",
+                            if (castState.isConnecting) {
+                                "Connecting…"
+                            } else {
+                                "Connected · Podcast audio only"
+                            },
                         color = colors.accentBlue,
                         fontSize = 12.sp,
                     )
@@ -505,8 +517,9 @@ private fun SmartTubeSection(
     var pendingRemoveDevice by remember { mutableStateOf<PairedSmartTubeDevice?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RocheSectionHeader(
-            label = "Linked TVs",
-            actionLabel = if (smartTubeState.isRefreshingAvailability) "Checking…" else "Refresh",
+            label = "Linked TVs (YouTube Videos)",
+            badgeText = if (smartTubeState.isRefreshingAvailability) "Checking…" else null,
+            actionLabel = "Refresh",
             onActionClick =
                 if (
                     smartTubeState.devices.isNotEmpty() && !smartTubeState.isRefreshingAvailability
@@ -680,9 +693,10 @@ private fun SmartTubeDeviceStatusHeader(
     }
 }
 
-private fun resolveSmartTubeStatusText(isConnected: Boolean, isOnline: Boolean?): String =
+internal fun resolveSmartTubeStatusText(isConnected: Boolean, isOnline: Boolean?): String =
     when {
         isConnected && isOnline == true -> "Connected · Online"
+        isConnected && isOnline == false -> "Connected · Offline"
         isConnected -> "Connected · Tap any YouTube video to cast"
         isOnline == true -> "Online"
         isOnline == false -> "Offline"

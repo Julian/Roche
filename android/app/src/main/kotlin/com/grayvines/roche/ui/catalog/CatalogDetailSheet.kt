@@ -65,7 +65,11 @@ import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
 import com.grayvines.roche.data.catalog.toMusicTrackLaunchRequest
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.FilterChipPill
+import com.grayvines.roche.ui.components.LocalOnOpenVideo
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
@@ -344,6 +348,8 @@ internal fun resolveEntryMusicLaunchAction(entry: CatalogEntryItem): MainAction?
         else -> null
     }
 
+private const val LABEL_CAST_TO_TV = "Cast to TV"
+
 @Composable
 internal fun CatalogDetailActionStrip(
     model: CatalogDetailModel,
@@ -353,6 +359,22 @@ internal fun CatalogDetailActionStrip(
     val colors = LocalRocheColors.current
     val entry = model.entry
     val playMusicAction = remember(entry) { resolveEntryMusicLaunchAction(entry) }
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = LocalOnOpenVideo.current
+    val castVideoRequest =
+        remember(entry, isSmartTubeConnected) {
+            val cleanUrl = entry.url?.trim()?.takeIf { it.isNotEmpty() }
+            if (shouldCastVideoToSmartTube(isSmartTubeConnected, cleanUrl, entry.kind)) {
+                SmartTubeVideoRequest(
+                    entryId = entry.id,
+                    url = requireNotNull(cleanUrl),
+                    title = entry.title,
+                    channel = entry.creators.firstOrNull(),
+                )
+            } else {
+                null
+            }
+        }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -367,6 +389,8 @@ internal fun CatalogDetailActionStrip(
                 entryKind = entry.kind,
                 isSubscribedFeed = model.isSubscribedFeed,
                 playMusicAction = playMusicAction,
+                castVideoRequest = castVideoRequest,
+                onOpenVideo = onOpenVideo,
                 onAction = onAction,
             )
             DetailLibraryActionChips(model = model, onAction = onAction)
@@ -423,8 +447,38 @@ private fun DetailPrimaryActionChips(
     entryKind: EntryKind,
     isSubscribedFeed: Boolean,
     playMusicAction: MainAction?,
+    castVideoRequest: SmartTubeVideoRequest?,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
     onAction: (MainAction) -> Unit,
 ) {
+    if (castVideoRequest != null && onOpenVideo != null) {
+        FilterChipPill(
+            label = LABEL_CAST_TO_TV,
+            selected = true,
+            onClick = {
+                onAction(MainAction.CloseCatalogDetailSheet)
+                onOpenVideo(castVideoRequest)
+            },
+            role = Role.Button,
+            modifier = Modifier.testTag("catalog_detail_cast_tv_btn"),
+        )
+        FilterChipPill(
+            label = "Queue on TV",
+            selected = false,
+            onClick = {
+                onAction(
+                    MainAction.QueueVideoOnSmartTube(
+                        url = castVideoRequest.url,
+                        title = castVideoRequest.title,
+                        entryId = castVideoRequest.entryId,
+                        channel = castVideoRequest.channel,
+                    )
+                )
+            },
+            role = Role.Button,
+            modifier = Modifier.testTag("catalog_detail_queue_tv_btn"),
+        )
+    }
     if (isSubscribedFeed) {
         FilterChipPill(
             label = if (entryKind == EntryKind.PODCAST) "Open Episodes" else "Open Feed",
@@ -662,13 +716,7 @@ internal fun CatalogListsSection(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val resolvedExternalUrl =
-        externalUrl
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { raw ->
-                if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
-            }
+    val resolvedExternalUrl = resolveCatalogListsExternalUrl(externalUrl)
     if (appearances.isEmpty() && wikiUrl == null && resolvedExternalUrl == null) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -684,35 +732,65 @@ internal fun CatalogListsSection(
                 letterSpacing = 0.8.sp,
                 modifier = Modifier.semantics { heading() },
             )
-            if (wikiUrl != null) {
-                QuietWikiButton(onClick = { onOpenExternalUrl(wikiUrl) })
-            } else if (resolvedExternalUrl != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier =
-                        Modifier.minimumInteractiveComponentSize()
-                            .clip(RocheShapes.Small)
-                            .clickable(role = Role.Button, onClickLabel = "Open external link") {
-                                onOpenExternalUrl(resolvedExternalUrl)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                ) {
-                    Text(text = "Open", color = colors.accentBlue, fontSize = 12.sp)
-                    Text(
-                        text = "↗",
-                        color = colors.accentBlue,
-                        fontSize = 12.sp,
-                        modifier = Modifier.clearAndSetSemantics {},
-                    )
-                }
-            }
+            CatalogListsHeaderAction(
+                wikiUrl = wikiUrl,
+                resolvedExternalUrl = resolvedExternalUrl,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
         }
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             appearances.forEach { app ->
                 CatalogListLinkButton(appearance = app, onClick = { onOpenList(app.collectionId) })
             }
         }
+    }
+}
+
+private fun resolveCatalogListsExternalUrl(externalUrl: String?): String? =
+    externalUrl
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { raw ->
+            if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
+        }
+
+@Composable
+private fun CatalogListsHeaderAction(
+    wikiUrl: String?,
+    resolvedExternalUrl: String?,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    if (wikiUrl != null) {
+        QuietWikiButton(onClick = { onOpenExternalUrl(wikiUrl) })
+        return
+    }
+    if (resolvedExternalUrl == null) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .clip(RocheShapes.Small)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open external link",
+                ) {
+                    onOpenExternalUrl(resolvedExternalUrl)
+                }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = "Open",
+            color = colors.accentBlue,
+            fontSize = 12.sp,
+        )
+        Text(
+            text = "↗",
+            color = colors.accentBlue,
+            fontSize = 12.sp,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 

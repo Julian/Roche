@@ -10,14 +10,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
+import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -113,8 +116,50 @@ internal fun EntryKind.prefersCatalogDetailSheet(): Boolean =
         else -> false
     }
 
+internal val LocalSmartTubeConnected = staticCompositionLocalOf { false }
+
 internal val LocalOnOpenVideo =
     staticCompositionLocalOf<((SmartTubeVideoRequest) -> Unit)?> { null }
+
+internal fun MutableList<RocheSheetActionSpec>.addSmartTubeSheetActions(
+    request: SmartTubeVideoRequest,
+    accentBlue: Color,
+    castTestTag: String,
+    queueTestTag: String,
+    onBeforeAction: () -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    add(
+        RocheSheetActionSpec(
+            label = "Cast to TV",
+            textColor = accentBlue,
+            onClick = {
+                onBeforeAction()
+                onOpenVideo(request)
+            },
+            modifier = Modifier.testTag(castTestTag),
+        )
+    )
+    add(
+        RocheSheetActionSpec(
+            label = "Queue on TV",
+            textColor = accentBlue,
+            onClick = {
+                onBeforeAction()
+                onAction(
+                    MainAction.QueueVideoOnSmartTube(
+                        url = request.url,
+                        title = request.title,
+                        entryId = request.entryId,
+                        channel = request.channel,
+                    )
+                )
+            },
+            modifier = Modifier.testTag(queueTestTag),
+        )
+    )
+}
 
 @Composable
 internal fun resolveVideoOpenCallback(
@@ -183,6 +228,19 @@ internal fun resolveCatalogEntryOpenAction(
         onOpenCatalogDetail != null && entryKind?.prefersCatalogDetailSheet() == true -> {
             { onOpenCatalogDetail(entryId) }
         }
+        cleanUrl != null &&
+            entryKind != EntryKind.CHANNEL &&
+            extractYoutubeVideoId(cleanUrl) != null ->
+            buildCatalogVideoOpenCallback(
+                entryId = entryId,
+                targetUrl = cleanUrl,
+                title = title,
+                channel = channel,
+                readProgress = readProgress,
+                durationSeconds = durationSeconds,
+                onOpenExternalUrl = onOpenExternalUrl,
+                onOpenVideo = onOpenVideo,
+            )
         cleanUrl != null -> {
             { onOpenExternalUrl(cleanUrl) }
         }

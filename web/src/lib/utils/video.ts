@@ -482,6 +482,7 @@ function resolveVideoEmbedTitle(
 export interface ProseVideoEmbedHandle {
   cleanup: () => void;
   pauseAll: () => void;
+  updatePosterLabels: (tvDeviceName: string | null) => void;
 }
 
 export function attachProseVideoEmbedHandlers(
@@ -489,14 +490,26 @@ export function attachProseVideoEmbedHandlers(
   getFallbackTitle: () => string | null | undefined,
   onYouTubeClick?: (e: MouseEvent, target: { url: string; title: string }) => void,
   onEmbedPlay?: (iframe: HTMLIFrameElement) => void,
+  initialTvDeviceName: string | null = null,
 ): ProseVideoEmbedHandle {
   const activeBridges = new Set<YouTubeEmbedBridge>();
+  const posterAnchors: Array<{ anchor: HTMLAnchorElement; title: string }> = [];
 
   const pauseAll = (except?: YouTubeEmbedBridge): void => {
     for (const bridge of activeBridges) {
       if (bridge !== except) {
         bridge.pause();
       }
+    }
+  };
+
+  const applyPosterLabels = (tvDeviceName: string | null): void => {
+    const tvLabel = tvDeviceName?.trim() || null;
+    for (const { anchor, title } of posterAnchors) {
+      anchor.setAttribute(
+        'aria-label',
+        tvLabel ? `Cast to ${tvLabel}: ${title}` : `Play video: ${title}`,
+      );
     }
   };
 
@@ -508,25 +521,26 @@ export function attachProseVideoEmbedHandlers(
     if (isEmbeddablePoster) {
       anchor.removeAttribute?.('target');
       const title = resolveVideoEmbedTitle(figure, getFallbackTitle());
-      anchor.setAttribute('aria-label', `Play video: ${title}`);
+      posterAnchors.push({ anchor, title });
     } else if (!anchor.getAttribute('target')) {
       anchor.setAttribute('target', '_blank');
     }
     anchor.setAttribute('rel', 'noopener noreferrer');
   }
+  applyPosterLabels(initialTvDeviceName);
 
   const onProseClick = (e: MouseEvent): void => {
     const target = e.target instanceof Element ? e.target.closest('figure.video-embed a[href]') : null;
     if (!(target instanceof HTMLAnchorElement)) return;
+    const figure = target.closest('figure.video-embed');
+    // Only intercept/upgrade the poster link (`figure.video-embed > a`) on unmodified left-clicks;
+    // figcaption links stay explicit external fallbacks (`Watch on YouTube ↗`).
+    if (!figure || target.parentElement !== figure || !isUnmodifiedPrimaryClick(e)) return;
     const videoId = extractYouTubeVideoId(target.href);
     if (!videoId) return;
-    const figure = target.closest('figure.video-embed');
     const title = resolveVideoEmbedTitle(figure, getFallbackTitle());
     onYouTubeClick?.(e, { url: target.href, title });
     if (e.defaultPrevented) return;
-    // Only upgrade the poster link (`figure.video-embed > a`) on unmodified left-clicks;
-    // figcaption links stay external fallbacks (`Watch on YouTube ↗`).
-    if (!figure || target.parentElement !== figure || !isUnmodifiedPrimaryClick(e)) return;
     const iframe = createYouTubeEmbedIframe({
       videoId,
       title,
@@ -582,6 +596,7 @@ export function attachProseVideoEmbedHandlers(
   container.addEventListener('click', onProseClick);
   return {
     pauseAll: () => pauseAll(),
+    updatePosterLabels: applyPosterLabels,
     cleanup: () => {
       container.removeEventListener('click', onProseClick);
       for (const bridge of activeBridges) {

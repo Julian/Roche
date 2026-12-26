@@ -8,14 +8,14 @@
     formatMonthDay,
     statusBadgeClass,
   } from '../lib/utils/format';
-  import { externalOnlyVideoHref, extractYouTubeVideoId } from '../lib/utils/video';
+  import { externalOnlyVideoHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import DrawSleeve from './DrawSleeve.svelte';
-  import Icons from './Icons.svelte';
   import ItemRow from './ItemRow.svelte';
   import MathTitle from './MathTitle.svelte';
   import QuickSaveUrlForm from './QuickSaveUrlForm.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
+  import TvCastMark from './TvCastMark.svelte';
 
   interface Props {
     data: HomePayload;
@@ -50,7 +50,9 @@
       externalLinks={gen.current_entry ? (data.generator_external_links[gen.current_entry.id] ?? []) : []}
       tags={gen.current_entry ? (data.generator_tags[gen.current_entry.id] ?? []) : []}
       artistLinks={data.artist_links}
+      readerItemIds={readerIds}
       {subscribedFeedIds}
+      {returnTo}
       titleHtml={data.title_html}
       titlePlain={data.title_plain}
       onUpdated={onWidgetsChanged}
@@ -126,10 +128,18 @@
           {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
           {@const plainTitle = dearrowState.title}
           {@const extHref = externalOnlyVideoHref(log.entry)}
-          {@const ytVideoId = log.entry.kind === 'channel' ? null : extractYouTubeVideoId(log.entry.url)}
-          {@const canCastTv = Boolean(smartTube.activeDevice && ytVideoId)}
-          {@const isEmbeddableYouTube = Boolean(ytVideoId)}
-          {@const detailsHref = readerIds.has(log.entry.id)
+          {@const hasReader = readerIds.has(log.entry.id)}
+          {@const tvLink = smartTube.resolveLink({
+            url: log.entry.url,
+            kind: log.entry.kind,
+            itemId: hasReader ? log.entry.id : null,
+            title: data.title_plain[log.entry.id] ?? log.entry.title,
+            channel: log.entry.creators[0] ?? null,
+            preferServerResume: hasReader,
+          })}
+          {@const canCastTv = tvLink.canCast}
+          {@const isEmbeddableYouTube = Boolean(tvLink.videoId)}
+          {@const detailsHref = hasReader
             ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
             : `/entries/${encodeURIComponent(log.entry.id)}`}
           {@const primaryHref =
@@ -137,12 +147,6 @@
             (isEmbeddableYouTube
               ? detailsHref
               : resolveCatalogEntryHref(log.entry, { subscribedFeedIds }))}
-          {@const tvCastTarget = {
-            url: log.entry.url,
-            itemId: readerIds.has(log.entry.id) ? log.entry.id : null,
-            title: data.title_plain[log.entry.id] ?? log.entry.title,
-            channel: log.entry.creators[0] ?? null,
-          }}
           <li class="home-diary-row">
             <RowThumbnail
               src={dearrowState.thumbnailUrl}
@@ -151,7 +155,7 @@
               href={primaryHref}
               target={extHref && !canCastTv ? '_blank' : undefined}
               rel={extHref ? 'noopener noreferrer' : undefined}
-              onclick={ytVideoId ? (e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget) : undefined}
+              onclick={tvLink.onclick}
               surface="paper"
             />
             <div class="home-diary-main">
@@ -161,9 +165,11 @@
                   href={primaryHref}
                   target={extHref && !canCastTv ? '_blank' : undefined}
                   rel={extHref ? 'noopener noreferrer' : undefined}
-                  onclick={ytVideoId ? (e) => smartTube.handleYouTubeLinkClick(e, tvCastTarget) : undefined}
+                  onclick={tvLink.onclick}
                 >
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if canCastTv}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {smartTube.activeDevice?.name})</span>{:else}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if canCastTv}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{:else}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                 </a>
               {:else}
                 <a
@@ -182,7 +188,7 @@
                 {#if extHref || canCastTv}
                   <span class="home-diary-sep" aria-hidden="true">·</span>
                   <a
-                    class="home-diary-details"
+                    class="meta-details-link home-diary-details"
                     href={detailsHref}
                     aria-label={`Details for ${plainTitle}`}
                   >
@@ -279,11 +285,9 @@
 
   .home-diary-details {
     color: var(--ink-soft);
-    text-decoration: none;
   }
 
   .home-diary-details:hover {
     color: var(--accent);
-    text-decoration: underline;
   }
 </style>

@@ -4,6 +4,7 @@
     READER_AUTO_READ_THRESHOLD,
     type BoardItemView,
   } from '../../lib/api/types';
+  import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
@@ -14,9 +15,11 @@
     safeHttpHref,
     safeUsableArtworkUrl,
   } from '../../lib/utils/format';
+  import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
+  import TvCastMark from '../TvCastMark.svelte';
 
   interface Props {
     story: BoardItemView;
@@ -27,7 +30,7 @@
     isLive: boolean;
     isSelected: boolean;
     busy: boolean;
-    onOpenStory: (story: BoardItemView) => void;
+    onOpenStory: (story: BoardItemView, opts?: { wasCast?: boolean }) => void;
     onStar: (story: BoardItemView) => void | Promise<void>;
     onQueue: (story: BoardItemView) => void | Promise<void>;
     onDismiss: (story: BoardItemView) => void | Promise<void>;
@@ -75,6 +78,22 @@
       storyProgress >= IN_PROGRESS_MIN_PROGRESS &&
       storyProgress < READER_AUTO_READ_THRESHOLD,
   );
+  let tvLink = $derived(
+    smartTube.resolveLink({
+      url: story.url,
+      itemId: story.linked_entry_id ?? null,
+      title: plainTitle,
+      channel: linkedFeedLabel || cleanAuthor || story.domain || null,
+      readProgress: story.linked_read_progress ?? undefined,
+      preferServerResume: Boolean(story.linked_entry_id),
+    }),
+  );
+
+  function handlePrimaryClick(e: MouseEvent): void {
+    if (!isUnmodifiedPrimaryClick(e)) return;
+    tvLink.onclick?.(e);
+    onOpenStory(story, { wasCast: e.defaultPrevented });
+  }
 </script>
 
 <li
@@ -108,7 +127,7 @@
         href={readerHref}
         tabindex="-1"
         aria-hidden="true"
-        onclick={() => onOpenStory(story)}
+        onclick={handlePrimaryClick}
       >
         <img
           src={expectedSrc}
@@ -128,9 +147,11 @@
       <a
         class="board-title"
         href={readerHref}
-        onclick={() => onOpenStory(story)}
+        onclick={handlePrimaryClick}
       >
-        <MathTitle html={dearrowState.titleHtml} text={displayTitle} />
+        <MathTitle html={dearrowState.titleHtml} text={displayTitle} />{#if tvLink.canCast}<TvCastMark
+            deviceName={tvLink.deviceName}
+          />{/if}
       </a>
       <button
         type="button"
@@ -196,6 +217,18 @@
       {/if}
       {#if story.published_at}
         <span>{formatRelativeAge(story.published_at)}</span>
+      {/if}
+      {#if tvLink.canCast}
+        <a
+          class="meta-details-link"
+          href={readerHref}
+          aria-label={`Details for ${displayTitle}`}
+          onclick={(e) => {
+            if (isUnmodifiedPrimaryClick(e)) onOpenStory(story);
+          }}
+        >
+          Details
+        </a>
       {/if}
     </div>
 

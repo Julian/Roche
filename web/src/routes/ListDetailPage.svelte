@@ -611,6 +611,7 @@
           {subscribedFeedIds}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
+          entryFeedTitles={data.entry_feed_titles}
           showRemove={isEditableManual}
           onRemove={handleRemoveEntry}
         />
@@ -632,7 +633,9 @@
           externalLinks={data.generator_external_links}
           tags={data.generator_tags}
           artistLinks={data.artist_links}
+          readerItemIds={readerIds}
           {subscribedFeedIds}
+          returnTo={router.fullPath}
           titleHtml={data.title_html}
           titlePlain={data.title_plain}
           onUpdated={loadDetail}

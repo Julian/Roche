@@ -26,7 +26,9 @@
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
   import {
+    computeVideoResumeSeconds,
     extractYouTubeVideoId,
+    isUnmodifiedPrimaryClick,
     isVideoItem,
     isYouTubeUrl,
     removeItemFromQueue,
@@ -266,29 +268,43 @@
 
   function handleVideoLinkClick(e: MouseEvent): void {
     if (!data || !item) return;
+    if (isYouTubeVideo && canCastYouTube && isUnmodifiedPrimaryClick(e)) {
+      e.preventDefault();
+      handleCastVideo(videoHeroRef?.teardownForCast());
+      return;
+    }
     smartTube.handleYouTubeLinkClick(e, {
       url: item.url,
       itemId: linkedEntryId,
       title: data.title_plain,
-      channel: item.author?.trim() || item.domain || null,
+      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
       readProgress: linkedReadProgress,
       duration: linkedDurationSeconds,
+      preferServerResume: Boolean(linkedEntryId),
     });
     if (e.defaultPrevented) {
-      videoHeroRef?.pause();
+      videoHeroRef?.teardownForCast();
       reader.pauseProseVideos();
     }
   }
 
-  function handleCastVideo(): void {
+  function handleCastVideo(startSeconds?: number): void {
     if (!data || !item || !youtubeVideoId) return;
-    videoHeroRef?.pause();
+    const handoffSec = startSeconds ?? videoHeroRef?.teardownForCast();
     reader.pauseProseVideos();
+    const resolvedStart =
+      typeof handoffSec === 'number' && Number.isFinite(handoffSec) && handoffSec >= 0
+        ? handoffSec
+        : linkedEntryId
+          ? undefined
+          : computeVideoResumeSeconds(linkedReadProgress, linkedDurationSeconds);
     void smartTube.playVideo({
       videoId: youtubeVideoId,
       itemId: linkedEntryId,
       title: data.title_plain,
-      channel: item.author?.trim() || item.domain || null,
+      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
+      startSeconds: resolvedStart,
+      duration: linkedDurationSeconds,
     });
   }
 
@@ -298,7 +314,7 @@
       videoId: youtubeVideoId,
       itemId: linkedEntryId,
       title: data.title_plain,
-      channel: item.author?.trim() || item.domain || null,
+      channel: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
     });
   }
 
@@ -603,14 +619,9 @@
             href={itemHref}
             target={isYouTubeVideo && canCastYouTube ? undefined : '_blank'}
             rel="noopener noreferrer"
-            onclick={isYouTubeVideo
-              ? (e) => {
-                  handleVideoLinkClick(e);
-                  videoHeroRef?.pause();
-                }
-              : undefined}
+            onclick={isYouTubeVideo ? handleVideoLinkClick : undefined}
           >
-            <MathTitle html={displayTitleHtml} text={displayTitlePlain} />{#if isYouTubeVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+            <MathTitle html={displayTitleHtml} text={displayTitlePlain} />{#if isYouTubeVideo && canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
           </a>
         {:else}
           <MathTitle html={displayTitleHtml} text={displayTitlePlain} />

@@ -163,14 +163,14 @@ pub(in crate::api) async fn home_get(
     let mut generator_tags = HashMap::new();
     for g in &active_generators {
         if let Some(ref entry) = g.current_entry {
-            hydration.push_entry(entry, false);
+            hydration.push_entry(entry, true);
             generator_external_links
                 .insert(entry.id.clone(), collect_web_external_links(entry, None));
             generator_tags.insert(entry.id.clone(), extract_entry_tags(entry));
         }
     }
     for d in &recent_diary {
-        hydration.push_entry(&d.entry, false);
+        hydration.push_entry(&d.entry, true);
     }
     let diary_entries: Vec<CatalogEntry> = recent_diary.iter().map(|d| d.entry.clone()).collect();
     let (meta, diary_tiers) =

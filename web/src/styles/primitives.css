@@ -826,6 +826,40 @@ li.board-row:focus-within .inbox-controls-subtle {
   font-size: 0.85em;
 }
 
+.scrim-tv-mark {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.1em;
+  margin-left: 0.28em;
+  color: #e57068;
+}
+
+.meta-details-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 0.15rem;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.meta-details-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.aux-badge-link {
+  min-height: 24px;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.aux-badge-link:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+  text-decoration: none;
+}
+
 .album-kicker {
   font-size: 0.72rem;
   letter-spacing: 0.1em;
@@ -1623,7 +1657,9 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
     align-items: center;
     min-height: 44px;
   }
-  .reader-back-link {
+  .reader-back-link,
+  .meta-details-link,
+  .aux-badge-link {
     display: inline-flex;
     align-items: center;
     min-height: 44px;

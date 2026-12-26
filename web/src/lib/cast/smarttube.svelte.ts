@@ -13,6 +13,7 @@ import {
   extractYouTubeVideoId,
   isUnmodifiedPrimaryClick,
 } from '../utils/video';
+import { player } from '../stores/player.svelte';
 import { toast } from '../stores/toast.svelte';
 
 const ACTIVE_TV_STORAGE_KEY = 'roche_active_tv_v1';
@@ -41,11 +42,30 @@ interface QueuedVideoMeta {
 
 export interface CastableVideoTarget {
   url?: string | null;
+  kind?: string | null;
   itemId?: string | null;
   title: string;
   channel?: string | null;
   readProgress?: number | null;
   duration?: number | null;
+  /** When true and `itemId` is set, let the server resolve authoritative simulcast `group_progress`. */
+  preferServerResume?: boolean;
+}
+
+export interface ResolvedCastableLink {
+  videoId: string | null;
+  canCast: boolean;
+  deviceName: string | null;
+  onclick: ((e: MouseEvent) => void) | undefined;
+}
+
+/** Returns a castable YouTube video ID for an entry/item, excluding YouTube channel entries. */
+export function getCastableYouTubeVideoId(
+  url: string | null | undefined,
+  kind?: string | null,
+): string | null {
+  if (kind === 'channel') return null;
+  return extractYouTubeVideoId(url);
 }
 
 class SmartTubeStore {
@@ -60,12 +80,14 @@ class SmartTubeStore {
       ? (this.devices.find((d) => d.id === this.activeDeviceId) ?? null)
       : null,
   );
+  activeDeviceLabel = $derived(this.activeDevice?.name?.trim() || 'TV');
   isConnected = $derived(this.activeDevice !== null);
   hasActivePlayback = $derived(this.activePlayback !== null);
 
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #visibilityHandler: (() => void) | null = null;
   #pollInFlight = false;
+  #playRequestGen = 0;
   #progress = new ProgressReporter({
     source: 'video',
     minIntervalMs: PROGRESS_MIN_INTERVAL_MS,
@@ -101,6 +123,7 @@ class SmartTubeStore {
     if (id !== null && !this.devices.some((d) => d.id === id)) {
       return;
     }
+    this.#playRequestGen += 1;
     this.activeDeviceId = id;
     this.#persistActiveDeviceId(id);
     if (this.activePlayback && (id === null || this.activePlayback.deviceId !== id)) {
@@ -148,6 +171,7 @@ class SmartTubeStore {
       this.deviceOnline = next;
     }
     if (this.activeDeviceId === id) {
+      this.#playRequestGen += 1;
       this.activeDeviceId = null;
       this.#persistActiveDeviceId(null);
     }
@@ -160,11 +184,12 @@ class SmartTubeStore {
   }
 
   async refreshStatus(id: string): Promise<TvStatusResponse> {
+    const reqGen = this.#playRequestGen;
     this.checkingStatusId = id;
     try {
       const res = await endpoints.tv.status(id);
       this.deviceOnline = { ...this.deviceOnline, [id]: res.online };
-      if (this.activePlayback && this.activePlayback.deviceId === id) {
+      if (this.#playRequestGen === reqGen && this.activePlayback && this.activePlayback.deviceId === id) {
         this.#applyStatusResponse(res);
       }
       return res;
@@ -175,17 +200,33 @@ class SmartTubeStore {
     }
   }
 
+  /** Computes TV casting state and a shared click handler for any YouTube link/card. */
+  resolveLink(target: CastableVideoTarget): ResolvedCastableLink {
+    const videoId = getCastableYouTubeVideoId(target.url, target.kind);
+    const deviceName = this.activeDevice?.name ?? null;
+    return {
+      videoId,
+      canCast: Boolean(this.activeDevice && videoId),
+      deviceName,
+      onclick: videoId ? (e: MouseEvent) => this.handleYouTubeLinkClick(e, target) : undefined,
+    };
+  }
+
   /** Casts a YouTube URL to the connected SmartTube TV if available; returns true if handled. */
   tryPlayUrl(target: CastableVideoTarget): boolean {
     if (!this.activeDevice) return false;
-    const videoId = extractYouTubeVideoId(target.url);
+    const videoId = getCastableYouTubeVideoId(target.url, target.kind);
     if (!videoId) return false;
+    const startSeconds =
+      target.preferServerResume && target.itemId
+        ? undefined
+        : computeVideoResumeSeconds(target.readProgress, target.duration);
     void this.playVideo({
       videoId,
       itemId: target.itemId ?? null,
       title: target.title,
       channel: target.channel ?? null,
-      startSeconds: computeVideoResumeSeconds(target.readProgress, target.duration),
+      startSeconds,
       duration: target.duration ?? null,
     });
     return true;
@@ -212,11 +253,12 @@ class SmartTubeStore {
       toast.show('No TV connected.', { isError: true });
       return false;
     }
+    const reqGen = ++this.#playRequestGen;
     try {
       const startSec =
         typeof opts.startSeconds === 'number' &&
         Number.isFinite(opts.startSeconds) &&
-        opts.startSeconds > 0
+        opts.startSeconds >= 0
           ? Math.floor(opts.startSeconds)
           : undefined;
       const res = await endpoints.tv.play(device.id, {
@@ -224,29 +266,43 @@ class SmartTubeStore {
         item_id: opts.itemId ?? undefined,
         start_seconds: startSec,
       });
-      // Guard against the user disconnecting or switching TVs while the request was in flight.
-      if (this.activeDeviceId !== device.id) {
+      // Guard against disconnect, device switch, stop, or a newer cast finishing first.
+      if (this.activeDeviceId !== device.id || this.#playRequestGen !== reqGen) {
         return false;
       }
+      const resolvedVideoId = res.video_id || opts.videoId;
+      if (
+        this.activePlayback &&
+        (this.activePlayback.videoId !== resolvedVideoId ||
+          this.activePlayback.itemId !== (opts.itemId ?? null))
+      ) {
+        this.flushProgress(false);
+      }
+      const matchingPlayback =
+        res.playback &&
+        res.playback.state !== 'idle' &&
+        (!res.playback.video_id || res.playback.video_id === resolvedVideoId)
+          ? res.playback
+          : null;
       const knownDuration =
-        res.playback && res.playback.duration > 0
-          ? res.playback.duration
+        matchingPlayback && matchingPlayback.duration > 0
+          ? matchingPlayback.duration
           : typeof opts.duration === 'number' && Number.isFinite(opts.duration) && opts.duration > 0
             ? opts.duration
             : 0;
       const initialTime =
-        res.playback && res.playback.current_time > 0
-          ? res.playback.current_time
+        matchingPlayback && matchingPlayback.current_time > 0
+          ? matchingPlayback.current_time
           : (startSec ?? 0);
 
       this.activePlayback = {
         deviceId: device.id,
         deviceName: device.name,
-        videoId: res.video_id || opts.videoId,
+        videoId: resolvedVideoId,
         itemId: opts.itemId ?? null,
         title: opts.title,
         channel: opts.channel ?? null,
-        state: res.playback?.state ?? 'playing',
+        state: matchingPlayback?.state ?? 'playing',
         currentTime: initialTime,
         duration: knownDuration,
       };
@@ -254,10 +310,16 @@ class SmartTubeStore {
       this.#progress.reset(
         knownDuration > 0 && initialTime > 0 ? Math.min(1, initialTime / knownDuration) : 0,
       );
+      if (player.isPlaying) {
+        player.pause();
+      }
       this.#startPolling();
       toast.show(`Casting to ${device.name}`);
       return true;
     } catch (err) {
+      if (this.activeDeviceId !== device.id || this.#playRequestGen !== reqGen) {
+        return false;
+      }
       toast.show(err instanceof ApiError ? err.message : 'Unable to cast video to TV.', {
         isError: true,
       });
@@ -306,6 +368,7 @@ class SmartTubeStore {
     const deviceId = pb.deviceId;
 
     if (action === 'stop') {
+      this.#playRequestGen += 1;
       this.flushProgress(true);
       this.#stopPolling();
       this.activePlayback = null;
@@ -319,6 +382,11 @@ class SmartTubeStore {
       return;
     }
 
+    if (action === 'pause') {
+      this.flushProgress(false);
+    }
+
+    const reqGen = this.#playRequestGen;
     const prevPlayback = { ...pb };
     if (action === 'play') {
       this.activePlayback = { ...pb, state: 'playing' };
@@ -334,11 +402,22 @@ class SmartTubeStore {
         position_seconds: opts.positionSeconds,
         volume: opts.volume,
       });
-      if (this.activePlayback && this.activePlayback.deviceId === deviceId && res.playback) {
+      if (
+        this.#playRequestGen === reqGen &&
+        this.activePlayback &&
+        this.activePlayback.deviceId === deviceId &&
+        this.activePlayback.videoId === pb.videoId &&
+        res.playback
+      ) {
         this.#applyPlaybackUpdate(res.playback);
       }
     } catch (err) {
-      if (this.activePlayback && this.activePlayback.deviceId === deviceId) {
+      if (this.#playRequestGen !== reqGen) return;
+      if (
+        this.activePlayback &&
+        this.activePlayback.deviceId === deviceId &&
+        this.activePlayback.videoId === pb.videoId
+      ) {
         this.activePlayback = prevPlayback;
       }
       toast.show(err instanceof ApiError ? err.message : 'Unable to control TV playback.', {
@@ -364,6 +443,7 @@ class SmartTubeStore {
   }
 
   closeBar(): void {
+    this.#playRequestGen += 1;
     this.flushProgress(true);
     this.#stopPolling();
     this.activePlayback = null;
@@ -376,6 +456,7 @@ class SmartTubeStore {
   }
 
   reset(): void {
+    this.#playRequestGen += 1;
     this.#stopPolling();
     this.activePlayback = null;
     this.devices = [];
@@ -434,11 +515,18 @@ class SmartTubeStore {
   async #pollActiveStatus(): Promise<void> {
     const pb = this.activePlayback;
     if (!pb || this.#pollInFlight) return;
+    const reqGen = this.#playRequestGen;
     this.#pollInFlight = true;
     try {
       const res = await endpoints.tv.status(pb.deviceId);
       this.deviceOnline = { ...this.deviceOnline, [pb.deviceId]: res.online };
-      if (!this.activePlayback || this.activePlayback.deviceId !== pb.deviceId) return;
+      if (
+        this.#playRequestGen !== reqGen ||
+        !this.activePlayback ||
+        this.activePlayback.deviceId !== pb.deviceId
+      ) {
+        return;
+      }
       this.#applyStatusResponse(res);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {

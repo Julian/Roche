@@ -2,7 +2,10 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::media_urls::is_valid_youtube_video_id;
+use crate::{
+    domain::{IN_PROGRESS_MIN_PROGRESS, READER_AUTO_READ_THRESHOLD},
+    media_urls::is_valid_youtube_video_id,
+};
 
 pub const LOUNGE_BASE_URL: &str = "https://www.youtube.com/api/lounge";
 pub const LOUNGE_ORIGIN: &str = "https://www.youtube.com";
@@ -13,8 +16,6 @@ pub const MAX_LOUNGE_FIELD_LEN: usize = 2048;
 pub const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
 const MIN_PAIRING_CODE_DIGITS: usize = 9;
 const MAX_PAIRING_CODE_DIGITS: usize = 16;
-const MIN_RESUME_PROGRESS: f64 = 0.01;
-const MAX_RESUME_PROGRESS: f64 = 0.98;
 const MIN_VOLUME: u8 = 0;
 const MAX_VOLUME: u8 = 100;
 
@@ -169,7 +170,7 @@ pub fn compute_resume_start_seconds(read_progress: f64, duration_seconds: Option
         return 0.0;
     };
     if !read_progress.is_finite()
-        || !(MIN_RESUME_PROGRESS..=MAX_RESUME_PROGRESS).contains(&read_progress)
+        || !(IN_PROGRESS_MIN_PROGRESS..READER_AUTO_READ_THRESHOLD).contains(&read_progress)
     {
         return 0.0;
     }
@@ -321,8 +322,13 @@ pub fn parse_availability_response_result(
             let Some(obj) = screen.as_object() else {
                 return false;
             };
+            // Real YouTube `get_screen_availability` responses queried by `lounge_token` omit
+            // `screenId`; only reject when `screenId` is explicitly present and differs.
             let matches_screen = expected.is_none_or(|id| {
-                obj.get("screenId").and_then(Value::as_str).map(str::trim) == Some(id)
+                obj.get("screenId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(|actual| actual == id)
             });
             matches_screen
                 && obj
@@ -332,7 +338,11 @@ pub fn parse_availability_response_result(
         }));
     }
     if let Some(id) = expected {
-        let root_matches = root.get("screenId").and_then(Value::as_str).map(str::trim) == Some(id);
+        let root_matches = root
+            .get("screenId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(|actual| actual == id);
         if !root_matches {
             return Ok(false);
         }
@@ -665,9 +675,11 @@ mod tests {
     fn resume_start_seconds_bounds_and_sanitization() {
         assert!(compute_resume_start_seconds(0.0, Some(600)).abs() < 1e-9);
         assert!(compute_resume_start_seconds(0.005, Some(600)).abs() < 1e-9);
-        assert!((compute_resume_start_seconds(0.01, Some(600)) - 6.0).abs() < 1e-6);
+        assert!(compute_resume_start_seconds(0.029, Some(600)).abs() < 1e-9);
+        assert!((compute_resume_start_seconds(0.03, Some(600)) - 18.0).abs() < 1e-6);
         assert!((compute_resume_start_seconds(0.5, Some(600)) - 300.0).abs() < 1e-6);
-        assert!((compute_resume_start_seconds(0.98, Some(600)) - 588.0).abs() < 1e-6);
+        assert!((compute_resume_start_seconds(0.979, Some(600)) - 587.4).abs() < 1e-6);
+        assert!(compute_resume_start_seconds(0.98, Some(600)).abs() < 1e-9);
         assert!(compute_resume_start_seconds(0.99, Some(600)).abs() < 1e-9);
         assert!(compute_resume_start_seconds(0.5, None).abs() < 1e-9);
         assert!(compute_resume_start_seconds(0.5, Some(0)).abs() < 1e-9);
@@ -754,13 +766,23 @@ mod tests {
         assert!(parse_lounge_token_batch_response(json, Some("missing"), 1_000).is_none());
 
         let online_json = r#"{"screens":[{"screenId":"scr-1","status":"online"}]}"#;
+        let online_no_id_json = r#"{"screens":[{"status":"online"}]}"#;
         let offline_json = r#"{"screens":[{"screenId":"scr-1","status":"offline"}]}"#;
+        let offline_no_id_json = r#"{"screens":[{"status":"offline"}]}"#;
         assert!(parse_availability_response(online_json, Some("scr-1")));
         assert!(parse_availability_response(online_json, None));
+        assert!(parse_availability_response(online_no_id_json, Some("scr-1")));
+        assert!(parse_availability_response(online_no_id_json, None));
         assert!(!parse_availability_response(offline_json, Some("scr-1")));
+        assert!(!parse_availability_response(offline_no_id_json, Some("scr-1")));
         assert!(!parse_availability_response(online_json, Some("scr-2")));
         assert!(!parse_availability_response("{}", Some("scr-1")));
         assert!(parse_availability_response(r#"{"status":"ONLINE"}"#, None));
+        assert!(parse_availability_response(r#"{"status":"ONLINE"}"#, Some("scr-1")));
+        assert!(!parse_availability_response(
+            r#"{"screenId":"scr-2","status":"ONLINE"}"#,
+            Some("scr-1")
+        ));
         assert_eq!(
             parse_availability_response_result("not json", None),
             Err(LoungeParseError::InvalidJson)

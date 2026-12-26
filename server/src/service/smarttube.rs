@@ -201,6 +201,32 @@ enum AvailabilityProbe {
     TokenExpired,
 }
 
+enum BindAttempt {
+    Connected(LoungeSession, Option<TvPlaybackState>),
+    ScreenDisconnected,
+    RetryableStatus(u16),
+}
+
+enum CommandAttempt {
+    Succeeded(ParsedLoungeBindState),
+    ScreenDisconnected,
+    RetryableStatus(u16),
+}
+
+enum BindAndSendOutcome {
+    Connected(TvDeviceRow, Option<TvPlaybackState>),
+    ScreenDisconnected,
+}
+
+enum RebindOutcome {
+    Connected(Option<TvPlaybackState>),
+    ScreenDisconnected,
+}
+
+fn stable_client_id(device_id: &str) -> String {
+    format!("roche-{device_id}")
+}
+
 pub struct SmartTubeService<'a> {
     pub(super) service: &'a RocheService,
 }
@@ -293,10 +319,22 @@ impl SmartTubeService<'_> {
         }
 
         let had_cached_session = session_guard.is_some();
-        let (device, mut playback) =
-            self.bind_and_send_locked(device, &mut session_guard, "getNowPlaying", &[]).await?;
+        let (device, mut playback) = match self
+            .bind_and_send_locked(device, &mut session_guard, "getNowPlaying", &[])
+            .await?
+        {
+            BindAndSendOutcome::Connected(dev, pb) => (dev, pb),
+            BindAndSendOutcome::ScreenDisconnected => {
+                return Ok(TvDeviceStatus { online: false, playback: None });
+            }
+        };
         if playback.is_none() && had_cached_session {
-            playback = self.rebind_for_playback_locked(device, &mut session_guard).await?;
+            playback = match self.rebind_for_playback_locked(device, &mut session_guard).await? {
+                RebindOutcome::Connected(pb) => pb,
+                RebindOutcome::ScreenDisconnected => {
+                    return Ok(TvDeviceStatus { online: false, playback: None });
+                }
+            };
         }
         drop(session_guard);
         Ok(TvDeviceStatus { online: true, playback })
@@ -322,8 +360,15 @@ impl SmartTubeService<'_> {
         ];
 
         let (device, mut session_guard) = self.lock_device(id).await?;
-        let (_, playback) =
-            self.bind_and_send_locked(device, &mut session_guard, "setPlaylist", &params).await?;
+        let playback = match self
+            .bind_and_send_locked(device, &mut session_guard, "setPlaylist", &params)
+            .await?
+        {
+            BindAndSendOutcome::Connected(_, pb) => pb,
+            BindAndSendOutcome::ScreenDisconnected => {
+                return Err(AppError::bad_gateway("TV is offline or disconnected"));
+            }
+        };
         drop(session_guard);
         Ok(TvPlayResult { ok: true, video_id: resolved_video_id, playback })
     }
@@ -339,7 +384,12 @@ impl SmartTubeService<'_> {
         let params = [("videoId", resolved_video_id.clone())];
 
         let (device, mut session_guard) = self.lock_device(id).await?;
-        let _ = self.bind_and_send_locked(device, &mut session_guard, "addVideo", &params).await?;
+        if matches!(
+            self.bind_and_send_locked(device, &mut session_guard, "addVideo", &params).await?,
+            BindAndSendOutcome::ScreenDisconnected
+        ) {
+            return Err(AppError::bad_gateway("TV is offline or disconnected"));
+        }
         drop(session_guard);
         Ok(TvQueueResult { ok: true, video_id: resolved_video_id })
     }
@@ -353,8 +403,13 @@ impl SmartTubeService<'_> {
     ) -> Result<TvControlResult, AppError> {
         let (device, mut session_guard) = self.lock_device(id).await?;
         let (sc, params) = build_control_command(action, position_seconds, volume)?;
-        let (_, playback) =
-            self.bind_and_send_locked(device, &mut session_guard, sc, &params).await?;
+        let playback =
+            match self.bind_and_send_locked(device, &mut session_guard, sc, &params).await? {
+                BindAndSendOutcome::Connected(_, pb) => pb,
+                BindAndSendOutcome::ScreenDisconnected => {
+                    return Err(AppError::bad_gateway("TV is offline or disconnected"));
+                }
+            };
         drop(session_guard);
         Ok(TvControlResult { ok: true, playback })
     }
@@ -467,19 +522,16 @@ impl SmartTubeService<'_> {
         Ok(device)
     }
 
-    async fn bind_session(
-        &self,
-        device: &TvDeviceRow,
-    ) -> Result<Result<(LoungeSession, Option<TvPlaybackState>), u16>, AppError> {
-        let client_id = Uuid::new_v4().to_string();
-        let bind_url = build_bind_url(&client_id, &device.lounge_token, None);
+    async fn bind_session(&self, device: &TvDeviceRow) -> Result<BindAttempt, AppError> {
+        let client_id = stable_client_id(&device.id);
+        let bind_url = build_bind_url(&client_id, None);
         let headers =
             [("Origin", LOUNGE_ORIGIN), ("X-YouTube-LoungeId-Token", device.lounge_token.as_str())];
         let (status, body) =
             self.service.lounge_transport.post_form(&bind_url, &[("count", "0")], &headers).await?;
 
         if matches!(status, 400 | 401 | 410) {
-            return Ok(Err(status));
+            return Ok(BindAttempt::RetryableStatus(status));
         }
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
@@ -488,6 +540,9 @@ impl SmartTubeService<'_> {
         }
 
         let parsed = parse_lounge_bind_chunks(&body);
+        if parsed.screen_disconnected {
+            return Ok(BindAttempt::ScreenDisconnected);
+        }
         let playback = bind_state_to_tv_playback(&parsed);
         let (Some(sid), Some(gsessionid)) = (parsed.sid, parsed.gsessionid) else {
             return Err(AppError::bad_gateway(
@@ -495,24 +550,28 @@ impl SmartTubeService<'_> {
             ));
         };
         let session = LoungeSession { sid, gsessionid, rid: 2, ofs: 0, client_id };
-        Ok(Ok((session, playback)))
+        Ok(BindAttempt::Connected(session, playback))
     }
 
     async fn rebind_for_playback_locked(
         &self,
         mut device: TvDeviceRow,
         session_guard: &mut Option<LoungeSession>,
-    ) -> Result<Option<TvPlaybackState>, AppError> {
+    ) -> Result<RebindOutcome, AppError> {
         for attempt in 0..2 {
             match self.bind_session(&device).await? {
-                Ok((session, playback)) => {
+                BindAttempt::Connected(session, playback) => {
                     *session_guard = Some(session);
-                    return Ok(playback);
+                    return Ok(RebindOutcome::Connected(playback));
                 }
-                Err(_) if attempt == 0 => {
+                BindAttempt::ScreenDisconnected => {
+                    *session_guard = None;
+                    return Ok(RebindOutcome::ScreenDisconnected);
+                }
+                BindAttempt::RetryableStatus(_) if attempt == 0 => {
                     device = self.refresh_token_locked(&device, session_guard).await?;
                 }
-                Err(status) => {
+                BindAttempt::RetryableStatus(status) => {
                     *session_guard = None;
                     return Err(AppError::bad_gateway(format!(
                         "TV session bind failed with HTTP {status}"
@@ -520,7 +579,7 @@ impl SmartTubeService<'_> {
                 }
             }
         }
-        Ok(None)
+        Ok(RebindOutcome::Connected(None))
     }
 
     async fn send_command_on_session(
@@ -529,8 +588,8 @@ impl SmartTubeService<'_> {
         session: &LoungeSession,
         sc: &str,
         params: &[(&str, String)],
-    ) -> Result<Result<ParsedLoungeBindState, u16>, AppError> {
-        let cmd_url = build_bind_url(&session.client_id, &device.lounge_token, Some(session));
+    ) -> Result<CommandAttempt, AppError> {
+        let cmd_url = build_bind_url(&session.client_id, Some(session));
         let ofs_str = session.ofs.to_string();
         let mut owned_form: Vec<(String, String)> = Vec::with_capacity(3 + params.len());
         owned_form.push(("count".to_owned(), "1".to_owned()));
@@ -547,7 +606,7 @@ impl SmartTubeService<'_> {
         let (status, body) =
             self.service.lounge_transport.post_form(&cmd_url, &form_refs, &headers).await?;
         if matches!(status, 400 | 401 | 410) {
-            return Ok(Err(status));
+            return Ok(CommandAttempt::RetryableStatus(status));
         }
         if !(200..300).contains(&status) {
             return Err(AppError::bad_gateway(format!(
@@ -555,7 +614,11 @@ impl SmartTubeService<'_> {
             )));
         }
 
-        Ok(Ok(parse_lounge_bind_chunks(&body)))
+        let parsed = parse_lounge_bind_chunks(&body);
+        if parsed.screen_disconnected {
+            return Ok(CommandAttempt::ScreenDisconnected);
+        }
+        Ok(CommandAttempt::Succeeded(parsed))
     }
 
     async fn bind_and_send_locked(
@@ -564,7 +627,7 @@ impl SmartTubeService<'_> {
         session_guard: &mut Option<LoungeSession>,
         sc: &str,
         params: &[(&str, String)],
-    ) -> Result<(TvDeviceRow, Option<TvPlaybackState>), AppError> {
+    ) -> Result<BindAndSendOutcome, AppError> {
         device = self.refresh_token_if_expiring_locked(device, session_guard).await?;
 
         for attempt in 0..2 {
@@ -572,12 +635,16 @@ impl SmartTubeService<'_> {
                 (cached, None)
             } else {
                 match self.bind_session(&device).await? {
-                    Ok(bound) => bound,
-                    Err(_) if attempt == 0 => {
+                    BindAttempt::Connected(session, playback) => (session, playback),
+                    BindAttempt::ScreenDisconnected => {
+                        *session_guard = None;
+                        return Ok(BindAndSendOutcome::ScreenDisconnected);
+                    }
+                    BindAttempt::RetryableStatus(_) if attempt == 0 => {
                         device = self.refresh_token_locked(&device, session_guard).await?;
                         continue;
                     }
-                    Err(status) => {
+                    BindAttempt::RetryableStatus(status) => {
                         *session_guard = None;
                         return Err(AppError::bad_gateway(format!(
                             "TV session bind failed with HTTP {status}"
@@ -587,7 +654,7 @@ impl SmartTubeService<'_> {
             };
 
             match self.send_command_on_session(&device, &session, sc, params).await? {
-                Ok(parsed) => {
+                CommandAttempt::Succeeded(parsed) => {
                     let cmd_playback = bind_state_to_tv_playback(&parsed);
                     session.rid = session.rid.saturating_add(1);
                     session.ofs = session.ofs.saturating_add(1);
@@ -598,12 +665,23 @@ impl SmartTubeService<'_> {
                         session.gsessionid = new_gsid;
                     }
                     *session_guard = Some(session);
-                    return Ok((device, cmd_playback.or(bind_playback)));
+                    // Only `getNowPlaying` may fall back to the initial bind's `nowPlaying` state;
+                    // mutating commands must never return stale pre-command playback metadata.
+                    let playback = if sc == "getNowPlaying" {
+                        cmd_playback.or(bind_playback)
+                    } else {
+                        cmd_playback
+                    };
+                    return Ok(BindAndSendOutcome::Connected(device, playback));
                 }
-                Err(_) if attempt == 0 => {
+                CommandAttempt::ScreenDisconnected => {
+                    *session_guard = None;
+                    return Ok(BindAndSendOutcome::ScreenDisconnected);
+                }
+                CommandAttempt::RetryableStatus(_) if attempt == 0 => {
                     device = self.refresh_token_locked(&device, session_guard).await?;
                 }
-                Err(status) => {
+                CommandAttempt::RetryableStatus(status) => {
                     *session_guard = None;
                     return Err(AppError::bad_gateway(format!(
                         "TV command '{sc}' failed with HTTP {status}"
@@ -789,13 +867,12 @@ fn build_control_command(
     }
 }
 
-fn build_bind_url(client_id: &str, lounge_token: &str, session: Option<&LoungeSession>) -> String {
+fn build_bind_url(client_id: &str, session: Option<&LoungeSession>) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("device", "REMOTE_CONTROL");
     query.append_pair("id", client_id);
     query.append_pair("name", "Roche");
     query.append_pair("mdx-version", "3");
-    query.append_pair("loungeIdToken", lounge_token);
     query.append_pair("VER", "8");
     query.append_pair("v", "2");
     query.append_pair("t", "1");
@@ -1215,7 +1292,10 @@ mod tests {
         assert!(calls[3].form.contains(&("req0_currentTime".to_owned(), "90".to_owned())));
         assert!(calls[5].url.ends_with("/pairing/get_lounge_token_batch"));
         assert!(calls[7].form.contains(&("req0__sc".to_owned(), "addVideo".to_owned())));
-        assert!(calls[7].url.contains("loungeIdToken=tok-2"));
+        assert!(!calls[7].url.contains("loungeIdToken="));
+        assert!(
+            calls[7].headers.contains(&("X-YouTube-LoungeId-Token".to_owned(), "tok-2".to_owned()))
+        );
         assert!(calls[8].form.contains(&("req0__sc".to_owned(), "pause".to_owned())));
         assert!(calls[9].form.contains(&("req0__sc".to_owned(), "seekTo".to_owned())));
         assert!(calls[9].form.contains(&("req0_newTime".to_owned(), "125.5".to_owned())));
@@ -1336,10 +1416,85 @@ mod tests {
         assert!(calls[3].form.contains(&("req0__sc".to_owned(), "getNowPlaying".to_owned())));
         assert!(calls[5].form.contains(&("req0__sc".to_owned(), "getNowPlaying".to_owned())));
         assert!(calls[6].form.contains(&("count".to_owned(), "0".to_owned())));
+        // Stable client_id across rebinds prevents TV "Connected to Roche" toast spam.
+        assert!(calls[2].url.contains("id=roche-tv-expiring"));
+        assert!(calls[6].url.contains("id=roche-tv-expiring"));
+        assert!(!calls[2].url.contains("loungeIdToken="));
 
         // Delete removes both DB row and session map entry
         service.smarttube().delete("tv-expiring").await.unwrap();
         assert!(!service.lounge_sessions.contains_key("tv-expiring"));
+    }
+
+    #[tokio::test]
+    async fn test_mutating_commands_ignore_stale_bind_playback_and_handle_screen_disconnected() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let future_expiry_ms = now_utc().timestamp_millis() + 3_600_000;
+        db.tv_devices()
+            .upsert_paired(
+                "tv-proto",
+                Some("Living Room TV"),
+                "SmartTube TV",
+                "scr-proto",
+                "tok-proto",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+
+        let stale_bind = frame_chunk(
+            r#"[[0,["c","SID-P1","",8]],[1,["S","GSID-P1"]],[2,["nowPlaying",{"videoId":"aaaaaaaaaaa","currentTime":"120","duration":"600","state":"1"}]]]"#,
+        );
+        let disconnected_bind = frame_chunk(
+            r#"[[0,["c","SID-P2","",8]],[1,["S","GSID-P2"]],[2,["loungeScreenDisconnected",{}]]]"#,
+        );
+        let disconnected_cmd = frame_chunk(r#"[[3,["loungeScreenDisconnected",{}]]]"#);
+
+        let transport = ScriptedLoungeTransport::new(vec![
+            // 1. play() Video B: bind carries stale Video A state; setPlaylist ACK is empty -> playback must be None!
+            Ok((200, stale_bind)),
+            Ok((200, String::new())),
+            // 2. control(pause) on cached session receives loungeScreenDisconnected -> BadGateway + clears session
+            Ok((200, disconnected_cmd)),
+            // 3. status() gets online availability but bind emits loungeScreenDisconnected -> online: false + no cached session
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, disconnected_bind.clone())),
+            // 4. play() when bind emits loungeScreenDisconnected -> BadGateway immediately (no setPlaylist sent!)
+            Ok((200, disconnected_bind)),
+        ]);
+        let service = RocheService::new(db, NoopFetcher, Config::default())
+            .with_lounge_transport(transport.clone());
+
+        let play_res =
+            service.smarttube().play("tv-proto", Some("bbbbbbbbbbb"), None, None).await.unwrap();
+        assert!(play_res.ok);
+        assert_eq!(play_res.video_id, "bbbbbbbbbbb");
+        assert!(
+            play_res.playback.is_none(),
+            "mutating command must not return pre-command Video A playback from bind"
+        );
+
+        let pause_err = service
+            .smarttube()
+            .control("tv-proto", TvControlAction::Pause, None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(pause_err, AppError::BadGateway(msg) if msg.contains("disconnected")));
+        assert!(service.lounge_sessions.lock_for("tv-proto").lock().await.is_none());
+
+        let status = service.smarttube().status("tv-proto").await.unwrap();
+        assert!(!status.online);
+        assert!(status.playback.is_none());
+        assert!(service.lounge_sessions.lock_for("tv-proto").lock().await.is_none());
+
+        let play_disc_err = service
+            .smarttube()
+            .play("tv-proto", Some("ccccccccccc"), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(play_disc_err, AppError::BadGateway(msg) if msg.contains("disconnected")));
+        assert_eq!(transport.recorded_calls().await.len(), 6);
     }
 
     #[tokio::test]

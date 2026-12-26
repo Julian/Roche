@@ -227,10 +227,36 @@ class SmartTubeLoungeParserTest {
     fun `computeResumeStartSeconds resumes only for mid-video progress with valid duration`() {
         assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.0, 600L))
         assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.005, 600L))
+        assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.029, 600L))
+        assertEquals(18.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.03, 600L), 0.001)
         assertEquals(300.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.5, 600L), 0.001)
+        assertEquals(587.4, SmartTubeLoungeParser.computeResumeStartSeconds(0.979, 600L), 0.001)
+        assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.98, 600L))
         assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.99, 600L))
         assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.5, null))
         assertEquals(0.0, SmartTubeLoungeParser.computeResumeStartSeconds(0.5, 0L))
+    }
+
+    @Test
+    fun `parseAvailabilityResponse treats omitted screenId as online and rejects explicit mismatch`() {
+        assertTrue(
+            SmartTubeLoungeParser.parseAvailabilityResponse(
+                body = """{"screens":[{"status":"online"}]}""",
+                expectedScreenId = "scr-1",
+            )
+        )
+        assertFalse(
+            SmartTubeLoungeParser.parseAvailabilityResponse(
+                body = """{"screens":[{"status":"offline"}]}""",
+                expectedScreenId = "scr-1",
+            )
+        )
+        assertFalse(
+            SmartTubeLoungeParser.parseAvailabilityResponse(
+                body = """{"screens":[{"screenId":"scr-other","status":"online"}]}""",
+                expectedScreenId = "scr-1",
+            )
+        )
     }
 
     @Test

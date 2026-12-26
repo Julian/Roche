@@ -45,7 +45,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractYoutubePlaylistId
-import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isArxivUrl
 import com.grayvines.roche.core.isLikelyFeedUrl
@@ -68,6 +67,9 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.model.isSimulcastLinkable
 import com.grayvines.roche.model.podcastSettings
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
+import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
 import com.grayvines.roche.ui.components.DeArrowUiResult
@@ -92,9 +94,11 @@ import com.grayvines.roche.ui.components.SheetUnsavedGuardScope
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
 import com.grayvines.roche.ui.components.TrackUnsavedChanges
+import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.AddSheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -162,12 +166,13 @@ private fun EntryContextSheetBody(
             onAction(action)
         }
     }
-    val dismissAndAction: (MainAction) -> Unit = { action ->
+    val dismissAndRun: (() -> Unit) -> Unit = { block ->
         guard.confirmDiscardBefore {
             onAction(MainAction.CloseContextSheet)
-            onAction(action)
+            block()
         }
     }
+    val rawOnOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -190,19 +195,10 @@ private fun EntryContextSheetBody(
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
             onAction = guardedAction,
-            onDismissAndAction = dismissAndAction,
-            onShare = {
-                guard.confirmDiscardBefore {
-                    onAction(MainAction.CloseContextSheet)
-                    onShareEntry(entry)
-                }
-            },
-            onOpenExternalUrl = { url ->
-                guard.confirmDiscardBefore {
-                    onAction(MainAction.CloseContextSheet)
-                    onOpenExternalUrl(url)
-                }
-            },
+            onDismissAndAction = { action -> dismissAndRun { onAction(action) } },
+            onOpenVideo = { req -> dismissAndRun { rawOnOpenVideo(req) } },
+            onShare = { dismissAndRun { onShareEntry(entry) } },
+            onOpenExternalUrl = { url -> dismissAndRun { onOpenExternalUrl(url) } },
         )
         Spacer(modifier = Modifier.height(16.dp))
     }
@@ -219,6 +215,7 @@ private fun closesEntryContextSheet(action: MainAction): Boolean =
         action is MainAction.ToggleWantToRead ||
         action is MainAction.MarkFeedEntryFinished ||
         action is MainAction.UnfinishFeedEntry ||
+        action is MainAction.QueueVideoOnSmartTube ||
         action is MainAction.CloseContextSheet
 
 @Composable
@@ -344,20 +341,17 @@ private fun ContextSheetActionsList(
     hasFeedSettings: Boolean,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     onShare: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val isPlayableAudio = entry.isPlayableAudio
-    val isAudioOnly = entry.contentType == ContentType.AUDIO
     val isLocalPdf = isLocalPdfUrl(entry.url)
     var confirmDeleteEntry by rememberSaveable(entry.id) { mutableStateOf(false) }
 
     val primaryGroup =
         buildEntryPrimaryActions(
             entry = entry,
-            isPlayableAudio = isPlayableAudio,
-            isAudioOnly = isAudioOnly,
             isInQueue = isInQueue,
             isInAudioUpNext = isInAudioUpNext,
             isDownloadingOffline = isDownloadingOffline,
@@ -366,6 +360,7 @@ private fun ContextSheetActionsList(
             accentVerdigris = colors.accentVerdigris,
             onAction = onAction,
             onDismissAndAction = onDismissAndAction,
+            onOpenVideo = onOpenVideo,
         )
     val secondaryGroup =
         buildEntrySecondaryActions(
@@ -522,8 +517,6 @@ private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
 
 private fun buildEntryPrimaryActions(
     entry: InboxEntry,
-    isPlayableAudio: Boolean,
-    isAudioOnly: Boolean,
     isInQueue: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
@@ -532,7 +525,10 @@ private fun buildEntryPrimaryActions(
     accentVerdigris: Color,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
+    val isPlayableAudio = entry.isPlayableAudio
+    val isAudioOnly = entry.contentType == ContentType.AUDIO
     val isVideo = entry.isVideo
     addEntryPlaybackActions(
         entry = entry,
@@ -542,6 +538,8 @@ private fun buildEntryPrimaryActions(
         isSmartTubeConnected = isSmartTubeConnected,
         accentBlue = accentBlue,
         onAction = onAction,
+        onDismissAndAction = onDismissAndAction,
+        onOpenVideo = onOpenVideo,
     )
     addEntryTriageActions(entry, accentVerdigris, onAction)
     add(
@@ -602,20 +600,19 @@ private fun MutableList<RocheSheetActionSpec>.addEntryPlaybackActions(
     isSmartTubeConnected: Boolean,
     accentBlue: Color,
     onAction: (MainAction) -> Unit,
+    onDismissAndAction: (MainAction) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
 ) {
     if (isVideo) {
-        if (isSmartTubeConnected && extractYoutubeVideoId(entry.url) != null) {
-            add(
-                RocheSheetActionSpec(
-                    label = "Queue on TV",
-                    textColor = accentBlue,
-                    onClick = {
-                        onAction(
-                            MainAction.QueueVideoOnSmartTube(url = entry.url, title = entry.title)
-                        )
-                    },
-                    modifier = Modifier.testTag("context_queue_smarttube_btn"),
-                )
+        if (shouldCastVideoToSmartTube(isSmartTubeConnected, entry.url, entry.entryKind)) {
+            addSmartTubeSheetActions(
+                request = entry.toSmartTubeVideoRequest(),
+                accentBlue = accentBlue,
+                castTestTag = "context_cast_smarttube_btn",
+                queueTestTag = "context_queue_smarttube_btn",
+                onBeforeAction = {},
+                onOpenVideo = onOpenVideo,
+                onAction = onDismissAndAction,
             )
         }
         add(

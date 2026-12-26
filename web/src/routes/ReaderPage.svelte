@@ -20,7 +20,9 @@
     resolveVideoPodcastPlayback,
   } from '../lib/utils/readerItem';
   import { watchDataRevision } from '../lib/utils/routeFetch.svelte';
+  import { isUnmodifiedPrimaryClick } from '../lib/utils/video';
   import EpisodeChapters from '../components/EpisodeChapters.svelte';
+  import Icons from '../components/Icons.svelte';
   import ReaderShell from '../components/ReaderShell.svelte';
   import ReaderVideoPlayer from '../components/ReaderVideoPlayer.svelte';
   import LinkEntryModal from '../components/reader/LinkEntryModal.svelte';
@@ -108,6 +110,20 @@
   });
   let canCastYouTube = $derived(Boolean(smartTube.activeDevice && meta.youtubeVideoId));
   let activeTvDeviceName = $derived(smartTube.activeDevice?.name ?? null);
+  let activeTvLabel = $derived(activeTvDeviceName?.trim() || 'TV');
+  let isCastingThisVideo = $derived(
+    Boolean(
+      meta.youtubeVideoId &&
+        smartTube.activePlayback?.videoId === meta.youtubeVideoId &&
+        smartTube.activePlayback.state !== 'idle',
+    ),
+  );
+  let isTvVideoPlaying = $derived(
+    isCastingThisVideo &&
+      (smartTube.activePlayback?.state === 'playing' ||
+        smartTube.activePlayback?.state === 'buffering'),
+  );
+  let useTvChapterState = $derived(isCastingThisVideo && !ctrl.videoPlaying && !videoEmbedActive);
   let videoFeedPref = $derived(meta.isVideoPodcast ? feedPrefs.get(meta.videoFeedId) : null);
   let videoPlayback = $derived(
     resolveVideoPodcastPlayback({
@@ -133,12 +149,16 @@
       isAudioPlaying: isPlayingAudio,
       audioCurrentTime: player.track?.currentTime ?? null,
       hasVideoSrc: Boolean(meta.videoSrc || meta.youtubeVideoId),
-      isVideoPlaying: ctrl.videoPlaying,
-      videoCurrentTime: ctrl.videoCurrentTime,
+      isVideoPlaying: useTvChapterState ? isTvVideoPlaying : ctrl.videoPlaying,
+      videoCurrentTime: useTvChapterState
+        ? (smartTube.activePlayback?.currentTime ?? -1)
+        : ctrl.videoCurrentTime,
     }),
   );
   let isChapterMediaPlaying = $derived(
-    ctrl.videoPlaying ? true : isAudioLoaded ? isPlayingAudio : false,
+    (useTvChapterState && isTvVideoPlaying) ||
+      ctrl.videoPlaying ||
+      (isAudioLoaded && isPlayingAudio),
   );
   let showProseTools = $derived(Boolean(data?.content_html) && ctrl.pdfMode !== 'pdf');
 
@@ -160,15 +180,21 @@
     },
   });
 
-  let contentHtml = $derived(data?.content_html ?? null);
+  let proseHtml = $derived(data?.content_html ?? data?.summary_html ?? null);
   let hasVisibleToc = $derived(reader.tocItems.length > 0 && ctrl.pdfMode !== 'pdf');
 
   $effect(() =>
-    reader.bindProse(proseEl, contentHtml, {
+    reader.bindProse(proseEl, proseHtml, {
       idPrefix: 'sec',
       getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
+
+  $effect(() => {
+    if (ctrl.videoPlaying && untrack(() => isTvVideoPlaying)) {
+      void smartTube.control('pause');
+    }
+  });
 
   $effect(() => {
     const currentId = id;
@@ -200,6 +226,9 @@
     videoPlayerRef?.pause();
     videoHeroRef?.pause();
     reader.pauseProseVideos();
+    if (isCastingThisVideo && isTvVideoPlaying) {
+      void smartTube.control('pause');
+    }
     player.playOrToggle(
       buildAudioPlayPayload({
         data,
@@ -213,19 +242,24 @@
   }
 
   function handleVideoLinkClick(e: MouseEvent): void {
+    if (canCastYouTube && isUnmodifiedPrimaryClick(e)) {
+      e.preventDefault();
+      handleCastCurrentVideo(videoHeroRef?.teardownForCast());
+      return;
+    }
     ctrl.handleVideoLinkClick(e);
     if (e.defaultPrevented) {
       videoPlayerRef?.pause();
-      videoHeroRef?.pause();
+      videoHeroRef?.teardownForCast();
       reader.pauseProseVideos();
     }
   }
 
-  function handleCastCurrentVideo(): void {
+  function handleCastCurrentVideo(startSeconds?: number): void {
+    const resolvedStart = startSeconds ?? videoHeroRef?.teardownForCast();
     videoPlayerRef?.pause();
-    videoHeroRef?.pause();
     reader.pauseProseVideos();
-    ctrl.castCurrentVideo();
+    ctrl.castCurrentVideo(resolvedStart);
   }
 
   function handleSelectChapter(
@@ -235,6 +269,28 @@
   ): void {
     if (!data) return;
     const startSec = chapter.start_ms / 1000;
+    if (useTvChapterState && !isPlayingAudio) {
+      smartTube.seekTo(startSec);
+      return;
+    }
+    if (
+      canCastYouTube &&
+      !videoPlayerRef &&
+      !videoEmbedActive &&
+      !meta.hasAudio &&
+      meta.youtubeVideoId
+    ) {
+      reader.pauseProseVideos();
+      void smartTube.playVideo({
+        videoId: meta.youtubeVideoId,
+        itemId: meta.videoEntryId ?? data.detail.id,
+        title: data.title_plain,
+        channel: meta.videoChannelName,
+        startSeconds: startSec,
+        duration: data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null),
+      });
+      return;
+    }
     const activeVideoPlayer = videoPlayerRef ?? (meta.youtubeVideoId ? videoHeroRef : null);
     if (activeVideoPlayer && (!meta.hasAudio || ctrl.videoPlaying)) {
       activeVideoPlayer.seekAndPlay(startSec);
@@ -327,6 +383,11 @@
       onOpenLinkModal={openLinkModal}
       onUnlinkSource={ctrl.unlinkSource}
       onSplitEntry={ctrl.splitCurrentEntry}
+      onBeforeCastLinkedSource={() => {
+        videoPlayerRef?.pause();
+        videoHeroRef?.pause();
+        reader.pauseProseVideos();
+      }}
     />
 
     {#if data.pdf_media_id}
@@ -354,6 +415,30 @@
         resetKey={ctrl.videoResetKey}
         onPodcastFinished={ctrl.handlePodcastVideoFinished}
       />
+      {#if canCastYouTube}
+        <div class="reader-simulcast-tv-bar" role="region" aria-label="Cast linked YouTube video to TV">
+          <button
+            type="button"
+            class="btn btn-small btn-primary"
+            onclick={() =>
+              handleCastCurrentVideo(
+                Number.isFinite(ctrl.videoCurrentTime) && ctrl.videoCurrentTime > 0
+                  ? Math.floor(ctrl.videoCurrentTime)
+                  : undefined,
+              )}
+          >
+            <Icons name="tv" />
+            <span>Cast to {activeTvLabel}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            onclick={ctrl.queueCurrentVideoOnTv}
+          >
+            + TV Queue
+          </button>
+        </div>
+      {/if}
     {:else if meta.hasVideoHero}
       <ReaderVideoHero
         bind:this={videoHeroRef}
@@ -574,6 +659,14 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
+  }
+
+  .reader-simulcast-tv-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin: -0.4rem 0 1.25rem;
   }
 
   @media (max-width: 600px) {

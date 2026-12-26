@@ -46,6 +46,7 @@ pub(in crate::api) struct ListsOverviewPayload {
     search_entries: Option<Vec<CatalogEntry>>,
     search_truncated: bool,
     invalid_kind: Option<String>,
+    reader_item_ids: HashSet<String>,
     subscribed_feed_ids: HashSet<String>,
     artist_links: HashMap<String, String>,
     title_html: HashMap<String, String>,
@@ -121,13 +122,13 @@ pub(in crate::api) async fn lists_overview_get(
     let mut hydration = ViewHydrationInput::default();
     if let Some(ref matched) = search_entries {
         for e in matched {
-            hydration.push_entry(e, false);
+            hydration.push_entry(e, true);
         }
     }
     let mut generator_external_links = HashMap::new();
     for g in generators.values() {
         if let Some(ref e) = g.current_entry {
-            hydration.push_entry(e, false);
+            hydration.push_entry(e, true);
             generator_external_links.insert(e.id.clone(), collect_web_external_links(e, None));
         }
     }
@@ -146,6 +147,7 @@ pub(in crate::api) async fn lists_overview_get(
         search_entries,
         search_truncated,
         invalid_kind,
+        reader_item_ids: meta.reader_item_ids,
         subscribed_feed_ids: meta.subscribed_feed_ids,
         artist_links: meta.artist_links,
         title_html: meta.title_html,

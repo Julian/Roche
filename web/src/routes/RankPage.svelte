@@ -3,6 +3,7 @@
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry, RankSessionPayload } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -45,6 +46,7 @@
   import Icons from '../components/Icons.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
+  import TvCastMark from '../components/TvCastMark.svelte';
 
   const UNDO_EMPTY_SENTINEL = '__empty__';
   const UNDO_STORAGE_PREFIX = 'roche_rank_undo:';
@@ -628,7 +630,18 @@
         const u = safeHttpHref(data.open_urls[selId]);
         if (u) {
           e.preventDefault();
-          window.open(u, '_blank', 'noopener,noreferrer');
+          const entry = entriesById.get(selId);
+          if (
+            !smartTube.tryPlayUrl({
+              url: u,
+              kind: entry?.kind,
+              itemId: null,
+              title: entry ? (data.title_plain[entry.id] ?? entry.title) : 'Video',
+              channel: entry?.creators[0] ?? null,
+            })
+          ) {
+            window.open(u, '_blank', 'noopener,noreferrer');
+          }
         }
       } else if (e.key === 'Enter' && !isInteractiveEnterTarget(e.target)) {
         e.preventDefault();
@@ -809,6 +822,13 @@
                   {@const downEnabled = canMoveDown(board.buckets, cardId)}
                   {@const excludeDisabled = cardId === board.focusId || activeCount <= MIN_K}
                   {@const openUrl = safeHttpHref(data.open_urls[cardId])}
+                  {@const openTvLink = smartTube.resolveLink({
+                    url: openUrl,
+                    kind: entry.kind,
+                    itemId: null,
+                    title: data.title_plain[entry.id] ?? entry.title,
+                    channel: entry.creators[0] ?? null,
+                  })}
                   <div
                     class="rank-card js-rank-card"
                     class:is-selected={board.selectedId === cardId}
@@ -860,7 +880,18 @@
                             {#if entry.creators.length > 0} · {/if}{entry.release_year}
                           {/if}
                           {#if openUrl}
-                            · <a href={openUrl} target="_blank" rel="noopener noreferrer">Open ↗</a>
+                            · <a
+                              class="meta-details-link"
+                              href={openUrl}
+                              target={openTvLink.canCast ? undefined : '_blank'}
+                              rel="noopener noreferrer"
+                              onclick={openTvLink.onclick}
+                            >
+                              {#if openTvLink.canCast}Cast to {openTvLink.deviceName?.trim() || 'TV'}<TvCastMark
+                                  deviceName={openTvLink.deviceName}
+                                  decorative
+                                />{:else}Open ↗{/if}
+                            </a>
                           {/if}
                         </div>
                       </div>

@@ -4,6 +4,7 @@
     READER_AUTO_READ_THRESHOLD,
     type BoardItemView,
   } from '../../lib/api/types';
+  import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
@@ -11,6 +12,7 @@
     formatRelativeAge,
     safeHttpHref,
   } from '../../lib/utils/format';
+  import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
   import {
     observeGridColumns,
     type ObservedGridLayout,
@@ -20,6 +22,7 @@
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
+  import TvCastMark from '../TvCastMark.svelte';
 
   interface Props {
     items: BoardItemView[];
@@ -36,7 +39,7 @@
     liveIds: ReadonlySet<string>;
     selectedIdx: number;
     busyStoryIds: ReadonlySet<string>;
-    onOpenStory: (story: BoardItemView) => void;
+    onOpenStory: (story: BoardItemView, opts?: { wasCast?: boolean }) => void;
     onStar: (story: BoardItemView) => void | Promise<void>;
     onQueue: (story: BoardItemView) => void | Promise<void>;
     onDismiss: (story: BoardItemView) => void | Promise<void>;
@@ -66,17 +69,41 @@
   }: Props = $props();
 
   let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
+
+  function handleStoryPrimaryClick(
+    e: MouseEvent,
+    story: BoardItemView,
+    onclick: ((ev: MouseEvent) => void) | undefined,
+  ): void {
+    if (!isUnmodifiedPrimaryClick(e)) return;
+    onclick?.(e);
+    onOpenStory(story, { wasCast: e.defaultPrevented });
+  }
 </script>
 
 {#snippet storyActions(
   story: BoardItemView,
   displayTitle: string,
   discHref: string | null,
+  readerHref: string,
+  canCastTv: boolean,
   busy: boolean,
   variant: 'grid' | 'gallery',
 )}
   {@const btnClass =
     variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost btn-icon board-act-btn'}
+  {#if canCastTv}
+    <a
+      class={variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost board-details-btn'}
+      href={readerHref}
+      aria-label={`Details for ${displayTitle}`}
+      onclick={(e) => {
+        if (isUnmodifiedPrimaryClick(e)) onOpenStory(story);
+      }}
+    >
+      Details
+    </a>
+  {/if}
   <button
     type="button"
     class={btnClass}
@@ -170,6 +197,15 @@
     {@const readerHref = storyReaderHref(story, boardId)}
     {@const discHref = safeHttpHref(story.discussion_url)}
     {@const linkedFeedLabel = story.linked_feed_title?.trim() ?? ''}
+    {@const tvLink = smartTube.resolveLink({
+      url: story.url,
+      itemId: story.linked_entry_id ?? null,
+      title: plainTitle,
+      channel: linkedFeedLabel || story.author?.trim() || story.domain || null,
+      readProgress: story.linked_read_progress ?? undefined,
+      preferServerResume: Boolean(story.linked_entry_id),
+    })}
+    {@const canCastTv = tvLink.canCast}
     {@const isInFeed = Boolean(story.linked_feed_id)}
     {@const isLive = liveIds.has(story.external_id)}
     {@const isSelected = idx === selectedIdx}
@@ -193,6 +229,7 @@
       displayTitle,
       sourceLabel,
       sleeveSubtitle || null,
+      canCastTv ? `casts to ${smartTube.activeDeviceLabel}` : null,
     ]
       .filter(Boolean)
       .join(' — ')}
@@ -212,7 +249,7 @@
           href={readerHref}
           tabindex="-1"
           aria-hidden="true"
-          onclick={() => onOpenStory(story)}
+          onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
         >
           <ArtworkTileFrame
             src={da.thumbnailUrl}
@@ -251,9 +288,11 @@
           <a
             class="visual-grid-title board-tile-title"
             href={readerHref}
-            onclick={() => onOpenStory(story)}
+            onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
           >
-            <MathTitle html={da.titleHtml} text={displayTitle} />
+            <MathTitle html={da.titleHtml} text={displayTitle} />{#if canCastTv}<TvCastMark
+                deviceName={tvLink.deviceName}
+              />{/if}
           </a>
 
           <div class="board-tile-meta-row">
@@ -301,7 +340,7 @@
             </div>
 
             <div class="board-tile-actions">
-              {@render storyActions(story, displayTitle, discHref, busy, 'grid')}
+              {@render storyActions(story, displayTitle, discHref, readerHref, canCastTv, busy, 'grid')}
             </div>
           </div>
         </div>
@@ -344,18 +383,20 @@
             class="visual-gallery-cover-link"
             href={readerHref}
             aria-label={galleryAriaLabel}
-            onclick={() => onOpenStory(story)}
+            onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
           >
             <span class="sr-only">{displayTitle}</span>
           </a>
 
           <div class="visual-gallery-actions board-gallery-actions">
-            {@render storyActions(story, displayTitle, discHref, busy, 'gallery')}
+            {@render storyActions(story, displayTitle, discHref, readerHref, canCastTv, busy, 'gallery')}
           </div>
 
           <div class="visual-gallery-scrim board-gallery-scrim" aria-hidden="true">
             <span class="visual-scrim-title">
-              <MathTitle html={da.titleHtml} text={displayTitle} />
+              <MathTitle html={da.titleHtml} text={displayTitle} />{#if canCastTv}<TvCastMark
+                  variant="scrim"
+                />{/if}
             </span>
             <span class="visual-scrim-meta">
               <span class="visual-scrim-sub">{sourceLabel}</span>
@@ -548,6 +589,14 @@
     color: var(--ink-soft);
   }
 
+  .board-details-btn {
+    padding: 0.14rem 0.42rem;
+    min-height: 24px;
+    font-size: 0.74rem;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
   .board-tile.is-gallery.is-kbd-selected .board-gallery-scrim {
     opacity: 1;
   }
@@ -555,6 +604,19 @@
   .board-tile.is-gallery.is-kbd-selected .board-gallery-actions {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .board-gallery-surface:focus-within .board-rank-pill,
+  .board-tile.is-gallery.is-kbd-selected .board-rank-pill {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  @media (hover: hover) {
+    .board-gallery-surface:hover .board-rank-pill {
+      opacity: 0;
+      visibility: hidden;
+    }
   }
 
   ul.boards-visual-grid[data-tile-density='micro'] .board-typographic-plate {
@@ -571,6 +633,9 @@
   @media (pointer: coarse) {
     .board-act-btn {
       min-width: 44px;
+      min-height: 44px;
+    }
+    .board-details-btn {
       min-height: 44px;
     }
     .board-tile-comments,

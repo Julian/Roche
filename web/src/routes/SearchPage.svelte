@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { endpoints } from '../lib/api/endpoints';
   import type { RichSearchPayload } from '../lib/api/types';
+  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
@@ -34,6 +35,7 @@
   import ListPreviewStrip from '../components/ListPreviewStrip.svelte';
   import MathTitle from '../components/MathTitle.svelte';
   import RowThumbnail from '../components/RowThumbnail.svelte';
+  import TvCastMark from '../components/TvCastMark.svelte';
 
   const searchFetch = createRouteFetch({ fallbackError: 'Search failed.' });
 
@@ -270,19 +272,35 @@
             })}
             {@const da = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
             {@const feedTitle = distinctFeedTitle(data.entry_feed_titles?.[entry.id], entry.creators)}
+            {@const hasReader = readerIds.has(entry.id)}
+            {@const tvLink = smartTube.resolveLink({
+              url: entry.url,
+              kind: entry.kind,
+              itemId: hasReader ? entry.id : null,
+              title: data.title_plain[entry.id] ?? entry.title,
+              channel: entry.creators[0] ?? feedTitle ?? null,
+              preferServerResume: hasReader,
+            })}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
                 fallbackSrc={da.fallbackThumbnailUrl}
                 title={da.title}
                 href={entryHref}
+                onclick={tvLink.onclick}
               />
               <div class="search-result-body">
-                <a class="result-title" href={entryHref}>
-                  <MathTitle html={da.titleHtml} text={da.title} />
+                <a
+                  class="result-title"
+                  href={entryHref}
+                  onclick={tvLink.onclick}
+                >
+                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{/if}
                 </a>
                 <span class="badge">{entryKindLabel(entry.kind)}</span>
-                {#if entry.creators.length > 0 || feedTitle || entry.release_year}
+                {#if entry.creators.length > 0 || feedTitle || entry.release_year || tvLink.canCast}
                   <div class="result-meta">
                     <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
                     {#if feedTitle}
@@ -290,6 +308,15 @@
                     {/if}
                     {#if entry.release_year}
                       {#if entry.creators.length > 0 || feedTitle} · {/if}{entry.release_year}
+                    {/if}
+                    {#if tvLink.canCast}
+                      {#if entry.creators.length > 0 || feedTitle || entry.release_year} · {/if}<a
+                        class="meta-details-link result-details-link"
+                        href={entryHref}
+                        aria-label={`Details for ${da.title}`}
+                      >
+                        Details
+                      </a>
                     {/if}
                   </div>
                 {/if}
@@ -353,23 +380,48 @@
               data.entry_feed_titles?.[item.entry.id],
               item.entry.creators,
             )}
+            {@const hasReader = readerIds.has(item.entry.id)}
+            {@const tvLink = smartTube.resolveLink({
+              url: item.entry.url,
+              kind: item.entry.kind,
+              itemId: hasReader ? item.entry.id : null,
+              title: data.title_plain[item.entry.id] ?? item.entry.title,
+              channel: item.entry.creators[0] ?? feedTitle ?? null,
+              preferServerResume: hasReader,
+            })}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
                 fallbackSrc={da.fallbackThumbnailUrl}
                 title={da.title}
                 {href}
+                onclick={tvLink.onclick}
               />
               <div class="search-result-body">
-                <a class="result-title" {href}>
-                  <MathTitle html={da.titleHtml} text={da.title} />
+                <a
+                  class="result-title"
+                  {href}
+                  onclick={tvLink.onclick}
+                >
+                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{/if}
                 </a>
                 <span class="badge badge-started">{item.queue_title}</span>
-                {#if item.entry.creators.length > 0 || feedTitle}
+                {#if item.entry.creators.length > 0 || feedTitle || tvLink.canCast}
                   <div class="result-meta">
                     <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
                     {#if feedTitle}
                       {#if item.entry.creators.length > 0} · {/if}{feedTitle}
+                    {/if}
+                    {#if tvLink.canCast}
+                      {#if item.entry.creators.length > 0 || feedTitle} · {/if}<a
+                        class="meta-details-link result-details-link"
+                        {href}
+                        aria-label={`Details for ${da.title}`}
+                      >
+                        Details
+                      </a>
                     {/if}
                   </div>
                 {/if}
@@ -409,16 +461,33 @@
               resolveSecondaryItemThumbnailFallback(item, da.thumbnailUrl, {
                 includePodcastFeedFallback: true,
               })}
+            {@const tvLink = smartTube.resolveLink({
+              url: item.url,
+              kind: item.entry_kind,
+              itemId: item.id,
+              title: data.title_plain[item.id] ?? item.title,
+              channel: feedTitleText || (item.author?.trim() || null),
+              readProgress: item.read_progress,
+              duration: item.duration,
+              preferServerResume: true,
+            })}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
                 fallbackSrc={fallbackThumb}
                 title={da.title}
                 href={readerHref}
+                onclick={tvLink.onclick}
               />
               <div class="search-result-body">
-                <a class="result-title" href={readerHref}>
-                  <MathTitle html={da.titleHtml} text={da.title} />
+                <a
+                  class="result-title"
+                  href={readerHref}
+                  onclick={tvLink.onclick}
+                >
+                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{/if}
                 </a>
                 {#if item.is_finished}
                   <span class="badge badge-finished">✓ Finished</span>
@@ -436,6 +505,16 @@
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
+                  {#if tvLink.canCast}
+                    <span aria-hidden="true">·</span>
+                    <a
+                      class="meta-details-link result-details-link"
+                      href={readerHref}
+                      aria-label={`Details for ${da.title}`}
+                    >
+                      Details
+                    </a>
+                  {/if}
                 </div>
               </div>
             </li>
@@ -466,16 +545,32 @@
               data.entry_feed_titles?.[log.entry.id],
               log.entry.creators,
             )}
+            {@const hasReader = readerIds.has(log.entry.id)}
+            {@const tvLink = smartTube.resolveLink({
+              url: log.entry.url,
+              kind: log.entry.kind,
+              itemId: hasReader ? log.entry.id : null,
+              title: data.title_plain[log.entry.id] ?? log.entry.title,
+              channel: log.entry.creators[0] ?? feedTitle ?? null,
+              preferServerResume: hasReader,
+            })}
             <li class="search-result-row">
               <RowThumbnail
                 src={da.thumbnailUrl}
                 fallbackSrc={da.fallbackThumbnailUrl}
                 title={da.title}
                 href={entryHref}
+                onclick={tvLink.onclick}
               />
               <div class="search-result-body">
-                <a class="result-title" href={entryHref}>
-                  <MathTitle html={da.titleHtml} text={da.title} />
+                <a
+                  class="result-title"
+                  href={entryHref}
+                  onclick={tvLink.onclick}
+                >
+                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
+                      deviceName={tvLink.deviceName}
+                    />{/if}
                 </a>
                 <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
                 <div class="result-meta">
@@ -488,6 +583,15 @@
                   {/if}
                   {#if log.notes}
                     — {log.notes}
+                  {/if}
+                  {#if tvLink.canCast}
+                    · <a
+                      class="meta-details-link result-details-link"
+                      href={entryHref}
+                      aria-label={`Details for ${da.title}`}
+                    >
+                      Details
+                    </a>
                   {/if}
                 </div>
               </div>
@@ -622,6 +726,13 @@
     overflow-wrap: break-word;
   }
 
+  .result-details-link {
+    color: var(--link);
+  }
+
+  .result-details-link:hover {
+    color: var(--link-hover);
+  }
 
   .result-excerpt {
     margin: 0.25rem 0 0;

@@ -45,6 +45,7 @@ export interface ProcessReaderProseOptions {
   onYouTubeClick?: (e: MouseEvent, target: { url: string; title: string }) => void;
   onEmbedPlay?: (iframe: HTMLIFrameElement) => void;
   onActiveHeadingChange: (id: string) => void;
+  tvDeviceName?: string | null;
 }
 
 /**
@@ -55,7 +56,12 @@ export interface ProcessReaderProseOptions {
 export function processReaderProse(
   proseEl: HTMLElement,
   options: ProcessReaderProseOptions,
-): { tocItems: TocHeading[]; cleanup: () => void; pauseVideoEmbeds: () => void } {
+): {
+  tocItems: TocHeading[];
+  cleanup: () => void;
+  pauseVideoEmbeds: () => void;
+  updateVideoPosterLabels: (tvDeviceName: string | null) => void;
+} {
   const headings = Array.from(proseEl.querySelectorAll<HTMLElement>('h2, h3, h4'));
   const tocItems = assignHeadingIdsAndExtractToc(headings, options.idPrefix ?? 'sec');
 
@@ -64,6 +70,7 @@ export function processReaderProse(
     options.getFallbackTitle,
     options.onYouTubeClick,
     options.onEmbedPlay,
+    options.tvDeviceName ?? null,
   );
 
   let obs: IntersectionObserver | null = null;
@@ -85,6 +92,7 @@ export function processReaderProse(
   return {
     tocItems,
     pauseVideoEmbeds: videoEmbeds.pauseAll,
+    updateVideoPosterLabels: videoEmbeds.updatePosterLabels,
     cleanup: () => {
       videoEmbeds.cleanup();
       obs?.disconnect();

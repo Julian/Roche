@@ -48,6 +48,7 @@ internal data class CastHeaderController(
     val isConnected: Boolean,
     val connectedSummary: String?,
     val onOpenCastPicker: () -> Unit,
+    val isActivelyCasting: Boolean = false,
 )
 
 internal val LocalCastHeaderController = staticCompositionLocalOf<CastHeaderController?> { null }
@@ -98,7 +99,11 @@ private fun TopHeaderCastActionButton(castHeader: CastHeaderController) {
     val colors = LocalRocheColors.current
     val desc =
         if (castHeader.isConnected && !castHeader.connectedSummary.isNullOrBlank()) {
-            "Casting to ${castHeader.connectedSummary}"
+            if (castHeader.isActivelyCasting) {
+                "Casting to ${castHeader.connectedSummary}"
+            } else {
+                "TV connected: ${castHeader.connectedSummary}"
+            }
         } else {
             "Cast & TVs"
         }

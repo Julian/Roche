@@ -6,6 +6,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.shell.MainAction
 import kotlinx.coroutines.flow.StateFlow
 
@@ -39,6 +40,18 @@ internal fun BoardsFeatureState.hasEphemeralItems(): Boolean =
 internal fun boardScrollKey(state: BoardsUiState): String =
     "boards:${state.activeBoardId ?: "none"}:${state.streamFilter.name}"
 
+internal fun BoardItemView.toSmartTubeVideoRequest(): SmartTubeVideoRequest =
+    SmartTubeVideoRequest(
+        entryId = linkedEntryId,
+        url = url,
+        title = title,
+        channel =
+            linkedFeedTitle?.takeIf { it.isNotBlank() }
+                ?: author?.takeIf { it.isNotBlank() }
+                ?: displayDomain.takeIf { it.isNotBlank() },
+        readProgress = linkedReadProgress,
+    )
+
 @Composable
 internal fun BoardReaderDestination(
     boardId: String,
@@ -47,6 +60,8 @@ internal fun BoardReaderDestination(
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    isSmartTubeConnected: Boolean = false,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
 ) {
     val state by boardsStateFlow.collectAsStateWithLifecycle()
     val retained =
@@ -74,5 +89,7 @@ internal fun BoardReaderDestination(
         onAction = onAction,
         onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onOpenVideo = onOpenVideo,
     )
 }

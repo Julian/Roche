@@ -12,7 +12,7 @@
   } from '../lib/api/types';
   import { returnToEntryBackLabel, safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
+  import { getCastableYouTubeVideoId, smartTube } from '../lib/cast/smarttube.svelte';
   import {
     dearrow,
     deriveDeArrowToggleState,
@@ -39,7 +39,7 @@
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
   import { safeHttpHref } from '../lib/utils/urlSecurity';
-  import { extractYouTubeVideoId } from '../lib/utils/video';
+  import { isUnmodifiedPrimaryClick } from '../lib/utils/video';
   import EntryEditDrawer from '../components/entry/EntryEditDrawer.svelte';
   import EntryHero from '../components/entry/EntryHero.svelte';
   import EntryMusicSections from '../components/entry/EntryMusicSections.svelte';
@@ -115,8 +115,9 @@
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
   let failedHeroThumbSrc = $state<string | null>(null);
   let youtubeVideoId = $derived(
-    data?.detail.entry.kind === 'channel' ? null : extractYouTubeVideoId(data?.detail.entry.url),
+    getCastableYouTubeVideoId(data?.detail.entry.url, data?.detail.entry.kind),
   );
+  let readerItemId = $derived(data?.has_reader_item ? data.detail.entry.id : null);
   let dearrowState = $derived.by(() => {
     if (!data) return null;
     const ytFallback = resolveYoutubeThumbnailFallback(data.detail.entry.url, youtubeVideoId);
@@ -263,6 +264,19 @@
         enrichingEntryId = null;
       }
     }
+  }
+
+  function handleCastEntryVideo(startSeconds?: number): void {
+    if (!data || !youtubeVideoId) return;
+    const handoffSec = startSeconds ?? videoHeroRef?.teardownForCast();
+    void smartTube.playVideo({
+      videoId: youtubeVideoId,
+      itemId: readerItemId,
+      title: data.title_plain,
+      channel: data.detail.entry.creators[0] ?? null,
+      startSeconds: handoffSec,
+      duration: entryDurationSeconds,
+    });
   }
 
   $effect(() => {
@@ -644,14 +658,23 @@
         onTitleLinkClick={youtubeVideoId
           ? (e) => {
               if (!data) return;
+              if (canCastYouTube && isUnmodifiedPrimaryClick(e)) {
+                e.preventDefault();
+                handleCastEntryVideo(videoHeroRef?.teardownForCast());
+                return;
+              }
               smartTube.handleYouTubeLinkClick(e, {
                 url: data.detail.entry.url,
-                itemId: null,
+                kind: data.detail.entry.kind,
+                itemId: readerItemId,
                 title: data.title_plain,
                 channel: data.detail.entry.creators[0] ?? null,
                 duration: entryDurationSeconds,
+                preferServerResume: Boolean(readerItemId),
               });
-              videoHeroRef?.pause();
+              if (e.defaultPrevented) {
+                videoHeroRef?.teardownForCast();
+              }
             }
           : undefined}
         albumTrackCount={albumTracks.length}
@@ -687,7 +710,7 @@
           isYouTubeVideo={true}
           {youtubeVideoId}
           titlePlain={dearrowState?.title ?? data.title_plain}
-          itemId={null}
+          itemId={readerItemId}
           durationSeconds={entryDurationSeconds}
           resetKey={videoResetKey}
           {canCastYouTube}
@@ -704,21 +727,12 @@
               dearrow.toggleShowOriginal(dearrowState.videoId);
             }
           }}
-          onCastVideo={() => {
-            if (!data || !youtubeVideoId) return;
-            videoHeroRef?.pause();
-            void smartTube.playVideo({
-              videoId: youtubeVideoId,
-              itemId: null,
-              title: data.title_plain,
-              channel: data.detail.entry.creators[0] ?? null,
-            });
-          }}
+          onCastVideo={(startSeconds) => handleCastEntryVideo(startSeconds)}
           onQueueVideoOnTv={() => {
             if (!data || !youtubeVideoId) return;
             void smartTube.queueVideo({
               videoId: youtubeVideoId,
-              itemId: null,
+              itemId: readerItemId,
               title: data.title_plain,
               channel: data.detail.entry.creators[0] ?? null,
             });

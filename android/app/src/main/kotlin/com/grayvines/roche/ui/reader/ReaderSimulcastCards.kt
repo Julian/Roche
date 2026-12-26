@@ -45,14 +45,18 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isNonThumbnailUrl
+import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderLinkedSource
 import com.grayvines.roche.model.ReaderSimulcastBundle
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheHairlineDivider
@@ -61,6 +65,7 @@ import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -83,6 +88,7 @@ internal fun ReaderLinkedSourcesStrip(
         bundle.linkedSources.forEach { source ->
             LinkedSourceBadgePill(
                 source = source,
+                groupProgress = bundle.groupProgress,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
         }
@@ -112,38 +118,87 @@ internal fun ReaderLinkedSourcesStrip(
     }
 }
 
+internal fun openLinkedSourceUrl(
+    source: ReaderLinkedSource,
+    groupProgress: Double? = null,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onBeforeOpen: (() -> Unit)? = null,
+) {
+    onBeforeOpen?.invoke()
+    if (source.entryKind != EntryKind.CHANNEL && extractYoutubeVideoId(source.url) != null) {
+        onOpenVideo(
+            SmartTubeVideoRequest(
+                entryId = source.entryId,
+                url = source.url,
+                title = source.title,
+                channel = source.feedTitle.takeIf { it.isNotBlank() },
+                readProgress = groupProgress ?: 0.0,
+                durationSeconds = parseDurationToSecondsLong(source.duration),
+            )
+        )
+    } else {
+        onOpenExternalUrl(source.url)
+    }
+}
+
+private fun formatLinkedSourcePillLabel(cleanFeed: String, kindLabel: String): String =
+    if (cleanFeed.isNotBlank()) "$cleanFeed · $kindLabel" else kindLabel
+
+private fun formatLinkedSourcePillText(
+    label: String,
+    hasUrl: Boolean,
+    willCastToTv: Boolean,
+): String =
+    when {
+        !hasUrl -> label
+        willCastToTv -> "$label · TV"
+        else -> "$label ↗"
+    }
+
 @Composable
 private fun LinkedSourceBadgePill(
     source: ReaderLinkedSource,
+    groupProgress: Double?,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
+    val willCastToTv =
+        shouldCastVideoToSmartTube(isSmartTubeConnected, source.url, source.entryKind)
     val shape = RocheShapes.Small
     val cleanFeed = remember(source.feedTitle) { stripInlineMathDelimiters(source.feedTitle) }
-    val kindLabel = linkedSourceKindLabel(source)
-    val label =
-        if (cleanFeed.isNotBlank()) {
-            "$cleanFeed · $kindLabel"
-        } else {
-            kindLabel
-        }
+    val label = formatLinkedSourcePillLabel(cleanFeed, linkedSourceKindLabel(source))
     val hasUrl = source.url.isNotBlank()
     val clickMod =
         if (hasUrl) {
             Modifier.minimumInteractiveComponentSize()
                 .clip(shape)
-                .clickable { onOpenExternalUrl(source.url) }
+                .clickable {
+                    openLinkedSourceUrl(
+                        source = source,
+                        groupProgress = groupProgress,
+                        onOpenVideo = onOpenVideo,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                    )
+                }
                 .semantics {
                     role = Role.Button
-                    contentDescription = "Open $label"
+                    contentDescription = if (willCastToTv) "Cast $label to TV" else "Open $label"
                 }
         } else {
             Modifier
         }
     Box(contentAlignment = Alignment.Center, modifier = clickMod) {
         Text(
-            text = if (hasUrl) "$label ↗" else label,
-            color = if (source.isCurrent) colors.textPrimary else colors.textSecondary,
+            text = formatLinkedSourcePillText(label, hasUrl, willCastToTv),
+            color =
+                when {
+                    willCastToTv -> colors.accentBlue
+                    source.isCurrent -> colors.textPrimary
+                    else -> colors.textSecondary
+                },
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
             maxLines = 1,
@@ -167,7 +222,8 @@ internal fun ReaderStaticVideoStrip(
 ) {
     val externalUrl = videoEntry.url.takeIf { it.isNotBlank() }
     val canCastYoutube =
-        isSmartTubeConnected && externalUrl != null && extractYoutubeVideoId(externalUrl) != null
+        externalUrl != null &&
+            shouldCastVideoToSmartTube(isSmartTubeConnected, externalUrl, videoEntry.entryKind)
     val subtitle = rememberStaticVideoSubtitle(videoEntry)
     val deArrow = rememberDeArrowUi(videoEntry.url, videoEntry.title, null)
     val cleanTitle =
@@ -344,6 +400,8 @@ internal fun ReaderLinkedSourcesBottomSheet(
             bundle.linkedSources.forEach { source ->
                 LinkedSourceSheetRow(
                     source = source,
+                    groupProgress = bundle.groupProgress,
+                    onDismiss = onDismiss,
                     onOpenExternalUrl = onOpenExternalUrl,
                     onUnlink =
                         if (!source.isCurrent) {
@@ -372,6 +430,8 @@ internal fun ReaderLinkedSourcesBottomSheet(
 @Composable
 private fun LinkedSourceSheetRow(
     source: ReaderLinkedSource,
+    groupProgress: Double?,
+    onDismiss: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onUnlink: (() -> Unit)?,
 ) {
@@ -402,11 +462,13 @@ private fun LinkedSourceSheetRow(
         ) {
             LinkedSourceOpenRow(
                 source = source,
+                groupProgress = groupProgress,
                 deArrow = deArrow,
                 cleanTitle = cleanTitle,
                 cleanFeed = cleanFeed,
                 meta = meta,
                 endPadding = if (onUnlink != null) 10.dp else 12.dp,
+                onDismiss = onDismiss,
                 onOpenExternalUrl = onOpenExternalUrl,
                 modifier = Modifier.weight(1f),
             )
@@ -424,24 +486,53 @@ private fun LinkedSourceSheetRow(
     }
 }
 
+private fun linkedSourceOpenClickLabel(cleanTitle: String, willCastToTv: Boolean): String =
+    if (willCastToTv) "Cast $cleanTitle to TV" else "Open $cleanTitle"
+
+@Composable
+private fun LinkedSourceRowTrailingCue(willCastToTv: Boolean) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = if (willCastToTv) "Cast" else "↗",
+        color = colors.accentBlue,
+        fontSize = if (willCastToTv) 12.sp else 14.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.clearAndSetSemantics {},
+    )
+}
+
 @Composable
 private fun LinkedSourceOpenRow(
     source: ReaderLinkedSource,
+    groupProgress: Double?,
     deArrow: DeArrowUiResult,
     cleanTitle: String,
     cleanFeed: String,
     meta: String,
     endPadding: Dp,
+    onDismiss: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
+    val isSmartTubeConnected = LocalSmartTubeConnected.current
+    val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val canOpen = source.url.isNotBlank()
+    val willCastToTv =
+        canOpen && shouldCastVideoToSmartTube(isSmartTubeConnected, source.url, source.entryKind)
     val clickMod =
         if (canOpen) {
             Modifier.heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClickLabel = "Open $cleanTitle") {
-                    onOpenExternalUrl(source.url)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = linkedSourceOpenClickLabel(cleanTitle, willCastToTv),
+                ) {
+                    openLinkedSourceUrl(
+                        source = source,
+                        groupProgress = groupProgress,
+                        onOpenVideo = onOpenVideo,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        onBeforeOpen = onDismiss,
+                    )
                 }
                 .testTag("linked_source_row_${source.entryId}")
         } else {
@@ -470,13 +561,7 @@ private fun LinkedSourceOpenRow(
             modifier = Modifier.weight(1f),
         )
         if (canOpen) {
-            Text(
-                text = "↗",
-                color = colors.accentBlue,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            LinkedSourceRowTrailingCue(willCastToTv = willCastToTv)
         }
     }
 }

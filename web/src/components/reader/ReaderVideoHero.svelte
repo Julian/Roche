@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { smartTube } from '../../lib/cast/smarttube.svelte';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { player } from '../../lib/stores/player.svelte';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
@@ -37,7 +38,7 @@
     onPrimaryThumbnailFailed?: (failedSrc: string | null) => void;
     onToggleDeArrowOriginal?: () => void;
     onVideoLinkClick?: (e: MouseEvent) => void;
-    onCastVideo: () => void;
+    onCastVideo: (startSeconds?: number) => void;
     onQueueVideoOnTv: () => void;
     onPlayStart?: () => void;
   }
@@ -92,8 +93,19 @@
   let resumeDisplay = $derived(
     resumeSeconds !== undefined ? formatClockDuration(resumeSeconds) : null,
   );
+  let tvLabel = $derived(activeTvDeviceName?.trim() || 'TV');
   let playButtonAriaLabel = $derived.by(() => {
     const cleanTitle = titlePlain.trim();
+    if (canCastYouTube) {
+      if (resumeDisplay) {
+        return cleanTitle
+          ? `Resume ${resumeDisplay} on ${tvLabel}: ${cleanTitle}`
+          : `Resume ${resumeDisplay} on ${tvLabel}`;
+      }
+      return cleanTitle
+        ? `Cast to ${tvLabel}: ${cleanTitle}`
+        : `Cast YouTube video to ${tvLabel}`;
+    }
     if (resumeDisplay) {
       return cleanTitle
         ? `Resume ${resumeDisplay}: ${cleanTitle}`
@@ -128,6 +140,19 @@
     playing = false;
   }
 
+  export function teardownForCast(): number | undefined {
+    const handoffSec =
+      isEmbedMounted && Number.isFinite(currentTime) && currentTime > 0
+        ? Math.floor(currentTime)
+        : undefined;
+    embedRef?.pause();
+    if (isEmbedMounted) {
+      embedLaunch = null;
+      playing = false;
+    }
+    return handoffSec;
+  }
+
   export function seekAndPlay(startSec: number): void {
     if (!canEmbedYouTube || !Number.isFinite(startSec)) return;
     const clamped = Math.max(0, startSec);
@@ -148,8 +173,18 @@
     if (player.isPlaying) {
       player.pause();
     }
+    let tvHandoffSec: number | null = null;
+    const tvPb = smartTube.activePlayback;
+    if (tvPb && tvPb.state !== 'idle') {
+      if (tvPb.videoId === validYoutubeVideoId && Number.isFinite(tvPb.currentTime) && tvPb.currentTime > 0) {
+        tvHandoffSec = Math.floor(tvPb.currentTime);
+      }
+      if (tvPb.state === 'playing' || tvPb.state === 'buffering') {
+        void smartTube.control('pause');
+      }
+    }
     onPlayStart?.();
-    embedLaunch = { key: embedKey, startSeconds: null };
+    embedLaunch = { key: embedKey, startSeconds: tvHandoffSec };
     await tick();
     embedRef?.focus();
   }
@@ -164,9 +199,16 @@
     await startEmbed();
   }
 
+  function handleFacadeClick(): void {
+    if (canCastYouTube) {
+      handleCastClick();
+      return;
+    }
+    void startEmbed();
+  }
+
   function handleCastClick(): void {
-    embedRef?.pause();
-    onCastVideo();
+    onCastVideo(teardownForCast());
   }
 
   function handleExternalWatchClick(): void {
@@ -193,6 +235,23 @@
 
       {#if canEmbedYouTube || safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
         <div class="video-static-actions">
+          {#if canCastYouTube}
+            <button
+              type="button"
+              class="btn btn-small btn-primary"
+              onclick={handleCastClick}
+            >
+              <Icons name="tv" />
+              <span>Cast to {tvLabel}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              onclick={onQueueVideoOnTv}
+            >
+              + TV Queue
+            </button>
+          {/if}
           {#if canEmbedYouTube}
             <button
               type="button"
@@ -204,7 +263,7 @@
               {#if isEmbedMounted}
                 Hide video
               {:else}
-                <span aria-hidden="true">▶</span> Play video
+                <span aria-hidden="true">▶</span> {canCastYouTube ? 'Play here' : 'Play video'}
               {/if}
             </button>
           {/if}
@@ -216,23 +275,6 @@
               overrideSummary={dearrowOverrideSummary}
               onclick={onToggleDeArrowOriginal}
             />
-          {/if}
-          {#if canCastYouTube}
-            <button
-              type="button"
-              class="btn btn-small btn-ghost"
-              onclick={handleCastClick}
-            >
-              <Icons name="tv" />
-              <span>Cast to {activeTvDeviceName}</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-small btn-ghost"
-              onclick={onQueueVideoOnTv}
-            >
-              + TV Queue
-            </button>
           {/if}
           {#if safeItemHref}
             <a
@@ -292,7 +334,7 @@
           type="button"
           class="video-facade-btn"
           aria-label={playButtonAriaLabel}
-          onclick={() => void startEmbed()}
+          onclick={handleFacadeClick}
         >
           {#if thumb.hasImage && thumb.activeSrc}
             {#key thumb.activeSrc}
@@ -316,6 +358,12 @@
             <span class="video-facade-play-triangle"></span>
           </span>
         </button>
+        {#if canCastYouTube}
+          <span class="video-facade-badge video-facade-cast" aria-hidden="true">
+            <Icons name="tv" size={13} />
+            <span class="video-facade-cast-label">Cast to {tvLabel}</span>
+          </span>
+        {/if}
         {#if resumeDisplay}
           <span class="video-facade-badge video-facade-resume" aria-hidden="true">
             Resume {resumeDisplay}
@@ -354,7 +402,7 @@
                 onclick={handleCastClick}
               >
                 <Icons name="tv" />
-                <span>Cast to {activeTvDeviceName}</span>
+                <span>Cast to {tvLabel}</span>
               </button>
               <button
                 type="button"
@@ -363,6 +411,15 @@
               >
                 + TV Queue
               </button>
+              {#if !isEmbedMounted}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost"
+                  onclick={() => void startEmbed()}
+                >
+                  <span aria-hidden="true">▶</span> Play here
+                </button>
+              {/if}
             {/if}
             {#if dearrowCanToggleOriginal && onToggleDeArrowOriginal}
               <DeArrowOriginalToggle
@@ -416,7 +473,7 @@
         <a
           class="video-hero-thumb-link"
           href={safeItemHref}
-          target={canCastYouTube ? undefined : '_blank'}
+          target="_blank"
           rel="noopener noreferrer"
           tabindex="-1"
           aria-hidden="true"
@@ -444,30 +501,11 @@
           {/if}
         </div>
       {/if}
-      {#if safeItemHref || canCastYouTube || dearrowCanToggleOriginal}
+      {#if safeItemHref || dearrowCanToggleOriginal}
         <div class="video-hero-actions">
-          {#if canCastYouTube}
-            <button
-              type="button"
-              class="btn btn-primary"
-              onclick={handleCastClick}
-            >
-              <Icons name="tv" />
-              <span>Cast to {activeTvDeviceName}</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost"
-              onclick={onQueueVideoOnTv}
-            >
-              + TV Queue
-            </button>
-          {/if}
           {#if safeItemHref}
             <a
-              class="btn"
-              class:btn-primary={!canCastYouTube}
-              class:btn-ghost={canCastYouTube}
+              class="btn btn-primary"
               href={safeItemHref}
               target="_blank"
               rel="noopener noreferrer"
@@ -598,6 +636,30 @@
     font-variant-numeric: tabular-nums;
     line-height: 1.3;
     pointer-events: none;
+  }
+
+  .video-facade-cast {
+    top: 0.65rem;
+    left: 0.65rem;
+    bottom: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-family: var(--serif);
+    font-weight: 600;
+    max-width: calc(100% - 1.3rem);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .video-facade-cast :global(.icon) {
+    flex-shrink: 0;
+  }
+
+  .video-facade-cast-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .video-facade-resume {
