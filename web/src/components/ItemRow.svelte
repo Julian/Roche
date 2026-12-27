@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
+  import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { player } from '../lib/stores/player.svelte';
@@ -35,6 +36,7 @@
     faviconCandidates?: readonly string[];
     feedThumbnailUrl?: string | null;
     feedType?: FeedType | null;
+    feedAffinity?: FeedAffinity | null;
     returnTo?: string;
     selected?: boolean;
     tagIdByLowerName?: Record<string, string>;
@@ -53,6 +55,7 @@
     faviconCandidates = [],
     feedThumbnailUrl = null,
     feedType = null,
+    feedAffinity = null,
     returnTo = '/',
     selected = false,
     tagIdByLowerName = {},
@@ -116,6 +119,18 @@
 
   let busyAudioQueue = $state(false);
   let inAudioQueue = $derived(audioQueue.has(item.id));
+  let activeAffinity = $derived(
+    variant === 'stream' &&
+      !ctrl.isFinished &&
+      !ctrl.isDismissed &&
+      !finishedRankTarget &&
+      feedAffinity &&
+      feedAffinity.intensity > 0
+      ? feedAffinity
+      : null,
+  );
+  let affinityTier = $derived(activeAffinity?.tier ?? 'none');
+  let feedLinkTitle = $derived(feedAffinity?.summary ?? undefined);
   let kindBadge = $derived(contentTypeBadge(item.content_type, ctrl.hasAudio, item.entry_kind));
   let fallbackProgressLabel = $derived.by(() => {
     if (showProgress || ctrl.remainingText !== null || !ctrl.hasInProgress) {
@@ -188,7 +203,10 @@
   class:is-selected={selected}
   class:is-compact={compact}
   class:is-finished={Boolean(finishedRankTarget)}
+  class:has-feed-affinity={activeAffinity !== null}
   data-item-id={item.id}
+  data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
+  style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
 >
   <RowThumbnail
     src={ctrl.rowThumbnailUrl}
@@ -271,7 +289,10 @@
       {#if ctrl.feedTitleText && ctrl.feedLinkHref}
         <a
           class="feed-byline-link"
+          class:is-affinity-warm={affinityTier === 'warm'}
+          class:is-affinity-high={affinityTier === 'high'}
           href={ctrl.feedLinkHref}
+          title={feedLinkTitle}
         >
           <FeedFavicon
             title={ctrl.feedTitleText}
@@ -545,9 +566,62 @@
     pointer-events: none;
   }
 
+  li.inbox-row.has-feed-affinity {
+    --affinity-wash: color-mix(
+      in srgb,
+      var(--tier-S) calc(2.5% + var(--affinity-strength, 0) * 3.5%),
+      transparent
+    );
+    background-image: linear-gradient(
+      90deg,
+      var(--affinity-wash) 0%,
+      var(--affinity-wash) calc(var(--row-thumb-width, 9.5rem) + 1rem),
+      transparent calc(var(--row-thumb-width, 9.5rem) + 46%)
+    );
+  }
+
+  li.inbox-row.has-feed-affinity:not(.is-selected):hover {
+    background-color: color-mix(in srgb, var(--paper-deep) 55%, transparent);
+    background-image: linear-gradient(
+      90deg,
+      var(--affinity-wash) 0%,
+      var(--affinity-wash) calc(var(--row-thumb-width, 9.5rem) + 1rem),
+      transparent calc(var(--row-thumb-width, 9.5rem) + 46%)
+    );
+  }
+
+  li.inbox-row.has-feed-affinity.is-selected {
+    background-image: none;
+  }
+
+  li.inbox-row.has-feed-affinity:not(.is-selected)::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.45rem;
+    bottom: 0.45rem;
+    width: 2px;
+    border-radius: 1px;
+    background: color-mix(
+      in srgb,
+      var(--tier-S) calc(24% + var(--affinity-strength, 0) * 52%),
+      transparent
+    );
+    box-shadow: 1px 0 0 color-mix(in srgb, var(--paper) 65%, transparent);
+    z-index: 2;
+    pointer-events: none;
+  }
+
   @media (forced-colors: active) {
     li.inbox-row.is-selected {
       outline: 2px solid Highlight;
+    }
+    li.inbox-row.has-feed-affinity {
+      background-image: none;
+    }
+    li.inbox-row.has-feed-affinity:not(.is-selected)::after {
+      background: LinkText;
+      box-shadow: none;
     }
   }
 
@@ -613,6 +687,16 @@
     color: var(--ink-soft);
     font-weight: 500;
     text-decoration: none;
+  }
+
+  .feed-byline-link.is-affinity-warm {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .feed-byline-link.is-affinity-high {
+    color: var(--tier-S);
+    font-weight: 600;
   }
 
   .feed-byline-link:hover {

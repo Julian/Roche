@@ -368,6 +368,7 @@ internal fun CoverArtworkFrame(
     alignment: Alignment = Alignment.Center,
     showBorderWhenLoaded: Boolean = true,
     showBorderWhenFallback: Boolean = true,
+    borderColorOverride: Color? = null,
     artworkAlpha: Float = 1f,
     skipFadeIn: Boolean = false,
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
@@ -390,7 +391,7 @@ internal fun CoverArtworkFrame(
         resolveCoverArtworkBorders(
             showBorderWhenLoaded = showBorderWhenLoaded,
             showBorderWhenFallback = showBorderWhenFallback,
-            borderStroke = colors.border.copy(alpha = 0.7f),
+            borderStroke = borderColorOverride ?: colors.border.copy(alpha = 0.7f),
             shape = shape,
         )
     Box(

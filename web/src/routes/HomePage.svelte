@@ -13,6 +13,7 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { buildFeedAffinityMap } from '../lib/utils/feedAffinity';
   import {
     feedLabel,
     formatDayGroupHeading,
@@ -184,6 +185,8 @@
     }
     return map;
   });
+
+  let feedAffinityById = $derived(feedParam ? {} : buildFeedAffinityMap(feeds));
 
   let tagIdByLowerName = $derived.by(() => {
     const map: Record<string, string> = {};
@@ -1033,7 +1036,7 @@
     if (action === 'finish' || action === 'restore' || removed?.in_want_to_read || wasInProgress) {
       void loadHomeWidgets();
     }
-    if (action === 'restore' || (removed?.linked_count ?? 0) > 0) {
+    if (action === 'restore' || (action === 'finish' && removed?.feed_id) || (removed?.linked_count ?? 0) > 0) {
       void loadFeedsAndTags();
       if ((removed?.linked_count ?? 0) > 0) {
         void refresh.syncUnread();
@@ -1432,6 +1435,7 @@
                 faviconCandidates={streamFaviconCandidates[item.id] ?? []}
                 feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
                 feedType={activeFeed?.feed_type ?? (item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null)}
+                feedAffinity={item.feed_id ? (feedAffinityById[item.feed_id] ?? null) : null}
                 returnTo={router.fullPath}
                 selected={visibleStreamItems[selectedIdx]?.id === item.id}
                 {tagIdByLowerName}
@@ -1460,6 +1464,7 @@
           faviconCandidates={streamFaviconCandidates}
           {feedThumbnailById}
           {feedTypeById}
+          {feedAffinityById}
           returnTo={router.fullPath}
           onStarChanged={handleStreamStarChanged}
           onQueueChanged={handleStreamQueueChanged}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
+  import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { formatRelativeAge } from '../lib/utils/format';
   import { createStreamItemController } from '../lib/utils/streamItem.svelte';
@@ -20,6 +21,7 @@
     faviconCandidates?: readonly string[];
     feedThumbnailUrl?: string | null;
     feedType?: FeedType | null;
+    feedAffinity?: FeedAffinity | null;
     returnTo?: string;
     selected?: boolean;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
@@ -38,6 +40,7 @@
     faviconCandidates = [],
     feedThumbnailUrl = null,
     feedType = null,
+    feedAffinity = null,
     returnTo = '/',
     selected = false,
     onStarChanged,
@@ -78,6 +81,18 @@
       return onTriageRestored;
     },
   });
+
+  let activeAffinity = $derived(
+    !singleFeedMode &&
+      !ctrl.isFinished &&
+      !ctrl.isDismissed &&
+      feedAffinity &&
+      feedAffinity.intensity > 0
+      ? feedAffinity
+      : null,
+  );
+  let affinityTier = $derived(activeAffinity?.tier ?? 'none');
+  let feedLinkTitle = $derived(feedAffinity?.summary ?? undefined);
 
   let dateLabel = $derived(formatRelativeAge(item.published_at ?? item.created_at));
   let sleeveKicker = $derived(
@@ -230,7 +245,10 @@
     class="stream-tile visual-grid-tile is-grid"
     class:is-selected={selected}
     class:is-finished={ctrl.isFinished}
+    class:has-feed-affinity={activeAffinity !== null}
     data-item-id={item.id}
+    data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
+    style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
   >
     <a
       class="visual-grid-art-link"
@@ -282,7 +300,13 @@
       <div class="stream-meta-row">
         <div class="stream-meta-info">
           {#if !singleFeedMode && ctrl.feedTitleText && ctrl.feedLinkHref}
-            <a class="stream-feed-link" href={ctrl.feedLinkHref}>
+            <a
+              class="stream-feed-link"
+              class:is-affinity-warm={affinityTier === 'warm'}
+              class:is-affinity-high={affinityTier === 'high'}
+              href={ctrl.feedLinkHref}
+              title={feedLinkTitle}
+            >
               <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
               <span class="stream-feed-name">{ctrl.feedTitleText}</span>
             </a>
@@ -323,7 +347,10 @@
     class="stream-tile is-gallery"
     class:is-selected={selected}
     class:is-finished={ctrl.isFinished}
+    class:has-feed-affinity={activeAffinity !== null}
     data-item-id={item.id}
+    data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
+    style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
   >
     <div class="visual-gallery-surface stream-gallery-surface">
       <ArtworkTileFrame
@@ -331,6 +358,7 @@
         fallbackSrc={ctrl.tileArtworkFallbackUrl}
         showLabels={false}
         {aspect}
+        hasTopEndDot={affinityTier === 'high'}
         hasBottomOverlay={Boolean(ctrl.durationText)}
         title={ctrl.plainTitle}
         titleHtml={ctrl.displayTitleHtml}
@@ -338,6 +366,9 @@
         subtitle={sleeveSubtitle}
       >
         {#snippet overlay()}
+          {#if affinityTier === 'high'}
+            <span class="stream-affinity-pip" aria-hidden="true"></span>
+          {/if}
           {#if ctrl.durationText}
             <span class="art-overlay-pill art-overlay-duration stream-gallery-duration" aria-hidden="true">
               {ctrl.durationText}
@@ -375,7 +406,13 @@
         </span>
         <span class="visual-scrim-meta">
           {#if !singleFeedMode && ctrl.feedTitleText}
-            <span class="visual-scrim-sub">{ctrl.feedTitleText}</span>
+            <span
+              class="visual-scrim-sub"
+              class:is-affinity-warm={affinityTier === 'warm'}
+              class:is-affinity-high={affinityTier === 'high'}
+            >
+              {ctrl.feedTitleText}
+            </span>
           {/if}
           {#if dateLabel}
             <span>{#if !singleFeedMode && ctrl.feedTitleText}· {/if}{dateLabel}</span>
@@ -402,6 +439,31 @@
 <style>
   .stream-tile {
     min-width: 0;
+  }
+
+  .stream-tile.is-grid.has-feed-affinity:not(.is-selected) :global(.art-mode-grid) {
+    border-color: color-mix(
+      in srgb,
+      var(--tier-S) calc(22% + var(--affinity-strength, 0) * 40%),
+      var(--rule)
+    );
+  }
+
+  .stream-tile.is-grid.has-feed-affinity:not(.is-selected):hover :global(.art-mode-grid) {
+    border-color: color-mix(
+      in srgb,
+      var(--tier-S) calc(35% + var(--affinity-strength, 0) * 45%),
+      var(--control-border)
+    );
+  }
+
+  .stream-tile.is-gallery.has-feed-affinity:not(.is-selected) :global(.art-mode-gallery.is-fallback) {
+    box-shadow: inset 0 0 0 1px
+      color-mix(
+        in srgb,
+        var(--tier-S) calc(22% + var(--affinity-strength, 0) * 40%),
+        var(--rule)
+      );
   }
 
   .stream-tile.is-grid.is-selected :global(.art-mode-grid) {
@@ -460,6 +522,16 @@
     text-decoration: none;
   }
 
+  .stream-feed-link.is-affinity-warm {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .stream-feed-link.is-affinity-high {
+    color: var(--tier-S);
+    font-weight: 600;
+  }
+
   .stream-feed-link:hover {
     color: var(--accent);
     text-decoration: underline;
@@ -515,14 +587,48 @@
     pointer-events: auto;
   }
 
+  .stream-affinity-pip {
+    position: absolute;
+    top: 0.42rem;
+    right: 0.42rem;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #e3b852;
+    box-shadow: 0 0 0 1.5px rgba(20, 17, 13, 0.78);
+    z-index: 2;
+    pointer-events: none;
+    transition: opacity 140ms ease, visibility 140ms ease;
+  }
+
+  :global(ul.visual-grid-list[data-tile-density="micro"]) .stream-affinity-pip {
+    top: 0.22rem;
+    right: 0.22rem;
+    width: 5px;
+    height: 5px;
+  }
+
+  .visual-scrim-sub.is-affinity-warm {
+    color: #fbf7ed;
+    font-weight: 600;
+  }
+
+  .visual-scrim-sub.is-affinity-high {
+    color: #e3b852;
+    font-weight: 600;
+  }
+
   .stream-gallery-surface:focus-within .stream-gallery-duration,
-  .stream-tile.is-gallery.is-selected .stream-gallery-duration {
+  .stream-tile.is-gallery.is-selected .stream-gallery-duration,
+  .stream-gallery-surface:focus-within .stream-affinity-pip,
+  .stream-tile.is-gallery.is-selected .stream-affinity-pip {
     opacity: 0;
     visibility: hidden;
   }
 
   @media (hover: hover) {
-    .stream-gallery-surface:hover .stream-gallery-duration {
+    .stream-gallery-surface:hover .stream-gallery-duration,
+    .stream-gallery-surface:hover .stream-affinity-pip {
       opacity: 0;
       visibility: hidden;
     }
@@ -532,6 +638,11 @@
     .stream-tile.is-grid.is-selected :global(.art-mode-grid),
     .stream-tile.is-gallery.is-selected {
       outline: 2px solid Highlight;
+    }
+    .stream-affinity-pip {
+      background: Highlight;
+      border: 1px solid Canvas;
+      box-shadow: none;
     }
   }
 

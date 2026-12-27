@@ -200,6 +200,10 @@ private fun closesFeedContextSheet(action: MainAction): Boolean =
 internal fun FeedContextHeaderRow(feed: FeedItem) {
     val colors = LocalRocheColors.current
     val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
+    val affinitySummary =
+        remember(feed.consumedCount, feed.unreadCount, feed.entryCount) {
+            feed.computeAffinity().summary
+        }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -227,6 +231,17 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (affinitySummary != null) {
+                Text(
+                    text = affinitySummary,
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("feed_context_affinity_stat"),
+                )
+            }
         }
     }
 }

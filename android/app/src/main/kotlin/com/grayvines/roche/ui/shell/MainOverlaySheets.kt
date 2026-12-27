@@ -27,6 +27,7 @@ import com.grayvines.roche.ui.feeds.FeedLinksBottomSheet
 import com.grayvines.roche.ui.inbox.AddUrlOrFeedBottomSheet
 import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
 import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
+import com.grayvines.roche.ui.inbox.computeAffinity
 import com.grayvines.roche.ui.player.CastPickerBottomSheet
 import com.grayvines.roche.ui.player.SmartTubeRemoteBottomSheet
 import com.grayvines.roche.ui.reader.LinkEntryBottomSheet
@@ -106,8 +107,7 @@ private fun EntryContextSheetSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val contextEntry = state.contextSheetEntry ?: return
-    val hasFeedSettings =
-        contextEntry.feedId != null && state.feeds.any { it.id == contextEntry.feedId }
+    val contextFeed = contextEntry.feedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     EntryContextBottomSheet(
         entry = contextEntry,
         availableTags = state.tags.map { it.name },
@@ -115,7 +115,8 @@ private fun EntryContextSheetSlot(
         isInAudioUpNext = state.isEntryInAudioUpNext(contextEntry.id),
         isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
         isSmartTubeConnected = isSmartTubeConnected,
-        hasFeedSettings = hasFeedSettings,
+        hasFeedSettings = contextFeed != null,
+        feedAffinitySummary = contextFeed?.computeAffinity()?.summary,
         onAction = onAction,
         onShareEntry = onShareEntry,
         onOpenExternalUrl = onOpenExternalUrl,

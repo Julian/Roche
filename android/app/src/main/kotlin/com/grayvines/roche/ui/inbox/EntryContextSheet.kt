@@ -142,6 +142,7 @@ fun EntryContextBottomSheet(
     isDownloadingOffline: Boolean = false,
     isSmartTubeConnected: Boolean = false,
     hasFeedSettings: Boolean = false,
+    feedAffinitySummary: String? = null,
 ) {
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
 
@@ -162,6 +163,7 @@ fun EntryContextBottomSheet(
             isDownloadingOffline = isDownloadingOffline,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
+            feedAffinitySummary = feedAffinitySummary,
         )
     }
 }
@@ -179,6 +181,7 @@ private fun EntryContextSheetBody(
     isDownloadingOffline: Boolean,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
+    feedAffinitySummary: String?,
 ) {
     val dispatcher =
         rememberGuardedSheetDispatcher(
@@ -200,6 +203,7 @@ private fun EntryContextSheetBody(
         ContextSheetHeaderAndTags(
             entry = entry,
             allTags = allTags,
+            feedAffinitySummary = feedAffinitySummary,
             onAction = dispatcher::dispatch,
         )
         ContextSheetActionsList(
@@ -245,38 +249,52 @@ private fun closesEntryContextForMutation(action: MainAction): Boolean =
 private fun ContextSheetHeaderAndTags(
     entry: InboxEntry,
     allTags: List<String>,
+    feedAffinitySummary: String?,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val deArrow = rememberInboxEntryDeArrow(entry)
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            ContextSheetLeadingThumbnail(entry = entry, deArrow = deArrow)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text =
-                        remember(deArrow.displayTitle) {
-                            formatInlineMathAnnotated(deArrow.displayTitle)
-                        },
-                    color = colors.textPrimary,
-                    fontFamily = currentHeadlineFontFamily(),
-                    fontSize = 17.5.sp,
-                    lineHeight = 23.sp,
-                    fontWeight = FontWeight.Normal,
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                ContextSheetLeadingThumbnail(entry = entry, deArrow = deArrow)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text =
+                            remember(deArrow.displayTitle) {
+                                formatInlineMathAnnotated(deArrow.displayTitle)
+                            },
+                        color = colors.textPrimary,
+                        fontFamily = currentHeadlineFontFamily(),
+                        fontSize = 17.5.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ContextSheetSourceMetaRow(entry = entry)
+                }
+                CompactStarAndArchiveButtons(
+                    entry = entry,
+                    tagPrefix = "sheet",
+                    onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
+                    onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                ContextSheetSourceMetaRow(entry = entry)
             }
-            CompactStarAndArchiveButtons(
-                entry = entry,
-                tagPrefix = "sheet",
-                onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
-                onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
-            )
+            if (!feedAffinitySummary.isNullOrBlank()) {
+                Text(
+                    text = "Feed · $feedAffinitySummary",
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().testTag("entry_context_feed_affinity_stat"),
+                )
+            }
         }
         ContextSheetTagsEditor(
             entry = entry,

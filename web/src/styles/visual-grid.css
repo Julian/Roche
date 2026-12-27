@@ -160,6 +160,10 @@ ul.visual-grid-list[data-tile-density="micro"] .art-sleeve.has-top-overlay {
   padding-top: 1.15rem;
 }
 
+ul.visual-grid-list[data-tile-density="micro"] .art-sleeve.has-top-end-dot {
+  padding-top: 0.72rem;
+}
+
 ul.visual-grid-list[data-tile-density="micro"] .art-sleeve.has-bottom-overlay {
   padding-bottom: 1.15rem;
 }

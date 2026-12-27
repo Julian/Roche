@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -784,11 +785,18 @@ internal fun Modifier.drawLeftAccentBar(accentColor: Color?, width: Dp = 3.dp): 
         drawWithContent {
             drawContent()
             val barWidth = width.toPx()
+            val insetX = 2.dp.toPx()
+            val barX =
+                if (layoutDirection == LayoutDirection.Rtl) {
+                    size.width - insetX - barWidth
+                } else {
+                    insetX
+                }
             val verticalInset = minOf(8.dp.toPx(), size.height * 0.2f)
             val barHeight = (size.height - verticalInset * 2f).coerceAtLeast(barWidth)
             drawRoundRect(
                 color = accentColor,
-                topLeft = Offset(x = 2.dp.toPx(), y = verticalInset),
+                topLeft = Offset(x = barX, y = verticalInset),
                 size = Size(width = barWidth, height = barHeight),
                 cornerRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f),
             )

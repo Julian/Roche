@@ -71,6 +71,8 @@ internal fun EntrySourceMetadataRow(
     faviconSize: Dp = 14.dp,
     feedLabelFontSize: TextUnit = 11.sp,
     emphasizeFeedTitleWhenUnread: Boolean = false,
+    feedTitleColorOverride: Color? = null,
+    feedTitleFontWeightOverride: FontWeight? = null,
     trailingMetaText: String? = null,
     trailingMetaFontSize: TextUnit = 11.sp,
     trailingBadge: String? = null,
@@ -93,6 +95,8 @@ internal fun EntrySourceMetadataRow(
             faviconSize = faviconSize,
             feedLabelFontSize = feedLabelFontSize,
             emphasizeFeedTitleWhenUnread = emphasizeFeedTitleWhenUnread,
+            feedTitleColorOverride = feedTitleColorOverride,
+            feedTitleFontWeightOverride = feedTitleFontWeightOverride,
             trailingMetaText = trailingMetaText,
             trailingMetaFontSize = trailingMetaFontSize,
             showOfflineIndicator = showOfflineIndicator,
@@ -119,6 +123,8 @@ private fun EntrySourceLeadingCluster(
     faviconSize: Dp,
     feedLabelFontSize: TextUnit,
     emphasizeFeedTitleWhenUnread: Boolean,
+    feedTitleColorOverride: Color?,
+    feedTitleFontWeightOverride: FontWeight?,
     trailingMetaText: String?,
     trailingMetaFontSize: TextUnit,
     showOfflineIndicator: Boolean,
@@ -151,9 +157,13 @@ private fun EntrySourceLeadingCluster(
         )
         Text(
             text = cleanFeedTitle,
-            color = if (highlightFeed) colors.textPrimary else colors.textSecondary,
+            color =
+                feedTitleColorOverride
+                    ?: if (highlightFeed) colors.textPrimary else colors.textSecondary,
             fontSize = feedLabelFontSize,
-            fontWeight = if (highlightFeed) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight =
+                feedTitleFontWeightOverride
+                    ?: if (highlightFeed) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),

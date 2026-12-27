@@ -188,6 +188,7 @@ export async function pushPeerSync<T = Record<string, unknown>>(
     since_seq?: number;
     entries?: unknown[];
     collection_entries?: unknown[];
+    consumption_log?: unknown[];
     boards?: unknown[];
   }
 ): Promise<T> {

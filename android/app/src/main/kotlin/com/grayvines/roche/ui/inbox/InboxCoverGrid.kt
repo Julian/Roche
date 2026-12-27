@@ -27,9 +27,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isHttpsUrl
@@ -79,6 +83,7 @@ internal fun InboxEntryCoverGrid(
     state: InboxUiState,
     entries: List<InboxEntry>,
     selectedFeed: FeedItem?,
+    isSingleFeedScope: Boolean = selectedFeed != null,
     selectedTag: String?,
     config: ViewModeConfig,
     gridState: LazyGridState,
@@ -91,7 +96,11 @@ internal fun InboxEntryCoverGrid(
         remember(selectedFeed?.feedType, state.activeFormatFilter) {
             resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
         }
-    val showChannelName = selectedFeed == null
+    val showChannelName = !isSingleFeedScope
+    val feedAffinityById =
+        remember(state.feeds, isSingleFeedScope) {
+            if (isSingleFeedScope) emptyMap() else buildFeedAffinityMap(state.feeds)
+        }
 
     InboxCoverGridScrollEffects(state, entries.size, selectedFeed, selectedTag, gridState, onAction)
     RocheCoverLazyGrid(
@@ -102,9 +111,13 @@ internal fun InboxEntryCoverGrid(
         testTag = if (isCoverWall) "inbox_gallery_grid" else "inbox_cover_grid",
     ) {
         items(items = entries, key = { item -> item.id }) { entry ->
+            val entryAffinity =
+                entry.feedId?.let { feedAffinityById[it] }?.takeIf { entry.isNew }
+                    ?: FeedAffinity.Empty
             Box(modifier = Modifier.rocheAnimateItem(this)) {
                 InboxCoverGridTileHost(
                     entry = entry,
+                    feedAffinity = entryAffinity,
                     isCoverWall = isCoverWall,
                     aspectRatio = aspectBucket.ratio,
                     showChannelName = showChannelName,
@@ -172,6 +185,7 @@ internal data class ReaderCoverTileStyle(
 @Composable
 private fun InboxCoverGridTileHost(
     entry: InboxEntry,
+    feedAffinity: FeedAffinity,
     isCoverWall: Boolean,
     aspectRatio: Float,
     showChannelName: Boolean,
@@ -205,6 +219,7 @@ private fun InboxCoverGridTileHost(
             accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
             showUnreadCornerDot = true,
+            feedAffinity = feedAffinity,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -216,6 +231,7 @@ private fun InboxCoverGridTileHost(
             accessibilityLabel = accessibilityLabel,
             isPlayingAudio = isPlayingAudio,
             style = ReaderCoverTileStyle(showChannelName = showChannelName),
+            feedAffinity = feedAffinity,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -232,7 +248,9 @@ internal fun ReaderCoverBookplateTile(
     style: ReaderCoverTileStyle,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    feedAffinity: FeedAffinity = FeedAffinity.Empty,
 ) {
+    val colors = LocalRocheColors.current
     val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
     val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
     val effectiveAccessibility =
@@ -266,6 +284,7 @@ internal fun ReaderCoverBookplateTile(
             skipFadeIn = imageState.skipFadeIn,
             shape = RocheShapes.Control,
             contentScale = style.bookplateContentScale,
+            borderColorOverride = resolveAffinityGridBorderColor(colors, feedAffinity),
             fallbackContent = {
                 InboxGridArtworkFallback(entry = entry, displayTitle = deArrow.displayTitle)
             },
@@ -274,10 +293,16 @@ internal fun ReaderCoverBookplateTile(
                     entry = entry,
                     isPlayingAudio = isPlayingAudio,
                     showUnreadCornerDot = false,
+                    feedAffinity = feedAffinity,
                 )
             },
         )
-        ReaderGridCaptionBlock(entry = entry, displayTitle = deArrow.displayTitle, style = style)
+        ReaderGridCaptionBlock(
+            entry = entry,
+            displayTitle = deArrow.displayTitle,
+            style = style,
+            feedAffinity = feedAffinity,
+        )
     }
 }
 
@@ -291,7 +316,9 @@ internal fun ReaderCoverGalleryTile(
     showUnreadCornerDot: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    feedAffinity: FeedAffinity = FeedAffinity.Empty,
 ) {
+    val colors = LocalRocheColors.current
     val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
     val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
     val effectiveAccessibility =
@@ -321,6 +348,7 @@ internal fun ReaderCoverGalleryTile(
         contentScale = ContentScale.Crop,
         showBorderWhenLoaded = false,
         showBorderWhenFallback = true,
+        borderColorOverride = resolveAffinityGridBorderColor(colors, feedAffinity),
         modifier =
             Modifier.coverTileInteraction(
                 testTag = testTag,
@@ -342,6 +370,7 @@ internal fun ReaderCoverGalleryTile(
                 entry = entry,
                 isPlayingAudio = isPlayingAudio,
                 showUnreadCornerDot = showUnreadCornerDot,
+                feedAffinity = feedAffinity,
             )
         },
     )
@@ -405,6 +434,7 @@ private fun BoxScope.InboxCoverOverlays(
     entry: InboxEntry,
     isPlayingAudio: Boolean,
     showUnreadCornerDot: Boolean,
+    feedAffinity: FeedAffinity,
 ) {
     val colors = LocalRocheColors.current
     val metrics = LocalGridTileMetrics.current
@@ -417,7 +447,10 @@ private fun BoxScope.InboxCoverOverlays(
             !(metrics.isMicroWidth && entry.isPlayableAudio) &&
             !(metrics.isMicroHeight && showUnreadCornerDot && entry.isNew)
     if (showUnreadCornerDot && entry.isNew) {
-        CoverStatusDot(color = colors.accentBlue, modifier = Modifier.align(Alignment.TopEnd))
+        CoverStatusDot(
+            color = resolveAffinityUnreadDotColor(colors, feedAffinity.tier),
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
     }
     if (entry.isPlayableAudio) {
         InboxAudioPlayBadge(
@@ -499,12 +532,20 @@ private fun ReaderGridCaptionBlock(
     entry: InboxEntry,
     displayTitle: String,
     style: ReaderCoverTileStyle,
+    feedAffinity: FeedAffinity,
 ) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
+    val feedLabelColor = resolveAffinityFeedLabelColor(colors, feedAffinity.tier)
+    val feedLabelWeight = resolveAffinityFeedLabelWeight(feedAffinity.tier)
     val metaLine =
-        remember(entry, style.showChannelName) {
-            buildInboxGridMetaText(entry, style.showChannelName)
+        remember(entry, style.showChannelName, feedLabelColor, feedLabelWeight) {
+            buildInboxGridMetaAnnotated(
+                entry = entry,
+                showChannelName = style.showChannelName,
+                feedLabelColor = feedLabelColor,
+                feedLabelWeight = feedLabelWeight,
+            )
         }
 
     Column(
@@ -515,6 +556,7 @@ private fun ReaderGridCaptionBlock(
             entry = entry,
             displayTitle = displayTitle,
             showUnreadState = style.showUnreadState,
+            feedAffinity = feedAffinity,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -549,6 +591,7 @@ private fun ReaderGridTitleRow(
     entry: InboxEntry,
     displayTitle: String,
     showUnreadState: Boolean,
+    feedAffinity: FeedAffinity,
 ) {
     val colors = LocalRocheColors.current
     val captionType = rememberBookplateCaptionTypography()
@@ -569,7 +612,7 @@ private fun ReaderGridTitleRow(
                     Modifier.padding(top = if (captionType.isMicroWidth) 4.dp else 6.dp)
                         .size(5.5.dp)
                         .clip(CircleShape)
-                        .background(colors.accentBlue)
+                        .background(resolveAffinityUnreadDotColor(colors, feedAffinity.tier))
                         .testTag("unread_dot_${entry.id}")
             )
         }
@@ -600,6 +643,30 @@ internal fun buildInboxGridMetaText(entry: InboxEntry, showChannelName: Boolean)
         }
     }
     .joinToString(" · ")
+
+internal fun buildInboxGridMetaAnnotated(
+    entry: InboxEntry,
+    showChannelName: Boolean,
+    feedLabelColor: Color?,
+    feedLabelWeight: FontWeight?,
+): AnnotatedString {
+    val fullText = buildInboxGridMetaText(entry, showChannelName)
+    if (!showChannelName || feedLabelColor == null && feedLabelWeight == null) {
+        return AnnotatedString(fullText)
+    }
+    val cleanFeed = stripInlineMathDelimiters(entry.feedTitle)
+    if (cleanFeed.isBlank() || !fullText.startsWith(cleanFeed)) {
+        return AnnotatedString(fullText)
+    }
+    return buildAnnotatedString {
+        withStyle(
+            SpanStyle(color = feedLabelColor ?: Color.Unspecified, fontWeight = feedLabelWeight)
+        ) {
+            append(cleanFeed)
+        }
+        append(fullText.substring(cleanFeed.length))
+    }
+}
 
 private fun LazyGridScope.youtubeBackfillFooterGridItem(
     selectedFeed: FeedItem?,

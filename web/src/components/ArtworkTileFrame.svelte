@@ -17,6 +17,7 @@
     focalTop?: boolean;
     circular?: boolean;
     hasTopOverlay?: boolean;
+    hasTopEndDot?: boolean;
     hasBottomOverlay?: boolean;
     title: string;
     titleHtml?: string;
@@ -37,6 +38,7 @@
     focalTop = false,
     circular = false,
     hasTopOverlay = false,
+    hasTopEndDot = false,
     hasBottomOverlay = false,
     title,
     titleHtml,
@@ -74,6 +76,7 @@
     <div
       class="art-sleeve"
       class:has-top-overlay={hasTopOverlay}
+      class:has-top-end-dot={hasTopEndDot}
       class:has-bottom-overlay={hasBottomOverlay}
       aria-hidden="true"
     >
@@ -193,6 +196,10 @@
 
   .art-sleeve.has-top-overlay {
     padding-top: 1.85rem;
+  }
+
+  .art-sleeve.has-top-end-dot .art-sleeve-kicker {
+    padding-inline-end: 0.95rem;
   }
 
   .art-sleeve.has-bottom-overlay {

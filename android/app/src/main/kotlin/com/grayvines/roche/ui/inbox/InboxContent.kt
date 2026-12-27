@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
@@ -281,6 +282,7 @@ internal fun InboxEntryListBody(
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
+    val isSingleFeedScope = selectedFeedId != null
     when {
         entries.isEmpty() -> InboxEmptyOrLoadingPane(state, selectedFeed, selectedTag, onAction)
         viewConfig.mode != DisplayViewMode.LIST ->
@@ -288,6 +290,7 @@ internal fun InboxEntryListBody(
                 state = state,
                 entries = entries,
                 selectedFeed = selectedFeed,
+                isSingleFeedScope = isSingleFeedScope,
                 selectedTag = selectedTag,
                 config = viewConfig,
                 gridState = gridState,
@@ -300,6 +303,7 @@ internal fun InboxEntryListBody(
                 state = state,
                 entries = entries,
                 selectedFeed = selectedFeed,
+                isSingleFeedScope = isSingleFeedScope,
                 selectedTag = selectedTag,
                 listState = listState,
                 activeAudioEntryId = activeAudioEntryId,
@@ -314,6 +318,7 @@ private fun InboxEntryListModeBody(
     state: InboxUiState,
     entries: List<InboxEntry>,
     selectedFeed: FeedItem?,
+    isSingleFeedScope: Boolean,
     selectedTag: String?,
     listState: LazyListState,
     activeAudioEntryId: String?,
@@ -356,6 +361,7 @@ private fun InboxEntryListModeBody(
         entries = entries,
         dayBuckets = dayBuckets,
         selectedFeed = selectedFeed,
+        isSingleFeedScope = isSingleFeedScope,
         selectedTag = selectedTag,
         listState = listState,
         activeAudioEntryId = activeAudioEntryId,
@@ -371,6 +377,7 @@ private fun InboxEntryLazyList(
     entries: List<InboxEntry>,
     dayBuckets: List<String?>,
     selectedFeed: FeedItem?,
+    isSingleFeedScope: Boolean,
     selectedTag: String?,
     listState: LazyListState,
     activeAudioEntryId: String?,
@@ -380,6 +387,10 @@ private fun InboxEntryLazyList(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
+        val feedAffinityById =
+            remember(state.feeds, isSingleFeedScope) {
+                if (isSingleFeedScope) emptyMap() else buildFeedAffinityMap(state.feeds)
+            }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("inbox_list"),
@@ -388,9 +399,13 @@ private fun InboxEntryLazyList(
             itemsIndexed(items = entries, key = { _, item -> item.id }) { index, entry ->
                 val bucket = dayBuckets[index]
                 val showDivider = bucket != null && (index == 0 || dayBuckets[index - 1] != bucket)
+                val entryAffinity =
+                    entry.feedId?.let { feedAffinityById[it] }?.takeIf { entry.isNew }
+                        ?: FeedAffinity.Empty
                 InboxEntryListItemBlock(
                     entry = entry,
                     dayBucket = if (showDivider) bucket else null,
+                    feedAffinity = entryAffinity,
                     state = state,
                     isCompactWidth = isCompactWidth,
                     activeAudioEntryId = activeAudioEntryId,
@@ -414,6 +429,7 @@ private fun InboxEntryLazyList(
 private fun InboxEntryListItemBlock(
     entry: InboxEntry,
     dayBucket: String?,
+    feedAffinity: FeedAffinity,
     state: InboxUiState,
     isCompactWidth: Boolean,
     activeAudioEntryId: String?,
@@ -429,6 +445,7 @@ private fun InboxEntryListItemBlock(
         }
         InboxEntryRowItem(
             entry = entry,
+            feedAffinity = feedAffinity,
             ultraDense = state.settings.ultraDenseRows,
             swipeToArchiveEnabled = state.settings.swipeToArchive,
             isCompactWidth = isCompactWidth,
@@ -1440,6 +1457,7 @@ internal fun InboxEntryRowItem(
     onLongPress: () -> Unit,
     onToggleStar: () -> Unit,
     onToggleArchive: () -> Unit,
+    feedAffinity: FeedAffinity = FeedAffinity.Empty,
     isCompactWidth: Boolean = true,
     alwaysShowLeadingStarButton: Boolean = false,
     showArchiveButtonOverride: Boolean? = null,
@@ -1459,6 +1477,7 @@ internal fun InboxEntryRowItem(
     val rowContent: @Composable () -> Unit = {
         InboxEntryRowSurface(
             entry = entry,
+            feedAffinity = feedAffinity,
             ultraDense = ultraDense,
             layout = layout,
             isPlayingAudio = isPlayingAudio,
@@ -1486,6 +1505,7 @@ internal fun InboxEntryRowItem(
 @Composable
 private fun InboxEntryRowSurface(
     entry: InboxEntry,
+    feedAffinity: FeedAffinity,
     ultraDense: Boolean,
     layout: InboxRowLayout,
     isPlayingAudio: Boolean,
@@ -1505,6 +1525,7 @@ private fun InboxEntryRowSurface(
         modifier =
             Modifier.inboxRowSurfaceModifier(
                 entry = entry,
+                feedAffinity = feedAffinity,
                 layout = layout,
                 isPlayingAudio = isPlayingAudio,
                 isQueuedNextAudio = isQueuedNextAudio,
@@ -1526,6 +1547,7 @@ private fun InboxEntryRowSurface(
         InboxEntryTextColumn(
             entry = entry,
             displayTitle = deArrow.displayTitle,
+            feedAffinity = feedAffinity,
             ultraDense = ultraDense,
             showCompactStarDot = layout.showCompactStarDot,
             modifier = Modifier.weight(1f).padding(vertical = contentVerticalPadding),
@@ -1547,6 +1569,7 @@ private fun InboxEntryRowSurface(
 @Composable
 private fun Modifier.inboxRowSurfaceModifier(
     entry: InboxEntry,
+    feedAffinity: FeedAffinity,
     layout: InboxRowLayout,
     isPlayingAudio: Boolean,
     isQueuedNextAudio: Boolean,
@@ -1556,13 +1579,14 @@ private fun Modifier.inboxRowSurfaceModifier(
     val colors = LocalRocheColors.current
     val startPadding = if (layout.showLeadingStarButton) 4.dp else 14.dp
     val endPadding = if (layout.showTrailingArchiveButton) 4.dp else 14.dp
-    val (rowBackground, leftAccentColor) =
-        resolveInboxRowHighlight(colors, isPlayingAudio, isQueuedNextAudio)
+    val highlight =
+        resolveInboxRowHighlight(colors, isPlayingAudio, isQueuedNextAudio, feedAffinity)
     val rowStateLabel = buildInboxRowStateLabel(entry, isPlayingAudio, isQueuedNextAudio)
     return fillMaxWidth()
         .heightIn(min = 48.dp)
-        .background(rowBackground)
-        .drawLeftAccentBar(leftAccentColor)
+        .background(highlight.background)
+        .drawAffinityLeftWash(highlight.washColor)
+        .drawLeftAccentBar(highlight.leftAccentColor, width = highlight.leftAccentWidth)
         .combinedClickable(
             onClick = onOpen,
             onLongClick = onLongPress,
@@ -1625,20 +1649,44 @@ private fun InboxEntryLeadingVisuals(
     }
 }
 
-private fun resolveInboxRowHighlight(
+internal data class InboxRowHighlight(
+    val background: Color,
+    val washColor: Color? = null,
+    val leftAccentColor: Color? = null,
+    val leftAccentWidth: Dp = 3.dp,
+)
+
+internal fun resolveInboxRowHighlight(
     colors: RocheColors,
     isPlayingAudio: Boolean,
     isQueuedNextAudio: Boolean,
-): Pair<Color, Color?> =
+    feedAffinity: FeedAffinity,
+): InboxRowHighlight =
     when {
         isPlayingAudio ->
-            colors.accentBlue.copy(alpha = PLAYING_ROW_BG_ALPHA).compositeOver(colors.background) to
-                colors.accentBlue
+            InboxRowHighlight(
+                background =
+                    colors.accentBlue
+                        .copy(alpha = PLAYING_ROW_BG_ALPHA)
+                        .compositeOver(colors.background),
+                leftAccentColor = colors.accentBlue,
+            )
         isQueuedNextAudio ->
-            colors.accentVerdigris
-                .copy(alpha = QUEUED_ROW_BG_ALPHA)
-                .compositeOver(colors.background) to colors.accentVerdigris
-        else -> colors.background to null
+            InboxRowHighlight(
+                background =
+                    colors.accentVerdigris
+                        .copy(alpha = QUEUED_ROW_BG_ALPHA)
+                        .compositeOver(colors.background),
+                leftAccentColor = colors.accentVerdigris,
+            )
+        feedAffinity.hasVisualHint ->
+            InboxRowHighlight(
+                background = colors.background,
+                washColor = resolveAffinityWashColor(colors, feedAffinity),
+                leftAccentColor = resolveAffinityBarColor(colors, feedAffinity),
+                leftAccentWidth = AFFINITY_LEFT_BAR_WIDTH,
+            )
+        else -> InboxRowHighlight(background = colors.background)
     }
 
 private fun buildInboxRowStateLabel(
@@ -1800,6 +1848,7 @@ private fun EntryDownloadActionButton(
 private fun InboxEntryTextColumn(
     entry: InboxEntry,
     displayTitle: String,
+    feedAffinity: FeedAffinity,
     ultraDense: Boolean,
     showCompactStarDot: Boolean,
     modifier: Modifier = Modifier,
@@ -1811,7 +1860,12 @@ private fun InboxEntryTextColumn(
         }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        InboxEntryHeadlineRow(entry = entry, displayTitle = displayTitle, ultraDense = ultraDense)
+        InboxEntryHeadlineRow(
+            entry = entry,
+            displayTitle = displayTitle,
+            feedAffinity = feedAffinity,
+            ultraDense = ultraDense,
+        )
         val (trailingBadge, trailingBadgeColor) =
             when {
                 entry.isFinished -> "✓ Finished" to colors.accentVerdigris
@@ -1824,6 +1878,8 @@ private fun InboxEntryTextColumn(
             }
         EntrySourceMetadataRow(
             entry = entry,
+            feedTitleColorOverride = resolveAffinityFeedLabelColor(colors, feedAffinity.tier),
+            feedTitleFontWeightOverride = resolveAffinityFeedLabelWeight(feedAffinity.tier),
             trailingMetaText = buildInboxEntryMetaText(entry),
             trailingMetaFontSize = 11.sp,
             trailingBadge = trailingBadge,
@@ -1862,6 +1918,7 @@ private fun InboxEntryTextColumn(
 private fun InboxEntryHeadlineRow(
     entry: InboxEntry,
     displayTitle: String,
+    feedAffinity: FeedAffinity,
     ultraDense: Boolean,
 ) {
     val colors = LocalRocheColors.current
@@ -1884,7 +1941,7 @@ private fun InboxEntryHeadlineRow(
                 modifier =
                     Modifier.size(6.dp)
                         .clip(CircleShape)
-                        .background(colors.accentBlue)
+                        .background(resolveAffinityUnreadDotColor(colors, feedAffinity.tier))
                         .testTag("unread_dot_${entry.id}")
             )
         }

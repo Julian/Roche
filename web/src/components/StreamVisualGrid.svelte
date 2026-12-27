@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
+  import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import {
     observeGridColumns,
     type ArtworkAspect,
@@ -24,6 +25,7 @@
     faviconCandidates?: Record<string, string[]>;
     feedThumbnailById?: Record<string, string | null>;
     feedTypeById?: Record<string, FeedType>;
+    feedAffinityById?: Record<string, FeedAffinity>;
     returnTo?: string;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
@@ -47,6 +49,7 @@
     faviconCandidates = {},
     feedThumbnailById = {},
     feedTypeById = {},
+    feedAffinityById = {},
     returnTo = '/',
     onStarChanged,
     onQueueChanged,
@@ -81,6 +84,7 @@
       faviconCandidates={faviconCandidates[item.id] ?? []}
       feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
       feedType={activeFeedType ?? (item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null)}
+      feedAffinity={item.feed_id ? (feedAffinityById[item.feed_id] ?? null) : null}
       {returnTo}
       selected={selectedId === item.id}
       {onStarChanged}
