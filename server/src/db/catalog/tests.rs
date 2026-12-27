@@ -141,7 +141,6 @@ async fn test_upfront_dedup_edition_merging_artist_synthesis_and_song_vs_album_r
             },
             0,
             50,
-            false,
         )
         .await
         .unwrap();

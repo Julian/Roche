@@ -922,7 +922,9 @@ async fn test_zstd_content_compression_fts_html_stripping_and_compact() {
 #[tokio::test]
 #[allow(clippy::too_many_lines, clippy::similar_names)]
 async fn test_podcast_shared_url_dai_rotation_and_collision_repair() {
-    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("podcast-repair.db");
+    let db = Db::connect(&db_path).await.unwrap();
     let feed_a_url = Url::parse("https://feeds.example.org/show-a.xml").unwrap();
     let feed_b_url = Url::parse("https://feeds.example.org/show-b.xml").unwrap();
     let feed_a =
@@ -1055,17 +1057,19 @@ async fn test_podcast_shared_url_dai_rotation_and_collision_repair() {
     .await
     .unwrap();
 
-    let dry = db.repair_podcast_collisions(true).await.unwrap();
+    let dry = dry_run_podcast_collisions_read_only(&db_path).await.unwrap();
+    assert!(dry.dry_run);
     assert_eq!(dry.affected_entries, 1);
     assert_eq!(dry.removed_feed_guids, 1);
     assert_eq!(dry.removed_url_identifiers, 2);
     assert_eq!(dry.detached_cross_feed_links, 1);
 
-    let applied = db.repair_podcast_collisions(false).await.unwrap();
+    let applied = db.repair_podcast_collisions().await.unwrap();
+    assert!(!applied.dry_run);
     assert_eq!(applied.affected_entries, 1);
     assert_eq!(applied.removed_feed_guids, 1);
 
-    let after_dry = db.repair_podcast_collisions(true).await.unwrap();
+    let after_dry = dry_run_podcast_collisions_read_only(&db_path).await.unwrap();
     assert_eq!(after_dry.affected_entries, 0, "repair must be idempotent");
 }
 

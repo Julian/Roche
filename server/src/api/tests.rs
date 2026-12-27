@@ -675,7 +675,6 @@ async fn test_health_exposes_tailscale_discovery_urls() {
         dns_name: Some("mac-mini.tail9876.ts.net".to_string()),
         magic_dns_suffix: Some("tail9876.ts.net".to_string()),
         ipv4: Some("100.64.0.12".to_string()),
-        ipv6: None,
         service_name: Some("svc:roche".to_string()),
         node_https_port: Some(443),
     };

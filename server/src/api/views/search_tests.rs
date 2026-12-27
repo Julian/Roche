@@ -729,7 +729,6 @@ async fn want_diary_cross_field_and_list_detail_compared_vs_uncompared_parity() 
                 &RankedCollectionFilter { query: Some(q), ..Default::default() },
                 1,
                 50,
-                true,
             )
             .await
             .unwrap();
@@ -749,7 +748,6 @@ async fn want_diary_cross_field_and_list_detail_compared_vs_uncompared_parity() 
                 &RankedCollectionFilter { query: Some(q), ..Default::default() },
                 1,
                 50,
-                true,
             )
             .await
             .unwrap();
@@ -1295,7 +1293,6 @@ async fn quoted_punctuation_phrase_and_cross_field_list_detail_match_compared_an
             &RankedCollectionFilter { query: Some(phrase_q), ..Default::default() },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -1315,7 +1312,6 @@ async fn quoted_punctuation_phrase_and_cross_field_list_detail_match_compared_an
             &RankedCollectionFilter { query: Some("Quantum Milestones"), ..Default::default() },
             1,
             50,
-            true,
         )
         .await
         .unwrap();

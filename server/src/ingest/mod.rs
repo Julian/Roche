@@ -679,6 +679,14 @@ pub struct PollOutcome {
     pub fetch_full_content: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub enum PollXmlCacheOptions<'a> {
+    #[default]
+    None,
+    FaviconCooldown(&'a FaviconDiscoveryCooldown),
+    ConditionalCache(&'a FeedConditionalCache),
+}
+
 pub struct FeedIngester;
 
 impl FeedIngester {
@@ -698,67 +706,15 @@ impl FeedIngester {
         feed: &Feed,
         context_label: &str,
         record_db_errors: bool,
+        cache: PollXmlCacheOptions<'_>,
     ) -> std::result::Result<PollOutcome, PollError> {
-        Self::poll_xml_and_record_outcome_with_cache(
-            db,
-            fetcher,
-            feed,
-            context_label,
-            record_db_errors,
-            None,
-        )
-        .await
-    }
-
-    pub async fn poll_xml_and_record_outcome_with_cooldown<F: FeedFetcher>(
-        db: &Db,
-        fetcher: &F,
-        feed: &Feed,
-        context_label: &str,
-        record_db_errors: bool,
-        favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
-    ) -> std::result::Result<PollOutcome, PollError> {
-        Self::poll_xml_and_record_outcome_inner(
-            db,
-            fetcher,
-            feed,
-            context_label,
-            record_db_errors,
-            None,
-            favicon_cooldown,
-        )
-        .await
-    }
-
-    pub async fn poll_xml_and_record_outcome_with_cache<F: FeedFetcher>(
-        db: &Db,
-        fetcher: &F,
-        feed: &Feed,
-        context_label: &str,
-        record_db_errors: bool,
-        conditional_cache: Option<&FeedConditionalCache>,
-    ) -> std::result::Result<PollOutcome, PollError> {
-        Self::poll_xml_and_record_outcome_inner(
-            db,
-            fetcher,
-            feed,
-            context_label,
-            record_db_errors,
-            conditional_cache,
-            conditional_cache.map(FeedConditionalCache::favicon_cooldown),
-        )
-        .await
-    }
-
-    async fn poll_xml_and_record_outcome_inner<F: FeedFetcher>(
-        db: &Db,
-        fetcher: &F,
-        feed: &Feed,
-        context_label: &str,
-        record_db_errors: bool,
-        conditional_cache: Option<&FeedConditionalCache>,
-        favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
-    ) -> std::result::Result<PollOutcome, PollError> {
+        let (conditional_cache, favicon_cooldown) = match cache {
+            PollXmlCacheOptions::None => (None, None),
+            PollXmlCacheOptions::FaviconCooldown(cooldown) => (None, Some(cooldown)),
+            PollXmlCacheOptions::ConditionalCache(cond) => {
+                (Some(cond), Some(cond.favicon_cooldown()))
+            }
+        };
         let feed_repo = db.feeds();
         match Self::poll_returning_inserted_with_cache(
             &feed_repo,
@@ -815,9 +771,15 @@ impl FeedIngester {
         feed: &Feed,
         context_label: &str,
     ) -> std::result::Result<PollOutcome, PollError> {
-        let outcome =
-            Self::poll_xml_and_record_outcome(ctx.db, ctx.fetcher, feed, context_label, true)
-                .await?;
+        let outcome = Self::poll_xml_and_record_outcome(
+            ctx.db,
+            ctx.fetcher,
+            feed,
+            context_label,
+            true,
+            PollXmlCacheOptions::None,
+        )
+        .await?;
         Self::ingest_items_concurrently_for_feed(
             ctx,
             &outcome.inserted,
@@ -2140,13 +2102,13 @@ mod tests {
         };
 
         // 1. Initial poll ingests item and populates cache.
-        let out1 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out1 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &feed,
             "scheduled",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2158,13 +2120,13 @@ mod tests {
         assert!(polled_feed.last_polled.is_some());
 
         // 2. Identical 200 OK body short-circuits via SHA-256 without re-inserting.
-        let out2 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out2 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &polled_feed,
             "scheduled",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2174,13 +2136,13 @@ mod tests {
 
         // 3. Server honoring If-None-Match returns 304 Not Modified and still refreshes last_polled.
         fetcher.send_304.store(true, Ordering::SeqCst);
-        let out3 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out3 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &polled_feed,
             "scheduled",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2196,13 +2158,13 @@ mod tests {
             db.feeds().create(FeedType::Rss, &feed_url, Some("Cond"), None).await.unwrap();
         assert_eq!(resubscribed.id, feed.id);
         assert!(resubscribed.last_polled.is_none());
-        let out4 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out4 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &resubscribed,
             "scheduled",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2226,13 +2188,13 @@ mod tests {
             }
         }
         let fresh_cache = FeedConditionalCache::new();
-        let err = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let err = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &Always304Fetcher,
             &resubscribed,
             "scheduled",
             false,
-            Some(&fresh_cache),
+            PollXmlCacheOptions::ConditionalCache(&fresh_cache),
         )
         .await
         .err()
@@ -2311,6 +2273,7 @@ mod tests {
             &feed,
             "manual_refresh",
             true,
+            PollXmlCacheOptions::None,
         )
         .await
         .err()
@@ -2495,13 +2458,13 @@ Second paragraph.</media:description>
         };
 
         // 1. Default poll (include_shorts=false) skips Short, formats description, fetches duration, never calls yt-dlp
-        let out1 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out1 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &feed,
             "test",
             true,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2539,13 +2502,13 @@ Second paragraph.</media:description>
         );
         let updated_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
         assert!(updated_feed.include_shorts);
-        let out2 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out2 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &updated_feed,
             "test",
             true,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2582,13 +2545,13 @@ Second paragraph.</media:description>
         let cache = FeedConditionalCache::new();
 
         // Warm conditional cache with a real feed title
-        let out1 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out1 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &feed,
             "test",
             true,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -2609,13 +2572,13 @@ Second paragraph.</media:description>
         assert_eq!(poisoned.title.as_deref(), Some(feed_url.as_str()));
 
         // Next poll with the same cache must NOT short-circuit and must heal the title
-        let out2 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out2 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &poisoned,
             "test",
             true,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -3050,13 +3013,13 @@ Second paragraph with a &lt; b.</summary>
             .unwrap();
         // Warm cache on first poll (gets favicon), then wipe thumbnail_url to simulate an
         // already-existing feed and send HTTP 304 on second poll.
-        FeedIngester::poll_xml_and_record_outcome_with_cache(
+        FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &origin_feed,
             "test",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -3068,13 +3031,13 @@ Second paragraph with a &lt; b.</summary>
         let existing_no_icon = db.feeds().get(&origin_feed.id).await.unwrap().unwrap();
         assert_eq!(existing_no_icon.thumbnail_url, None);
         send_304.store(true, Ordering::SeqCst);
-        let out_304 = FeedIngester::poll_xml_and_record_outcome_with_cache(
+        let out_304 = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &existing_no_icon,
             "test",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -3097,13 +3060,13 @@ Second paragraph with a &lt; b.</summary>
             .await
             .unwrap();
         let calls_before = html_calls.load(Ordering::SeqCst);
-        FeedIngester::poll_xml_and_record_outcome_with_cache(
+        FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &none_feed,
             "test",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -3117,13 +3080,13 @@ Second paragraph with a &lt; b.</summary>
 
         // Second poll hits cooldown -> zero extra homepage HTML fetches!
         let polled_none = db.feeds().get(&none_feed.id).await.unwrap().unwrap();
-        FeedIngester::poll_xml_and_record_outcome_with_cache(
+        FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &polled_none,
             "test",
             false,
-            Some(&cache),
+            PollXmlCacheOptions::ConditionalCache(&cache),
         )
         .await
         .unwrap();
@@ -3233,13 +3196,13 @@ Second paragraph with a &lt; b.</summary>
         .await
         .unwrap();
 
-        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+        let _ = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &edited_feed,
             "test",
             false,
-            Some(&cooldown),
+            PollXmlCacheOptions::FaviconCooldown(&cooldown),
         )
         .await
         .unwrap();
@@ -3247,13 +3210,13 @@ Second paragraph with a &lt; b.</summary>
         assert_eq!(html_calls.load(Ordering::SeqCst), 1);
 
         let edited_after_first = db.feeds().get(&edited_feed.id).await.unwrap().unwrap();
-        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+        let _ = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &edited_after_first,
             "test",
             false,
-            Some(&cooldown),
+            PollXmlCacheOptions::FaviconCooldown(&cooldown),
         )
         .await
         .unwrap();
@@ -3274,13 +3237,13 @@ Second paragraph with a &lt; b.</summary>
             )
             .await
             .unwrap();
-        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+        let _ = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &proxy_feed,
             "test",
             false,
-            Some(&cooldown),
+            PollXmlCacheOptions::FaviconCooldown(&cooldown),
         )
         .await
         .unwrap();
@@ -3292,13 +3255,13 @@ Second paragraph with a &lt; b.</summary>
                 .unwrap()
         );
         let proxy_with_site = db.feeds().get(&proxy_feed.id).await.unwrap().unwrap();
-        let _ = FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+        let _ = FeedIngester::poll_xml_and_record_outcome(
             &db,
             &fetcher,
             &proxy_with_site,
             "test",
             false,
-            Some(&cooldown),
+            PollXmlCacheOptions::FaviconCooldown(&cooldown),
         )
         .await
         .unwrap();

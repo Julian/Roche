@@ -340,18 +340,6 @@ impl From<crate::db::DbError> for ApiError {
     }
 }
 
-impl From<JsonRejection> for ApiError {
-    fn from(rejection: JsonRejection) -> Self {
-        Self::from_json_rejection(rejection, None)
-    }
-}
-
-impl From<StringRejection> for ApiError {
-    fn from(rejection: StringRejection) -> Self {
-        Self::from_string_rejection(&rejection, None)
-    }
-}
-
 impl From<QueryRejection> for ApiError {
     fn from(rejection: QueryRejection) -> Self {
         Self::bad_request(rejection.body_text())

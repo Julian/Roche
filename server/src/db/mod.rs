@@ -99,7 +99,7 @@ pub use sync::{
 };
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
-    SERVER_PEER_DEVICE_NAME, SyncBoardItemRecord, SyncBoardRecord,
+    SERVER_PEER_DEVICE_NAME, SanitizedSyncEntryFields, SyncBoardItemRecord, SyncBoardRecord,
     SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncFeedSource,
     SyncMembershipRepairRequest, SyncMembershipRepairResponse, SyncRepo,
 };
@@ -327,14 +327,10 @@ impl Db {
         maintenance::compact_database_with_lock(&self.pool, &self.write_lock).await
     }
 
-    /// Inspects or repairs historical `podcast_episode` rows that accumulated multiple `feed_guid`
+    /// Repairs historical `podcast_episode` rows that accumulated multiple `feed_guid`
     /// identifiers via shared homepage URL collisions.
-    pub async fn repair_podcast_collisions(
-        &self,
-        dry_run: bool,
-    ) -> Result<PodcastCollisionRepairReport> {
-        maintenance::repair_podcast_collisions_with_lock(&self.pool, &self.write_lock, dry_run)
-            .await
+    pub async fn repair_podcast_collisions(&self) -> Result<PodcastCollisionRepairReport> {
+        maintenance::repair_podcast_collisions_with_lock(&self.pool, &self.write_lock).await
     }
 
     #[must_use]

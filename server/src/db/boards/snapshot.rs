@@ -20,6 +20,24 @@ use crate::{
     util::clock::now_utc,
 };
 
+pub struct BoardItemInsertRow<'a> {
+    pub board_id: &'a str,
+    pub external_id: &'a str,
+    pub rank: i64,
+    pub title: &'a str,
+    pub url: &'a str,
+    pub discussion_url: Option<&'a str>,
+    pub author: Option<&'a str>,
+    pub domain: Option<&'a str>,
+    pub published_at: Option<UtcDateTime>,
+    pub score: Option<i64>,
+    pub comment_count: Option<i64>,
+    pub summary: Option<&'a str>,
+    pub self_text_html: Option<&'a str>,
+    pub metadata_json: &'a str,
+    pub fetched_at: UtcDateTime,
+}
+
 impl BoardRepo<'_> {
     pub async fn record_poll_batch(&self, board_id: &str, batch: &BoardPollBatch) -> Result<usize> {
         self.record_poll_batch_by_peer(board_id, batch, SERVER_PEER_ID).await
@@ -62,31 +80,26 @@ impl BoardRepo<'_> {
             } else {
                 item.metadata_json.as_str()
             };
-            let url_match_key = canonicalize_url_match_key(&item.url);
-            sqlx::query(
-                "INSERT INTO board_items
-                 (board_id, external_id, rank, title, url, url_match_key, discussion_url, author,
-                  domain, published_at, score, comment_count, summary, self_text_html,
-                  metadata_json, fetched_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            Self::insert_board_item_in_tx(
+                tx.conn(),
+                &BoardItemInsertRow {
+                    board_id,
+                    external_id: ext_id,
+                    rank,
+                    title: &item.title,
+                    url: &item.url,
+                    discussion_url: item.discussion_url.as_deref(),
+                    author: item.author.as_deref(),
+                    domain: item.domain.as_deref(),
+                    published_at: item.published_at,
+                    score: item.score,
+                    comment_count: item.comment_count,
+                    summary: item.summary.as_deref(),
+                    self_text_html: item.self_text_html.as_deref(),
+                    metadata_json: meta,
+                    fetched_at: now,
+                },
             )
-            .bind(board_id)
-            .bind(ext_id)
-            .bind(rank)
-            .bind(&item.title)
-            .bind(&item.url)
-            .bind(url_match_key.as_deref())
-            .bind(item.discussion_url.as_deref())
-            .bind(item.author.as_deref())
-            .bind(item.domain.as_deref())
-            .bind(item.published_at)
-            .bind(item.score)
-            .bind(item.comment_count)
-            .bind(item.summary.as_deref())
-            .bind(item.self_text_html.as_deref())
-            .bind(meta)
-            .bind(now)
-            .execute(tx.conn())
             .await?;
             inserted_ids.push(ext_id.to_owned());
         }
@@ -119,6 +132,39 @@ impl BoardRepo<'_> {
 
         tx.commit().await?;
         Ok(inserted_ids.len())
+    }
+
+    pub(crate) async fn insert_board_item_in_tx(
+        conn: &mut SqliteConnection,
+        row: &BoardItemInsertRow<'_>,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let url_match_key = canonicalize_url_match_key(row.url);
+        sqlx::query(
+            "INSERT INTO board_items
+             (board_id, external_id, rank, title, url, url_match_key, discussion_url, author,
+              domain, published_at, score, comment_count, summary, self_text_html, metadata_json,
+              fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(row.board_id)
+        .bind(row.external_id)
+        .bind(row.rank)
+        .bind(row.title)
+        .bind(row.url)
+        .bind(url_match_key.as_deref())
+        .bind(row.discussion_url)
+        .bind(row.author)
+        .bind(row.domain)
+        .bind(row.published_at)
+        .bind(row.score)
+        .bind(row.comment_count)
+        .bind(row.summary)
+        .bind(row.self_text_html)
+        .bind(row.metadata_json)
+        .bind(row.fetched_at)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn touch_snapshot_seen_states_in_tx(

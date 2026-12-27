@@ -208,7 +208,6 @@ async fn test_ep_score_cache_reuses_and_invalidates_and_filtered_collection_coun
             &RankedCollectionFilter { status: None, tier: Some('S'), kind: None, query: None },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -380,14 +379,7 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
     let mut collected_ids = Vec::new();
     for p in 1..=3 {
         let page = svc
-            .get_ranked_collection_page(
-                "songs",
-                false,
-                &RankedCollectionFilter::default(),
-                p,
-                5,
-                true,
-            )
+            .get_ranked_collection_page("songs", false, &RankedCollectionFilter::default(), p, 5)
             .await
             .unwrap();
         assert_eq!(page.full_total, 12);
@@ -416,7 +408,6 @@ async fn test_ranked_collection_page_matches_full_ranking_with_kind_and_tier_fil
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -610,7 +601,7 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and_unclamped_page() {
+async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and_clamped_page() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
 
@@ -650,7 +641,6 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
             &RankedCollectionFilter { status: None, tier: None, kind: None, query: Some("[") },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -664,7 +654,6 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
             &RankedCollectionFilter { status: None, tier: None, kind: None, query: Some("\"") },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -683,7 +672,6 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -691,21 +679,15 @@ async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and
     let ranks: Vec<usize> = herbert.view.rows.iter().map(|r| r.rank).collect();
     assert_eq!(ranks, vec![1, 2, 3]);
 
-    // Unclamped pagination (REST API mode) returns empty rows for out-of-range page numbers.
+    // Out-of-range page numbers clamp cleanly to `1..=total_pages`.
     let past_end = svc
-        .get_ranked_collection_page(
-            "books",
-            false,
-            &RankedCollectionFilter::default(),
-            99,
-            2,
-            false,
-        )
+        .get_ranked_collection_page("books", false, &RankedCollectionFilter::default(), 99, 2)
         .await
         .unwrap();
-    assert_eq!(past_end.page_num, 99);
+    assert_eq!(past_end.page_num, 3);
     assert_eq!(past_end.total_pages, 3);
-    assert!(past_end.view.rows.is_empty());
+    assert_eq!(past_end.view.rows.len(), 1);
+    assert_eq!(past_end.view.rows[0].rank, 5);
 
     // Large exclusion set (>450 IDs) exercises the `json_each` SQL exclusion path cleanly.
     let mut large_exclude: HashSet<String> = (0..500).map(|i| format!("dummy-{i:04}")).collect();
@@ -1382,7 +1364,6 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
                     &RankedCollectionFilter::default(),
                     1,
                     page_size,
-                    false,
                 )
                 .await
                 .unwrap();
@@ -1592,22 +1573,13 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     .await
     .unwrap();
 
-    let manual_cols: Vec<CollectionSummary> = svc
+    let want_cols: Vec<CollectionSummary> = svc
         .repo()
         .list_collections(true, false)
         .await
         .unwrap()
         .into_iter()
         .filter(|c| c.role == CollectionRole::Want)
-        .collect();
-    // Clone with `has_generator = true` to also exercise the defensive dynamic/generator fallback.
-    let generator_fallback_cols: Vec<CollectionSummary> = manual_cols
-        .iter()
-        .cloned()
-        .map(|mut c| {
-            c.has_generator = true;
-            c
-        })
         .collect();
 
     let expected_by_sort = [
@@ -1620,36 +1592,34 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
         (WantQueueSort::TitleAsc, vec!["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]),
     ];
 
-    for cols in [&manual_cols, &generator_fallback_cols] {
-        for (sort, full_expected) in &expected_by_sort {
-            let (full_views, full_total) =
-                svc.load_want_queues_overview(cols, 20, *sort).await.unwrap();
-            assert_eq!(full_total, 6);
-            assert_eq!(full_views[0].collection.member_count, 6);
-            let full_titles: Vec<&str> =
-                full_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
-            assert_eq!(full_titles, *full_expected);
+    for (sort, full_expected) in &expected_by_sort {
+        let (full_views, full_total) =
+            svc.load_want_queues_overview(&want_cols, 20, *sort).await.unwrap();
+        assert_eq!(full_total, 6);
+        assert_eq!(full_views[0].collection.member_count, 6);
+        let full_titles: Vec<&str> =
+            full_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+        assert_eq!(full_titles, *full_expected);
 
-            for page_size in [2usize, 3usize] {
-                let (paged_views, paged_total) =
-                    svc.load_want_queues_overview(cols, page_size, *sort).await.unwrap();
-                assert_eq!(paged_total, 6, "total count must stay 6 for {sort:?} page={page_size}");
-                assert_eq!(paged_views[0].collection.member_count, 6);
-                assert_eq!(paged_views[0].rows.len(), page_size);
-                let paged_titles: Vec<&str> =
-                    paged_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
-                assert_eq!(
-                    paged_titles,
-                    full_expected[..page_size],
-                    "paginated prefix mismatch for {sort:?} page_size={page_size}"
-                );
-                let ranks: Vec<usize> = paged_views[0].rows.iter().map(|r| r.rank).collect();
-                let expected_ranks: Vec<usize> = (1..=page_size).collect();
-                assert_eq!(ranks, expected_ranks);
-                for (got, exp) in paged_views[0].rows.iter().zip(full_views[0].rows.iter()) {
-                    assert_eq!(got.entry.id, exp.entry.id);
-                    assert_eq!(got.added_at, exp.added_at);
-                }
+        for page_size in [2usize, 3usize] {
+            let (paged_views, paged_total) =
+                svc.load_want_queues_overview(&want_cols, page_size, *sort).await.unwrap();
+            assert_eq!(paged_total, 6, "total count must stay 6 for {sort:?} page={page_size}");
+            assert_eq!(paged_views[0].collection.member_count, 6);
+            assert_eq!(paged_views[0].rows.len(), page_size);
+            let paged_titles: Vec<&str> =
+                paged_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+            assert_eq!(
+                paged_titles,
+                full_expected[..page_size],
+                "paginated prefix mismatch for {sort:?} page_size={page_size}"
+            );
+            let ranks: Vec<usize> = paged_views[0].rows.iter().map(|r| r.rank).collect();
+            let expected_ranks: Vec<usize> = (1..=page_size).collect();
+            assert_eq!(ranks, expected_ranks);
+            for (got, exp) in paged_views[0].rows.iter().zip(full_views[0].rows.iter()) {
+                assert_eq!(got.entry.id, exp.entry.id);
+                assert_eq!(got.added_at, exp.added_at);
             }
         }
     }
@@ -1829,14 +1799,7 @@ async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope
 
     // Loading Starred on the warm cache performs zero solves.
     let page1 = svc1
-        .get_ranked_collection_page(
-            "starred",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("starred", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(cache1.component_solve_count(), 2);
@@ -1847,14 +1810,7 @@ async fn test_ep_component_cache_persists_across_restarts_and_warms_global_scope
     let restarted_cache = EpScoreCache::new();
     let restarted_svc = CatalogService::with_cache(&db, &restarted_cache);
     let page2 = restarted_svc
-        .get_ranked_collection_page(
-            "starred",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("starred", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(restarted_cache.component_solve_count(), 0);
@@ -2046,14 +2002,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
 
     // 1. Default status filter on `albums` is Engaged (finished + started + implied-started = 3 of 4).
     let engaged_page = svc
-        .get_ranked_collection_page(
-            "albums",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("albums", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(engaged_page.default_status_filter, ListStatusFilter::Engaged);
@@ -2079,7 +2028,6 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2097,7 +2045,6 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2115,7 +2062,6 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
             &RankedCollectionFilter { status: Some(ListStatusFilter::All), ..Default::default() },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2173,14 +2119,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     let after_rank = svc
-        .get_ranked_collection_page(
-            "albums",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("albums", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(after_rank.full_total, 4);
@@ -2352,7 +2291,6 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
                 },
                 page,
                 1,
-                true,
             )
             .await
             .unwrap();
@@ -2382,7 +2320,6 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2402,7 +2339,6 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2436,14 +2372,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     db.catalog().set_collection_generator_enabled(&gen_col.id, true).await.unwrap();
 
     let gen_engaged = svc
-        .get_ranked_collection_page(
-            "mixed-draw",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("mixed-draw", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(gen_engaged.full_total, 1);
@@ -2457,7 +2386,6 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
             &RankedCollectionFilter { status: Some(ListStatusFilter::All), ..Default::default() },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2533,14 +2461,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
 
     // Abandoned album must NOT be implied-started by its consumed child song.
     let engaged = svc
-        .get_ranked_collection_page(
-            "albums",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("albums", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(engaged.full_total, 0);
@@ -2556,7 +2477,6 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2574,14 +2494,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
         .await
         .unwrap();
     let re_engaged = svc
-        .get_ranked_collection_page(
-            "albums",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("albums", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(re_engaged.full_total, 1);
@@ -2595,7 +2508,6 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2611,14 +2523,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
         .await
         .unwrap();
     let consumed_engaged = svc
-        .get_ranked_collection_page(
-            "albums",
-            false,
-            &RankedCollectionFilter::default(),
-            1,
-            50,
-            true,
-        )
+        .get_ranked_collection_page("albums", false, &RankedCollectionFilter::default(), 1, 50)
         .await
         .unwrap();
     assert_eq!(consumed_engaged.full_total, 1);
@@ -2632,7 +2537,6 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
             },
             1,
             50,
-            true,
         )
         .await
         .unwrap();
@@ -2714,7 +2618,6 @@ async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() 
                 &RankedCollectionFilter::default(),
                 page_num,
                 2,
-                false,
             )
             .await
             .unwrap();

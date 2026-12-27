@@ -75,19 +75,11 @@ impl CatalogRepo<'_> {
         // thousands of entry IDs (e.g. 30k songs + 5k starred items) into Rust RAM.
         let global_compared_ids: Vec<String> =
             global_comp_indices_by_entry.keys().cloned().collect();
-        let has_simple_consumed_rule = rows
-            .iter()
-            .any(|r| extract_simple_consumed_kind_rule(r.rule_json.as_deref()).is_some());
         let has_simple_all_kind_rule = rows.iter().any(|r| {
             default_list_status_filter(r.collection_role, r.rule_json.as_deref(), r.has_generator)
                 == ListStatusFilter::Engaged
                 && extract_simple_all_kind_rule(r.rule_json.as_deref()).is_some()
         });
-        let consumed_counts_by_kind = if has_simple_consumed_rule {
-            Self::count_consumed_entries_by_kind_in_tx(tx.conn()).await?
-        } else {
-            HashMap::new()
-        };
         let engaged_counts_by_kind = if has_simple_all_kind_rule {
             Self::count_engaged_entries_by_kind_in_tx(tx.conn(), &global_compared_ids).await?
         } else {
@@ -175,10 +167,6 @@ impl CatalogRepo<'_> {
                         extract_simple_all_kind_rule(raw.rule_json.as_deref())
                 {
                     engaged_counts_by_kind.get(&simple_kind).copied().unwrap_or(0)
-                } else if let Some(simple_kind) =
-                    extract_simple_consumed_kind_rule(raw.rule_json.as_deref())
-                {
-                    consumed_counts_by_kind.get(&simple_kind).copied().unwrap_or(0)
                 } else {
                     Self::count_dynamic_members_in_tx(
                         tx.conn(),
@@ -1167,24 +1155,6 @@ impl CatalogRepo<'_> {
         Ok(kind)
     }
 
-    pub(super) async fn count_consumed_entries_by_kind_in_tx(
-        conn: &mut SqliteConnection,
-    ) -> DbResult<HashMap<EntryKind, usize>> {
-        let rows: Vec<(EntryKind, i64)> = sqlx::query_as(
-            "SELECT e.kind, COUNT(*)
-             FROM entries e
-             WHERE e.merged_into_id IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM consumption_log cl
-                   WHERE cl.entry_id = e.id AND cl.status = 'consumed'
-               )
-             GROUP BY e.kind",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        Ok(rows.into_iter().map(|(k, c)| (k, usize::try_from(c).unwrap_or(0))).collect())
-    }
-
     pub(super) async fn count_engaged_entries_by_kind_in_tx(
         conn: &mut SqliteConnection,
         compared_ids: &[String],
@@ -1331,20 +1301,6 @@ impl CatalogRepo<'_> {
 fn extract_simple_all_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
     let rule = parse_dynamic_collection_rule(rule_json)?;
     if rule.consumed.is_none()
-        && rule.kinds.is_empty()
-        && rule.status.is_none()
-        && rule.release_year.is_none()
-        && rule.creator.as_deref().map(str::trim).is_none_or(str::is_empty)
-    {
-        rule.kind
-    } else {
-        None
-    }
-}
-
-fn extract_simple_consumed_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
-    let rule = parse_dynamic_collection_rule(rule_json)?;
-    if rule.consumed == Some(true)
         && rule.kinds.is_empty()
         && rule.status.is_none()
         && rule.release_year.is_none()

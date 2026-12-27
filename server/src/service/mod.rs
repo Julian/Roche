@@ -208,7 +208,9 @@ impl Drop for ActiveRefreshGuard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshAllSourcesOutcome {
+    #[cfg(test)]
     pub feeds: usize,
+    #[cfg(test)]
     pub boards: usize,
     pub total: usize,
 }
@@ -422,7 +424,13 @@ impl RocheService {
     ) -> Result<RefreshAllSourcesOutcome, AppError> {
         let feeds = self.feeds().refresh_all_in_background().await?;
         let boards = self.boards().refresh_all_in_background().await?;
-        Ok(RefreshAllSourcesOutcome { feeds, boards, total: feeds.saturating_add(boards) })
+        Ok(RefreshAllSourcesOutcome {
+            #[cfg(test)]
+            feeds,
+            #[cfg(test)]
+            boards,
+            total: feeds.saturating_add(boards),
+        })
     }
 
     #[must_use]

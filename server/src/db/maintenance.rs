@@ -821,9 +821,9 @@ async fn plan_podcast_collision_repairs_in_conn(
     Ok((plans, report))
 }
 
-/// Inspects (when `dry_run == true`) or repairs historical `podcast_episode` entries that
-/// collapsed multiple distinct episodes onto one row via a shared show homepage `<link>` URL
-/// (identifiable by owning `> 1` `scheme = 'feed_guid'` identifier).
+/// Repairs historical `podcast_episode` entries that collapsed multiple distinct episodes onto one
+/// row via a shared show homepage `<link>` URL (identifiable by owning `> 1` `scheme = 'feed_guid'`
+/// identifier).
 ///
 /// For each affected entry: keeps only one canonical `feed_guid` (preferring an exact
 /// deterministic GUID match, a URL/enclosure GUID match, or the entry's earliest linked podcast
@@ -833,15 +833,7 @@ async fn plan_podcast_collision_repairs_in_conn(
 pub(super) async fn repair_podcast_collisions_with_lock(
     pool: &SqlitePool,
     write_lock: &WriteLock,
-    dry_run: bool,
 ) -> Result<PodcastCollisionRepairReport> {
-    if dry_run {
-        let mut tx = crate::db::begin_read(pool).await?;
-        let (_, report) = plan_podcast_collision_repairs_in_conn(tx.conn(), true).await?;
-        tx.commit().await?;
-        return Ok(report);
-    }
-
     // Scan and mutate inside one serialized `WriteTx` to avoid TOCTOU races with concurrent polls.
     let now = now_utc();
     let mut tx = begin_write(pool, write_lock).await?;

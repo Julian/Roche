@@ -10,17 +10,17 @@ use url::Url;
 
 use super::tombstones::SyncTombstone;
 #[cfg(test)]
-use crate::util::{
-    media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
-    url_guard::{parse_public_url, validate_public_url},
-};
+use crate::util::url_guard::parse_public_url;
 use crate::{
     db::{
         CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier, EntryKind, FeedType,
         InboxState, PollItemCandidate,
     },
     domain::{NewEpisodesAction, PodcastFeedSettings, VolumeBoost},
-    util::default_true,
+    util::{
+        default_true,
+        media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
+    },
 };
 
 pub use roche_core::crdt::MAX_SYNC_INLINE_HTML_BYTES;
@@ -639,92 +639,109 @@ pub struct PreparedSyncEntry {
     pub server_modified: bool,
 }
 
+/// Pre-sanitized URL and content fields passed into [`PreparedSyncEntry::from_sanitized_fields`].
+#[derive(Debug, Default)]
+pub struct SanitizedSyncEntryFields {
+    pub parsed_url: Option<Url>,
+    pub raw_url_is_public: bool,
+    pub clean_html: Option<String>,
+    pub clean_summary: Option<String>,
+    pub clean_thumb: Option<String>,
+    pub clean_audio_url: Option<String>,
+    pub clean_video_url: Option<String>,
+    pub server_modified: bool,
+}
+
 impl PreparedSyncEntry {
-    #[cfg(test)]
+    /// Constructs a [`PreparedSyncEntry`] from pre-sanitized URLs, HTML, summary, and thumbnail
+    /// fields, sanitizing podcast metadata fields and deriving canonical URL, arXiv ID, and
+    /// direct media fallbacks in one shared path.
     #[must_use]
     pub fn from_sanitized_fields(
         mut rec: SyncEntryRecord,
-        parsed_url: Option<Url>,
-        clean_html: Option<String>,
-        clean_summary: Option<String>,
-        clean_thumb: Option<String>,
+        fields: SanitizedSyncEntryFields,
     ) -> Self {
-        let orig_metadata = rec.metadata.clone();
+        let mut server_modified = fields.server_modified;
         if let Some(ref mut meta) = rec.metadata {
+            let orig_meta = meta.clone();
             roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+            if *meta != orig_meta {
+                server_modified = true;
+            }
         }
-        let metadata_modified = rec.metadata != orig_metadata;
-        let canon_url = rec
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(canonicalize_sync_url)
-            .filter(|s| !s.is_empty());
-        let arxiv_id = rec.url.as_deref().and_then(extract_arxiv_id);
 
-        let base_content_type = rec
+        let parsed_url = fields.parsed_url;
+        let canon_url = parsed_url.as_ref().map_or_else(
+            || {
+                rec.url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(canonicalize_sync_url)
+                    .filter(|s| !s.is_empty())
+            },
+            |u| {
+                let s = u.as_str();
+                (!s.is_empty()).then(|| s.to_owned())
+            },
+        );
+        let arxiv_id = parsed_url.as_ref().map_or_else(
+            || rec.url.as_deref().and_then(extract_arxiv_id),
+            |u| {
+                if matches!(u.scheme(), "http" | "https") {
+                    roche_core::media_urls::is_arxiv_host(u.host_str())
+                        .then(|| extract_arxiv_id(u.as_str()))
+                        .flatten()
+                } else {
+                    rec.url.as_deref().and_then(extract_arxiv_id)
+                }
+            },
+        );
+
+        let resolved_content_type = rec
             .content
             .as_ref()
             .map_or_else(|| rec.kind.default_reader_content_type(), |c| c.content_type);
 
-        let raw_url_is_public =
-            rec.url.as_deref().is_some_and(roche_core::url_guard::is_syncable_public_url);
+        let clean_audio_url = fields.clean_audio_url.or_else(|| {
+            parsed_url
+                .as_ref()
+                .filter(|u| {
+                    fields.raw_url_is_public
+                        && resolved_content_type == ContentType::Audio
+                        && is_direct_audio_url(u)
+                })
+                .map(|u| u.as_str().to_owned())
+        });
 
-        let clean_audio_url = rec
-            .content
-            .as_ref()
-            .and_then(|c| c.audio_url.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
-            .and_then(|u| parse_public_url(u).ok())
-            .map(String::from)
-            .or_else(|| {
-                parsed_url
-                    .as_ref()
-                    .filter(|u| {
-                        raw_url_is_public
-                            && base_content_type == ContentType::Audio
-                            && is_direct_audio_url(u)
-                            && validate_public_url(u).is_ok()
-                    })
-                    .map(|u| u.as_str().to_owned())
-            });
+        let clean_video_url = fields.clean_video_url.or_else(|| {
+            parsed_url
+                .as_ref()
+                .filter(|u| {
+                    fields.raw_url_is_public
+                        && resolved_content_type == ContentType::Video
+                        && is_direct_video_url(u)
+                })
+                .map(|u| u.as_str().to_owned())
+        });
 
-        let clean_video_url = rec
-            .content
-            .as_ref()
-            .and_then(|c| c.video_url.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_public_url(s))
-            .and_then(|u| parse_public_url(u).ok())
-            .map(String::from)
-            .or_else(|| {
-                parsed_url
-                    .as_ref()
-                    .filter(|u| {
-                        raw_url_is_public
-                            && base_content_type == ContentType::Video
-                            && is_direct_video_url(u)
-                            && validate_public_url(u).is_ok()
-                    })
-                    .map(|u| u.as_str().to_owned())
-            });
-
+        let clean_html = fields.clean_html;
+        let clean_summary = fields.clean_summary;
+        let clean_thumb = fields.clean_thumb;
         let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
-        let resolved_content_type = base_content_type;
-
         let raw_html = rec.content.as_ref().and_then(|c| c.content_html.as_deref());
         let raw_audio = rec.content.as_ref().and_then(|c| c.audio_url.as_deref());
         let raw_video = rec.content.as_ref().and_then(|c| c.video_url.as_deref());
         let raw_duration = rec.content.as_ref().and_then(|c| c.duration);
-        let server_modified = metadata_modified
-            || clean_summary.as_deref() != rec.summary.as_deref()
-            || clean_html.as_deref() != raw_html
-            || clean_thumb.as_deref() != rec.thumbnail_url.as_deref()
+        if clean_html.as_deref() != raw_html
+            || clean_summary != rec.summary
+            || clean_thumb != rec.thumbnail_url
             || clean_audio_url.as_deref() != raw_audio
             || clean_video_url.as_deref() != raw_video
-            || clean_duration != raw_duration;
+            || clean_duration != raw_duration
+        {
+            server_modified = true;
+        }
 
         Self {
             record: rec,
@@ -745,12 +762,13 @@ impl PreparedSyncEntry {
     #[cfg(test)]
     #[must_use]
     pub fn from_pre_cleaned_record(rec: SyncEntryRecord) -> Self {
-        let parsed_url = rec
+        let (parsed_url, raw_url_is_public) = rec
             .url
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && roche_core::url_guard::is_syncable_item_url(s))
-            .and_then(|u| Url::parse(u).ok());
+            .filter(|s| !s.is_empty())
+            .and_then(roche_core::url_guard::parse_syncable_item_url)
+            .map_or((None, false), |(u, is_pub)| (Some(u), is_pub));
         let clean_html = rec
             .content
             .as_ref()
@@ -764,8 +782,33 @@ impl PreparedSyncEntry {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|u| crate::util::url_guard::parse_public_url(u).ok().map(String::from));
-        Self::from_sanitized_fields(rec, parsed_url, clean_html, clean_summary, clean_thumb)
+            .and_then(|u| parse_public_url(u).ok().map(String::from));
+        let sanitize_media_url = |raw: Option<&str>| {
+            let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+            if trimmed.len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+                return None;
+            }
+            let parsed = parse_public_url(trimmed).ok()?;
+            (parsed.as_str().len() <= roche_core::url_guard::MAX_SYNC_URL_LEN)
+                .then(|| String::from(parsed))
+        };
+        let clean_audio_url =
+            rec.content.as_ref().and_then(|c| sanitize_media_url(c.audio_url.as_deref()));
+        let clean_video_url =
+            rec.content.as_ref().and_then(|c| sanitize_media_url(c.video_url.as_deref()));
+        Self::from_sanitized_fields(
+            rec,
+            SanitizedSyncEntryFields {
+                parsed_url,
+                raw_url_is_public,
+                clean_html,
+                clean_summary,
+                clean_thumb,
+                clean_audio_url,
+                clean_video_url,
+                server_modified: false,
+            },
+        )
     }
 }
 

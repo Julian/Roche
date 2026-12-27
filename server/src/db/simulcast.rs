@@ -107,8 +107,32 @@ pub struct LinkEntriesOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitEntryOutcome {
     pub resolved_entry_id: String,
+    #[cfg(test)]
     pub split_count: usize,
 }
+
+pub struct LinkWriteSql {
+    pub insert: &'static str,
+    pub update: &'static str,
+}
+
+pub const FEED_LINK_WRITE_SQL: LinkWriteSql = LinkWriteSql {
+    insert: "INSERT INTO feed_links
+             (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    update: "UPDATE feed_links
+             SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
+             WHERE feed_a_id = ? AND feed_b_id = ?",
+};
+
+pub const ENTRY_LINK_WRITE_SQL: LinkWriteSql = LinkWriteSql {
+    insert: "INSERT INTO entry_links
+             (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    update: "UPDATE entry_links
+             SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
+             WHERE entry_a_id = ? AND entry_b_id = ?",
+};
 
 /// Hydrated live `'linked'` sibling of an entry, carrying all metadata needed for unified Reader
 /// rendering (`linked_sources`, `audio_source`, `video_source`, prose/chapters fallback, and
@@ -851,7 +875,11 @@ impl<'a> SimulcastRepo<'a> {
         }
 
         tx.commit().await?;
-        Ok(SplitEntryOutcome { resolved_entry_id: canon, split_count: active_edges.len() })
+        Ok(SplitEntryOutcome {
+            resolved_entry_id: canon,
+            #[cfg(test)]
+            split_count: active_edges.len(),
+        })
     }
 
     /// Returns all live `'linked'` siblings in `entry_id`'s bounded connected component
@@ -1471,25 +1499,21 @@ impl<'a> SimulcastRepo<'a> {
         merged_by_pair
     }
 
-    async fn write_rewritten_link_row_in_tx<'t, O, E>(
-        tx: &mut WriteTx<'_>,
-        sql: (&'static str, &'static str),
-        pair: (&'t str, &'t str),
+    pub(crate) async fn write_link_row_in_tx<O, E>(
+        conn: &mut SqliteConnection,
+        sql: &LinkWriteSql,
+        pair: (&str, &str),
         created_at: Option<UtcDateTime>,
-        fields: (LinkStatus, O, E, UtcDateTime, &'t str),
+        fields: (LinkStatus, O, &E, UtcDateTime, &str),
     ) -> std::result::Result<(), sqlx::Error>
     where
-        O: 't + Send + Sync + sqlx::Type<Sqlite> + sqlx::Encode<'t, Sqlite>,
-        E: 't + Send + Sync + sqlx::Type<Sqlite> + sqlx::Encode<'t, Sqlite>,
+        O: Send + Sync + sqlx::Type<Sqlite> + for<'q> sqlx::Encode<'q, Sqlite>,
+        E: Send + Sync + sqlx::Type<Sqlite> + for<'q> sqlx::Encode<'q, Sqlite>,
     {
-        let (insert_sql, update_sql) = sql;
         let (first_id, second_id) = pair;
-        let (status, origin, extra, updated_at, raw_hlc) = fields;
-        let trimmed = raw_hlc.trim();
-        let preserved_hlc =
-            if trimmed.is_empty() { tx.next_hlc().await? } else { trimmed.to_owned() };
+        let (status, origin, extra, updated_at, hlc) = fields;
         if let Some(created_at) = created_at {
-            sqlx::query(insert_sql)
+            sqlx::query(sql.insert)
                 .bind(first_id)
                 .bind(second_id)
                 .bind(status)
@@ -1497,22 +1521,47 @@ impl<'a> SimulcastRepo<'a> {
                 .bind(extra)
                 .bind(created_at)
                 .bind(updated_at)
-                .bind(preserved_hlc)
-                .execute(tx.conn())
+                .bind(hlc)
+                .execute(&mut *conn)
                 .await?;
         } else {
-            sqlx::query(update_sql)
+            sqlx::query(sql.update)
                 .bind(status)
                 .bind(origin)
                 .bind(extra)
                 .bind(updated_at)
-                .bind(preserved_hlc)
+                .bind(hlc)
                 .bind(first_id)
                 .bind(second_id)
-                .execute(tx.conn())
+                .execute(&mut *conn)
                 .await?;
         }
         Ok(())
+    }
+
+    async fn write_rewritten_link_row_in_tx<O, E>(
+        tx: &mut WriteTx<'_>,
+        sql: &LinkWriteSql,
+        pair: (&str, &str),
+        created_at: Option<UtcDateTime>,
+        fields: (LinkStatus, O, &E, UtcDateTime, &str),
+    ) -> std::result::Result<(), sqlx::Error>
+    where
+        O: Send + Sync + sqlx::Type<Sqlite> + for<'q> sqlx::Encode<'q, Sqlite>,
+        E: Send + Sync + sqlx::Type<Sqlite> + for<'q> sqlx::Encode<'q, Sqlite>,
+    {
+        let (status, origin, extra, updated_at, raw_hlc) = fields;
+        let trimmed = raw_hlc.trim();
+        let preserved_hlc =
+            if trimmed.is_empty() { tx.next_hlc().await? } else { trimmed.to_owned() };
+        Self::write_link_row_in_tx(
+            tx.conn(),
+            sql,
+            pair,
+            created_at,
+            (status, origin, extra, updated_at, &preserved_hlc),
+        )
+        .await
     }
 
     fn remap_feed_link_for_merge(
@@ -1555,15 +1604,6 @@ impl<'a> SimulcastRepo<'a> {
         canon_resolved: &str,
         now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
-        const WRITE_SQL: (&str, &str) = (
-            "INSERT INTO entry_links
-             (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            "UPDATE entry_links
-             SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
-             WHERE entry_a_id = ? AND entry_b_id = ?",
-        );
-
         let dup_entry_links: Vec<EntryLink> = sqlx::query_as(
             "SELECT entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc
              FROM entry_links
@@ -1628,10 +1668,10 @@ impl<'a> SimulcastRepo<'a> {
 
             Self::write_rewritten_link_row_in_tx(
                 tx,
-                WRITE_SQL,
+                &ENTRY_LINK_WRITE_SQL,
                 (&first_id, &second_id),
                 write_created,
-                (state.status, state.origin, state.confidence, state.updated_at, &state.hlc),
+                (state.status, state.origin, &state.confidence, state.updated_at, &state.hlc),
             )
             .await?;
         }
@@ -1645,15 +1685,6 @@ impl<'a> SimulcastRepo<'a> {
         canon_resolved: &str,
         now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
-        const WRITE_SQL: (&str, &str) = (
-            "INSERT INTO feed_links
-             (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            "UPDATE feed_links
-             SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
-             WHERE feed_a_id = ? AND feed_b_id = ?",
-        );
-
         let dup_feed_links: Vec<FeedLink> = sqlx::query_as(
             "SELECT feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc
              FROM feed_links
@@ -1736,13 +1767,13 @@ impl<'a> SimulcastRepo<'a> {
 
             Self::write_rewritten_link_row_in_tx(
                 tx,
-                WRITE_SQL,
+                &FEED_LINK_WRITE_SQL,
                 (&first_id, &second_id),
                 write_created,
                 (
                     state.status,
                     state.origin,
-                    state.static_video_feed_id.as_deref(),
+                    &state.static_video_feed_id,
                     state.updated_at,
                     &state.hlc,
                 ),

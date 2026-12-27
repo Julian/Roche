@@ -449,7 +449,7 @@ pub struct WantSearchMatch {
 
 /// A non-merged, diary-visible catalog entry whose latest `consumption_log` status is `started`
 /// (with no subsequent or same-timestamp `consumed`/`abandoned` log).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveStartedEntry {
     pub log_id: String,
     pub entry: CatalogEntry,

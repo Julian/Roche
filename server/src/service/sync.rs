@@ -18,16 +18,15 @@ use url::Url;
 use super::{AppError, RocheService};
 use crate::{
     db::{
-        ContentType, EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
-        PreparedSyncBoardItem, PreparedSyncEntry, SyncBoardItemRecord, SyncBoardRecord,
-        SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncMembershipRepairRequest,
-        SyncMembershipRepairResponse,
+        EntryIdentifier, PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard,
+        PreparedSyncBoardItem, PreparedSyncEntry, SanitizedSyncEntryFields, SyncBoardItemRecord,
+        SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
+        SyncMembershipRepairRequest, SyncMembershipRepairResponse,
     },
     feeds::FeedSource,
     ingest::FeedIngester,
     util::{
         clock::now_utc,
-        media_urls::{extract_arxiv_id, is_direct_audio_url, is_direct_video_url},
         url_guard::{parse_public_url, validate_public_url},
     },
 };
@@ -597,99 +596,28 @@ fn prepare_sync_entry_with_urls(
     mut rec: SyncEntryRecord,
     urls: SanitizedEntryUrls,
 ) -> PreparedSyncEntry {
-    let mut server_modified = urls.server_modified;
-    if let Some(ref mut meta) = rec.metadata {
-        let orig_meta = meta.clone();
-        roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
-        if *meta != orig_meta {
-            server_modified = true;
-        }
-    }
-    server_modified |= normalize_sync_entry_titles(&mut rec);
-
-    let parsed_url = urls.parsed_url;
-    let canon_url = parsed_url.as_ref().map_or_else(
-        || rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase),
-        |u| {
-            let s = u.as_str();
-            (!s.is_empty()).then(|| s.to_owned())
-        },
-    );
-    let arxiv_id = parsed_url.as_ref().map_or_else(
-        || rec.url.as_deref().and_then(extract_arxiv_id),
-        |u| {
-            if matches!(u.scheme(), "http" | "https") {
-                roche_core::media_urls::is_arxiv_host(u.host_str())
-                    .then(|| extract_arxiv_id(u.as_str()))
-                    .flatten()
-            } else {
-                rec.url.as_deref().and_then(extract_arxiv_id)
-            }
-        },
-    );
+    let server_modified = urls.server_modified | normalize_sync_entry_titles(&mut rec);
 
     let raw_html = rec.content.as_ref().and_then(|c| c.content_html.as_deref());
     let clean_html = raw_html
-        .map(|h| HtmlSanitizer::clean_with_base(h, parsed_url.as_ref()))
+        .map(|h| HtmlSanitizer::clean_with_base(h, urls.parsed_url.as_ref()))
         .filter(|h| !h.trim().is_empty());
     let (clean_summary, clean_thumb) =
-        resolve_sync_entry_summary_and_thumb(&rec, parsed_url.as_ref(), clean_html.as_deref());
+        resolve_sync_entry_summary_and_thumb(&rec, urls.parsed_url.as_ref(), clean_html.as_deref());
 
-    let resolved_content_type = rec
-        .content
-        .as_ref()
-        .map_or_else(|| rec.kind.default_reader_content_type(), |c| c.content_type);
-
-    let clean_audio_url = urls.clean_audio_url.or_else(|| {
-        parsed_url
-            .as_ref()
-            .filter(|u| {
-                urls.raw_url_is_public
-                    && resolved_content_type == ContentType::Audio
-                    && is_direct_audio_url(u)
-            })
-            .map(|u| u.as_str().to_owned())
-    });
-
-    let clean_video_url = urls.clean_video_url.or_else(|| {
-        parsed_url
-            .as_ref()
-            .filter(|u| {
-                urls.raw_url_is_public
-                    && resolved_content_type == ContentType::Video
-                    && is_direct_video_url(u)
-            })
-            .map(|u| u.as_str().to_owned())
-    });
-
-    let clean_duration = rec.content.as_ref().and_then(|c| c.duration).filter(|&d| d > 0);
-    let raw_audio = rec.content.as_ref().and_then(|c| c.audio_url.as_deref());
-    let raw_video = rec.content.as_ref().and_then(|c| c.video_url.as_deref());
-    let raw_duration = rec.content.as_ref().and_then(|c| c.duration);
-    if clean_html.as_deref() != raw_html
-        || clean_summary != rec.summary
-        || clean_thumb != rec.thumbnail_url
-        || clean_audio_url.as_deref() != raw_audio
-        || clean_video_url.as_deref() != raw_video
-        || clean_duration != raw_duration
-    {
-        server_modified = true;
-    }
-
-    PreparedSyncEntry {
-        record: rec,
-        parsed_url,
-        canon_url,
-        arxiv_id,
-        clean_summary,
-        clean_html,
-        clean_thumb,
-        clean_audio_url,
-        clean_video_url,
-        clean_duration,
-        resolved_content_type,
-        server_modified,
-    }
+    PreparedSyncEntry::from_sanitized_fields(
+        rec,
+        SanitizedSyncEntryFields {
+            parsed_url: urls.parsed_url,
+            raw_url_is_public: urls.raw_url_is_public,
+            clean_html,
+            clean_summary,
+            clean_thumb,
+            clean_audio_url: urls.clean_audio_url,
+            clean_video_url: urls.clean_video_url,
+            server_modified,
+        },
+    )
 }
 
 #[must_use]

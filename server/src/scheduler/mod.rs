@@ -16,7 +16,7 @@ use crate::{
     ingest::{
         BoardIngester, FeedConditionalCache, FeedFetcher, FeedIngester, FeedPollGuard,
         FeedPollLocks, HttpFeedFetcher, MAX_CONCURRENT_POLLS, MediaIngestContext,
-        board_poll_lock_key,
+        PollXmlCacheOptions, board_poll_lock_key,
     },
     media::{MediaStore, ytdlp::DynVideoDownloader},
     util::clock::now_utc,
@@ -304,13 +304,13 @@ impl<F: FeedFetcher> PollScheduler<F> {
                     return;
                 };
                 let started_at = Instant::now();
-                let res = FeedIngester::poll_xml_and_record_outcome_with_cache(
+                let res = FeedIngester::poll_xml_and_record_outcome(
                     &db,
                     fetcher.as_ref(),
                     &feed,
                     "scheduled",
                     false,
-                    Some(&conditional_cache),
+                    PollXmlCacheOptions::ConditionalCache(&conditional_cache),
                 )
                 .await;
                 (res, started_at.elapsed().as_secs_f64())

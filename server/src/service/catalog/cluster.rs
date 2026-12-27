@@ -148,6 +148,47 @@ struct RankSessionClusterContext<'a> {
     focus_seed: Option<&'a str>,
 }
 
+struct SessionFocusRowContext<'a> {
+    req: &'a RankSessionRequest<'a>,
+    collection: &'a CollectionSummary,
+    is_priority: bool,
+    focus_requested: bool,
+    focus_clean: Option<&'a str>,
+    focus_in_col: bool,
+    total_rows: usize,
+    relevant_comparison_count: usize,
+    scope_compared_ids: &'a [String],
+    compared_member_ids: &'a [String],
+    compared_scores: &'a HashMap<String, Score>,
+}
+
+struct FilteredClusterSelectionRequest<'a> {
+    collection: &'a CollectionSummary,
+    is_priority_scope: bool,
+    member_ids: &'a [String],
+    scope: &'a ScopeOrderingsSnapshot,
+    filter: &'a ClusterSelectFilter,
+    seed_pool: Option<&'a [String]>,
+    max_covered_retries: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FocusedProbeConfig<'a> {
+    focus_id: &'a str,
+    base_excluded: &'a HashSet<String>,
+    is_skip: bool,
+    extending_refinement: bool,
+    desired_k: usize,
+}
+
+struct FocusedPartialSwapContext<'a> {
+    req: &'a ClusterPickRequest<'a>,
+    focused: &'a FocusedPickParams<'a>,
+    base_excluded: &'a HashSet<String>,
+    max_k: usize,
+    desired_k: usize,
+}
+
 impl CatalogService<'_> {
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
     /// collection members and without solving unrelated global EP components.
@@ -206,19 +247,19 @@ impl CatalogService<'_> {
         };
 
         let focus_state = self
-            .resolve_session_focus_row(
+            .resolve_session_focus_row(&SessionFocusRowContext {
                 req,
-                &inputs.collection,
+                collection: &inputs.collection,
                 is_priority,
                 focus_requested,
                 focus_clean,
                 focus_in_col,
                 total_rows,
                 relevant_comparison_count,
-                &scope.compared_ids,
-                &compared_member_ids,
-                &compared_scores,
-            )
+                scope_compared_ids: &scope.compared_ids,
+                compared_member_ids: &compared_member_ids,
+                compared_scores: &compared_scores,
+            })
             .await?;
 
         let (cluster, skip_notice) = if should_skip_session_cluster(
@@ -295,22 +336,11 @@ impl CatalogService<'_> {
         Ok((raw_focus.is_some(), canonical_focus))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn resolve_session_focus_row(
         &self,
-        req: &RankSessionRequest<'_>,
-        collection: &CollectionSummary,
-        is_priority: bool,
-        focus_requested: bool,
-        focus_clean: Option<&str>,
-        focus_in_col: bool,
-        total_rows: usize,
-        relevant_comparison_count: usize,
-        scope_compared_ids: &[String],
-        compared_member_ids: &[String],
-        compared_scores: &HashMap<String, Score>,
+        ctx: &SessionFocusRowContext<'_>,
     ) -> Result<ResolvedFocusState, AppError> {
-        if !focus_requested {
+        if !ctx.focus_requested {
             return Ok(ResolvedFocusState {
                 row: None,
                 is_compared: false,
@@ -319,7 +349,7 @@ impl CatalogService<'_> {
                 missing: false,
             });
         }
-        let Some(fid) = focus_clean.filter(|_| focus_in_col) else {
+        let Some(fid) = ctx.focus_clean.filter(|_| ctx.focus_in_col) else {
             return Ok(ResolvedFocusState {
                 row: None,
                 is_compared: false,
@@ -329,26 +359,26 @@ impl CatalogService<'_> {
             });
         };
 
-        let manual_col_id = (!collection.is_dynamic()).then_some(collection.id.as_str());
+        let manual_col_id = (!ctx.collection.is_dynamic()).then_some(ctx.collection.id.as_str());
         let default_status = default_list_status_filter(
-            collection.role,
-            collection.rule_json.as_deref(),
-            collection.has_generator,
+            ctx.collection.role,
+            ctx.collection.rule_json.as_deref(),
+            ctx.collection.has_generator,
         );
         let engaged_ids: &[String] =
-            if default_status == ListStatusFilter::Engaged { scope_compared_ids } else { &[] };
+            if default_status == ListStatusFilter::Engaged { ctx.scope_compared_ids } else { &[] };
         self.compute_focus_ranked_row(&FocusRankContext {
-            slug_or_id: req.slug_or_id,
-            want: req.want,
+            slug_or_id: ctx.req.slug_or_id,
+            want: ctx.req.want,
             default_status,
             engaged_compared_ids: engaged_ids,
             manual_col_id,
             focus_id: fid,
-            is_priority,
-            total_rows,
-            relevant_comparison_count,
-            compared_member_ids,
-            compared_scores,
+            is_priority: ctx.is_priority,
+            total_rows: ctx.total_rows,
+            relevant_comparison_count: ctx.relevant_comparison_count,
+            compared_member_ids: ctx.compared_member_ids,
+            compared_scores: ctx.compared_scores,
         })
         .await
     }
@@ -771,13 +801,15 @@ impl CatalogService<'_> {
         };
         let (cluster_entries, scores) = self
             .run_filtered_cluster_selection(
-                &inputs.collection,
-                is_priority,
-                &member_ids,
-                &scope,
-                filter,
-                seed_pool.as_deref(),
-                max_covered_retries,
+                &FilteredClusterSelectionRequest {
+                    collection: &inputs.collection,
+                    is_priority_scope: is_priority,
+                    member_ids: &member_ids,
+                    scope: &scope,
+                    filter,
+                    seed_pool: seed_pool.as_deref(),
+                    max_covered_retries,
+                },
                 &mut acceptor,
             )
             .await?;
@@ -836,72 +868,69 @@ impl CatalogService<'_> {
         let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered };
         let (picked, scores) = self
             .run_filtered_cluster_selection(
-                &inputs.collection,
-                is_priority,
-                &filtered_ids,
-                &scope,
-                filter,
-                seed_pool.as_deref(),
-                max_covered_retries,
+                &FilteredClusterSelectionRequest {
+                    collection: &inputs.collection,
+                    is_priority_scope: is_priority,
+                    member_ids: &filtered_ids,
+                    scope: &scope,
+                    filter,
+                    seed_pool: seed_pool.as_deref(),
+                    max_covered_retries,
+                },
                 &mut acceptor,
             )
             .await?;
         Ok((inputs.collection, picked.unwrap_or_default().entries, scores))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_filtered_cluster_selection<A: ClusterAcceptor>(
         &self,
-        collection: &CollectionSummary,
-        is_priority_scope: bool,
-        member_ids: &[String],
-        scope: &ScopeOrderingsSnapshot,
-        filter: &ClusterSelectFilter,
-        seed_pool: Option<&[String]>,
-        max_covered_retries: usize,
+        req: &FilteredClusterSelectionRequest<'_>,
         acceptor: &mut A,
     ) -> Result<(Option<A::Output>, HashMap<String, Score>), AppError> {
-        let filtered_set: HashSet<&str> = member_ids.iter().map(String::as_str).collect();
-        let compared_in_filtered: Vec<String> = scope
+        let filtered_set: HashSet<&str> = req.member_ids.iter().map(String::as_str).collect();
+        let compared_in_filtered: Vec<String> = req
+            .scope
             .compared_ids
             .iter()
             .filter(|id| filtered_set.contains(id.as_str()))
             .cloned()
             .collect();
-        let scope_scores = self.infer_scores_for_targets(scope, &compared_in_filtered).await?;
-        let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
-        let session_faced_ids = self.resolve_cluster_session_faced_ids(filter).await?;
+        let scope_scores = self.infer_scores_for_targets(req.scope, &compared_in_filtered).await?;
+        let excluded_ids = self.resolve_cluster_excluded_ids(req.filter).await?;
+        let session_faced_ids = self.resolve_cluster_session_faced_ids(req.filter).await?;
         let recent_uncompared_ids = self
             .load_filter_recent_uncompared(
-                filter,
-                collection,
-                is_priority_scope,
-                seed_pool.is_some(),
+                req.filter,
+                req.collection,
+                req.is_priority_scope,
+                req.seed_pool.is_some(),
             )
             .await?;
         let (focused, unfocused_seed_pool) =
-            split_filter_focus_and_seed_pool(filter, seed_pool, &session_faced_ids);
+            split_filter_focus_and_seed_pool(req.filter, req.seed_pool, &session_faced_ids);
         let picked = pick_uncovered_cluster_async(
             &ClusterPickRequest {
-                all_member_ids: member_ids,
+                all_member_ids: req.member_ids,
                 scores: &scope_scores,
-                orderings: &scope.orderings,
-                raw_max_k: filter.max_k,
-                round_index: filter.iteration,
-                is_priority_scope,
-                force_random_seed: filter.force_random,
-                is_skip: filter.force_random,
+                orderings: &req.scope.orderings,
+                raw_max_k: req.filter.max_k,
+                round_index: req.filter.iteration,
+                is_priority_scope: req.is_priority_scope,
+                force_random_seed: req.filter.force_random,
+                is_skip: req.filter.force_random,
                 seed_pool: unfocused_seed_pool,
                 excluded_ids: &excluded_ids,
                 recent_uncompared_ids: &recent_uncompared_ids,
                 focused,
-                max_covered_retries,
+                max_covered_retries: req.max_covered_retries,
             },
             acceptor,
         )
         .await?
         .cluster;
-        let scores: HashMap<String, Score> = member_ids
+        let scores: HashMap<String, Score> = req
+            .member_ids
             .iter()
             .map(|id| (id.clone(), scope_scores.get(id).copied().unwrap_or_default()))
             .collect();
@@ -1483,20 +1512,19 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
     let extending_refinement =
         focused.bypass_settlement || focused.session_round < focused.min_rounds_before_settle;
     let mut state = ProbeState::default();
+    let probe_cfg = FocusedProbeConfig {
+        focus_id: focused.focus_id,
+        base_excluded,
+        is_skip: req.is_skip,
+        extending_refinement,
+        desired_k,
+    };
 
     // Pass 1: standard focused selection (respecting `MIN_CONFUSABILITY` and `session_faced_ids`).
     let mut cluster_req = build_focused_cluster_req(req, focused, base_excluded, max_k);
-    if let Some(outcome) = probe_focused_full_swap_pass_async(
-        &mut cluster_req,
-        focused.focus_id,
-        base_excluded,
-        req.is_skip,
-        extending_refinement,
-        desired_k,
-        &mut state,
-        acceptor,
-    )
-    .await?
+    if let Some(outcome) =
+        probe_focused_full_swap_pass_async(&mut cluster_req, probe_cfg, &mut state, acceptor)
+            .await?
     {
         return Ok(outcome);
     }
@@ -1509,17 +1537,11 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         if let Some(ctx) = relaxed_req.focused.as_mut() {
             ctx.bypass_settlement = true;
         }
-        if let Some(FocusedAttemptOutcome::Accepted(out)) = probe_focused_full_swap_pass_async(
-            &mut relaxed_req,
-            focused.focus_id,
-            base_excluded,
-            true,
-            true,
-            desired_k,
-            &mut state,
-            acceptor,
-        )
-        .await?
+        let relaxed_cfg =
+            FocusedProbeConfig { is_skip: true, extending_refinement: true, ..probe_cfg };
+        if let Some(FocusedAttemptOutcome::Accepted(out)) =
+            probe_focused_full_swap_pass_async(&mut relaxed_req, relaxed_cfg, &mut state, acceptor)
+                .await?
         {
             return Ok(FocusedAttemptOutcome::Accepted(out));
         }
@@ -1527,13 +1549,8 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         // Pass 3 (Skip only): partial-swap dropping one skipped opponent at a time so near-small
         // lists (e.g. 6 items at k=5) stay at full width instead of shrinking to 2.
         if let Some(out) = pick_focused_partial_swap_async(
-            req,
-            focused,
-            base_excluded,
-            max_k,
-            desired_k,
-            &state.covered_ids,
-            state.short_uncovered,
+            &FocusedPartialSwapContext { req, focused, base_excluded, max_k, desired_k },
+            &mut state,
             acceptor,
         )
         .await?
@@ -1545,14 +1562,9 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
     Ok(FocusedAttemptOutcome::Exhausted(state.best_covered))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
     cluster_req: &mut RankClusterRequest,
-    focus_id: &str,
-    base_excluded: &HashSet<String>,
-    is_skip: bool,
-    extending_refinement: bool,
-    desired_k: usize,
+    cfg: FocusedProbeConfig<'_>,
     state: &mut ProbeState<A::Output>,
     acceptor: &mut A,
 ) -> Result<Option<FocusedAttemptOutcome<A::Output>>, AppError> {
@@ -1570,7 +1582,7 @@ async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
     let initial_backup = initial.clone();
     let pass_covered_ids = match acceptor.evaluate(initial).await? {
         ClusterCheckOutcome::Accepted(out) => {
-            if is_skip && initial_len < desired_k && desired_k > MIN_K {
+            if cfg.is_skip && initial_len < cfg.desired_k && cfg.desired_k > MIN_K {
                 if state.short_uncovered.is_none() {
                     state.short_uncovered = Some(out);
                 }
@@ -1585,37 +1597,21 @@ async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
         }
     };
 
-    retry_covered_focused_async(
-        cluster_req,
-        focus_id,
-        base_excluded,
-        is_skip,
-        extending_refinement,
-        desired_k,
-        pass_covered_ids,
-        state,
-        acceptor,
-    )
-    .await
+    retry_covered_focused_async(cluster_req, cfg, pass_covered_ids, state, acceptor).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn retry_covered_focused_async<A: ClusterAcceptor>(
     cluster_req: &mut RankClusterRequest,
-    focus_id: &str,
-    base_excluded: &HashSet<String>,
-    is_skip: bool,
-    extending_refinement: bool,
-    desired_k: usize,
+    cfg: FocusedProbeConfig<'_>,
     mut pass_covered_ids: Vec<String>,
     state: &mut ProbeState<A::Output>,
     acceptor: &mut A,
 ) -> Result<Option<FocusedAttemptOutcome<A::Output>>, AppError> {
-    let mut retry_excluded: HashSet<String> = base_excluded.clone();
+    let mut retry_excluded: HashSet<String> = cfg.base_excluded.clone();
     for _ in 0..MAX_FOCUSED_COVERED_RETRIES {
         let mut added_any = false;
         for id in &pass_covered_ids {
-            if id.as_str() != focus_id && retry_excluded.insert(id.clone()) {
+            if id.as_str() != cfg.focus_id && retry_excluded.insert(id.clone()) {
                 added_any = true;
             }
         }
@@ -1623,14 +1619,14 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
             break;
         }
         cluster_req.excluded_ids =
-            retry_excluded.iter().filter(|id| id.as_str() != focus_id).cloned().collect();
+            retry_excluded.iter().filter(|id| id.as_str() != cfg.focus_id).cloned().collect();
 
         let cand = {
             let mut rng = ClusterRng::from_seed(rand::random());
             select_rank_cluster(cluster_req, &mut rng)
         };
         if cand.ordered_ids.len() < MIN_K {
-            if !is_skip && !extending_refinement {
+            if !cfg.is_skip && !cfg.extending_refinement {
                 return Ok(Some(cand.settlement_reason.map_or_else(
                     || FocusedAttemptOutcome::Exhausted(state.best_covered.take()),
                     FocusedAttemptOutcome::Settled,
@@ -1640,7 +1636,7 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
         }
         let cand_len = cand.ordered_ids.len();
         let cand_backup = cand.clone();
-        if is_skip && cand_len < desired_k && desired_k > MIN_K {
+        if cfg.is_skip && cand_len < cfg.desired_k && cfg.desired_k > MIN_K {
             if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await?
                 && state.short_uncovered.is_none()
             {
@@ -1662,22 +1658,17 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
     Ok(None)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
-    req: &ClusterPickRequest<'_>,
-    focused: &FocusedPickParams<'_>,
-    base_excluded: &HashSet<String>,
-    max_k: usize,
-    desired_k: usize,
-    covered_ids: &[String],
-    mut short_uncovered: Option<A::Output>,
+    ctx: &FocusedPartialSwapContext<'_>,
+    state: &mut ProbeState<A::Output>,
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
+    let mut short_uncovered = state.short_uncovered.take();
     let mut seen_drops: HashSet<&str> = HashSet::new();
     let mut drop_ids: Vec<&str> = Vec::new();
-    for id in focused.session_faced_ids.iter().chain(covered_ids.iter()) {
-        if id.as_str() != focused.focus_id
-            && !base_excluded.contains(id.as_str())
+    for id in ctx.focused.session_faced_ids.iter().chain(state.covered_ids.iter()) {
+        if id.as_str() != ctx.focused.focus_id
+            && !ctx.base_excluded.contains(id.as_str())
             && seen_drops.insert(id.as_str())
         {
             drop_ids.push(id.as_str());
@@ -1688,13 +1679,14 @@ async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
     }
 
     for drop_id in drop_ids {
-        let mut partial_req = build_focused_cluster_req(req, focused, base_excluded, max_k);
+        let mut partial_req =
+            build_focused_cluster_req(ctx.req, ctx.focused, ctx.base_excluded, ctx.max_k);
         partial_req.excluded_ids.push(drop_id.to_owned());
         partial_req.min_confusability = 0.0;
-        if let Some(ctx) = partial_req.focused.as_mut() {
-            ctx.bypass_settlement = true;
-            ctx.session_round = 0;
-            ctx.session_faced_ids.clear();
+        if let Some(focused_ctx) = partial_req.focused.as_mut() {
+            focused_ctx.bypass_settlement = true;
+            focused_ctx.session_round = 0;
+            focused_ctx.session_faced_ids.clear();
         }
         let cand = {
             let mut rng = ClusterRng::from_seed(rand::random());
@@ -1705,7 +1697,7 @@ async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
             continue;
         }
         if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-            if cand_len >= desired_k {
+            if cand_len >= ctx.desired_k {
                 return Ok(Some(out));
             }
             if short_uncovered.is_none() {

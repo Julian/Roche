@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, net::IpAddr, path::Path, time::Duration};
 use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt as _};
 use roche_core::url_guard::is_tailscale_cgnat_ipv4;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use url::Url;
 
 use crate::{
@@ -24,15 +24,13 @@ const MAX_TAILSCALE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TAILSCALE_STDERR_BYTES: usize = 64 * 1024;
 const MACOS_APP_TAILSCALE_BIN: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeIdentity {
     pub hostname: String,
     pub dns_name: Option<String>,
     pub magic_dns_suffix: Option<String>,
     pub ipv4: Option<String>,
-    pub ipv6: Option<String>,
     pub service_name: Option<String>,
-    #[serde(default)]
     pub node_https_port: Option<u16>,
 }
 
@@ -93,7 +91,7 @@ struct ActiveServeState {
     service_configured: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredServer {
     pub url: String,
     pub canonical_url: Option<String>,
@@ -245,7 +243,7 @@ fn parse_self_identity(
 
     let magic_dns_suffix = clean_dns_name(&parsed.magic_dns_suffix);
     let dns_name = clean_dns_name(&self_node.dns_name);
-    let (ipv4, ipv6) = extract_ip_pair(&self_node.tailscale_ips);
+    let ipv4 = extract_first_ipv4(&self_node.tailscale_ips);
 
     let service_name =
         configured_service.map(normalize_service_name).filter(|s| is_valid_service_name(s));
@@ -258,7 +256,6 @@ fn parse_self_identity(
         dns_name,
         magic_dns_suffix,
         ipv4,
-        ipv6,
         service_name,
         node_https_port: Some(DEFAULT_NODE_HTTPS_PORT),
     }))
@@ -739,19 +736,11 @@ fn clean_dns_name(raw: &str) -> Option<String> {
     is_valid_dns_name(&cleaned).then_some(cleaned)
 }
 
-fn extract_ip_pair(ips: &[String]) -> (Option<String>, Option<String>) {
-    let mut ipv4 = None;
-    let mut ipv6 = None;
-    for raw in ips {
-        if let Ok(parsed) = raw.trim().parse::<IpAddr>() {
-            match parsed {
-                IpAddr::V4(v4) if ipv4.is_none() => ipv4 = Some(v4.to_string()),
-                IpAddr::V6(v6) if ipv6.is_none() => ipv6 = Some(v6.to_string()),
-                _ => {}
-            }
-        }
-    }
-    (ipv4, ipv6)
+fn extract_first_ipv4(ips: &[String]) -> Option<String> {
+    ips.iter().find_map(|raw| match raw.trim().parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => Some(v4.to_string()),
+        _ => None,
+    })
 }
 
 fn push_unique(vec: &mut Vec<String>, item: String) {

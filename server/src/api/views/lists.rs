@@ -230,14 +230,7 @@ pub(in crate::api) async fn list_detail_get(
     };
     let mut page = service
         .catalog()
-        .get_ranked_collection_page(
-            &slug,
-            false,
-            &filter,
-            q.page.unwrap_or(1),
-            LIST_PAGE_SIZE,
-            true,
-        )
+        .get_ranked_collection_page(&slug, false, &filter, q.page.unwrap_or(1), LIST_PAGE_SIZE)
         .await?;
 
     let mut generator = if page.view.collection.has_generator {

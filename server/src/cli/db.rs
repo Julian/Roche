@@ -78,7 +78,7 @@ pub(super) async fn run_db_cmd(cfg: &Config, action: DbCommand) -> Result<()> {
                 crate::db::dry_run_podcast_collisions_read_only(&cfg.storage.database_path).await?
             } else {
                 let db = crate::RocheServer::connect_db(cfg).await?;
-                db.repair_podcast_collisions(false).await?
+                db.repair_podcast_collisions().await?
             };
             let verb = if report.dry_run { "Would repair" } else { "Repaired" };
             println!(

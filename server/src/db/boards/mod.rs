@@ -12,6 +12,7 @@ pub use models::{
     Board, BoardItem, BoardItemState, BoardItemView, BoardPollBatch, BoardPollCandidate,
     BoardPromoteAction, BoardPromoteContent, LiveBoardDiscussion,
 };
+pub use snapshot::BoardItemInsertRow;
 
 use super::WriteLock;
 

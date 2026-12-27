@@ -17,7 +17,7 @@ use crate::{
     db::{CreateFeedParams, Feed, UpdateFeedParams},
     domain::{FeedType, PodcastFeedSettingsPatch},
     feeds::{FeedSource, is_placeholder_feed_title, is_url_placeholder_feed_title},
-    ingest::{FeedIngester, PollOutcome},
+    ingest::{FeedIngester, PollOutcome, PollXmlCacheOptions},
     util::{media_urls::is_youtube_feed_url, url_guard::validate_public_url},
 };
 
@@ -402,6 +402,7 @@ impl FeedService<'_> {
                         &feed,
                         "manual_refresh",
                         true,
+                        PollXmlCacheOptions::None,
                     )
                     .await
                     .map_err(|err| map_poll_error(err, "feed"))
@@ -415,13 +416,13 @@ impl FeedService<'_> {
 
     async fn poll_feed_background(svc: RocheService, feed: Feed) -> Option<PollOutcome> {
         let ctx = svc.media_ingest_context();
-        FeedIngester::poll_xml_and_record_outcome_with_cooldown(
+        FeedIngester::poll_xml_and_record_outcome(
             ctx.db,
             ctx.fetcher,
             &feed,
             "background_refresh",
             true,
-            Some(&svc.favicon_cooldown),
+            PollXmlCacheOptions::FaviconCooldown(&svc.favicon_cooldown),
         )
         .await
         .ok()

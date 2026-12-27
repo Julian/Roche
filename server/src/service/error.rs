@@ -52,6 +52,8 @@ pub enum AppError {
     Internal(anyhow::Error),
 }
 
+const UNIQUE_CONFLICT_MSG: &str = "A resource with the same unique identifier already exists";
+
 impl AppError {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::BadRequest(message.into())
@@ -117,13 +119,7 @@ impl AppError {
     fn from_db_error_ref(err: &DbError) -> Option<Self> {
         match err {
             DbError::Db(db_err) => {
-                if Self::is_unique_sqlx_error(db_err) {
-                    Some(Self::conflict(
-                        "A resource with the same unique identifier already exists",
-                    ))
-                } else {
-                    None
-                }
+                Self::is_unique_sqlx_error(db_err).then(|| Self::conflict(UNIQUE_CONFLICT_MSG))
             }
             DbError::NotFound(msg) => Some(Self::not_found(msg.clone())),
             DbError::Conflict(msg) => Some(Self::conflict(msg.clone())),
@@ -142,7 +138,7 @@ impl AppError {
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
         if Self::is_unique_sqlx_error(&err) {
-            Self::conflict("A resource with the same unique identifier already exists")
+            Self::conflict(UNIQUE_CONFLICT_MSG)
         } else {
             Self::Database(err)
         }
@@ -153,14 +149,9 @@ impl From<DbError> for AppError {
     fn from(err: DbError) -> Self {
         match err {
             DbError::Db(db_err) => Self::from(db_err),
-            DbError::NotFound(msg) => Self::not_found(msg),
-            DbError::Conflict(msg) => Self::conflict(msg),
-            DbError::AmbiguousLookup { ref candidates, .. } => {
-                Self::ambiguous_lookup(err.to_string(), candidates.clone())
-            }
-            DbError::ImmutableCollection { .. } => Self::immutable_collection(err.to_string()),
-            DbError::InvalidInput(_) => Self::bad_request(err.to_string()),
             DbError::Internal(msg) => Self::Internal(anyhow::anyhow!("{msg}")),
+            other => Self::from_db_error_ref(&other)
+                .unwrap_or_else(|| Self::Internal(anyhow::anyhow!("{other}"))),
         }
     }
 }
@@ -185,7 +176,7 @@ impl From<anyhow::Error> for AppError {
             if let Some(sqlx_err) = cause.downcast_ref::<sqlx::Error>()
                 && Self::is_unique_sqlx_error(sqlx_err)
             {
-                return Self::conflict("A resource with the same unique identifier already exists");
+                return Self::conflict(UNIQUE_CONFLICT_MSG);
             }
         }
         Self::Internal(err)

@@ -72,8 +72,6 @@ pub struct ResolvedCanonicalRecording {
     pub canonical_mbid: Option<String>,
     pub remaster_hop_count: usize,
     pub isrcs: Vec<String>,
-    pub mb_length_ms: Option<u64>,
-    pub mb_title: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -784,8 +782,6 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
                 canonical_mbid: Some(mbid),
                 remaster_hop_count: 0,
                 isrcs: query.existing_isrcs.to_vec(),
-                mb_length_ms: None,
-                mb_title: None,
             });
         }
 
@@ -892,8 +888,6 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
             canonical_mbid: None,
             remaster_hop_count: 0,
             isrcs: vec![isrc],
-            mb_length_ms: None,
-            mb_title: None,
         })
     }
 
@@ -1085,8 +1079,6 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
             canonical_mbid: Some(current.id),
             remaster_hop_count: hops,
             isrcs: isrcs.into_iter().collect(),
-            mb_length_ms: current.length_ms,
-            mb_title: Some(current.title),
         })
     }
 

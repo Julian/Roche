@@ -25,8 +25,9 @@ pub use models::{
 };
 pub use models::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
-    SyncBoardItemRecord, SyncBoardRecord, SyncCollectionMembershipsSnapshot, SyncEntryRecord,
-    SyncFeedSource, SyncMembershipRepairRequest, SyncMembershipRepairResponse,
+    SanitizedSyncEntryFields, SyncBoardItemRecord, SyncBoardRecord,
+    SyncCollectionMembershipsSnapshot, SyncEntryRecord, SyncFeedSource,
+    SyncMembershipRepairRequest, SyncMembershipRepairResponse,
 };
 use sqlx::SqlitePool;
 pub use tombstones::SyncTombstone;

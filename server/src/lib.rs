@@ -463,7 +463,7 @@ impl RocheServer {
         let db = Self::connect_db(cfg).await?;
         let report = import_antennapod::import_antennapod_db(&db, path, dry_run).await?;
         if poll && !dry_run && report.feeds_created > 0 {
-            let service = Self::connect_service(cfg).await?;
+            let service = Self::build_service(db, cfg, runtime, None)?;
             let active_podcasts: Vec<db::Feed> = service
                 .feeds()
                 .list()

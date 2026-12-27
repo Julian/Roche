@@ -2837,16 +2837,14 @@ mod tests {
         );
         let bytes = html.as_bytes();
         let expected_end = html.find("<body>").unwrap();
-        assert_eq!(roche_core::http_body::find_html_head_end(bytes), Some(expected_end));
+        assert_eq!(HeadEndScanner::new().feed(bytes), Some(expected_end));
         assert!(html[..expected_end].contains("https://cdn.example.com/after-script.webp"));
 
         // Incremental 1-byte feeding must produce the exact same split point.
-        let mut scanner = HeadEndScanner::default();
-        let mut incremental = Vec::with_capacity(bytes.len());
+        let mut scanner = HeadEndScanner::new();
         let mut found = None;
         for &b in bytes {
-            incremental.push(b);
-            if let Some(end) = scanner.advance(&incremental) {
+            if let Some(end) = scanner.feed(&[b]) {
                 found = Some(end);
                 break;
             }

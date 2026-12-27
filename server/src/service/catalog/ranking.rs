@@ -220,11 +220,8 @@ impl CatalogService<'_> {
 
     /// Loads ONLY the requested page of a ranked collection via banded SQL pagination, never
     /// hydrating thousands of uncompared rows outside the current page and solving EP ONLY for
-    /// connected components touching this collection.
-    ///
-    /// When `clamp_page` is `true` (Web SSR), out-of-range page numbers clamp to `1..=total_pages`.
-    /// When `clamp_page` is `false` (REST API), requesting `page > total_pages` returns empty rows
-    /// so clients paging until `rows.is_empty()` terminate cleanly.
+    /// connected components touching this collection. Out-of-range page numbers clamp cleanly to
+    /// `1..=total_pages`.
     #[allow(clippy::too_many_lines)]
     pub async fn get_ranked_collection_page(
         &self,
@@ -233,7 +230,6 @@ impl CatalogService<'_> {
         filter: &RankedCollectionFilter<'_>,
         requested_page: usize,
         page_size: usize,
-        clamp_page: bool,
     ) -> Result<RankedCollectionPage, AppError> {
         let safe_page_size = page_size.clamp(1, 2_000);
         let (is_priority, scope_id) = self.repo.resolve_ranking_scope(slug_or_id, want).await?;
@@ -547,8 +543,7 @@ impl CatalogService<'_> {
             + below_candidates.len()
             + unengaged_total_matching;
         let total_pages = total_matching.max(1).div_ceil(safe_page_size);
-        let page_num =
-            if clamp_page { requested_page.clamp(1, total_pages) } else { requested_page.max(1) };
+        let page_num = requested_page.clamp(1, total_pages);
         let start_idx = page_num.saturating_sub(1).saturating_mul(safe_page_size);
         let end_idx = start_idx.saturating_add(safe_page_size).min(total_matching);
 
@@ -733,53 +728,22 @@ impl CatalogService<'_> {
             return Ok((Vec::new(), 0));
         }
 
-        let manual_ids: Vec<String> = want_cols
+        let want_ids: Vec<String> = want_cols
             .iter()
-            .filter(|c| c.role == CollectionRole::Want && !c.is_dynamic() && !c.has_generator)
+            .filter(|c| c.role == CollectionRole::Want)
             .map(|c| c.id.clone())
             .collect();
         let generation = self.ep_cache.map_or(0, EpScoreCache::allocate_generation);
         let mut batched = self
             .repo
-            .load_manual_want_queues_overview_batch(&manual_ids, safe_page_size, sort)
+            .load_manual_want_queues_overview_batch(&want_ids, safe_page_size, sort)
             .await?;
 
         let mut queues = Vec::with_capacity(want_cols.len());
         let mut total_items = 0usize;
-        let empty_filter = RankedCollectionFilter::default();
 
         for col in want_cols {
             if col.role != CollectionRole::Want {
-                continue;
-            }
-            if col.is_dynamic() || col.has_generator {
-                let slug = col.slug.as_deref().unwrap_or(&col.id);
-                if sort == WantQueueSort::Priority {
-                    let page = self
-                        .get_ranked_collection_page(
-                            slug,
-                            true,
-                            &empty_filter,
-                            1,
-                            safe_page_size,
-                            false,
-                        )
-                        .await?;
-                    if !page.view.rows.is_empty() {
-                        total_items = total_items.saturating_add(page.full_total);
-                        queues.push(page.view);
-                    }
-                } else {
-                    let mut view = self.get_ranked_collection(slug, true).await?;
-                    if !view.rows.is_empty() {
-                        let full_total = view.rows.len();
-                        view.collection.member_count = full_total;
-                        sort_ranked_rows(&mut view.rows, sort);
-                        view.rows.truncate(safe_page_size);
-                        total_items = total_items.saturating_add(full_total);
-                        queues.push(view);
-                    }
-                }
                 continue;
             }
 
@@ -1207,24 +1171,6 @@ fn cmp_published_desc(
         .then_with(|| b.published_at.cmp(&a.published_at))
         .then_with(|| b_added.cmp(&a_added))
         .then_with(|| b.id.cmp(&a.id))
-}
-
-fn sort_ranked_rows(rows: &mut [RankedEntryRow], sort: WantQueueSort) {
-    match sort {
-        WantQueueSort::Priority => return,
-        WantQueueSort::AddedDesc => {
-            rows.sort_by(|a, b| cmp_added_desc(&a.entry, a.added_at, &b.entry, b.added_at));
-        }
-        WantQueueSort::PublishedDesc => {
-            rows.sort_by(|a, b| cmp_published_desc(&a.entry, a.added_at, &b.entry, b.added_at));
-        }
-        WantQueueSort::TitleAsc => {
-            rows.sort_by(|a, b| cmp_entry_title_id_ascii(&a.entry, &b.entry));
-        }
-    }
-    for (idx, row) in rows.iter_mut().enumerate() {
-        row.rank = idx + 1;
-    }
 }
 
 fn cmp_stub_title_id_ascii(a: &ComparedMemberStub, b: &ComparedMemberStub) -> std::cmp::Ordering {

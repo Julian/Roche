@@ -24,7 +24,8 @@ use super::{
     MergeContext,
 };
 use crate::db::{
-    ActivityEntityType, BoardRepo, DbResult as Result, query_util::fetch_chunked_scalar_by_ids,
+    ActivityEntityType, BoardRepo, DbResult as Result, boards::BoardItemInsertRow,
+    query_util::fetch_chunked_scalar_by_ids,
 };
 
 #[derive(sqlx::FromRow)]
@@ -451,31 +452,26 @@ impl SyncRepo<'_> {
             && fetched_at == item.fetched_at
             && published_at == item.published_at;
 
-        let url_match_key = roche_core::identity::canonicalize_url_match_key(&item.url);
-        sqlx::query(
-            "INSERT INTO board_items
-             (board_id, external_id, rank, title, url, url_match_key, discussion_url, author,
-              domain, published_at, score, comment_count, summary, self_text_html, metadata_json,
-              fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        BoardRepo::insert_board_item_in_tx(
+            conn,
+            &BoardItemInsertRow {
+                board_id,
+                external_id: ext_id,
+                rank,
+                title: &item.title,
+                url: &item.url,
+                discussion_url: item.discussion_url.as_deref(),
+                author: item.author.as_deref(),
+                domain: item.domain.as_deref(),
+                published_at,
+                score: item.score,
+                comment_count: item.comment_count,
+                summary: item.summary.as_deref(),
+                self_text_html: item.self_text_html.as_deref(),
+                metadata_json: &item.metadata_json,
+                fetched_at,
+            },
         )
-        .bind(board_id)
-        .bind(ext_id)
-        .bind(rank)
-        .bind(&item.title)
-        .bind(&item.url)
-        .bind(url_match_key.as_deref())
-        .bind(item.discussion_url.as_deref())
-        .bind(item.author.as_deref())
-        .bind(item.domain.as_deref())
-        .bind(published_at)
-        .bind(item.score)
-        .bind(item.comment_count)
-        .bind(item.summary.as_deref())
-        .bind(item.self_text_html.as_deref())
-        .bind(&item.metadata_json)
-        .bind(fetched_at)
-        .execute(&mut *conn)
         .await?;
 
         Ok(Some((ext_id.to_owned(), item_exact)))

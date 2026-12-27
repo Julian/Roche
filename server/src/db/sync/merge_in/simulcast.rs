@@ -20,8 +20,9 @@ use super::{
     CleanEchoSkipSet, EchoKeySet, MergeContext,
 };
 use crate::db::{
-    DbResult as Result, EntryKind,
+    DbResult as Result, EntryKind, SimulcastRepo,
     query_util::{fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
+    simulcast::{ENTRY_LINK_WRITE_SQL, FEED_LINK_WRITE_SQL, LinkWriteSql},
 };
 
 struct CachedLink<S> {
@@ -87,8 +88,7 @@ type ResolveLinkFn<S> = fn(Option<&S>, &S, (&str, &str), UtcDateTime) -> (S, boo
 
 struct LinkTableOps<S, O, E> {
     select_sql: &'static str,
-    insert_sql: &'static str,
-    update_sql: &'static str,
+    write_sql: &'static LinkWriteSql,
     echo: fn(&mut CleanEchoSkipSet) -> &mut EchoKeySet<(String, String)>,
     fields: for<'s> fn(&'s S) -> (LinkStatus, O, &'s E, UtcDateTime, &'s str),
     resolve: ResolveLinkFn<S>,
@@ -98,12 +98,7 @@ const FEED_LINK_OPS: LinkTableOps<FeedLinkMergeSnapshot, FeedLinkOrigin, Option<
     LinkTableOps {
         select_sql: "SELECT status, origin, static_video_feed_id, updated_at, hlc, sync_seq
                      FROM feed_links WHERE feed_a_id = ? AND feed_b_id = ?",
-        insert_sql: "INSERT INTO feed_links
-                     (feed_a_id, feed_b_id, status, origin, static_video_feed_id, created_at, updated_at, hlc)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        update_sql: "UPDATE feed_links
-                     SET status = ?, origin = ?, static_video_feed_id = ?, updated_at = ?, hlc = ?
-                     WHERE feed_a_id = ? AND feed_b_id = ?",
+        write_sql: &FEED_LINK_WRITE_SQL,
         echo: |s| &mut s.feed_links,
         fields: |st| (st.status, st.origin, &st.static_video_feed_id, st.updated_at, &st.hlc),
         resolve: |ex, inc, (a, b), now| {
@@ -116,12 +111,7 @@ const ENTRY_LINK_OPS: LinkTableOps<EntryLinkMergeSnapshot, EntryLinkOrigin, Opti
     LinkTableOps {
         select_sql: "SELECT status, origin, confidence, updated_at, hlc, sync_seq
                      FROM entry_links WHERE entry_a_id = ? AND entry_b_id = ?",
-        insert_sql: "INSERT INTO entry_links
-                     (entry_a_id, entry_b_id, status, origin, confidence, created_at, updated_at, hlc)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        update_sql: "UPDATE entry_links
-                     SET status = ?, origin = ?, confidence = ?, updated_at = ?, hlc = ?
-                     WHERE entry_a_id = ? AND entry_b_id = ?",
+        write_sql: &ENTRY_LINK_WRITE_SQL,
         echo: |s| &mut s.entry_links,
         fields: |st| (st.status, st.origin, &st.confidence, st.updated_at, &st.hlc),
         resolve: |ex, inc, _, now| {
@@ -247,30 +237,14 @@ where
     };
 
     let (status, origin, extra, updated_at, hlc) = (ops.fields)(&state);
-    if let Some(created_at) = write_created {
-        sqlx::query(ops.insert_sql)
-            .bind(&incoming.key.0)
-            .bind(&incoming.key.1)
-            .bind(status)
-            .bind(origin)
-            .bind(extra)
-            .bind(created_at)
-            .bind(updated_at)
-            .bind(hlc)
-            .execute(&mut *conn)
-            .await?;
-    } else {
-        sqlx::query(ops.update_sql)
-            .bind(status)
-            .bind(origin)
-            .bind(extra)
-            .bind(updated_at)
-            .bind(hlc)
-            .bind(&incoming.key.0)
-            .bind(&incoming.key.1)
-            .execute(&mut *conn)
-            .await?;
-    }
+    SimulcastRepo::write_link_row_in_tx(
+        conn,
+        ops.write_sql,
+        (&incoming.key.0, &incoming.key.1),
+        write_created,
+        (status, origin, extra, updated_at, hlc),
+    )
+    .await?;
 
     let is_clean = incoming.input_exact
         && (write_created.is_some() || incoming_won)
