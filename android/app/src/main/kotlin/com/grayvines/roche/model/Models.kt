@@ -345,16 +345,6 @@ data class InboxEntry(
             thumbnailUrl?.trim()?.takeIf { it.isNotBlank() && !isNonThumbnailUrl(it) }
                 ?: extractFirstImageUrlFromHtml(contentHtml, baseUrl = url)
 
-    val showsThumbnailPreview: Boolean
-        get() =
-            when (contentType) {
-                ContentType.ARTICLE ->
-                    !thumbnailMediaId.isNullOrBlank() || !effectiveThumbnailUrl.isNullOrBlank()
-                ContentType.PDF,
-                ContentType.VIDEO,
-                ContentType.AUDIO -> true
-            }
-
     val formattedPublishedLabel: String
         get() = formatRelativeTimestamp(publishedAt ?: createdAt)
 

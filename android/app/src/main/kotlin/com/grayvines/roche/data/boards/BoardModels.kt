@@ -185,7 +185,6 @@ data class BoardItemView(
     val linkedInboxState: String? = null,
     val linkedReadProgress: Double = 0.0,
     val isDismissedInFeed: Boolean = false,
-    val isEphemeralPageItem: Boolean = false,
 ) {
     val isInFeed: Boolean
         get() = !linkedFeedId.isNullOrBlank()
@@ -259,7 +258,6 @@ data class BoardPromoteResult(
     val entryId: String,
     val action: BoardPromoteAction,
     val title: String,
-    val wasExistingEntry: Boolean,
     val queueTitle: String? = null,
 )
 

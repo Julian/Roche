@@ -101,7 +101,7 @@ class PodcastMetadataAndChaptersTest {
     }
 
     @Test
-    internal fun `sanitizePodcastMetadataJson strips malicious URLs control chars and negative counts`() {
+    internal fun `sanitizePodcastMetadataObject strips malicious URLs control chars and negative counts`() {
         val raw =
             listOf(
                     """{"discussions":[{"url":"https://news.ycombinator.com/item?id=1"}],""",
@@ -115,8 +115,7 @@ class PodcastMetadataAndChaptersTest {
                     """"chapters":[{"title":"Safe","start_ms":1000,"link":"http://169.254.169.254/meta","image_url":"https://cdn.example.com/ch.jpg"}]}""",
                 )
                 .joinToString("")
-        val clean = sanitizePodcastMetadataJson(raw)!!
-        val obj = coreJson.parseToJsonElement(clean) as JsonObject
+        val obj = sanitizePodcastMetadataObject(coreJson.parseToJsonElement(raw) as JsonObject)!!
         assertTrue("discussions" in obj)
         assertFalse("video_url" in obj)
         assertFalse("podcastindex_chapter_url" in obj)

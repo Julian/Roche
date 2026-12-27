@@ -301,19 +301,20 @@ class DataSyncRemediationTest {
             assertEquals(MAX_HLC_WALL_MS, ticked.wallMs)
             assertEquals(MAX_HLC_COUNTER, ticked.counter)
 
-            // Concurrent PersistedHlcClock.tick calls emit strictly unique values with device
+            // Concurrent PersistedHlcClock.tickInTx calls emit strictly unique values with device
             // peerId
             val dao = database.dao()
             val emitted = coroutineScope {
                 (1..20)
                     .map {
                         async(Dispatchers.Default) {
-                            PersistedHlcClock.tick(
-                                dao = dao,
-                                writeLock = database.writeLock,
-                                nodeId = "android-device-99",
-                                nowMs = nowMs,
-                            )
+                            database.inWriteTx {
+                                PersistedHlcClock.tickInTx(
+                                    dao = dao,
+                                    nodeId = "android-device-99",
+                                    nowMs = nowMs,
+                                )
+                            }
                         }
                     }
                     .awaitAll()
@@ -662,13 +663,9 @@ class DataSyncRemediationTest {
             val dao = database.dao()
             val baseMs = 1_700_000_000_000L
             val futureMs = baseMs + 60_000L
-            val beforeHlc =
-                PersistedHlcClock.tick(
-                    dao,
-                    database.writeLock,
-                    nodeId = "android-tx-1",
-                    nowMs = baseMs,
-                )
+            val beforeHlc = database.inWriteTx {
+                PersistedHlcClock.tickInTx(dao, nodeId = "android-tx-1", nowMs = baseMs)
+            }
             assertEquals(beforeHlc, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
 
             val failure = runCatching {
@@ -683,13 +680,9 @@ class DataSyncRemediationTest {
             assertTrue(failure is IllegalStateException)
             assertEquals(beforeHlc, dao.getLocalSyncFlag(FLAG_LOCAL_HLC))
 
-            val nextAfterRollback =
-                PersistedHlcClock.tick(
-                    dao,
-                    database.writeLock,
-                    nodeId = "android-tx-1",
-                    nowMs = baseMs,
-                )
+            val nextAfterRollback = database.inWriteTx {
+                PersistedHlcClock.tickInTx(dao, nodeId = "android-tx-1", nowMs = baseMs)
+            }
             val parsedNext = HlcTimestamp.parse(nextAfterRollback)!!
             assertEquals(baseMs, parsedNext.wallMs)
             assertEquals(1, parsedNext.counter)

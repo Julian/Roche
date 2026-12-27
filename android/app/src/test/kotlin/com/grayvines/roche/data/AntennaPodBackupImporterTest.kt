@@ -85,7 +85,6 @@ class AntennaPodBackupImporterTest {
 
                 val preview =
                     previewAntennaPodBackup(env.database, backupFile, nowMs = FIXED_NOW_MS)
-                assertTrue(preview.dryRun)
                 assertEquals(entriesBeforeDryRun, dao.getAllEntries().size)
                 assertEquals(4, preview.feedsCreated)
                 assertEquals(0, preview.feedsMatched)
@@ -105,8 +104,7 @@ class AntennaPodBackupImporterTest {
                             nowMs = FIXED_NOW_MS,
                         )
                         .report
-                assertFalse(committed.dryRun)
-                assertEquals(preview.copy(dryRun = false), committed)
+                assertEquals(preview, committed)
 
                 // Verify Feed 1 all 9 podcast settings + custom_title
                 val techFeedId = deterministicFeedId("https://tech.example.com/feed.xml")

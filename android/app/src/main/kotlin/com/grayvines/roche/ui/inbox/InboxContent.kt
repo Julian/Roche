@@ -74,7 +74,6 @@ import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.cursorForFeed
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
@@ -82,7 +81,6 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.model.ViewModeConfig
-import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.resolveInboxAspectBucket
 import com.grayvines.roche.model.resolveInboxDefaultViewConfig
 import com.grayvines.roche.model.resolveInboxViewModeScopeKey
@@ -114,6 +112,7 @@ import com.grayvines.roche.ui.components.SINGLE_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
@@ -155,14 +154,6 @@ internal fun resolveInboxRowLayout(
         showTrailingArchiveButton =
             showArchiveButtonOverride ?: (!isCompactWidth || !swipeToArchiveEnabled),
     )
-
-private data class InboxViewModePresentation(
-    val scopeKey: String?,
-    val aspectBucket: CoverAspectBucket,
-    val defaultConfig: ViewModeConfig,
-    val config: ViewModeConfig,
-    val savedOverride: ViewModeOverride?,
-)
 
 @Composable
 fun InboxTabContent(
@@ -242,7 +233,7 @@ private fun rememberInboxViewModePresentation(
     state: InboxUiState,
     selectedFeedId: String?,
     selectedTag: String?,
-): InboxViewModePresentation {
+): ViewModePresentation {
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     return remember(
         selectedFeedId,
@@ -257,13 +248,12 @@ private fun rememberInboxViewModePresentation(
             resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
         val defaultConfig =
             resolveInboxDefaultViewConfig(selectedFeed?.feedType, state.activeFormatFilter)
-        val savedOverride = state.settings.viewModeOverrides[scopeKey]
-        InboxViewModePresentation(
+        ViewModePresentation(
             scopeKey = scopeKey,
             aspectBucket = aspectBucket,
             defaultConfig = defaultConfig,
-            config = resolveViewModeConfig(defaultConfig, savedOverride),
-            savedOverride = savedOverride,
+            config =
+                resolveViewModeConfig(defaultConfig, state.settings.viewModeOverrides[scopeKey]),
         )
     }
 }
@@ -900,7 +890,7 @@ private fun InboxHeaderSection(
     selectedTag: String?,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
-    viewModePresentation: InboxViewModePresentation,
+    viewModePresentation: ViewModePresentation,
     onToggleFilterDrawer: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
@@ -1082,7 +1072,7 @@ private fun InboxHeaderActions(
     dismissSummary: InboxBatchDismissSummary,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
-    viewModePresentation: InboxViewModePresentation,
+    viewModePresentation: ViewModePresentation,
     onToggleFilterDrawer: () -> Unit,
     onOpenFeedSettings: (() -> Unit)? = null,
     onRequestBatchDismiss: (Int?) -> Unit,
@@ -1104,17 +1094,20 @@ private fun InboxHeaderActions(
                     onClick = onToggleFilterDrawer,
                     modifier = Modifier.testTag("inbox_tag_filter_btn"),
                 )
-                viewModePresentation.scopeKey?.let { key ->
-                    ViewModeMenuButton(
-                        config = viewModePresentation.config,
-                        defaultConfig = viewModePresentation.defaultConfig,
-                        aspectBucket = viewModePresentation.aspectBucket,
-                        onViewModeChange = { change ->
-                            onAction(MainAction.UpdateViewMode(scopeKey = key, change = change))
-                        },
-                        testTagPrefix = "inbox_view_mode",
-                    )
-                }
+                ViewModeMenuButton(
+                    config = viewModePresentation.config,
+                    defaultConfig = viewModePresentation.defaultConfig,
+                    aspectBucket = viewModePresentation.aspectBucket,
+                    onViewModeChange = { change ->
+                        onAction(
+                            MainAction.UpdateViewMode(
+                                scopeKey = viewModePresentation.scopeKey,
+                                change = change,
+                            )
+                        )
+                    },
+                    testTagPrefix = "inbox_view_mode",
+                )
             }
             InboxHeaderActionSlot.FEED_SETTINGS -> {
                 InboxScopedFeedSettingsButton(onClick = requireNotNull(onOpenFeedSettings))

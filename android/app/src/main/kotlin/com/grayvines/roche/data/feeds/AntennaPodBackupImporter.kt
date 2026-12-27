@@ -41,7 +41,6 @@ import uniffi.roche_core_ffi.antennapodMergeFeedSettings
 import uniffi.roche_core_ffi.antennapodMergeQueueOrder
 
 data class AntennaPodImportReport(
-    val dryRun: Boolean,
     val feedsCreated: Int = 0,
     val feedsMatched: Int = 0,
     val feedsUpdated: Int = 0,
@@ -58,7 +57,6 @@ data class AntennaPodImportReport(
 )
 
 internal class AntennaPodReportAccumulator(
-    private val dryRun: Boolean,
     val feedsSkipped: Int,
     val episodesSkipped: Int,
     initialWarnings: List<String>,
@@ -88,7 +86,6 @@ internal class AntennaPodReportAccumulator(
 
     fun build(): AntennaPodImportReport =
         AntennaPodImportReport(
-            dryRun = dryRun,
             feedsCreated = feedsCreated,
             feedsMatched = feedsMatched,
             feedsUpdated = feedsUpdated,
@@ -163,7 +160,7 @@ private suspend fun executeAntennaPodImport(
     val nowIso = epochMsToUtcIso(nowMs)
     return try {
         database.inWriteTx {
-            val outcome = runImportInTx(dao, prepared, nowIso, nodeId, dryRun)
+            val outcome = runImportInTx(dao, prepared, nowIso, nodeId)
             if (dryRun) {
                 throw DryRunRollbackException(outcome.report)
             }
@@ -179,11 +176,9 @@ private suspend fun runImportInTx(
     prepared: PreparedAntennaPodImport,
     nowIso: String,
     nodeId: String,
-    dryRun: Boolean,
 ): AntennaPodCommitOutcome {
     val acc =
         AntennaPodReportAccumulator(
-            dryRun = dryRun,
             feedsSkipped = prepared.feedsSkipped,
             episodesSkipped = prepared.episodesSkipped,
             initialWarnings = prepared.warnings,

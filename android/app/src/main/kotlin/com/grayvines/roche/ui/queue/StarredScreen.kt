@@ -45,7 +45,6 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
@@ -65,6 +64,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
@@ -221,7 +221,7 @@ fun StarredTabContent(
 @Composable
 private fun StarredTabScaffold(
     presentation: StarredTabPresentation,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     state: StarredUiState,
     listState: LazyListState,
     gridState: LazyGridState,
@@ -289,7 +289,7 @@ private fun StarredTabScaffold(
 @Composable
 private fun StarredHeaderSlot(
     presentation: StarredTabPresentation,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     state: StarredUiState,
     hasFilters: Boolean,
     showFilterDrawer: Boolean,
@@ -316,7 +316,7 @@ private fun StarredHeaderSlot(
 @Composable
 private fun StarredTabBodySlot(
     presentation: StarredTabPresentation,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     state: StarredUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
@@ -408,7 +408,7 @@ private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
     canRankInStars: Boolean,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     state: StarredUiState,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
@@ -498,7 +498,7 @@ private fun StarredListHeaderBar(
     hasFilters: Boolean,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     onToggleFilterDrawer: () -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
     onAction: (MainAction) -> Unit,

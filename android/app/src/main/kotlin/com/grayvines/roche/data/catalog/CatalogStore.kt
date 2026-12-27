@@ -62,9 +62,6 @@ internal constructor(
     override val writeLock: DbWriteLock
         get() = database.writeLock
 
-    private val mutationMutex: DbWriteLock
-        get() = database.writeLock
-
     private val snapshotCacheMutex = Mutex()
     private val globalTiersLock = Any()
     internal val epScoreCache = EpScoreCache(writeLock = database.writeLock)
@@ -339,7 +336,7 @@ internal constructor(
         block: suspend () -> T,
     ): T =
         withContext(dispatchers.default) {
-            val result = mutationMutex.withLock {
+            val result = writeLock.withLock {
                 ensureSystemSeeded()
                 block()
             }
@@ -1330,7 +1327,7 @@ internal constructor(
 
     internal suspend fun <T> withLockedDao(block: suspend (RocheDao) -> T): T =
         withContext(dispatchers.default) {
-            mutationMutex.withLock {
+            writeLock.withLock {
                 ensureSystemSeeded()
                 block(dao)
             }

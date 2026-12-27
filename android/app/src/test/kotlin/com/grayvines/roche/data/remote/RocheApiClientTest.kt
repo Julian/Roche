@@ -649,7 +649,7 @@ class RocheApiClientTest {
                         """{"type":"urn:roche:problem:ambiguous-lookup","title":"Ambiguous","status":409,"detail":"Multiple matches","candidates":["entry-a","entry-b"]}""",
                     statusCode = TEST_HTTP_409,
                 )
-            assertEquals(RocheProblemTypes.AMBIGUOUS_LOOKUP, ambiguous.problemType)
+            assertEquals("urn:roche:problem:ambiguous-lookup", ambiguous.problemType)
             assertEquals(listOf("entry-a", "entry-b"), ambiguous.candidates)
         }
 

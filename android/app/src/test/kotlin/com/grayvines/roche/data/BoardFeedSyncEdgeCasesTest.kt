@@ -518,7 +518,6 @@ class BoardFeedSyncEdgeCasesTest {
             linkedInboxState = "unread",
             linkedReadProgress = 0.0,
             isDismissedInFeed = false,
-            isEphemeralPageItem = true,
         )
 
     private fun sampleRow(

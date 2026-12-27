@@ -135,13 +135,13 @@ class BatchDismissSafetyAndPerformanceTest {
                 // protected counts (including 1-hop linked sibling protection on FEED_YT).
                 val feedModal = loadFeedContextModalDataFromDao(dao, FEED_MAIN)
                 assertEquals(7, feedModal.feed?.unreadCount)
-                assertEquals(3, feedModal.dismissibleUnreadCount)
-                assertEquals(4, feedModal.protectedUnreadCount)
+                assertEquals(3, feedModal.batchDismissSummary?.dismissibleCount)
+                assertEquals(4, feedModal.batchDismissSummary?.protectedCount)
 
                 val ytModal = loadFeedContextModalDataFromDao(dao, FEED_YT)
                 assertEquals(3, ytModal.feed?.unreadCount)
-                assertEquals(0, ytModal.dismissibleUnreadCount)
-                assertEquals(3, ytModal.protectedUnreadCount)
+                assertEquals(0, ytModal.batchDismissSummary?.dismissibleCount)
+                assertEquals(3, ytModal.batchDismissSummary?.protectedCount)
                 assertTrue(
                     findMatchingUnreadIdsInDao(
                             dao = dao,

@@ -35,11 +35,11 @@ import com.grayvines.roche.data.remote.SyncBoardItemStateDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.remote.buildPeerSyncRequestPayload
 import com.grayvines.roche.data.remote.parsePeerSyncResponseJson
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.TrackedOutgoingSyncBatch
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.shouldPeerPollBoard
 import com.grayvines.roche.data.sync.stripEntriesFor413Retry
 import com.grayvines.roche.model.BoardAdapterType
 import java.io.File
@@ -141,7 +141,6 @@ class BoardSyncAndStorageTest {
             val livePage =
                 repo.boards.fetchLiveBoardPage(created.id, offset = 3, limit = 2).getOrThrow()
             assertEquals(listOf("1004"), livePage.items.map { it.externalId })
-            assertTrue(livePage.items.single().isEphemeralPageItem)
             assertFalse(livePage.hasMore)
         } finally {
             env.close()
@@ -163,7 +162,6 @@ class BoardSyncAndStorageTest {
                     repo.boards
                         .promoteBoardItem(created.id, "1001", BoardPromoteAction.QUEUE)
                         .getOrThrow()
-                assertFalse(queuePromote.wasExistingEntry)
                 assertEquals(
                     deterministicItemId(null, "https://blog.example.com/deep"),
                     queuePromote.entryId,
@@ -190,7 +188,6 @@ class BoardSyncAndStorageTest {
                     repo.boards
                         .promoteBoardItem(created.id, "1001", BoardPromoteAction.STAR)
                         .getOrThrow()
-                assertTrue(starPromote.wasExistingEntry)
                 assertEquals(queuePromote.entryId, starPromote.entryId)
                 verifyArxivCanonicalDedupPromote(repo, dao, created.id)
             } finally {
@@ -222,7 +219,6 @@ class BoardSyncAndStorageTest {
                     notes = "Classic transformer paper",
                 )
                 .getOrThrow()
-        assertTrue(finishArxiv.wasExistingEntry)
         assertEquals(arxivView.linkedEntryId, finishArxiv.entryId)
         val finishedView =
             repo.domainStreams.boards.first().boardItems.getValue(boardId).first {
@@ -299,7 +295,7 @@ class BoardSyncAndStorageTest {
     }
 
     @Test
-    fun `shouldPeerPollBoard enforces HRW single winner phase schedule and rescue rules`() {
+    fun `PeerPollDecisionCache shouldPollBoard enforces HRW single winner phase schedule and rescue rules`() {
         val board =
             BoardEntity(
                 id = deterministicBoardId("hacker_news", "top"),
@@ -319,14 +315,25 @@ class BoardSyncAndStorageTest {
                 PeerNodeDto("android-1", "Pixel", "wifi", 1.0, "2026-11-23T18:59:30Z"),
                 PeerNodeDto("android-2", "Tablet", "wifi", 1.0, "2026-11-23T18:59:30Z"),
             )
+        val cachesByPeer = peers.associate { it.peerId to PeerPollDecisionCache(it.peerId, peers) }
 
-        assertFalse(shouldPeerPollBoard("android-1", peers, board.copy(isActive = false), nowSecs))
-        val winners = peers.filter { shouldPeerPollBoard(it.peerId, peers, board, nowSecs) }
+        assertFalse(
+            cachesByPeer
+                .getValue("android-1")
+                .shouldPollBoard(peers, board.copy(isActive = false), nowSecs)
+        )
+        val winners = peers.filter {
+            cachesByPeer.getValue(it.peerId).shouldPollBoard(peers, board, nowSecs)
+        }
         assertEquals(1, winners.size)
 
         val recentlyPolled =
             board.copy(lastPolledAt = "2026-11-23T18:59:00Z", lastPolledBy = "server")
-        assertTrue(peers.none { shouldPeerPollBoard(it.peerId, peers, recentlyPolled, nowSecs) })
+        assertTrue(
+            peers.none {
+                cachesByPeer.getValue(it.peerId).shouldPollBoard(peers, recentlyPolled, nowSecs)
+            }
+        )
 
         val failedOnce =
             recentlyPolled.copy(
@@ -336,7 +343,7 @@ class BoardSyncAndStorageTest {
             )
         assertTrue(
             listOf("android-1", "android-2").any {
-                shouldPeerPollBoard(it, peers, failedOnce, nowSecs)
+                cachesByPeer.getValue(it).shouldPollBoard(peers, failedOnce, nowSecs)
             }
         )
     }

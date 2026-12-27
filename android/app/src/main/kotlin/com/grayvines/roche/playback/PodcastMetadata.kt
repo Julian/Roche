@@ -9,7 +9,6 @@ internal data class PodcastEpisodeMetadataPatch(
     val podcastIndexChapterUrl: String? = null,
     val podcastIndexTranscriptUrl: String? = null,
     val podcastIndexTranscriptType: String? = null,
-    val playedDurationMs: Long? = null,
     val enclosureMimeType: String? = null,
     val enclosureFileSize: Long? = null,
     val videoUrl: String? = null,
@@ -20,7 +19,6 @@ internal data class PodcastEpisodeMetadataPatch(
                 podcastIndexChapterUrl.isNullOrBlank() &&
                 podcastIndexTranscriptUrl.isNullOrBlank() &&
                 podcastIndexTranscriptType.isNullOrBlank() &&
-                playedDurationMs == null &&
                 enclosureMimeType.isNullOrBlank() &&
                 enclosureFileSize == null &&
                 videoUrl.isNullOrBlank()

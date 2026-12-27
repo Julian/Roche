@@ -89,7 +89,6 @@ internal class ReaderPipelineAndMediaTest {
         assertEquals(listOf(0), doc.orderedHeadingBlockIndices)
 
         val heading = doc.blocks[0] as ArticleBlock.Heading
-        assertEquals("Using cargo & x", heading.plainText)
         assertTrue("<tt>cargo</tt>" in heading.html)
         assertTrue("<em>x</em>" in heading.html)
         assertFalse("<code" in heading.html)

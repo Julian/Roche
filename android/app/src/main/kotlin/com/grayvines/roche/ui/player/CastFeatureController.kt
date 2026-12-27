@@ -3,9 +3,8 @@ package com.grayvines.roche.ui.player
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
-import com.grayvines.roche.playback.smarttube.VideoTapDestination
-import com.grayvines.roche.playback.smarttube.resolveVideoTapDestination
 import com.grayvines.roche.playback.smarttube.sanitizeSmartTubeError
+import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.shell.MainAction
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -126,24 +125,21 @@ internal class CastFeatureController(
         val controller = smartTubeController
         val isConnected = controller?.isConnected == true
         val request = if (isConnected) hydrateVideoRequest(rawRequest) else rawRequest
-        when (resolveVideoTapDestination(isConnected, request)) {
-            is VideoTapDestination.CastToSmartTube -> {
-                val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
-                controller
-                    ?.castVideo(request)
-                    ?.onSuccess { applied ->
-                        if (applied) {
-                            onPauseLocalAudio()
-                            showStatusMessage("Casting to $tvName")
-                        }
+        if (shouldCastVideoToSmartTube(isConnected, request.url)) {
+            val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
+            controller
+                ?.castVideo(request)
+                ?.onSuccess { applied ->
+                    if (applied) {
+                        onPauseLocalAudio()
+                        showStatusMessage("Casting to $tvName")
                     }
-                    ?.onFailure { err ->
-                        showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
-                    }
-            }
-            is VideoTapDestination.OpenExternal -> {
-                externalEffects.trySend(VideoLaunchEffect.OpenExternalUrl(action.url))
-            }
+                }
+                ?.onFailure { err ->
+                    showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
+                }
+        } else {
+            externalEffects.trySend(VideoLaunchEffect.OpenExternalUrl(action.url))
         }
     }
 

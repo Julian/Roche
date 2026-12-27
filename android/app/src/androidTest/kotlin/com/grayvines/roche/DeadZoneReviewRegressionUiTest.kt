@@ -70,7 +70,6 @@ class DeadZoneReviewRegressionUiTest {
         val bookDraw =
             CollectionDrawSnapshot(
                 collectionId = "col-books",
-                collectionSlug = "great_books",
                 collectionTitle = "Great Books",
                 entryId = "book-1",
                 kind = EntryKind.BOOK,
@@ -80,7 +79,6 @@ class DeadZoneReviewRegressionUiTest {
                 tags = listOf("sci-fi"),
                 drawNumber = 3,
                 totalCount = 100,
-                remainingCount = 97,
             )
         var resolving by mutableStateOf(false)
         val musicDraw =
@@ -132,7 +130,6 @@ class DeadZoneReviewRegressionUiTest {
         val blankDraw =
             CollectionDrawSnapshot(
                 collectionId = "col-misc",
-                collectionSlug = "misc",
                 collectionTitle = "Misc Canon",
                 entryId = "item-1",
                 kind = EntryKind.BOOK,
@@ -142,12 +139,10 @@ class DeadZoneReviewRegressionUiTest {
                 tags = emptyList(),
                 drawNumber = 1,
                 totalCount = 10,
-                remainingCount = 9,
             )
         val activeGen =
             CollectionGeneratorState(
                 collectionId = "col-misc",
-                collectionSlug = "misc",
                 collectionTitle = "Misc Canon",
                 enabled = true,
                 currentDraw = blankDraw,
@@ -443,13 +438,11 @@ class DeadZoneReviewRegressionUiTest {
     ): CollectionGeneratorState =
         CollectionGeneratorState(
             collectionId = id,
-            collectionSlug = id,
             collectionTitle = collectionTitle,
             enabled = true,
             currentDraw =
                 CollectionDrawSnapshot(
                     collectionId = id,
-                    collectionSlug = id,
                     collectionTitle = collectionTitle,
                     entryId = "entry-$id",
                     title = title,
@@ -457,7 +450,6 @@ class DeadZoneReviewRegressionUiTest {
                     releaseDate = "1979",
                     drawNumber = 1,
                     totalCount = 100,
-                    remainingCount = 99,
                 ),
             consumedCount = 1,
             abandonedCount = 0,

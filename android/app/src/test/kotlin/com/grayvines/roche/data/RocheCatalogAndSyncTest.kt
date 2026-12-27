@@ -36,11 +36,11 @@ import com.grayvines.roche.data.remote.buildPeerSyncRequestPayload
 import com.grayvines.roche.data.remote.parsePeerSyncResponseJson
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.FLAG_LOCAL_THROUGHPUT_WEIGHT
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.pollCooperativeFeedsOnDevice
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.shouldPeerPollFeed
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -712,7 +712,7 @@ class RocheCatalogAndSyncTest {
                     config = PeerSyncRequestConfig(peerId = "peer-android", deviceName = "Pixel"),
                 )
             // Simulate concurrent user edit while sync request is in flight (newer HLC)
-            val newerHlc = PersistedHlcClock.tick(dao, database.writeLock, "peer-android")
+            val newerHlc = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "peer-android") }
             dao.upsertEntry(
                 dao.getEntryById(entryId)!!.copy(
                     title = "Concurrent Newer Title",
@@ -1264,8 +1264,10 @@ class RocheCatalogAndSyncTest {
                 isActive = true,
             )
         val oneMinLater = Instant.ofEpochSecond(slotStart + 60L)
-        assertFalse(shouldPeerPollFeed("server", peers, failedOnce, oneMinLater))
-        assertTrue(shouldPeerPollFeed("android-1", peers, failedOnce, oneMinLater))
+        val serverCache = PeerPollDecisionCache("server", peers)
+        val androidCache = PeerPollDecisionCache("android-1", peers)
+        assertFalse(serverCache.shouldPollFeed(peers, failedOnce, oneMinLater))
+        assertTrue(androidCache.shouldPollFeed(peers, failedOnce, oneMinLater))
 
         val failedOnceItem =
             FeedItem(
@@ -1291,8 +1293,8 @@ class RocheCatalogAndSyncTest {
                 consecutiveFailures = 2,
             )
         val twoMinsLater = Instant.ofEpochSecond(slotStart + 120L)
-        assertFalse(shouldPeerPollFeed("server", peers, failedTwice, twoMinsLater))
-        assertFalse(shouldPeerPollFeed("android-1", peers, failedTwice, twoMinsLater))
+        assertFalse(serverCache.shouldPollFeed(peers, failedTwice, twoMinsLater))
+        assertFalse(androidCache.shouldPollFeed(peers, failedTwice, twoMinsLater))
         assertFalse(
             failedOnceItem
                 .copy(lastErrorBy = "android-1", consecutiveFailures = 2)
@@ -1302,16 +1304,14 @@ class RocheCatalogAndSyncTest {
         // During the 2-hour backoff window neither peer polls; once backoff + 1 full interval has
         // definitely elapsed (> 3h), any peer can rescue the overdue feed.
         assertFalse(
-            shouldPeerPollFeed(
-                "server",
+            serverCache.shouldPollFeed(
                 peers,
                 failedTwice,
                 Instant.ofEpochSecond(slotStart + 3_660L),
             )
         )
         assertTrue(
-            shouldPeerPollFeed(
-                "server",
+            serverCache.shouldPollFeed(
                 peers,
                 failedTwice,
                 Instant.ofEpochSecond(slotStart + 11_000L),

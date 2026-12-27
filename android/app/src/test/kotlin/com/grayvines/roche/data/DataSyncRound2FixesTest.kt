@@ -207,7 +207,7 @@ class DataSyncRound2FixesTest {
         val storedHlc = HlcTimestamp.parse(dao.getEntryById("entry-drift")!!.hlc)!!
         assertEquals(0, storedHlc.counter)
         assertTrue(storedHlc.wallMs <= System.currentTimeMillis() + MAX_CLOCK_DRIFT_MS + 1_000L)
-        val localNext = PersistedHlcClock.tick(dao, database.writeLock, "android-peer-1")
+        val localNext = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "android-peer-1") }
         assertTrue(localNext > storedHlc.encode())
     }
 
@@ -518,7 +518,7 @@ class DataSyncRound2FixesTest {
             val poisonId = "entry-poison"
             val okIds = listOf("entry-ok-1", "entry-ok-2", "entry-ok-3")
             for (id in listOf(poisonId) + okIds) {
-                val hlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
+                val hlc = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "android-test") }
                 dao.upsertEntry(
                     EntryEntity(
                         id = id,
@@ -533,7 +533,7 @@ class DataSyncRound2FixesTest {
                     )
                 )
             }
-            val edgeHlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
+            val edgeHlc = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "android-test") }
             dao.upsertCollectionEntry(
                 CollectionEntryEntity(
                     collectionId = listId,
@@ -1110,7 +1110,7 @@ class DataSyncRound2FixesTest {
             val nowIso = "2026-11-19T12:00:00Z"
             val entryIds = (0 until 8).map { "entry-maxbytes-$it" }
             for ((idx, id) in entryIds.withIndex()) {
-                val hlc = PersistedHlcClock.tick(dao, database.writeLock, "android-test")
+                val hlc = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "android-test") }
                 dao.upsertEntry(
                     EntryEntity(
                         id = id,

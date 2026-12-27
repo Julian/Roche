@@ -70,13 +70,6 @@ internal fun extractArxivIdFromText(text: String): String? = docExtractArxivIdFr
 internal fun isPlaceholderEntryTitle(title: String, url: String?): Boolean =
     docIsPlaceholderEntryTitle(title, url)
 
-internal fun parsePdfDate(raw: String): ParsedPublicationDate? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return null
-    val prefixed = if (trimmed.startsWith("D:", ignoreCase = true)) trimmed else "D:$trimmed"
-    return parsePublicationDateStr(prefixed)
-}
-
 internal fun parsePublicationDateStr(raw: String): ParsedPublicationDate? =
     docParsePublicationDate(raw)?.toDomain()
 

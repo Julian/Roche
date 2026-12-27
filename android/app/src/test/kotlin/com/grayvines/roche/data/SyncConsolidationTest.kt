@@ -36,11 +36,9 @@ import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
-import com.grayvines.roche.data.sync.PollTelemetrySnapshot
 import com.grayvines.roche.data.sync.SyncTransactionContext
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.foldMergedDuplicateInDao
-import com.grayvines.roche.data.sync.mergeSameSourcePollTelemetry
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
@@ -55,6 +53,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
+import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
 
 private const val SYNC_CONSOL_NOW_ISO = "2026-11-26T12:00:00Z"
 private const val SYNC_CONSOL_PEER = "peer-android"
@@ -240,9 +240,10 @@ class SyncConsolidationTest {
         }
 
     @Test
-    fun `mergeSameSourcePollTelemetry normalizes timestamps handles unarchive and respects newer polls`() {
+    fun `crdtResolveMergedPollTelemetry normalizes timestamps handles unarchive and respects newer polls`() {
+        val nowMs = System.currentTimeMillis()
         val existing =
-            PollTelemetrySnapshot(
+            FfiPollTelemetrySnapshot(
                 lastPolledAt = " 2026-11-26T10:00:00Z ",
                 lastPolledBy = " peer-a ",
                 lastError = "timeout",
@@ -250,7 +251,7 @@ class SyncConsolidationTest {
                 consecutiveFailures = 3,
             )
         val incomingUnarchive =
-            PollTelemetrySnapshot(
+            FfiPollTelemetrySnapshot(
                 lastPolledAt = "   ",
                 lastPolledBy = "",
                 lastError = "  ",
@@ -258,12 +259,13 @@ class SyncConsolidationTest {
                 consecutiveFailures = 2,
             )
         val unarchived =
-            mergeSameSourcePollTelemetry(
+            crdtResolveMergedPollTelemetry(
                 existing = existing,
                 incoming = incomingUnarchive,
+                nowMs = nowMs,
                 configWins = true,
-                existingIsActive = false,
-                incomingIsActive = true,
+                urlChanged = false,
+                unarchived = true,
             )
         assertEquals("2026-11-26T10:00:00Z", unarchived.lastPolledAt)
         assertEquals("peer-a", unarchived.lastPolledBy)
@@ -271,7 +273,7 @@ class SyncConsolidationTest {
         assertEquals(0, unarchived.consecutiveFailures)
 
         val newerIncoming =
-            PollTelemetrySnapshot(
+            FfiPollTelemetrySnapshot(
                 lastPolledAt = "2026-11-26T11:00:00Z",
                 lastPolledBy = "peer-b",
                 lastError = "  ",
@@ -279,12 +281,13 @@ class SyncConsolidationTest {
                 consecutiveFailures = 1,
             )
         val merged =
-            mergeSameSourcePollTelemetry(
+            crdtResolveMergedPollTelemetry(
                 existing = existing,
                 incoming = newerIncoming,
+                nowMs = nowMs,
                 configWins = false,
-                existingIsActive = true,
-                incomingIsActive = true,
+                urlChanged = false,
+                unarchived = false,
             )
         assertEquals("2026-11-26T11:00:00Z", merged.lastPolledAt)
         assertEquals("peer-b", merged.lastPolledBy)

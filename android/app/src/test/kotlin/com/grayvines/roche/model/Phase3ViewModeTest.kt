@@ -10,7 +10,6 @@ import com.grayvines.roche.data.catalog.DiaryKindFilter
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
-import com.grayvines.roche.ui.catalog.SERVER_REFRESH_SUPPORTED_KINDS
 import com.grayvines.roche.ui.catalog.buildEntryContextState
 import com.grayvines.roche.ui.catalog.buildLibraryContextActions
 import com.grayvines.roche.ui.catalog.buildListContextActions
@@ -24,7 +23,6 @@ import com.grayvines.roche.ui.diary.buildDiarySleeveKicker
 import com.grayvines.roche.ui.diary.buildDiaryTileContentDescription
 import com.grayvines.roche.ui.diary.diaryViewScopeKey as diaryFilterScopeKey
 import com.grayvines.roche.ui.diary.groupDiaryEntriesByMonth
-import com.grayvines.roche.ui.diary.resolveDiaryAspectBucket
 import com.grayvines.roche.ui.diary.resolveDiaryViewPresentation
 import com.grayvines.roche.ui.queue.StarredDisplayRow
 import com.grayvines.roche.ui.queue.StarredFilterChipSpec
@@ -186,7 +184,6 @@ class Phase3ViewModeTest {
         assertEquals("starred:all", allPres.scopeKey)
         assertEquals(DisplayViewMode.LIST, allPres.defaultConfig.mode)
         assertEquals(DisplayViewMode.LIST, allPres.viewMode)
-        assertFalse(allPres.hasOverride)
 
         val albumsPres = resolveStarredViewPresentation(albumsChip, emptyList(), emptyMap())
         assertEquals(DisplayViewMode.GRID, albumsPres.defaultConfig.mode)
@@ -262,10 +259,9 @@ class Phase3ViewModeTest {
                 ),
             )
         assertEquals(DisplayViewMode.GRID, overridden.viewMode)
-        assertFalse(overridden.showLabels)
+        assertFalse(overridden.config.showLabels)
         assertEquals(5, overridden.config.columns)
         assertEquals(DisplayViewMode.LIST, overridden.defaultConfig.mode)
-        assertTrue(overridden.hasOverride)
     }
 
     @Test
@@ -371,7 +367,6 @@ class Phase3ViewModeTest {
         assertEquals(DisplayViewMode.GRID, defaultPres.defaultConfig.mode)
         assertFalse(defaultPres.defaultConfig.showLabels)
         assertEquals(DisplayViewMode.GRID, defaultPres.viewMode)
-        assertFalse(defaultPres.hasOverride)
 
         val overriddenPres =
             requireNotNull(
@@ -387,7 +382,6 @@ class Phase3ViewModeTest {
                 )
             )
         assertEquals(DisplayViewMode.LIST, overriddenPres.viewMode)
-        assertTrue(overriddenPres.hasOverride)
 
         val videoEntry =
             sampleCatalogEntry(
@@ -477,26 +471,41 @@ class Phase3ViewModeTest {
         // Aspect buckets for Diary
         assertEquals(
             CoverAspectBucket.PORTRAIT,
-            resolveDiaryAspectBucket(entries.take(3), DiaryKindFilter.DefaultNonSong),
+            resolveDiaryViewPresentation(
+                    entries.take(3),
+                    DiaryKindFilter.DefaultNonSong,
+                    emptyMap(),
+                )
+                .aspectBucket,
         )
         assertEquals(
             CoverAspectBucket.SQUARE,
-            resolveDiaryAspectBucket(entries, DiaryKindFilter.DefaultNonSong),
+            resolveDiaryViewPresentation(entries, DiaryKindFilter.DefaultNonSong, emptyMap())
+                .aspectBucket,
         )
         assertEquals(
             CoverAspectBucket.LANDSCAPE,
-            resolveDiaryAspectBucket(emptyList(), DiaryKindFilter.Only(EntryKind.VIDEO)),
+            resolveDiaryViewPresentation(
+                    emptyList(),
+                    DiaryKindFilter.Only(EntryKind.VIDEO),
+                    emptyMap(),
+                )
+                .aspectBucket,
         )
         assertEquals(
             CoverAspectBucket.PORTRAIT,
-            resolveDiaryAspectBucket(emptyList(), DiaryKindFilter.Only(EntryKind.BOOK)),
+            resolveDiaryViewPresentation(
+                    emptyList(),
+                    DiaryKindFilter.Only(EntryKind.BOOK),
+                    emptyMap(),
+                )
+                .aspectBucket,
         )
 
         val defaultPres =
             resolveDiaryViewPresentation(entries, DiaryKindFilter.DefaultNonSong, emptyMap())
         assertEquals(DisplayViewMode.LIST, defaultPres.defaultConfig.mode)
         assertEquals(DisplayViewMode.LIST, defaultPres.viewMode)
-        assertFalse(defaultPres.hasOverride)
 
         val wallPres =
             resolveDiaryViewPresentation(
@@ -512,10 +521,9 @@ class Phase3ViewModeTest {
                 ),
             )
         assertEquals(DisplayViewMode.GRID, wallPres.viewMode)
-        assertFalse(wallPres.showLabels)
+        assertFalse(wallPres.config.showLabels)
         assertEquals(4, wallPres.config.columns)
         assertEquals(CoverAspectBucket.PORTRAIT, wallPres.aspectBucket)
-        assertTrue(wallPres.hasOverride)
         assertEquals("Oct 18 · Movie", buildDiarySleeveKicker("Oct 18", EntryKind.MOVIE))
     }
 
@@ -759,11 +767,13 @@ class Phase3ViewModeTest {
         val nonSongCounts = listOf(EntryKind.MOVIE to 82, EntryKind.ALBUM to 18)
         assertEquals(
             CoverAspectBucket.PORTRAIT,
-            resolveDiaryAspectBucket(
-                entries = page1Albums,
-                kindFilter = DiaryKindFilter.DefaultNonSong,
-                nonSongKindCounts = nonSongCounts,
-            ),
+            resolveDiaryViewPresentation(
+                    entries = page1Albums,
+                    kindFilter = DiaryKindFilter.DefaultNonSong,
+                    overrides = emptyMap(),
+                    nonSongKindCounts = nonSongCounts,
+                )
+                .aspectBucket,
         )
 
         // Artist-filtered diary sets dominantKind = ARTIST for circular bookplate framing.
@@ -933,7 +943,6 @@ class Phase3ViewModeTest {
                 EntryKind.ARTICLE,
             )
         val expectedOffline = setOf(EntryKind.PAPER, EntryKind.ARTICLE, EntryKind.BOOK)
-        assertEquals(expectedOnline, SERVER_REFRESH_SUPPORTED_KINDS)
         EntryKind.entries.forEach { kind ->
             val entryWithSource = sampleCatalogEntry(id = "e-$kind", kind = kind, title = "Sample")
             assertEquals(

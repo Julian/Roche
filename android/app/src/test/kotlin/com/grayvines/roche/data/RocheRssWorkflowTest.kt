@@ -23,11 +23,11 @@ import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.FLAG_LOCAL_THROUGHPUT_WEIGHT
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import com.grayvines.roche.data.sync.PeerSyncRequestConfig
 import com.grayvines.roche.data.sync.buildTrackedPeerSyncRequest
 import com.grayvines.roche.data.sync.computeThroughputWeight
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
-import com.grayvines.roche.data.sync.shouldPeerPollFeed
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.reader.ArticleBlock
@@ -377,6 +377,7 @@ class RocheRssWorkflowTest {
             )
         val splitNow = java.time.Instant.ofEpochSecond(1_780_000_000L)
         val countWins = { active: List<PeerNodeDto>, targetId: String ->
+            val cache = PeerPollDecisionCache(targetId, active)
             (0 until 100).count { i ->
                 val feed =
                     FeedRow(
@@ -386,7 +387,7 @@ class RocheRssWorkflowTest {
                         pollInterval = 30,
                         lastPolled = null,
                     )
-                shouldPeerPollFeed(targetId, active, feed, splitNow)
+                cache.shouldPollFeed(active, feed, splitNow)
             }
         }
         val serverWins = countWins(peers, "server")
@@ -417,8 +418,10 @@ class RocheRssWorkflowTest {
                 lastErrorBy = "server",
                 isActive = true,
             )
-        assertFalse(shouldPeerPollFeed("server", peers, blockedFeed, now))
-        assertTrue(shouldPeerPollFeed("android-1", peers, blockedFeed, now))
+        assertFalse(PeerPollDecisionCache("server", peers).shouldPollFeed(peers, blockedFeed, now))
+        assertTrue(
+            PeerPollDecisionCache("android-1", peers).shouldPollFeed(peers, blockedFeed, now)
+        )
     }
 
     @Test

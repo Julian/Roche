@@ -37,34 +37,6 @@ internal fun computeThroughputWeight(
 internal fun updateThroughputEwma(currentWeight: Double, sampleWeight: Double): Double =
     hrwUpdateThroughputEwma(currentWeight, sampleWeight)
 
-internal fun shouldPeerPollFeed(
-    localPeerId: String,
-    activePeers: List<PeerNodeDto>,
-    feed: FeedRow,
-    nowInstant: Instant = Instant.now(),
-): Boolean =
-    hrwShouldPeerPoll(
-        localPeerId = localPeerId,
-        activePeers = activePeers.map { it.toFfiPeerNode(nowInstant.epochSecond) },
-        source = feed.toFfiPollableSource(),
-        nowEpochSecs = nowInstant.epochSecond,
-        forceLocalForNonPublic = true,
-    )
-
-internal fun shouldPeerPollBoard(
-    localPeerId: String,
-    activePeers: List<PeerNodeDto>,
-    board: BoardEntity,
-    nowEpochSeconds: Long = Instant.now().epochSecond,
-): Boolean =
-    hrwShouldPeerPoll(
-        localPeerId = localPeerId,
-        activePeers = activePeers.map { it.toFfiPeerNode(nowEpochSeconds) },
-        source = board.toFfiPollableSource(),
-        nowEpochSecs = nowEpochSeconds,
-        forceLocalForNonPublic = true,
-    )
-
 private const val POLL_CACHE_NS_FEED = "feed"
 private const val POLL_CACHE_NS_BOARD = "board"
 
@@ -184,24 +156,24 @@ internal class PeerPollDecisionCache(
                 )
             }
         }
+
+    private fun PeerNodeDto.toFfiPeerNode(fallbackNowEpochSecs: Long): FfiPeerNode =
+        FfiPeerNode(
+            peerId = peerId,
+            deviceName = deviceName,
+            networkTier = parseCoreNetworkTier(networkTier),
+            weight = weight,
+            lastSeenEpochSecs = parseIsoEpochSecs(lastSeenAt) ?: fallbackNowEpochSecs,
+        )
+
+    private fun parseCoreNetworkTier(raw: String): CoreNetworkTier =
+        when (raw.trim().lowercase(Locale.ROOT)) {
+            "wired" -> CoreNetworkTier.WIRED
+            "cellular" -> CoreNetworkTier.CELLULAR
+            "offline" -> CoreNetworkTier.OFFLINE
+            else -> CoreNetworkTier.WIFI
+        }
 }
-
-private fun parseCoreNetworkTier(raw: String): CoreNetworkTier =
-    when (raw.trim().lowercase(Locale.ROOT)) {
-        "wired" -> CoreNetworkTier.WIRED
-        "cellular" -> CoreNetworkTier.CELLULAR
-        "offline" -> CoreNetworkTier.OFFLINE
-        else -> CoreNetworkTier.WIFI
-    }
-
-internal fun PeerNodeDto.toFfiPeerNode(fallbackNowEpochSecs: Long): FfiPeerNode =
-    FfiPeerNode(
-        peerId = peerId,
-        deviceName = deviceName,
-        networkTier = parseCoreNetworkTier(networkTier),
-        weight = weight,
-        lastSeenEpochSecs = parseIsoEpochSecs(lastSeenAt) ?: fallbackNowEpochSecs,
-    )
 
 internal fun FeedRow.toFfiPollableSource(): FfiPollableSource =
     FfiPollableSource(

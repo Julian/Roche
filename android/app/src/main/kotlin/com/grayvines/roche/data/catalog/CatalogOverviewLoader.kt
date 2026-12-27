@@ -553,21 +553,18 @@ private suspend fun buildOverviewGeneratorStates(
         val consumedCount = agg?.consumedCount ?: 0
         val abandonedCount = agg?.abandonedCount ?: 0
         val completedCount = consumedCount + abandonedCount
-        val remainingCount = (totalCount - completedCount).coerceAtLeast(0)
         val drawSnapshot =
             loadActiveDrawSnapshot(
                 dao = ctx.dao,
-                spec = spec,
+                collectionId = spec.collectionId,
                 specTitle = specTitle,
                 gen = gen,
                 mergeRedirects = ctx.mergeRedirects,
                 drawNumber = (completedCount + 1).coerceAtLeast(1),
                 totalCount = totalCount,
-                remainingCount = remainingCount,
             )
         CollectionGeneratorState(
             collectionId = spec.collectionId,
-            collectionSlug = spec.slug ?: spec.collectionId,
             collectionTitle = specTitle,
             enabled = gen.enabled,
             currentDraw = drawSnapshot,
@@ -580,13 +577,12 @@ private suspend fun buildOverviewGeneratorStates(
 
 internal suspend fun loadActiveDrawSnapshot(
     dao: RocheDao,
-    spec: CollectionSpecEntity,
+    collectionId: String,
     specTitle: String,
     gen: CollectionGeneratorEntity,
     mergeRedirects: MergeRedirectIndex,
     drawNumber: Int,
     totalCount: Int,
-    remainingCount: Int,
 ): CollectionDrawSnapshot? {
     if (!gen.enabled) return null
     val rawEntryId = gen.currentEntryId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -597,13 +593,12 @@ internal suspend fun loadActiveDrawSnapshot(
     val idents = dao.getIdentifiersForEntry(raw.id).map { EntryIdentifierDto(it.scheme, it.value) }
     val domain = raw.toCatalogEntryItem(idents)
     return toCollectionDrawSnapshot(
-        spec = spec,
+        collectionId = collectionId,
         specTitle = specTitle,
         entry = domain,
         raw = raw,
         drawNumber = drawNumber,
         totalCount = totalCount,
-        remainingCount = remainingCount,
     )
 }
 

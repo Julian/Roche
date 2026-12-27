@@ -34,7 +34,6 @@ import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
 import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
 import com.grayvines.roche.ui.components.CatalogCoverTileSpec
 import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.GALLERY_SECTION_H_PADDING
 import com.grayvines.roche.ui.components.GalleryEditorialSectionHeader
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
@@ -42,6 +41,7 @@ import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.rocheAnimateItem
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
@@ -54,7 +54,7 @@ private data class RankedGridItemEnv(
     val activeList: CatalogListSummary,
     val canRankInList: Boolean,
     val collectionState: CatalogCollectionUiState,
-    val presentation: CoverViewPresentation,
+    val presentation: ViewModePresentation,
     val readableIds: Set<String>,
     val entryById: Map<String, InboxEntry>,
     val subscribedFeedIds: Set<String>,
@@ -86,7 +86,7 @@ internal fun resolveCatalogListViewPresentation(
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
     overrides: Map<String, ViewModeOverride>,
-): CoverViewPresentation {
+): ViewModePresentation {
     val selectedKind = collectionState.selectedKind
     val kindCounts = resolveEffectiveKindCounts(collectionState)
     val baseDominantKind =
@@ -111,14 +111,12 @@ internal fun resolveCatalogListViewPresentation(
             }
     val defaultConfig = resolveCatalogDefaultViewConfig(effectiveDominantKind, artworkCoverage)
     val scopeKey = listViewModeScopeKey(activeList.collectionId, selectedKind)
-    val savedOverride = overrides[scopeKey]
-    return CoverViewPresentation(
+    return ViewModePresentation(
         scopeKey = scopeKey,
-        dominantKind = effectiveDominantKind,
         aspectBucket = aspectBucket,
         defaultConfig = defaultConfig,
-        config = resolveViewModeConfig(defaultConfig, savedOverride),
-        savedOverride = savedOverride,
+        config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
+        dominantKind = effectiveDominantKind,
     )
 }
 
@@ -160,7 +158,7 @@ internal fun rememberCatalogListViewPresentation(
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
     overrides: Map<String, ViewModeOverride>,
-): CoverViewPresentation? =
+): ViewModePresentation? =
     remember(activeList, activeCollection, overrides) {
         activeList?.let { list ->
             resolveCatalogListViewPresentation(
@@ -177,7 +175,7 @@ internal fun RankedDetailCoverGrid(
     activeDraw: CollectionDrawSnapshot?,
     canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     readableIds: Set<String>,
     entryById: Map<String, InboxEntry> = emptyMap(),
     subscribedFeedIds: Set<String>,
@@ -353,7 +351,7 @@ private fun RankedCoverGridTileHost(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
     canRankInList: Boolean,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     readableIds: Set<String>,
     entryById: Map<String, InboxEntry>,
     subscribedFeedIds: Set<String>,

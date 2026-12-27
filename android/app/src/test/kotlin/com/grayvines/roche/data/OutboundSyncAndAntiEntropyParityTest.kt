@@ -336,7 +336,6 @@ class OutboundSyncAndAntiEntropyParityTest {
             assertEquals(1, deltaCalls)
             assertEquals(0, fullPullCalls)
             assertEquals(0, outcome.prunedCount)
-            assertFalse(outcome.ranPullResync)
             assertNotNull(dao.getCollectionEntry(PARITY_COL_ID, "alb-local-extra"))
         }
 

@@ -21,7 +21,6 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import java.util.Locale
 import uniffi.roche_core_ffi.FfiPollTelemetrySnapshot
-import uniffi.roche_core_ffi.crdtResolveMergedPollTelemetry
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 
 internal const val SYNC_BIND_CHUNK_SIZE = 450
@@ -557,15 +556,6 @@ internal fun normalizePollTelemetry(
     )
 }
 
-internal fun PollTelemetrySnapshot.normalized(): PollTelemetrySnapshot =
-    normalizePollTelemetry(
-        lastPolledAt = lastPolledAt,
-        lastPolledBy = lastPolledBy,
-        lastError = lastError,
-        lastErrorBy = lastErrorBy,
-        consecutiveFailures = consecutiveFailures,
-    )
-
 internal fun PollTelemetrySnapshot.toFfiPollTelemetrySnapshot(): FfiPollTelemetrySnapshot =
     FfiPollTelemetrySnapshot(
         lastPolledAt = lastPolledAt,
@@ -574,33 +564,6 @@ internal fun PollTelemetrySnapshot.toFfiPollTelemetrySnapshot(): FfiPollTelemetr
         lastErrorBy = lastErrorBy,
         consecutiveFailures = consecutiveFailures,
     )
-
-internal fun FfiPollTelemetrySnapshot.toDomainPollTelemetry(): PollTelemetrySnapshot =
-    PollTelemetrySnapshot(
-        lastPolledAt = lastPolledAt,
-        lastPolledBy = lastPolledBy,
-        lastError = lastError,
-        lastErrorBy = lastErrorBy,
-        consecutiveFailures = consecutiveFailures,
-    )
-
-internal fun mergeSameSourcePollTelemetry(
-    existing: PollTelemetrySnapshot,
-    incoming: PollTelemetrySnapshot,
-    configWins: Boolean,
-    existingIsActive: Boolean,
-    incomingIsActive: Boolean,
-    nowMs: Long = System.currentTimeMillis(),
-): PollTelemetrySnapshot =
-    crdtResolveMergedPollTelemetry(
-            existing = existing.toFfiPollTelemetrySnapshot(),
-            incoming = incoming.toFfiPollTelemetrySnapshot(),
-            nowMs = nowMs,
-            configWins = configWins,
-            urlChanged = false,
-            unarchived = !existingIsActive && incomingIsActive,
-        )
-        .toDomainPollTelemetry()
 
 internal fun sameOptionalTimestamp(a: String?, b: String?): Boolean {
     val cleanA = a?.trim()?.takeIf { it.isNotEmpty() }

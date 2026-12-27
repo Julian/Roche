@@ -35,7 +35,6 @@ import com.grayvines.roche.model.ThemeMode
  * sparse while surface layers carry clear tonal depth.
  */
 object RochePalette {
-    val Verdigris = Color(0xFF48A9A6)
     val Timberwolf = Color(0xFFE4DFDA)
     val Ecru = Color(0xFFD4B483)
 }

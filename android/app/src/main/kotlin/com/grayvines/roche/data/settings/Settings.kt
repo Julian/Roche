@@ -187,23 +187,16 @@ internal fun parsePairingInput(
     return normalizeServerUrl(rawServerUrl) to trimmedCode
 }
 
-internal fun tailscaleDiscoveryUrls(tailnetDomains: List<String> = emptyList()): List<String> {
-    val candidates = mutableListOf<String>()
-    tailnetDomains
-        .map { it.trim().trim('.').lowercase() }
-        .filter { isValidDnsName(it) }
-        .distinct()
-        .forEach { domain ->
-            val fqdnSuffix = if (domain.endsWith(TS_NET_SUFFIX)) domain else null
-            if (fqdnSuffix != null) {
-                candidates.add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE.$fqdnSuffix")
-            } else {
-                candidates.add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE.$domain")
-            }
-        }
-    candidates.add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE")
-    return candidates.distinct()
-}
+internal fun tailscaleDiscoveryUrls(tailnetDomains: List<String> = emptyList()): List<String> =
+    buildList {
+        tailnetDomains
+            .map { it.trim().trim('.').lowercase() }
+            .filter { isValidDnsName(it) }
+            .distinct()
+            .forEach { domain -> add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE.$domain") }
+        add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE")
+    }
+    .distinct()
 
 internal fun tailscaleHttpsUpgrades(rawServerUrl: String): List<String> {
     val clean = parseCleanOriginUri(rawServerUrl.trim().trimEnd('/')) ?: return emptyList()

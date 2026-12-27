@@ -28,13 +28,13 @@ import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
 import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
 import com.grayvines.roche.ui.components.CatalogCoverTileSpec
 import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.GALLERY_SECTION_H_PADDING
 import com.grayvines.roche.ui.components.GalleryEditorialSectionHeader
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.rocheAnimateItem
@@ -83,30 +83,22 @@ private fun resolveDiaryKindAndAspect(
     return dominantKind to aspectBucket
 }
 
-internal fun resolveDiaryAspectBucket(
-    entries: List<DiaryEntryItem>,
-    kindFilter: DiaryKindFilter,
-    nonSongKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
-): CoverAspectBucket = resolveDiaryKindAndAspect(entries, kindFilter, nonSongKindCounts).second
-
 internal fun resolveDiaryViewPresentation(
     entries: List<DiaryEntryItem>,
     kindFilter: DiaryKindFilter,
     overrides: Map<String, ViewModeOverride>,
     nonSongKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
-): CoverViewPresentation {
+): ViewModePresentation {
     val scopeKey = diaryViewScopeKey(kindFilter)
     val defaultConfig = defaultDiaryViewConfig()
-    val savedOverride = overrides[scopeKey]
     val (dominantKind, aspectBucket) =
         resolveDiaryKindAndAspect(entries, kindFilter, nonSongKindCounts)
-    return CoverViewPresentation(
+    return ViewModePresentation(
         scopeKey = scopeKey,
-        dominantKind = dominantKind,
         aspectBucket = aspectBucket,
         defaultConfig = defaultConfig,
-        config = resolveViewModeConfig(defaultConfig, savedOverride),
-        savedOverride = savedOverride,
+        config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
+        dominantKind = dominantKind,
     )
 }
 
@@ -135,7 +127,7 @@ internal fun buildDiaryTileContentDescription(
 internal fun DiaryCoverGrid(
     state: DiaryScreenUiState,
     diaryEntries: List<DiaryEntryItem>,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     hasMore: Boolean,
     isLoadingMore: Boolean,
     gridState: LazyGridState,
@@ -203,7 +195,7 @@ internal fun DiaryCoverGrid(
 private fun DiaryCoverTileHost(
     diary: DiaryEntryItem,
     state: DiaryScreenUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     onAction: (MainAction) -> Unit,
     onEditLog: (DiaryEntryItem) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -240,7 +232,7 @@ private fun DiaryCoverTile(
     diary: DiaryEntryItem,
     matchedEntry: InboxEntry?,
     isReadable: Boolean,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {

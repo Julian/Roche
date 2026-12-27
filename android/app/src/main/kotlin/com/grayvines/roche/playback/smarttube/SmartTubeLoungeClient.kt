@@ -119,9 +119,6 @@ internal class SmartTubeLoungeClient(
         )
     }
 
-    suspend fun refreshToken(device: PairedSmartTubeDevice): PairedSmartTubeDevice =
-        screenMutex(device.screenId).withLock { refreshTokenLocked(device) }
-
     suspend fun checkAvailability(
         device: PairedSmartTubeDevice,
         onTokenRefreshed: (suspend (PairedSmartTubeDevice) -> Unit)? = null,

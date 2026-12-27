@@ -86,6 +86,7 @@ import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SortArrowsIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.shell.FeedsUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -149,28 +150,20 @@ private fun rememberFeedsListDerived(
         )
     }
 
-private data class FeedsViewModePresentation(
-    val scopeKey: String,
-    val defaultConfig: ViewModeConfig,
-    val config: ViewModeConfig,
-    val savedOverride: ViewModeOverride?,
-)
-
 @Composable
 private fun rememberFeedsViewModePresentation(
     effectiveTypeFilter: FeedTypeFilter,
     overrides: Map<String, ViewModeOverride>,
-): FeedsViewModePresentation =
+): ViewModePresentation =
     remember(effectiveTypeFilter, overrides) {
         val feedType = effectiveTypeFilter.toFeedTypeOrNull()
         val scopeKey = feedsViewModeScopeKey(feedType)
         val defaultConfig = resolveFeedsDefaultViewConfig(feedType)
-        val savedOverride = overrides[scopeKey]
-        FeedsViewModePresentation(
+        ViewModePresentation(
             scopeKey = scopeKey,
+            aspectBucket = CoverAspectBucket.SQUARE,
             defaultConfig = defaultConfig,
-            config = resolveViewModeConfig(defaultConfig, savedOverride),
-            savedOverride = savedOverride,
+            config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
         )
     }
 
@@ -288,7 +281,7 @@ private fun FeedsTabScaffold(
     state: FeedsUiState,
     derived: FeedsListDerived,
     filters: FeedsFilterController,
-    viewModePresentation: FeedsViewModePresentation,
+    viewModePresentation: ViewModePresentation,
     activeFilterCount: Int,
     scrollState: ScrollState,
     gridState: LazyGridState,
@@ -523,7 +516,7 @@ private fun FeedsTopHeaderBar(
     sortOrder: FeedSortOrder,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
-    viewModePresentation: FeedsViewModePresentation,
+    viewModePresentation: ViewModePresentation,
     showBackToHome: Boolean = false,
     onBackToHome: () -> Unit = {},
     onSelectSortOrder: (FeedSortOrder) -> Unit,
@@ -548,7 +541,7 @@ private fun FeedsTopHeaderBar(
         ViewModeMenuButton(
             config = viewModePresentation.config,
             defaultConfig = viewModePresentation.defaultConfig,
-            aspectBucket = CoverAspectBucket.SQUARE,
+            aspectBucket = viewModePresentation.aspectBucket,
             onViewModeChange = onSelectViewMode,
             testTagPrefix = "feeds_view_mode",
         )

@@ -142,7 +142,6 @@ internal data class ReconcileContext(
 
 internal data class MemberReconcileOutcome(
     val prunedCount: Int = 0,
-    val ranPullResync: Boolean = false,
     val usedTargetedRepair: Boolean = false,
 )
 
@@ -339,10 +338,7 @@ private suspend fun runRecoveryThenPrune(
                 didFullPull = recovery.didFullPull,
             ),
         )
-        MemberReconcileOutcome(
-            ranPullResync = recovery.didFullPull,
-            usedTargetedRepair = recovery.usedTargetedRepair,
-        )
+        MemberReconcileOutcome(usedTargetedRepair = recovery.usedTargetedRepair)
     } else {
         resolveSnapshotAndFinalizePrune(ctx, snapshot, recovery, localSnap)
     }
@@ -500,10 +496,7 @@ private suspend fun resolveSnapshotAndFinalizePrune(
                 extra = preRefetchExtraCount,
             ),
         )
-        MemberReconcileOutcome(
-            ranPullResync = recovery.didFullPull,
-            usedTargetedRepair = recovery.usedTargetedRepair,
-        )
+        MemberReconcileOutcome(usedTargetedRepair = recovery.usedTargetedRepair)
     } else {
         finalizePruneAndGenerators(ctx, activeSnapshot, recovery, localSnap)
     }
@@ -547,7 +540,6 @@ private suspend fun finalizePruneAndGenerators(
     )
     return MemberReconcileOutcome(
         prunedCount = pruneResult.prunedCount,
-        ranPullResync = finalDidFullPull,
         usedTargetedRepair = finalUsedTargetedRepair,
     )
 }

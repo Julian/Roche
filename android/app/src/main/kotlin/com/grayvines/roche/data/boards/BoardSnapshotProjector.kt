@@ -695,7 +695,6 @@ internal fun projectBoardItemView(
         cachedUrlMatchKey = item.urlMatchKey,
         state = state,
         dedup = dedup,
-        isEphemeralPageItem = false,
     )
 
 internal fun projectBoardCandidateView(
@@ -704,7 +703,6 @@ internal fun projectBoardCandidateView(
     fetchedAtIso: String,
     state: BoardItemStateEntity?,
     dedup: BoardDedupLookup,
-    isEphemeralPageItem: Boolean = true,
 ): BoardItemView =
     projectBoardItemViewCore(
         boardId = board.id,
@@ -714,7 +712,6 @@ internal fun projectBoardCandidateView(
         cachedUrlMatchKey = null,
         state = state,
         dedup = dedup,
-        isEphemeralPageItem = isEphemeralPageItem,
     )
 
 private fun projectBoardItemViewCore(
@@ -725,7 +722,6 @@ private fun projectBoardItemViewCore(
     cachedUrlMatchKey: String?,
     state: BoardItemStateEntity?,
     dedup: BoardDedupLookup,
-    isEphemeralPageItem: Boolean,
 ): BoardItemView {
     val linkedId =
         dedup.resolveLinkedEntryId(
@@ -772,7 +768,6 @@ private fun projectBoardItemViewCore(
         linkedInboxState = linkedId?.let { dedup.inboxStateByEntryId[it] },
         linkedReadProgress = linkedId?.let { dedup.readProgressByEntryId[it] } ?: 0.0,
         isDismissedInFeed = dedup.isDismissedInFeed(linkedId),
-        isEphemeralPageItem = isEphemeralPageItem,
     )
 }
 

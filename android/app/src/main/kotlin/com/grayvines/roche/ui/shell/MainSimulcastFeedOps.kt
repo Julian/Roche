@@ -74,7 +74,7 @@ internal suspend fun performUpdateFeedLinkStaticVideo(
 ) {
     runExclusiveFeedLinkMutation(host) {
         runSuspendCatching {
-            host.repository.simulcast.updateFeedLinkStaticVideo(
+            host.repository.simulcast.updateFeedLink(
                 feedAId = feedAId,
                 feedBId = feedBId,
                 staticVideoFeedId = staticVideoFeedId,

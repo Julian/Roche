@@ -27,6 +27,7 @@ import com.grayvines.roche.playback.AudioBackendListener
 import com.grayvines.roche.playback.AudioLoadRequest
 import com.grayvines.roche.playback.AudioPlaybackMetadata
 import com.grayvines.roche.playback.AudioPlayerBackend
+import com.grayvines.roche.playback.EXTERNAL_BLOCKED_PLAYER_CMDS
 import com.grayvines.roche.playback.Media3AudioBackend
 import com.grayvines.roche.playback.Media3SessionClient
 import com.grayvines.roche.playback.PlayerDrawerTab
@@ -36,7 +37,6 @@ import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.formatAdjustedRemaining
 import com.grayvines.roche.playback.isAllowedServiceMediaUri
-import com.grayvines.roche.playback.isPlayerCmdAllowedForCaller
 import com.grayvines.roche.playback.isSafeAudioPlaybackSource
 import com.grayvines.roche.ui.shell.ActiveModalSheet
 import com.grayvines.roche.ui.shell.MainAction
@@ -519,13 +519,10 @@ class PodcastMedia3PlaybackTest {
     }
 
     @Test
-    fun `isPlayerCmdAllowedForCaller strips playlist mutation commands for external callers`() {
-        assertTrue(isPlayerCmdAllowedForCaller(true, Player.COMMAND_SET_MEDIA_ITEM))
-        assertTrue(isPlayerCmdAllowedForCaller(true, Player.COMMAND_CHANGE_MEDIA_ITEMS))
-
-        assertFalse(isPlayerCmdAllowedForCaller(false, Player.COMMAND_SET_MEDIA_ITEM))
-        assertFalse(isPlayerCmdAllowedForCaller(false, Player.COMMAND_CHANGE_MEDIA_ITEMS))
-        assertTrue(isPlayerCmdAllowedForCaller(false, Player.COMMAND_PLAY_PAUSE))
+    fun `EXTERNAL_BLOCKED_PLAYER_CMDS strips playlist mutation commands for external callers`() {
+        assertTrue(Player.COMMAND_SET_MEDIA_ITEM in EXTERNAL_BLOCKED_PLAYER_CMDS)
+        assertTrue(Player.COMMAND_CHANGE_MEDIA_ITEMS in EXTERNAL_BLOCKED_PLAYER_CMDS)
+        assertFalse(Player.COMMAND_PLAY_PAUSE in EXTERNAL_BLOCKED_PLAYER_CMDS)
     }
 
     @Test

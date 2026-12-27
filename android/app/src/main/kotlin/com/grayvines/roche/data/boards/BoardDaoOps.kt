@@ -494,7 +494,6 @@ internal suspend fun RocheDao.promoteBoardItemInTx(
                 entryId = entryId,
                 action = params.action,
                 title = entryTitle,
-                wasExistingEntry = existingEntry != null,
                 queueTitle = queueTitle,
             ),
         needsHtmlEnrichment = needsEnrichment,

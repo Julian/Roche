@@ -180,7 +180,7 @@ class FeedLinkDiscoveryTest {
     }
 
     @Test
-    fun `updateFeedLinkStaticVideo toggles staticVideoFeedId and marks row dirty`() = runTest {
+    fun `updateFeedLink toggles staticVideoFeedId and marks row dirty`() = runTest {
         withDiscoveryDb { db, repo, _ ->
             val feeds = seedDiscoveryFeedCatalog(db.dao())
             repo.linkFeeds(FEED_ABOUT_POD, FEED_ABOUT_YT, FeedLinkOrigin.MANUAL, null)
@@ -190,8 +190,7 @@ class FeedLinkDiscoveryTest {
             db.dao().markFeedLinksCleanByCompositeKeys(listOf("$a\u001F$b\u001F${initialRow.hlc}"))
             assertFalse(requireNotNull(db.dao().getFeedLink(a, b)).isLocalDirty)
 
-            val enabledView =
-                repo.updateFeedLinkStaticVideo(FEED_ABOUT_POD, FEED_ABOUT_YT, FEED_ABOUT_YT)
+            val enabledView = repo.updateFeedLink(FEED_ABOUT_POD, FEED_ABOUT_YT, FEED_ABOUT_YT)
             assertEquals(FEED_ABOUT_YT, enabledView.staticVideoFeedId)
             val afterEnable = requireNotNull(db.dao().getFeedLink(a, b))
             assertEquals(FEED_ABOUT_YT, afterEnable.staticVideoFeedId)
@@ -200,7 +199,7 @@ class FeedLinkDiscoveryTest {
             assertTrue(repo.loadFeedLinksOverview(feeds).links.single().isStaticVideoEnabled)
 
             db.dao().markFeedLinksCleanByCompositeKeys(listOf("$a\u001F$b\u001F${afterEnable.hlc}"))
-            val clearedView = repo.updateFeedLinkStaticVideo(FEED_ABOUT_POD, FEED_ABOUT_YT, null)
+            val clearedView = repo.updateFeedLink(FEED_ABOUT_POD, FEED_ABOUT_YT, null)
             assertNull(clearedView.staticVideoFeedId)
             val afterClear = requireNotNull(db.dao().getFeedLink(a, b))
             assertNull(afterClear.staticVideoFeedId)
@@ -606,7 +605,7 @@ class FeedLinkDiscoveryTest {
                     statusCode = 409,
                     title = "Conflict",
                     detail = "A simulcast scan is already running",
-                    problemType = RocheProblemTypes.CONFLICT,
+                    problemType = "urn:roche:problem:conflict",
                 )
             val conflictBridge =
                 FakeSimulcastScanBridge(endpoint = endpoint, onScan = { throw conflictErr })

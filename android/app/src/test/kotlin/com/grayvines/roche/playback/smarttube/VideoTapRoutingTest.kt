@@ -16,37 +16,21 @@ import org.junit.jupiter.api.Test
 
 class VideoTapRoutingTest {
     @Test
-    fun `connected SmartTube routes YouTube videos to cast with resume seconds and opens non-YouTube externally`() {
-        val ytRequest =
-            SmartTubeVideoRequest(
-                entryId = "vid-1",
-                url = "https://youtu.be/dQw4w9WgXcQ?si=abc",
-                title = "Talk",
-                channel = "Channel",
-                readProgress = 0.25,
-                durationSeconds = 400L,
+    fun `connected SmartTube routes YouTube videos to cast and opens channels or non-YouTube externally`() {
+        val ytUrl = "https://youtu.be/dQw4w9WgXcQ?si=abc"
+        val vimeoUrl = "https://vimeo.com/123456789"
+
+        assertTrue(shouldCastVideoToSmartTube(isSmartTubeConnected = true, url = ytUrl))
+        assertFalse(shouldCastVideoToSmartTube(isSmartTubeConnected = false, url = ytUrl))
+        assertFalse(shouldCastVideoToSmartTube(isSmartTubeConnected = true, url = vimeoUrl))
+        assertFalse(
+            shouldCastVideoToSmartTube(
+                isSmartTubeConnected = true,
+                url = ytUrl,
+                entryKind = EntryKind.CHANNEL,
             )
-
-        val castDest = resolveVideoTapDestination(isSmartTubeConnected = true, request = ytRequest)
-        assertTrue(castDest is VideoTapDestination.CastToSmartTube)
-        val cast = castDest as VideoTapDestination.CastToSmartTube
-        assertEquals("dQw4w9WgXcQ", cast.videoId)
-        assertEquals(100.0, cast.startSeconds, 0.001)
-
-        val disconnectedDest =
-            resolveVideoTapDestination(isSmartTubeConnected = false, request = ytRequest)
-        assertEquals(VideoTapDestination.OpenExternal(ytRequest.url), disconnectedDest)
-
-        val vimeoRequest =
-            SmartTubeVideoRequest(
-                entryId = "vid-2",
-                url = "https://vimeo.com/123456789",
-                title = "Vimeo Clip",
-            )
-        val nonYoutubeDest =
-            resolveVideoTapDestination(isSmartTubeConnected = true, request = vimeoRequest)
-        assertEquals(VideoTapDestination.OpenExternal(vimeoRequest.url), nonYoutubeDest)
-        assertFalse(shouldCastVideoToSmartTube(true, vimeoRequest.url))
+        )
+        assertFalse(shouldCastVideoToSmartTube(isSmartTubeConnected = true, url = "   "))
     }
 
     @Test

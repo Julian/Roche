@@ -515,7 +515,6 @@ class StrictGzipAndStreamingEdgeCasesTest {
                 RocheServerApi(
                     vpnCheck = VpnTransportCheck { true },
                     optimisticGzip = false,
-                    gzipCapabilityStore = null,
                     discoveryStaggerMs = DEFAULT_DISCOVERY_STAGGER_MS,
                 ) { request ->
                     probedUrls.add(request.url)

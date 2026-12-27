@@ -8,7 +8,7 @@ import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.rocheJson
-import com.grayvines.roche.data.sync.shouldPeerPollFeed
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -123,12 +123,12 @@ class CrossStackFeedsAndWireVectorsTest {
                     isActive = case.feed.isActive,
                 )
             val actual =
-                shouldPeerPollFeed(
-                    localPeerId = case.localPeerId,
-                    activePeers = peers,
-                    feed = feedRow,
-                    nowInstant = Instant.ofEpochSecond(case.nowEpochSecs),
-                )
+                PeerPollDecisionCache(case.localPeerId, peers)
+                    .shouldPollFeed(
+                        activePeers = peers,
+                        feed = feedRow,
+                        nowInstant = Instant.ofEpochSecond(case.nowEpochSecs),
+                    )
             assertEquals(
                 case.expectedShouldPoll,
                 actual,

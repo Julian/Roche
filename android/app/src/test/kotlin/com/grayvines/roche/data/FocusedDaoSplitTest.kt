@@ -198,15 +198,15 @@ class FocusedDaoSplitTest {
         assertEquals(
             setOf("b-1", "m-1"),
             listStatus
-                .getColMembersByStatus("mix-col", listOf("b-1", "m-1"), "all", null)
+                .getColStubsByStatus("mix-col", listOf("b-1", "m-1"), "all", null)
                 .map { it.id }
                 .toSet(),
         )
         assertEquals(
             listOf("m-1"),
-            listStatus
-                .getColMembersByStatus("mix-col", listOf("b-1", "m-1"), "consumed", null)
-                .map { it.id },
+            listStatus.getColStubsByStatus("mix-col", listOf("b-1", "m-1"), "consumed", null).map {
+                it.id
+            },
         )
         assertCollectionPaginationAndNeighbors(
             collections,

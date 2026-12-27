@@ -206,21 +206,19 @@ internal fun toDiaryEntryItem(
 }
 
 internal fun toCollectionDrawSnapshot(
-    spec: CollectionSpecEntity,
+    collectionId: String,
     specTitle: String,
     entry: CatalogEntryItem,
     raw: EntryEntity,
     drawNumber: Int,
     totalCount: Int,
-    remainingCount: Int,
 ): CollectionDrawSnapshot {
     val identsByScheme =
         entry.identifiers.associate { it.scheme.lowercase(Locale.ROOT) to it.value }
     val ytMusicId = pickPreferredYoutubeMusicId(entry.identifiers)
     val tags = extractMetadataGenres(raw.metadataJson)
     return CollectionDrawSnapshot(
-        collectionId = spec.collectionId,
-        collectionSlug = spec.slug ?: spec.collectionId,
+        collectionId = collectionId,
         collectionTitle = specTitle,
         entryId = entry.id,
         kind = entry.kind,
@@ -233,7 +231,6 @@ internal fun toCollectionDrawSnapshot(
         tags = tags,
         drawNumber = drawNumber,
         totalCount = totalCount,
-        remainingCount = remainingCount,
         youtubeMusicId = ytMusicId,
         spotifyId = pickPreferredSpotifyId(entry.identifiers, raw.metadataJson),
         appleMusicId = identsByScheme["apple_music"],

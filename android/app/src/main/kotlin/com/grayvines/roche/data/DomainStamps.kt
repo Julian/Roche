@@ -5,7 +5,6 @@ import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.local.RepositoryStampRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 
 internal data class ArchiveRevisionStamp(
     val entriesStamp: Long = 0L,
@@ -181,16 +180,6 @@ internal data class StampThrottleEvent<T>(
     val multiPagePullActive: Boolean,
     val forceFlush: Boolean = false,
 )
-
-internal fun <T> Flow<Pair<T, Boolean>>.throttleDuringMultiPagePull(): Flow<T> =
-    map { (value, multiPagePullActive) ->
-        StampThrottleEvent(
-            value = value,
-            multiPagePullActive = multiPagePullActive,
-            forceFlush = false,
-        )
-    }
-    .throttleDuringMultiPagePullEvents()
 
 internal fun <T> Flow<StampThrottleEvent<T>>.throttleDuringMultiPagePullEvents(
     mergePending: (T, T) -> T = { _, next -> next }

@@ -52,7 +52,6 @@ import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
@@ -67,6 +66,7 @@ import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -84,7 +84,7 @@ internal fun RankedListDetailPane(
     state: ListsUiState,
     activeList: CatalogListSummary,
     collectionState: CatalogCollectionUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     listState: LazyListState,
     gridState: LazyGridState = rememberLazyGridState(),
     onAction: (MainAction) -> Unit,
@@ -537,7 +537,7 @@ private fun RankedDetailBody(
     canEditManualList: Boolean,
     canRankInList: Boolean,
     collectionState: CatalogCollectionUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     readableIds: Set<String>,
     entryById: Map<String, com.grayvines.roche.model.InboxEntry>,
     subscribedFeedIds: Set<String>,

@@ -8,7 +8,7 @@ import uniffi.roche_core_ffi.hlcWitnessBatch
  * Single persisted HLC coordinator backed by [FLAG_LOCAL_HLC] in `local_sync_flags`.
  *
  * Call [tickInTx] / [witnessInTx] inside an active write transaction to avoid unnecessary nested
- * savepoints, or [tick] when acquiring a standalone write transaction under [DbWriteLock].
+ * savepoints.
  */
 internal object PersistedHlcClock {
     suspend fun tickInTx(
@@ -46,11 +46,4 @@ internal object PersistedHlcClock {
         dao.upsertLocalSyncFlagIfGreater(FLAG_LOCAL_HLC, next)
         return next
     }
-
-    suspend fun tick(
-        dao: SyncDao,
-        writeLock: DbWriteLock,
-        nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-        nowMs: Long = System.currentTimeMillis(),
-    ): String = writeLock.withWriteTx(dao) { tickInTx(dao, nodeId, nowMs) }
 }

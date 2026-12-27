@@ -25,7 +25,6 @@ class RocheServerApi
 internal constructor(
     private val vpnCheck: VpnTransportCheck,
     private val optimisticGzip: Boolean,
-    private val gzipCapabilityStore: OriginGzipCapabilityStore?,
     private val discoveryStaggerMs: Long = DEFAULT_DISCOVERY_STAGGER_MS,
     private val transport: HttpTransport,
 ) {
@@ -43,7 +42,6 @@ internal constructor(
         vpnCheck = vpnCheck,
         optimisticGzip =
             transport is ServerOkHttpTransport || transport is StreamingServerTransport,
-        gzipCapabilityStore = null,
         discoveryStaggerMs = DEFAULT_DISCOVERY_STAGGER_MS,
         transport = transport,
     )
@@ -535,18 +533,11 @@ internal constructor(
             compressBodyGzip = compressBodyGzip,
         )
 
-    private fun shouldAttemptGzip(originKey: String): Boolean {
-        val known =
-            gzipSupportedOrigins[originKey]
-                ?: gzipCapabilityStore?.get(originKey)?.also { persisted ->
-                    gzipSupportedOrigins.putIfAbsent(originKey, persisted)
-                }
-        return known ?: optimisticGzip
-    }
+    private fun shouldAttemptGzip(originKey: String): Boolean =
+        gzipSupportedOrigins[originKey] ?: optimisticGzip
 
     private fun recordGzipUnsupported(originKey: String) {
         gzipSupportedOrigins[originKey] = false
-        gzipCapabilityStore?.put(originKey, false)
     }
 
     private fun recordGzipCapability(
@@ -557,12 +548,8 @@ internal constructor(
     ) {
         if (acceptsGzip == false) {
             gzipSupportedOrigins[originKey] = false
-            gzipCapabilityStore?.put(originKey, false)
         } else if (!retriedWithoutGzip && (acceptsGzip == true || usedGzip)) {
-            val inserted = gzipSupportedOrigins.putIfAbsent(originKey, true) == null
-            if (inserted) {
-                gzipCapabilityStore?.put(originKey, true)
-            }
+            gzipSupportedOrigins.putIfAbsent(originKey, true)
         }
     }
 

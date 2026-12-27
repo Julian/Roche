@@ -44,8 +44,8 @@ class DocumentMetadataTest {
     }
 
     @Test
-    fun `parsePdfDate and parsePublicationDateStr parse pdf, iso, ymd, bare year, and natural dates`() {
-        val pdfDate = parsePdfDate("D:20261020103249+11'00'")!!
+    fun `parsePublicationDateStr parses pdf, iso, ymd, bare year, and natural dates`() {
+        val pdfDate = parsePublicationDateStr("D:20261020103249+11'00'")!!
         assertEquals(2026, pdfDate.releaseYear)
         assertEquals("2026-10-19T23:32:49Z", pdfDate.publishedAt)
 

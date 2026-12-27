@@ -6,12 +6,12 @@ import com.grayvines.roche.core.YOUTUBE_DESKTOP_USER_AGENT
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.data.feeds.ParsedFeedCandidateItem
+import com.grayvines.roche.data.feeds.anchorAndNormalizeChannelVideosInTx
 import com.grayvines.roche.data.feeds.buildYoutubeBrowseContUrl
 import com.grayvines.roche.data.feeds.buildYoutubeBrowsePostBody
 import com.grayvines.roche.data.feeds.isValidYoutubeApiKey
 import com.grayvines.roche.data.feeds.isValidYoutubeClientVersion
 import com.grayvines.roche.data.feeds.isValidYoutubeContToken
-import com.grayvines.roche.data.feeds.normalizeChannelBackfillTimestamps
 import com.grayvines.roche.data.feeds.parseYoutubeBrowseHtml
 import com.grayvines.roche.data.feeds.parseYoutubeContinuationJson
 import com.grayvines.roche.data.local.FeedRow
@@ -303,49 +303,70 @@ class YoutubeBackfillReviewFixesTest {
         }
 
     @Test
-    fun `hex-escaped mobile ytInitialData parses and channel timestamps stay strictly decreasing`() {
-        val now = Instant.parse("2026-06-01T12:00:00Z")
-        val mobilePage = parseYoutubeBrowseHtml(MOBILE_HEX_ESCAPED_HTML, now = now)
-        assertEquals("3Blue1Brown", mobilePage.channelTitle)
-        assertEquals(
-            listOf("https://www.youtube.com/watch?v=aircAruvnKk"),
-            mobilePage.videos.map { it.url },
-        )
+    fun `hex-escaped mobile ytInitialData parses and channel timestamps stay strictly decreasing`() =
+        runTest {
+            val now = Instant.parse("2026-06-01T12:00:00Z")
+            val mobilePage = parseYoutubeBrowseHtml(MOBILE_HEX_ESCAPED_HTML, now = now)
+            assertEquals("3Blue1Brown", mobilePage.channelTitle)
+            assertEquals(
+                listOf("https://www.youtube.com/watch?v=aircAruvnKk"),
+                mobilePage.videos.map { it.url },
+            )
 
-        val mkItem = { id: String, iso: String? ->
-            ParsedFeedCandidateItem(
-                title = id,
-                url = "https://www.youtube.com/watch?v=$id",
-                author = "Chan",
-                publishedAt = iso,
-                summary = "",
-                contentHtml = null,
-                thumbnailUrl = null,
-                contentType = "video",
-            )
+            val mkItem = { id: String, iso: String? ->
+                ParsedFeedCandidateItem(
+                    title = id,
+                    url = "https://www.youtube.com/watch?v=$id",
+                    author = "Chan",
+                    publishedAt = iso,
+                    summary = "",
+                    contentHtml = null,
+                    thumbnailUrl = null,
+                    contentType = "video",
+                )
+            }
+            val feed =
+                FeedRow(
+                    id =
+                        deterministicFeedId(
+                            "https://www.youtube.com/feeds/videos.xml?channel_id=$REVIEW_CHAN_ID"
+                        ),
+                    title = "Chan",
+                    url = "https://www.youtube.com/feeds/videos.xml?channel_id=$REVIEW_CHAN_ID",
+                    siteUrl = null,
+                    feedType = "youtube",
+                )
+            ManagedTestDatabase().use { managed ->
+                val dao = managed.database.dao()
+                val (page1, oldest1) =
+                    anchorAndNormalizeChannelVideosInTx(
+                        dao = dao,
+                        feed = feed,
+                        videos =
+                            listOf(
+                                mkItem("vid00000001", "2025-06-01T12:00:00.000Z"),
+                                mkItem("vid00000002", "2025-06-01T12:00:00.000Z"),
+                            ),
+                        initialOldest = null,
+                    )
+                val (page2, oldest2) =
+                    anchorAndNormalizeChannelVideosInTx(
+                        dao = dao,
+                        feed = feed,
+                        videos =
+                            listOf(
+                                mkItem("vid00000003", "2025-06-01T12:00:15.000Z"),
+                                mkItem("vid00000004", "2024-06-01T12:00:15.000Z"),
+                            ),
+                        initialOldest = oldest1,
+                    )
+                assertEquals("2025-06-01T12:00:00.000Z", page1[0].publishedAt)
+                assertEquals("2025-06-01T11:59:59.000Z", page1[1].publishedAt)
+                assertEquals("2025-06-01T11:59:58.000Z", page2[0].publishedAt)
+                assertEquals("2024-06-01T12:00:15.000Z", page2[1].publishedAt)
+                assertEquals(Instant.parse("2024-06-01T12:00:15Z"), oldest2)
+            }
         }
-        val (page1, oldest1) =
-            normalizeChannelBackfillTimestamps(
-                listOf(
-                    mkItem("vid00000001", "2025-06-01T12:00:00.000Z"),
-                    mkItem("vid00000002", "2025-06-01T12:00:00.000Z"),
-                ),
-                initialOldest = null,
-            )
-        val (page2, oldest2) =
-            normalizeChannelBackfillTimestamps(
-                listOf(
-                    mkItem("vid00000003", "2025-06-01T12:00:15.000Z"),
-                    mkItem("vid00000004", "2024-06-01T12:00:15.000Z"),
-                ),
-                initialOldest = oldest1,
-            )
-        assertEquals("2025-06-01T12:00:00.000Z", page1[0].publishedAt)
-        assertEquals("2025-06-01T11:59:59.000Z", page1[1].publishedAt)
-        assertEquals("2025-06-01T11:59:58.000Z", page2[0].publishedAt)
-        assertEquals("2024-06-01T12:00:15.000Z", page2[1].publishedAt)
-        assertEquals(Instant.parse("2024-06-01T12:00:15Z"), oldest2)
-    }
 }
 
 private const val MAX_CONT_TOKEN_LEN = 32_768

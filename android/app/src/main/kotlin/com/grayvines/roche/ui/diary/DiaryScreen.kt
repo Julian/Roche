@@ -54,7 +54,6 @@ import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
@@ -78,6 +77,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
@@ -149,7 +149,7 @@ fun DiaryScreen(
 private fun DiaryTabScaffold(
     state: DiaryScreenUiState,
     diary: DiaryUiState,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     isDiaryLoading: Boolean,
     showFilterDrawer: Boolean,
     onToggleFilterDrawer: () -> Unit,
@@ -211,7 +211,7 @@ private fun DiaryTabScaffold(
 private fun DiaryScreenBody(
     state: DiaryScreenUiState,
     diary: DiaryUiState,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     isDiaryLoading: Boolean,
     listState: LazyListState,
     gridState: LazyGridState,
@@ -308,7 +308,7 @@ private fun DiaryTopHeaderBar(
     showBackToHome: Boolean,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
-    viewPresentation: CoverViewPresentation,
+    viewPresentation: ViewModePresentation,
     onBackToHome: () -> Unit,
     onToggleFilterDrawer: () -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,

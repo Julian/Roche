@@ -273,9 +273,6 @@ internal class RocheSessionForwardingPlayer(
 internal val EXTERNAL_BLOCKED_PLAYER_CMDS: Set<Int> =
     setOf(Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
 
-internal fun isPlayerCmdAllowedForCaller(isTrustedCaller: Boolean, command: Int): Boolean =
-    isTrustedCaller || command !in EXTERNAL_BLOCKED_PLAYER_CMDS
-
 @OptIn(UnstableApi::class)
 internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Commands =
     if (isTrustedCaller) {

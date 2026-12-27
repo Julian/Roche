@@ -108,7 +108,8 @@ class SmartTubeLoungeClientTest {
     }
 
     @Test
-    fun `refreshToken clears cached bind session so next command rebinds cleanly`() = runTest {
+    fun `token refresh clears cached bind session so next command rebinds cleanly`() = runTest {
+        var nowMs = 10_000L
         val bindCount = AtomicInteger(0)
         val transport = HttpTransport { req ->
             when {
@@ -117,6 +118,12 @@ class SmartTubeLoungeClientTest {
                         statusCode = 200,
                         body =
                             """{"screens":[{"screenId":"scr-1","loungeToken":"tok-v2","expiration":9000000000000}]}""",
+                    )
+                }
+                req.url.contains("/pairing/get_screen_availability") -> {
+                    HttpResponse(
+                        statusCode = 200,
+                        body = """{"screens":[{"status":"online"}]}""",
                     )
                 }
                 req.body == "count=0" -> {
@@ -129,13 +136,15 @@ class SmartTubeLoungeClientTest {
                 }
             }
         }
-        val client = SmartTubeLoungeClient(transport = transport, clockMs = { 10_000L })
-        val device = sampleDevice(loungeToken = "tok-v1")
+        val client = SmartTubeLoungeClient(transport = transport, clockMs = { nowMs })
+        val device = sampleDevice(loungeToken = "tok-v1").copy(tokenExpiresAtMs = 500_000L)
 
         client.bindAndSendCommand(device, SmartTubeLoungeClient.CMD_PLAY)
         assertEquals(1, bindCount.get())
 
-        val refreshed = client.refreshToken(device)
+        nowMs = 500_001L
+        val (refreshed, online) = client.checkAvailability(device)
+        assertTrue(online)
         assertEquals("tok-v2", refreshed.loungeToken)
 
         client.bindAndSendCommand(refreshed, SmartTubeLoungeClient.CMD_PAUSE)

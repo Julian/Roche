@@ -31,11 +31,11 @@ import com.grayvines.roche.ui.components.CatalogCoverBookplateTile
 import com.grayvines.roche.ui.components.CatalogCoverGalleryTile
 import com.grayvines.roche.ui.components.CatalogCoverTileSpec
 import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheLoadingMoreFooter
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.TierBadgePill
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
@@ -80,7 +80,7 @@ internal fun resolveStarredViewPresentation(
     overrides: Map<String, ViewModeOverride>,
     collectionKindCounts: List<Pair<EntryKind, Int>> = emptyList(),
     baselineArtworkCoverage: Float? = null,
-): CoverViewPresentation {
+): ViewModePresentation {
     val scopeKey = starredViewScopeKey(activeChip.key)
     val sqlKinds = activeChip.sqlKinds.toList()
     val filteredCollectionCounts =
@@ -109,14 +109,12 @@ internal fun resolveStarredViewPresentation(
         )
     val artworkCoverage = baselineArtworkCoverage ?: computeStarredRowsArtworkCoverage(visibleRows)
     val defaultConfig = defaultStarredViewConfig(dominantKind, artworkCoverage, sqlKinds)
-    val savedOverride = overrides[scopeKey]
-    return CoverViewPresentation(
+    return ViewModePresentation(
         scopeKey = scopeKey,
-        dominantKind = dominantKind,
         aspectBucket = aspectBucket,
         defaultConfig = defaultConfig,
-        config = resolveViewModeConfig(defaultConfig, savedOverride),
-        savedOverride = savedOverride,
+        config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
+        dominantKind = dominantKind,
     )
 }
 
@@ -153,7 +151,7 @@ internal fun StarredCoverGrid(
     rows: List<StarredDisplayRow>,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     activeAudioEntryId: String?,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
@@ -200,7 +198,7 @@ private fun StarredCoverGridTileHost(
     row: StarredDisplayRow,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -229,7 +227,7 @@ private fun StarredCoverGridTileHost(
 @Composable
 private fun StarredReaderTileHost(
     entry: InboxEntry,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     isPlayingAudio: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -286,7 +284,7 @@ private fun StarredCatalogTileHost(
     item: RankedCatalogEntry,
     canRankInStars: Boolean,
     state: StarredUiState,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {

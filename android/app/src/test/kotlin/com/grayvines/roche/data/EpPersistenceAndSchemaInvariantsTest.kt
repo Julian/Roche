@@ -349,7 +349,7 @@ class EpPersistenceAndSchemaInvariantsTest {
                 assertNotNull(dao.getEntryById("e-present"))
                 assertTrue(dao.getAllCollectionEntries().isEmpty())
                 assertFalse(dao.hasAnyDiaryLogs())
-                assertEquals(0, dao.countComparisons())
+                assertTrue(dao.getAllComparisonCatalogRefs().isEmpty())
             }
         }
 

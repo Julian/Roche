@@ -129,18 +129,21 @@ class RocheRepositoryTest {
         val articles = entries.filter {
             matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.ARTICLES)
         }
-        assertTrue(articles.all { it.contentType == ContentType.ARTICLE && !it.isArchived })
-        assertTrue(articles.none { it.showsThumbnailPreview })
+        assertTrue(
+            articles.isNotEmpty() &&
+                articles.all { it.contentType == ContentType.ARTICLE && !it.isArchived }
+        )
+        assertTrue(articles.all { it.effectiveThumbnailUrl == null && it.thumbnailMediaId == null })
 
         val papers = entries.filter {
             matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.PAPERS)
         }
-        assertTrue(papers.all { it.contentType == ContentType.PDF && it.showsThumbnailPreview })
+        assertTrue(papers.isNotEmpty() && papers.all { it.contentType == ContentType.PDF })
 
         val videos = entries.filter {
             matchesScope(it, InboxFilter.UNREAD, null, null, InboxFormatFilter.VIDEOS)
         }
-        assertTrue(videos.all { it.contentType == ContentType.VIDEO && it.showsThumbnailPreview })
+        assertTrue(videos.isNotEmpty() && videos.all { it.contentType == ContentType.VIDEO })
 
         val archived = entries.filter { matchesScope(it, InboxFilter.ARCHIVED, null, null) }
         assertEquals(1, archived.size)

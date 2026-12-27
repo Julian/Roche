@@ -350,7 +350,6 @@ class SettingsRepositoryTest {
         val parsed =
             CollectionDrawSnapshot(
                 collectionId = "col-jazz",
-                collectionSlug = "jazz_canon",
                 collectionTitle = "Jazz Canon",
                 entryId = "album-entry-1",
                 title = "Sample Album",
@@ -361,7 +360,6 @@ class SettingsRepositoryTest {
                 tags = listOf("rock", "folk rock"),
                 drawNumber = 3,
                 totalCount = 1101,
-                remainingCount = 1099,
                 youtubeMusicId = "OLAK5uy_sample_playlist",
                 spotifyId = "spotify_album_123",
                 appleMusicId = "1015739190",

@@ -29,7 +29,6 @@ data class FeedLinkViewRow(
 data class LinkedSiblingEdgeRow(
     val siblingId: String,
     val linkOrigin: String,
-    val linkConfidence: Double?,
 )
 
 data class EntrySimulcastProjectionRow(
@@ -313,12 +312,11 @@ interface SimulcastDao {
     suspend fun getActiveLiveEntryLinksForEntries(entryIds: List<String>): List<EntryLinkEntity>
 
     @Query(
-        "SELECT pairs.sibId AS siblingId, pairs.origin AS linkOrigin, " +
-            "pairs.confidence AS linkConfidence FROM (" +
-            "SELECT el.entry_b_id AS sibId, el.origin AS origin, el.confidence AS confidence " +
+        "SELECT pairs.sibId AS siblingId, pairs.origin AS linkOrigin FROM (" +
+            "SELECT el.entry_b_id AS sibId, el.origin AS origin " +
             "FROM entry_links el WHERE el.entry_a_id = :entryId AND el.status = 'linked' " +
             "UNION ALL " +
-            "SELECT el.entry_a_id AS sibId, el.origin AS origin, el.confidence AS confidence " +
+            "SELECT el.entry_a_id AS sibId, el.origin AS origin " +
             "FROM entry_links el WHERE el.entry_b_id = :entryId AND el.status = 'linked'" +
             ") pairs " +
             "INNER JOIN entries e ON e.id = pairs.sibId " +

@@ -428,7 +428,6 @@ class MainScreenTest {
         val draw =
             CollectionDrawSnapshot(
                 collectionId = "col-jazz-canon",
-                collectionSlug = "jazz_canon",
                 collectionTitle = "Jazz Canon",
                 entryId = "album-entry-11",
                 title = "Sample Album",
@@ -437,7 +436,6 @@ class MainScreenTest {
                 tags = listOf("rock"),
                 drawNumber = 11,
                 totalCount = 50,
-                remainingCount = 40,
                 youtubeMusicId = "OLAK5uy_sample_playlist",
                 wikipediaUrl = "https://en.wikipedia.org/wiki/Sample_Album",
             )
@@ -458,7 +456,6 @@ class MainScreenTest {
                                                 listOf(
                                                     CollectionGeneratorState(
                                                         collectionId = "col-jazz-canon",
-                                                        collectionSlug = "jazz_canon",
                                                         collectionTitle = "Jazz Canon",
                                                         enabled = true,
                                                         currentDraw = draw,
@@ -543,7 +540,6 @@ class MainScreenTest {
         val draw =
             CollectionDrawSnapshot(
                 collectionId = "col-1001-albums",
-                collectionSlug = "1001_albums",
                 collectionTitle = "1001 Albums",
                 entryId = "album-wide-1",
                 title = "Kind of Blue",
@@ -552,7 +548,6 @@ class MainScreenTest {
                 tags = listOf("jazz"),
                 drawNumber = 14,
                 totalCount = 1001,
-                remainingCount = 988,
                 wikipediaUrl = "https://en.wikipedia.org/wiki/Kind_of_Blue",
             )
         composeRule.setContent {
@@ -571,7 +566,6 @@ class MainScreenTest {
                                                     listOf(
                                                         CollectionGeneratorState(
                                                             collectionId = "col-1001-albums",
-                                                            collectionSlug = "1001_albums",
                                                             collectionTitle = "1001 Albums",
                                                             enabled = true,
                                                             currentDraw = draw,

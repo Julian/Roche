@@ -1,6 +1,7 @@
 package com.grayvines.roche
 
 import com.grayvines.roche.core.HlcTimestamp
+import com.grayvines.roche.data.StampThrottleEvent
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.local.FeedRow
@@ -32,7 +33,7 @@ import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.data.sync.SyncProgressTracker
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.data.tailnetServerApi
-import com.grayvines.roche.data.throttleDuringMultiPagePull
+import com.grayvines.roche.data.throttleDuringMultiPagePullEvents
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -1074,44 +1075,44 @@ class PeerSyncPipeliningAndProgressTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `throttleDuringMultiPagePull emits cold start suppresses mid-pull rebuilds and flushes on end`() =
+    fun `throttleDuringMultiPagePullEvents emits cold start suppresses mid-pull rebuilds and flushes on end`() =
         runTest {
-            val upstream = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
+            val upstream = MutableSharedFlow<StampThrottleEvent<String>>(extraBufferCapacity = 16)
             val emitted = ArrayList<String>()
             val collectJob = launch {
-                upstream.throttleDuringMultiPagePull().collect { value -> emitted.add(value) }
+                upstream.throttleDuringMultiPagePullEvents().collect { value -> emitted.add(value) }
             }
             runCurrent()
 
             // Cold start emits immediately even when multiPagePullActive == true
-            upstream.emit("snap-0" to true)
+            upstream.emit(StampThrottleEvent("snap-0", multiPagePullActive = true))
             runCurrent()
             assertEquals(listOf("snap-0"), emitted)
 
             // Burst updates during an active multi-page pull are suppressed without periodic
             // full snapshot rebuilds, even after multiple seconds elapse.
             advanceTimeBy(300L)
-            upstream.emit("snap-1" to true)
+            upstream.emit(StampThrottleEvent("snap-1", multiPagePullActive = true))
             advanceTimeBy(2_000L)
-            upstream.emit("snap-2" to true)
+            upstream.emit(StampThrottleEvent("snap-2", multiPagePullActive = true))
             advanceTimeBy(10_000L)
-            upstream.emit("snap-3" to true)
+            upstream.emit(StampThrottleEvent("snap-3", multiPagePullActive = true))
             runCurrent()
             assertEquals(listOf("snap-0"), emitted)
 
             // Transitioning out of multi-page pull immediately flushes the latest snapshot.
-            upstream.emit("snap-4" to false)
+            upstream.emit(StampThrottleEvent("snap-4", multiPagePullActive = false))
             runCurrent()
             assertEquals(listOf("snap-0", "snap-4"), emitted)
 
             // Subsequent non-pull emissions pass through immediately; a new pull suppresses again.
-            upstream.emit("snap-5" to false)
-            upstream.emit("snap-6" to true)
+            upstream.emit(StampThrottleEvent("snap-5", multiPagePullActive = false))
+            upstream.emit(StampThrottleEvent("snap-6", multiPagePullActive = true))
             advanceTimeBy(5_000L)
             runCurrent()
             assertEquals(listOf("snap-0", "snap-4", "snap-5"), emitted)
 
-            upstream.emit("snap-7" to false)
+            upstream.emit(StampThrottleEvent("snap-7", multiPagePullActive = false))
             runCurrent()
             assertEquals(listOf("snap-0", "snap-4", "snap-5", "snap-7"), emitted)
 

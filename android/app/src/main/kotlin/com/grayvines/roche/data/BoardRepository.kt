@@ -259,7 +259,6 @@ internal constructor(
                             fetchedAtIso = batch.fetchedAtIso,
                             state = statesByExtId[candidate.externalId],
                             dedup = dedup,
-                            isEphemeralPageItem = true,
                         )
                     }
                 BoardPageResult(

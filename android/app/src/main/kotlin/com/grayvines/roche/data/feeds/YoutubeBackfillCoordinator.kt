@@ -60,7 +60,6 @@ data class YoutubeBackfillCursor(
 
 data class YoutubeBackfillResult(
     val pagesFetched: Int,
-    val videosSeen: Int,
     val inserted: Int,
     val existing: Int,
     val skippedShorts: Int,
@@ -134,7 +133,6 @@ internal class YoutubeBackfillCoordinator(
             if (matchingCursor != null && !matchingCursor.hasMore) {
                 YoutubeBackfillResult(
                     pagesFetched = 0,
-                    videosSeen = 0,
                     inserted = 0,
                     existing = 0,
                     skippedShorts = 0,
@@ -162,7 +160,6 @@ internal class YoutubeBackfillCoordinator(
         var pagesFetched = 0
         var productivePages = 0
         var skippedKnownPages = 0
-        var videosSeen = 0
         var totalInserted = 0
         var totalLinked = 0
         var totalExisting = 0
@@ -177,7 +174,6 @@ internal class YoutubeBackfillCoordinator(
             skipKnownPages: Boolean,
         ) {
             pagesFetched++
-            videosSeen += fetched.page.videos.size
             target = promoteBackfillDefaultAuthor(target, feedUrl, fetched.page)
             oldestPublishedAt = stats.oldestPublishedAt
             totalInserted += stats.inserted
@@ -202,7 +198,6 @@ internal class YoutubeBackfillCoordinator(
         fun toResult(): YoutubeBackfillResult =
             YoutubeBackfillResult(
                 pagesFetched = pagesFetched,
-                videosSeen = videosSeen,
                 inserted = totalInserted,
                 existing = totalExisting,
                 skippedShorts = totalSkippedShorts,
@@ -696,19 +691,6 @@ internal fun promoteBackfillDefaultAuthor(
             it.isNotEmpty() && !isPlaceholderFeedTitle(it, feedUrl)
         }
     return if (healed != null) target.copy(defaultAuthor = healed) else target
-}
-
-internal fun normalizeChannelBackfillTimestamps(
-    videos: List<ParsedFeedCandidateItem>,
-    initialOldest: Instant?,
-): Pair<List<ParsedFeedCandidateItem>, Instant?> {
-    var oldest = initialOldest
-    val adjusted = videos.map { item ->
-        val (normalized, nextOldest) = normalizeSingleChannelTimestamp(item, oldest)
-        oldest = nextOldest
-        normalized
-    }
-    return adjusted to oldest
 }
 
 internal fun exhaustedCursor(

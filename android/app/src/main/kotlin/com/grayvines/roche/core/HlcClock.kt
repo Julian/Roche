@@ -1,6 +1,5 @@
 package com.grayvines.roche.core
 
-import java.time.Instant
 import java.util.Arrays
 import uniffi.roche_core.HlcTimestamp as CoreHlcTimestamp
 import uniffi.roche_core_ffi.hlcCompare
@@ -77,9 +76,6 @@ data class HlcTimestamp(
     companion object {
         fun create(wallMs: Long, counter: Int, rawNodeId: String): HlcTimestamp =
             hlcCreate(wallMs, counter, rawNodeId).toDomain()
-
-        fun fromInstant(instant: Instant, nodeId: String): HlcTimestamp =
-            create(instant.toSafeEpochMilli(), 0, nodeId)
 
         fun fromIsoOrEpoch(rawIso: String?, nodeId: String): HlcTimestamp {
             val ms = parseIsoInstant(rawIso)?.toSafeEpochMilli() ?: 0L

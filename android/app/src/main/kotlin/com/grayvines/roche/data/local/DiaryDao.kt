@@ -69,13 +69,6 @@ interface DiaryDao {
     suspend fun getConsumedEntryCountsByKind(): List<KindCountRow>
 
     @Query(
-        "SELECT e.id AS id, e.kind AS kind FROM entries e " +
-            "WHERE e.id IN (:ids) AND $ACTIVE_ENTRY_WHERE " +
-            "AND $CONSUMED_LOG_EXISTS_EXPR"
-    )
-    suspend fun getConsumedEntryKindsByIds(ids: List<String>): List<EntryKindRow>
-
-    @Query(
         "SELECT e.id AS id, e.kind AS kind, e.title AS title FROM entries e " +
             "WHERE e.id IN (:ids) AND e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND $CONSUMED_LOG_EXISTS_EXPR"
@@ -547,8 +540,6 @@ interface DiaryDao {
             ")"
     )
     suspend fun pruneOldestEpCacheEntries(excess: Int)
-
-    @Query("SELECT COUNT(*) FROM comparisons") suspend fun countComparisons(): Int
 
     @Query("SELECT * FROM comparisons WHERE isLocalDirty = 1 ORDER BY hlc ASC LIMIT :limit")
     suspend fun getDirtyComparisonsPage(limit: Int): List<ComparisonEntity>

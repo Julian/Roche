@@ -147,12 +147,6 @@ internal constructor(
             view
         }
 
-    suspend fun updateFeedLinkStaticVideo(
-        feedAId: String,
-        feedBId: String,
-        staticVideoFeedId: String?,
-    ): FeedLinkView = updateFeedLink(feedAId, feedBId, staticVideoFeedId)
-
     suspend fun unlinkFeeds(feedAId: String, feedBId: String): Boolean =
         withContext(dispatchers.default) {
             val nodeId = localPeerIdProvider()

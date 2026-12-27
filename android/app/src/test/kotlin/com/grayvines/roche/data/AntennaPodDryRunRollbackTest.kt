@@ -154,19 +154,19 @@ class AntennaPodDryRunRollbackTest {
                 // Pin FLAG_LOCAL_HLC to a past timestamp so any leaked tickInTx would jump it.
                 dao.deleteLocalSyncFlag(FLAG_LOCAL_HLC)
                 val beforeHlc =
-                    PersistedHlcClock.tick(
-                        dao = dao,
-                        writeLock = env.database.writeLock,
-                        nodeId = TEST_NODE_ID,
-                        nowMs = BASE_HLC_MS,
-                    )
+                    env.database.inWriteTx {
+                        PersistedHlcClock.tickInTx(
+                            dao = dao,
+                            nodeId = TEST_NODE_ID,
+                            nowMs = BASE_HLC_MS,
+                        )
+                    }
                 val before = snapshotRoomDbState(dao)
                 assertEquals(beforeHlc, before.localHlc)
                 assertEquals(0, before.entryFtsHits)
                 assertEquals(0, before.contentFtsHits)
 
                 val preview1 = previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
-                assertTrue(preview1.dryRun)
                 assertEquals(3, preview1.feedsCreated)
                 assertEquals(1, preview1.feedsMatched)
                 assertEquals(1, preview1.feedsUpdated)
@@ -185,12 +185,13 @@ class AntennaPodDryRunRollbackTest {
 
                 // Next real HLC tick at BASE_HLC_MS increments counter 0 -> 1 without any jump.
                 val nextHlcAfterPreview =
-                    PersistedHlcClock.tick(
-                        dao = dao,
-                        writeLock = env.database.writeLock,
-                        nodeId = TEST_NODE_ID,
-                        nowMs = BASE_HLC_MS,
-                    )
+                    env.database.inWriteTx {
+                        PersistedHlcClock.tickInTx(
+                            dao = dao,
+                            nodeId = TEST_NODE_ID,
+                            nowMs = BASE_HLC_MS,
+                        )
+                    }
                 val parsedNext = HlcTimestamp.parse(nextHlcAfterPreview)!!
                 assertEquals(BASE_HLC_MS, parsedNext.wallMs)
                 assertEquals(1, parsedNext.counter)
@@ -204,7 +205,7 @@ class AntennaPodDryRunRollbackTest {
                         nowMs = FIXED_NOW_MS,
                     )
                 assertTrue(committed.mutated)
-                assertEquals(preview1.copy(dryRun = false), committed.report)
+                assertEquals(preview1, committed.report)
                 assertTrue(dao.getLocalSyncFlag(FLAG_LOCAL_HLC)!! > nextHlcAfterPreview)
                 assertTrue(dao.searchEntryFtsSnippets("archived*").isNotEmpty())
                 assertTrue(dao.searchContentFtsSnippets("notes*").isNotEmpty())
@@ -240,7 +241,6 @@ class AntennaPodDryRunRollbackTest {
             assertEquals(1, env.repository.domainStreams.feedsLoadCount.get())
 
             val preview = previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
-            assertTrue(preview.dryRun)
             assertEquals(4, preview.feedsCreated)
 
             // Trigger Room's invalidation tracker via an unrelated table write to prove
@@ -266,7 +266,7 @@ class AntennaPodDryRunRollbackTest {
             // Confirm the live collectors DO receive invalidation immediately on real commit.
             val committed =
                 commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS).report
-            assertEquals(preview.copy(dryRun = false), committed)
+            assertEquals(preview, committed)
             val committedStamp =
                 withContext(Dispatchers.Default) {
                     withTimeout(ASYNC_TIMEOUT_MS) { stampChannel.receive() }
@@ -297,7 +297,6 @@ class AntennaPodDryRunRollbackTest {
                 assertNull(before.localHlc)
 
                 val preview = previewAntennaPodBackup(env.database, backup, nowMs = FIXED_NOW_MS)
-                assertTrue(preview.dryRun)
                 assertEquals(4, preview.feedsCreated)
                 assertEquals(8, preview.episodesCreated)
                 assertEquals(2, preview.favoritesAdded)
@@ -307,7 +306,7 @@ class AntennaPodDryRunRollbackTest {
                 val committed =
                     commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
                         .report
-                assertEquals(preview.copy(dryRun = false), committed)
+                assertEquals(preview, committed)
             } finally {
                 env.close()
             }

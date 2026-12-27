@@ -240,8 +240,7 @@ class ViewModeResolutionTest {
         val allPresentation = resolveCatalogListViewPresentation(list, allState, emptyMap())
         assertEquals(DisplayViewMode.GRID, allPresentation.defaultConfig.mode)
         assertEquals(DisplayViewMode.GRID, allPresentation.viewMode)
-        assertTrue(allPresentation.showLabels)
-        assertFalse(allPresentation.hasOverride)
+        assertTrue(allPresentation.config.showLabels)
 
         val tierFilteredCoverage =
             resolveNextBaselineArtworkCoverage(
@@ -315,9 +314,8 @@ class ViewModeResolutionTest {
                     ),
             )
         assertEquals(DisplayViewMode.GRID, overridden.viewMode)
-        assertFalse(overridden.showLabels)
+        assertFalse(overridden.config.showLabels)
         assertEquals(5, overridden.config.columns)
-        assertTrue(overridden.hasOverride)
     }
 
     @Test

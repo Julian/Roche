@@ -2009,7 +2009,7 @@ class MainViewModelTest {
                 val firstDraw = drawn1.catalog.generatorFor(listId)!!.currentDraw!!
                 val firstAlbumId = firstDraw.entryId
                 assertEquals(1, firstDraw.drawNumber)
-                assertEquals(3, firstDraw.remainingCount)
+                assertEquals(3, firstDraw.totalCount)
 
                 // Re-enabling NEVER auto-rotates an active unfinished draw
                 viewModel.dispatch(MainAction.SetCollectionGeneratorEnabled(listId, true))
@@ -2029,7 +2029,7 @@ class MainViewModelTest {
                 val secondDraw = genAfterFirst.currentDraw!!
                 val secondAlbumId = secondDraw.entryId
                 assertEquals(1, genAfterFirst.consumedCount)
-                assertEquals(2, secondDraw.remainingCount)
+                assertEquals(2, genAfterFirst.totalCount - genAfterFirst.completedCount)
 
                 // Finishing #2 item opens FocusedRankSession comparing #1 and #2, then settles!
                 viewModel.dispatch(MainAction.ConfirmFinishDraw(listId, "Even better"))

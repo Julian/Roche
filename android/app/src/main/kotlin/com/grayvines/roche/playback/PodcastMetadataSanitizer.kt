@@ -16,9 +16,6 @@ internal fun sanitizePodcastMetadataObject(raw: JsonObject?): JsonObject? {
     return parseMetadataJsonObject(sanitizedJson)
 }
 
-internal fun sanitizePodcastMetadataJson(rawJson: String?): String? =
-    rawJson?.takeIf { it.isNotBlank() }?.let(::podcastSanitizeMetadataJson)
-
 /**
  * Fill-if-missing podcast metadata merge matching Rust `core/src/feeds/podcast.rs`: only populates
  * absent metadata keys (except `video_url` when [replaceVideoUrl] is true on DAI rotation), and
@@ -34,7 +31,7 @@ internal fun backfillPodcastMetadataJson(
     return podcastBackfillMetadataJson(
         existingMetadataJson = fallback,
         meta = patch.toCoreMeta(),
-        playedDurationMs = patch.playedDurationMs,
+        playedDurationMs = null,
         replaceVideoUrl = replaceVideoUrl,
     ) ?: fallback
 }

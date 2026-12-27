@@ -191,10 +191,6 @@ internal class SearchFeatureModel(
         }
     }
 
-    fun removeWorkspaceSearchEntry(entryId: String) {
-        removeWorkspaceSearchEntries(setOf(entryId))
-    }
-
     fun removeWorkspaceSearchEntries(entryIds: Set<String>) {
         if (entryIds.isEmpty()) return
         mutationGeneration.incrementAndGet()

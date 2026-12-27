@@ -14,7 +14,6 @@ internal sealed interface ArticleBlock {
     data class Heading(
         val level: Int,
         val html: String,
-        val plainText: String = "",
     ) : ArticleBlock
 
     data class CodeBlock(val code: String) : ArticleBlock
@@ -115,7 +114,6 @@ private fun CoreArticleBlock.toAndroid(): ArticleBlock =
             ArticleBlock.Heading(
                 level = level.toInt(),
                 html = html,
-                plainText = plainText,
             )
         is CoreArticleBlock.CodeBlock -> ArticleBlock.CodeBlock(code = code)
         is CoreArticleBlock.Blockquote ->

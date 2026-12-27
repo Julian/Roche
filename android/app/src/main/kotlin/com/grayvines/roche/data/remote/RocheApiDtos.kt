@@ -54,9 +54,7 @@ object RocheProblemTypes {
     const val PAIRING_CODE_INVALID = "urn:roche:problem:pairing-code-invalid"
     const val PAIRING_RATE_LIMITED = "urn:roche:problem:pairing-rate-limited"
     const val PAYLOAD_TOO_LARGE = "urn:roche:problem:payload-too-large"
-    const val AMBIGUOUS_LOOKUP = "urn:roche:problem:ambiguous-lookup"
     const val SSRF_BLOCKED = "urn:roche:problem:ssrf-blocked"
-    const val CONFLICT = "urn:roche:problem:conflict"
 }
 
 class ProblemDetailsException(

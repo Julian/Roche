@@ -24,7 +24,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.TokenCipher
 import com.grayvines.roche.data.settings.redactedForUi
-import com.grayvines.roche.data.sync.shouldPeerPollFeed
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import com.grayvines.roche.media.ITEMS_SUBDIR
 import com.grayvines.roche.media.SHARED_PDF_FILENAME
 import com.grayvines.roche.media.findCachedPdfFileForEntry
@@ -238,8 +238,9 @@ class SecurityAndSettingsUxTest {
                 lastPolled = null,
             )
         val now = Instant.ofEpochSecond(1_700_000_000L)
-        assertTrue(shouldPeerPollFeed("good", listOf(nanPeer, okPeer), dueFeed, now))
-        assertFalse(shouldPeerPollFeed("bad", listOf(nanPeer, okPeer), dueFeed, now))
+        val peers = listOf(nanPeer, okPeer)
+        assertTrue(PeerPollDecisionCache("good", peers).shouldPollFeed(peers, dueFeed, now))
+        assertFalse(PeerPollDecisionCache("bad", peers).shouldPollFeed(peers, dueFeed, now))
     }
 
     @Test

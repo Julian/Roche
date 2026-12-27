@@ -59,8 +59,6 @@ enum class EntryKind(
         val shareCatalogKinds: List<EntryKind> =
             listOf(BOOK, MOVIE, TV, ALBUM, GAME, SONG, ARTICLE, PAPER, VIDEO, PODCAST_EPISODE)
 
-        val loggableKinds: List<EntryKind> = quickLogKinds + listOf(PODCAST)
-
         val systemDynamicKinds: List<EntryKind> =
             listOf(
                 MOVIE,

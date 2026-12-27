@@ -18,7 +18,6 @@ import com.grayvines.roche.model.EntryKind
 
 data class CollectionDrawSnapshot(
     val collectionId: String = "",
-    val collectionSlug: String = "",
     val collectionTitle: String = "",
     val entryId: String = "",
     val kind: EntryKind = EntryKind.ALBUM,
@@ -31,7 +30,6 @@ data class CollectionDrawSnapshot(
     val tags: List<String> = emptyList(),
     val drawNumber: Int = 0,
     val totalCount: Int = 0,
-    val remainingCount: Int = 0,
     val youtubeMusicId: String? = null,
     val spotifyId: String? = null,
     val appleMusicId: String? = null,

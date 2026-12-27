@@ -331,7 +331,10 @@ class ArticleFetchErrorTest {
     fun `reader fetch error presentation formats challenge and http errors`() {
         val cfPresentation = resolveReaderFetchErrorPresentation(sampleBotChallengeError())
         assertEquals("Blocked by Cloudflare anti-bot challenge", cfPresentation?.heading)
-        assertTrue(cfPresentation?.isBotChallenge == true)
+        assertEquals(
+            "Blocked by Cloudflare anti-bot challenge. Open in browser or subscribe via RSS.",
+            cfPresentation?.explanation,
+        )
 
         val httpPresentation =
             resolveReaderFetchErrorPresentation(
@@ -344,7 +347,7 @@ class ArticleFetchErrorTest {
                 )
             )
         assertEquals("Couldn't fetch article (HTTP 403)", httpPresentation?.heading)
-        assertFalse(httpPresentation?.isBotChallenge == true)
+        assertEquals("Upstream server returned HTTP 403", httpPresentation?.explanation)
     }
 
     private fun sampleBotChallengeError(): ArticleFetchError =

@@ -289,7 +289,7 @@ class BoardAndQueueEdgeCasesTest {
                                 listOf("Ada Lovelace", "ada lovelace", "Alan Turing"),
                         )
                     )
-                assertTrue(backfillCommit.result.wasExistingEntry)
+                assertEquals(firstCommit.result.entryId, backfillCommit.result.entryId)
                 val backfilled = dao.getEntryById(firstCommit.result.entryId)!!
                 assertEquals(
                     listOf("Ada Lovelace", "Alan Turing"),

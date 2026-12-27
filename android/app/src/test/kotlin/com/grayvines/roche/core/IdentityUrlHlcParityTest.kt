@@ -300,8 +300,14 @@ class IdentityUrlHlcParityTest {
         val mergedAtMin = resolveMergedBoardItemState(null, snap, Instant.MIN)
         assertEquals("1970-01-01T00:00:00Z", mergedAtMin.lastSeenInSnapshotAt)
 
-        assertEquals(MAX_HLC_WALL_MS, HlcTimestamp.fromInstant(Instant.MAX, "android").wallMs)
-        assertEquals(0L, HlcTimestamp.fromInstant(Instant.MIN, "android").wallMs)
+        assertEquals(
+            MAX_HLC_WALL_MS,
+            HlcTimestamp.create(Instant.MAX.toSafeEpochMilli(), 0, "android").wallMs,
+        )
+        assertEquals(
+            0L,
+            HlcTimestamp.create(Instant.MIN.toSafeEpochMilli(), 0, "android").wallMs,
+        )
         assertEquals(
             "001750000000000-0001-peer-a",
             resolveOrSynthesizeHlc(

@@ -66,7 +66,6 @@ import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.MoreDotsIcon
@@ -88,6 +87,7 @@ import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -111,7 +111,7 @@ private data class QueuePaneModel(
     val visibleEntries: List<RankedCatalogEntry>,
     val visibleInProgressItems: List<InProgressItem>,
     val kindCounts: List<Pair<EntryKind, Int>>,
-    val viewPresentation: CoverViewPresentation?,
+    val viewPresentation: ViewModePresentation?,
     val viewModeMenuExpanded: Boolean,
     val selectedKind: EntryKind?,
     val selectedSort: WantQueueSort,
@@ -259,7 +259,7 @@ private fun rememberWantQueueViewPresentation(
     unfilteredCoverage: Float,
     effectiveKind: EntryKind?,
     overrides: Map<String, ViewModeOverride>,
-): CoverViewPresentation? =
+): ViewModePresentation? =
     remember(activeQueue, kindCounts, unfilteredCoverage, effectiveKind, overrides) {
         resolveWantQueueViewPresentation(
             queue = activeQueue,
@@ -670,7 +670,7 @@ private fun KeepWantQueueMenuInViewEffect(
 
 private fun QueuePaneModel.toGridParams(
     activeQueue: CatalogListSummary,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     isLoadingQueue: Boolean,
     inProgressBadges: Map<String, String>,
 ): WantQueueGridParams =
@@ -1080,7 +1080,7 @@ internal fun resolveActiveWantQueue(
 internal fun WantQueuePickerRow(
     queues: List<CatalogListSummary>,
     activeCollectionId: String?,
-    viewPresentation: CoverViewPresentation?,
+    viewPresentation: ViewModePresentation?,
     viewModeMenuExpanded: Boolean,
     scrollState: ScrollState,
     onSelect: (String) -> Unit,
@@ -1285,7 +1285,7 @@ internal fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
     prioritizeCollectionId: String?,
-    viewPresentation: CoverViewPresentation?,
+    viewPresentation: ViewModePresentation?,
     viewModeMenuExpanded: Boolean,
     showViewModeButton: Boolean,
     onAction: (MainAction) -> Unit,

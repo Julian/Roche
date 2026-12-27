@@ -288,21 +288,6 @@ interface ListStatusDao {
     ): List<ComparedMemberStubRow>
 
     @Query(
-        "SELECT e.* FROM collection_entries ce " +
-            "CROSS JOIN entries e ON e.id = ce.entryId " +
-            "WHERE ce.collectionId = :collectionId " +
-            "AND ce.entryId IN (:ids) " +
-            "AND $ACTIVE_ENTRY_WHERE " +
-            "AND $LIST_STATUS_FILTER_PREDICATE"
-    )
-    suspend fun getColMembersByStatus(
-        collectionId: String,
-        ids: List<String>,
-        statusMode: String,
-        comparedJson: String?,
-    ): List<EntryEntity>
-
-    @Query(
         "SELECT COUNT(*) FROM collection_entries ce " +
             "CROSS JOIN entries e ON e.id = ce.entryId " +
             "WHERE ce.collectionId = :collectionId " +

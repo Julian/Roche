@@ -338,21 +338,18 @@ private suspend fun buildEnabledGeneratorState(
     val consumedCount = agg?.consumedCount ?: 0
     val abandonedCount = agg?.abandonedCount ?: 0
     val completedCount = consumedCount + abandonedCount
-    val remainingCount = (totalCount - completedCount).coerceAtLeast(0)
     val drawSnapshot =
         loadActiveDrawSnapshot(
             dao = dao,
-            spec = spec,
+            collectionId = spec.collectionId,
             specTitle = title,
             gen = gen,
             mergeRedirects = mergeRedirects,
             drawNumber = (completedCount + 1).coerceAtLeast(1),
             totalCount = totalCount,
-            remainingCount = remainingCount,
         )
     return CollectionGeneratorState(
         collectionId = spec.collectionId,
-        collectionSlug = spec.slug ?: spec.collectionId,
         collectionTitle = title,
         enabled = gen.enabled,
         currentDraw = drawSnapshot,

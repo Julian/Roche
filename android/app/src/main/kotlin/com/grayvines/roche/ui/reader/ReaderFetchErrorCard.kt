@@ -35,7 +35,6 @@ private const val READER_FALLBACK_PREVIEW_ASPECT_RATIO = 16f / 9f
 internal data class ReaderFetchErrorPresentation(
     val heading: String,
     val explanation: String,
-    val isBotChallenge: Boolean,
 )
 
 internal fun resolveReaderFetchErrorPresentation(
@@ -54,7 +53,6 @@ internal fun resolveReaderFetchErrorPresentation(
     return ReaderFetchErrorPresentation(
         heading = heading,
         explanation = explanation,
-        isBotChallenge = error.kind == CoreArticleFetchErrorKind.BOT_CHALLENGE,
     )
 }
 

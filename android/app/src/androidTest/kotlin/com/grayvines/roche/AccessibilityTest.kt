@@ -496,13 +496,11 @@ class AccessibilityTest {
     private fun sampleCollectionGenerator(): CollectionGeneratorState =
         CollectionGeneratorState(
             collectionId = "col-1001-albums",
-            collectionSlug = "1001_albums",
             collectionTitle = "1001 Albums",
             enabled = true,
             currentDraw =
                 CollectionDrawSnapshot(
                     collectionId = "col-1001-albums",
-                    collectionSlug = "1001_albums",
                     collectionTitle = "1001 Albums",
                     entryId = "album-a11y-1",
                     title = "Kind of Blue",
@@ -511,7 +509,6 @@ class AccessibilityTest {
                     tags = listOf("jazz", "modal jazz"),
                     drawNumber = 14,
                     totalCount = 1001,
-                    remainingCount = 988,
                     wikipediaUrl = "https://en.wikipedia.org/wiki/Kind_of_Blue",
                 ),
             consumedCount = 13,

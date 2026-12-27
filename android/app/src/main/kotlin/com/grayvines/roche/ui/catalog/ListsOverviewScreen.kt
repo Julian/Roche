@@ -62,7 +62,6 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.ui.components.BackArrowIcon
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheFilterFunnelButton
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -80,6 +79,7 @@ import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.TopHeaderCountPill
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.formatIntegerCount
 import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
@@ -149,7 +149,7 @@ private fun MediaCompanionScaffold(
     lists: List<CatalogListSummary>,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    activePresentation: CoverViewPresentation?,
+    activePresentation: ViewModePresentation?,
     showFilterDrawer: Boolean,
     onToggleFilterDrawer: () -> Unit,
     onDismissFilterDrawer: () -> Unit,
@@ -217,7 +217,7 @@ private fun MediaCompanionHeader(
     state: ListsUiState,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    activePresentation: CoverViewPresentation?,
+    activePresentation: ViewModePresentation?,
     showFilterDrawer: Boolean,
     onToggleFilterDrawer: () -> Unit,
     overlays: ListsOverlayState,
@@ -287,7 +287,7 @@ private fun MediaCompanionBody(
     lists: List<CatalogListSummary>,
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    activePresentation: CoverViewPresentation?,
+    activePresentation: ViewModePresentation?,
     listState: LazyListState,
     gridState: LazyGridState,
     overviewScrollState: ScrollState,
@@ -324,7 +324,7 @@ private fun MediaCompanionBody(
 private fun ListsTopHeaderBar(
     activeList: CatalogListSummary?,
     activeCollection: CatalogCollectionUiState,
-    activePresentation: CoverViewPresentation?,
+    activePresentation: ViewModePresentation?,
     countBadge: String?,
     canRankActiveList: Boolean,
     showBackToHome: Boolean,
@@ -388,7 +388,7 @@ private fun ListDetailBackButton(onBack: () -> Unit) {
 @Composable
 private fun ListDetailTopBarTrailingActions(
     activeList: CatalogListSummary,
-    activePresentation: CoverViewPresentation?,
+    activePresentation: ViewModePresentation?,
     canRankActiveList: Boolean,
     hasFilters: Boolean,
     showFilterDrawer: Boolean,

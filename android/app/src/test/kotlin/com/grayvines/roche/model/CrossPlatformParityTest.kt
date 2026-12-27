@@ -77,7 +77,7 @@ class CrossPlatformParityTest {
                 )
             assertEquals("list:col-mix", unfilteredPres.scopeKey)
             assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultConfig.mode)
-            assertFalse(unfilteredPres.hasOverride)
+            assertEquals(unfilteredPres.defaultConfig, unfilteredPres.config)
 
             // Filtering by PODCAST defaults to GRID (labels off) and uses its own override scope.
             val podcastFiltered =
@@ -100,8 +100,8 @@ class CrossPlatformParityTest {
                     mapOf("list:col-mix:podcast" to ViewModeOverride(showLabels = true)),
                 )
             assertEquals(DisplayViewMode.GRID, podOverridden.viewMode)
-            assertTrue(podOverridden.showLabels)
-            assertTrue(podOverridden.hasOverride)
+            assertTrue(podOverridden.config.showLabels)
+            assertFalse(podOverridden.defaultConfig.showLabels)
 
             // Filtering by ARTIST sets dominantKind = ARTIST for circular framing in GRID.
             val artistFiltered = unfilteredState.copy(selectedKind = EntryKind.ARTIST)

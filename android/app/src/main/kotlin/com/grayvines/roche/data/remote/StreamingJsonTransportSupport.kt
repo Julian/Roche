@@ -16,13 +16,6 @@ import okhttp3.Response
 import okio.BufferedSink
 import uniffi.roche_core_ffi.httpDecodeTextBytes
 
-/** Optional persistence/cache hook for per-origin outbound gzip support across restarts. */
-internal interface OriginGzipCapabilityStore {
-    fun get(originKey: String): Boolean?
-
-    fun put(originKey: String, supported: Boolean)
-}
-
 internal class PreValidatedServerHop(
     private val owner: ServerOkHttpTransport,
     private val rawUrl: String,

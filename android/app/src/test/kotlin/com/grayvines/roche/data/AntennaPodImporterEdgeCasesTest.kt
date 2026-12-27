@@ -471,7 +471,7 @@ class AntennaPodImporterEdgeCasesTest {
                 val committed =
                     commitAntennaPodBackupWithOutcome(env.database, backup, nowMs = FIXED_NOW_MS)
                 assertTrue(committed.mutated)
-                assertEquals(preview.copy(dryRun = false), committed.report)
+                assertEquals(preview, committed.report)
 
                 val dao = env.database.dao()
                 val feedAId = deterministicFeedId("https://network.example.com/show-a/feed.xml")
@@ -499,7 +499,7 @@ class AntennaPodImporterEdgeCasesTest {
                         nowMs = FIXED_NOW_MS + 60_000L,
                     )
                 assertFalse(reCommit.mutated)
-                assertEquals(rePreview.copy(dryRun = false), reCommit.report)
+                assertEquals(rePreview, reCommit.report)
             } finally {
                 env.close()
             }

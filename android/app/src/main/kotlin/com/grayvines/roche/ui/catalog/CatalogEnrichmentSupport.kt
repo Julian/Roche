@@ -45,18 +45,6 @@ private const val VARIOUS_ARTISTS_LABEL = "various artists"
 private val SPOTIFY_WEB_HOSTS = setOf("open.spotify.com", "play.spotify.com")
 private val APPLE_MUSIC_HOSTS = setOf("music.apple.com", "itunes.apple.com")
 
-internal val SERVER_REFRESH_SUPPORTED_KINDS: Set<EntryKind> =
-    setOf(
-        EntryKind.ARTIST,
-        EntryKind.ALBUM,
-        EntryKind.BOOK,
-        EntryKind.MOVIE,
-        EntryKind.TV,
-        EntryKind.GAME,
-        EntryKind.PAPER,
-        EntryKind.ARTICLE,
-    )
-
 internal val AUTO_ENRICH_SUPPORTED_KINDS: Set<EntryKind> =
     EntryKind.entries.filterTo(linkedSetOf()) { it.supportsCatalogAutoEnrich }
 

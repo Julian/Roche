@@ -43,7 +43,6 @@ class TransportStreamingPerfTest {
                     capturedPayloads = capturedPayloads,
                     failNextGzipWith415 = failNextGzipWith415,
                 )
-            val persistedStore = InMemoryGzipCapabilityStore()
             val vpnCheck = VpnTransportCheck { true }
             val transport = ServerOkHttpTransport(vpnCheck = vpnCheck, serverClient = mockClient)
             try {
@@ -51,7 +50,6 @@ class TransportStreamingPerfTest {
                     RocheServerApi(
                         vpnCheck = vpnCheck,
                         optimisticGzip = true,
-                        gzipCapabilityStore = persistedStore,
                         transport = transport,
                     )
                 val largeReq = buildLargeSyncRequest()
@@ -62,7 +60,6 @@ class TransportStreamingPerfTest {
                 assertNotNull(resp1)
                 assertEquals("gzip", capturedEncodings[0])
                 assertEquals(expectedJson, gunzipToString(capturedPayloads[0]))
-                assertEquals(true, persistedStore.get(LOOPBACK_ORIGIN_KEY))
 
                 // Small payload stays uncompressed even when gzip is supported.
                 val smallReq = PeerSyncRequestDto(peerId = "android-stream")
@@ -73,24 +70,16 @@ class TransportStreamingPerfTest {
                     capturedPayloads[1].toString(Charsets.UTF_8),
                 )
 
-                // HTTP 415 caches unsupported and immediately retries uncompressed.
+                // HTTP 415 caches unsupported in memory and immediately retries uncompressed.
                 failNextGzipWith415.set(true)
                 val after415 = api.syncPeer(LOOPBACK_SERVER_URL, TEST_TOKEN, largeReq)
                 assertNotNull(after415)
                 assertEquals("gzip", capturedEncodings[2])
                 assertNull(capturedEncodings[3])
                 assertEquals(expectedJson, capturedPayloads[3].toString(Charsets.UTF_8))
-                assertEquals(false, persistedStore.get(LOOPBACK_ORIGIN_KEY))
 
-                // Fresh RocheServerApi instance with persisted false skips gzip from Request #1.
-                val restartedApi =
-                    RocheServerApi(
-                        vpnCheck = vpnCheck,
-                        optimisticGzip = true,
-                        gzipCapabilityStore = persistedStore,
-                        transport = transport,
-                    )
-                restartedApi.syncPeer(LOOPBACK_SERVER_URL, TEST_TOKEN, largeReq)
+                // Subsequent request on the same API instance skips gzip based on the cached 415.
+                api.syncPeer(LOOPBACK_SERVER_URL, TEST_TOKEN, largeReq)
                 assertNull(capturedEncodings[4])
                 assertEquals(expectedJson, capturedPayloads[4].toString(Charsets.UTF_8))
             } finally {
@@ -503,16 +492,6 @@ class TransportStreamingPerfTest {
     }
 }
 
-private class InMemoryGzipCapabilityStore : OriginGzipCapabilityStore {
-    private val map = ConcurrentHashMap<String, Boolean>()
-
-    override fun get(originKey: String): Boolean? = map[originKey]
-
-    override fun put(originKey: String, supported: Boolean) {
-        map[originKey] = supported
-    }
-}
-
 private fun buildStreamingMockClient(
     capturedEncodings: CopyOnWriteArrayList<String?>,
     capturedPayloads: CopyOnWriteArrayList<ByteArray>,
@@ -624,7 +603,6 @@ private fun decodeHexBytes(hex: String): ByteArray =
     ByteArray(hex.length / 2) { idx -> hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte() }
 
 private const val LOOPBACK_SERVER_URL = "http://127.0.0.1:8080"
-private const val LOOPBACK_ORIGIN_KEY = "http://127.0.0.1:8080"
 private const val TEST_TOKEN = "tok-stream"
 
 // Valid RFC 7932 Brotli encoding of:

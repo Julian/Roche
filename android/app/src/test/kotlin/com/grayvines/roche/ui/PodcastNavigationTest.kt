@@ -225,7 +225,6 @@ class PodcastNavigationTest {
             val podDraw =
                 CollectionDrawSnapshot(
                     collectionId = "col-pods",
-                    collectionSlug = "podcasts",
                     collectionTitle = "Podcasts",
                     entryId = "pod-sub",
                     kind = EntryKind.PODCAST,
@@ -434,7 +433,6 @@ class PodcastNavigationTest {
                 val podDraw =
                     CollectionDrawSnapshot(
                         collectionId = "col-pods",
-                        collectionSlug = "podcasts",
                         collectionTitle = "Podcasts",
                         entryId = "pod-zero-unread",
                         kind = EntryKind.PODCAST,

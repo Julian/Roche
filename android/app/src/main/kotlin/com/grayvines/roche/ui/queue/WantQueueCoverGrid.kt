@@ -61,12 +61,12 @@ import com.grayvines.roche.ui.components.CatalogGallerySleeveSpec
 import com.grayvines.roche.ui.components.CoverDurationBadge
 import com.grayvines.roche.ui.components.CoverProgressHairline
 import com.grayvines.roche.ui.components.CoverStatusDot
-import com.grayvines.roche.ui.components.CoverViewPresentation
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
 import com.grayvines.roche.ui.components.ViewModeMenuButton
+import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
@@ -90,7 +90,7 @@ internal data class WantQueueGridParams(
     val state: QueueUiState,
     val queues: List<CatalogListSummary>,
     val activeQueue: CatalogListSummary,
-    val presentation: CoverViewPresentation,
+    val presentation: ViewModePresentation,
     val viewModeMenuExpanded: Boolean,
     val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
@@ -135,7 +135,7 @@ internal fun resolveWantQueueViewPresentation(
     unfilteredArtworkCoverage: Float,
     overrides: Map<String, ViewModeOverride>,
     selectedKind: EntryKind? = null,
-): CoverViewPresentation? {
+): ViewModePresentation? {
     if (queue == null) return null
     val scopeKey = wantQueueViewScopeKey(queue.collectionId)
     val dominantKind =
@@ -155,14 +155,12 @@ internal fun resolveWantQueueViewPresentation(
             resolveCatalogAspectBucket(kindCounts, dominantKind)
         }
     val defaultConfig = defaultWantQueueViewConfig(queue, kindCounts, unfilteredArtworkCoverage)
-    val savedOverride = overrides[scopeKey]
-    return CoverViewPresentation(
+    return ViewModePresentation(
         scopeKey = scopeKey,
-        dominantKind = framingDominantKind,
         aspectBucket = aspectBucket,
         defaultConfig = defaultConfig,
-        config = resolveViewModeConfig(defaultConfig, savedOverride),
-        savedOverride = savedOverride,
+        config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
+        dominantKind = framingDominantKind,
     )
 }
 
@@ -222,7 +220,7 @@ internal fun buildWantQueueTileContentDescription(
 
 @Composable
 internal fun WantQueueViewModeButton(
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
@@ -643,7 +641,7 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
 @Composable
 private fun WantQueueCoverTile(
     spec: WantTileSpec,
-    presentation: CoverViewPresentation,
+    presentation: ViewModePresentation,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {

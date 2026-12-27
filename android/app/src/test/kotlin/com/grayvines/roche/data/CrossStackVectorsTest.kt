@@ -25,7 +25,7 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.rocheJson
-import com.grayvines.roche.data.sync.shouldPeerPollFeed
+import com.grayvines.roche.data.sync.PeerPollDecisionCache
 import com.grayvines.roche.data.sync.updateThroughputEwma
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -278,12 +278,12 @@ class CrossStackVectorsTest {
             val winners =
                 peers
                     .filter { peer ->
-                        shouldPeerPollFeed(
-                            localPeerId = peer.peerId,
-                            activePeers = peers,
-                            feed = feed,
-                            nowInstant = Instant.EPOCH,
-                        )
+                        PeerPollDecisionCache(peer.peerId, peers)
+                            .shouldPollFeed(
+                                activePeers = peers,
+                                feed = feed,
+                                nowInstant = Instant.EPOCH,
+                            )
                     }
                     .map { it.peerId }
             assertEquals(listOf(vector.expectedWinner), winners)
@@ -459,6 +459,7 @@ class CrossStackVectorsTest {
                 )
             )
         assertTrue(vectors.staggeredPollSchedules.size >= MIN_STAGGERED_SCHEDULE_VECTORS)
+        val soloCache = PeerPollDecisionCache("solo-peer", soloPeer)
         vectors.staggeredPollSchedules.forEach { vector ->
             val feed =
                 FeedRow(
@@ -471,8 +472,7 @@ class CrossStackVectorsTest {
                     consecutiveFailures = vector.consecutiveFailures,
                 )
             assertFalse(
-                shouldPeerPollFeed(
-                    localPeerId = "solo-peer",
+                soloCache.shouldPollFeed(
                     activePeers = soloPeer,
                     feed = feed,
                     nowInstant = Instant.ofEpochSecond(vector.expectedNextDueEpochSecs - 1L),
@@ -480,8 +480,7 @@ class CrossStackVectorsTest {
                 "expected not due 1s early for $vector",
             )
             assertTrue(
-                shouldPeerPollFeed(
-                    localPeerId = "solo-peer",
+                soloCache.shouldPollFeed(
                     activePeers = soloPeer,
                     feed = feed,
                     nowInstant = Instant.ofEpochSecond(vector.expectedNextDueEpochSecs),

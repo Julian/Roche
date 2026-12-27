@@ -99,7 +99,6 @@ class DeadZoneInteractionUiTest {
         val generator =
             CollectionGeneratorState(
                 collectionId = draw.collectionId,
-                collectionSlug = draw.collectionSlug,
                 collectionTitle = draw.collectionTitle,
                 enabled = true,
                 currentDraw = draw,
@@ -229,7 +228,6 @@ class DeadZoneInteractionUiTest {
     private fun sampleAlbumDraw(): CollectionDrawSnapshot =
         CollectionDrawSnapshot(
             collectionId = "col-1001",
-            collectionSlug = "1001_albums",
             collectionTitle = "1001 Albums",
             entryId = "album-kind-of-blue",
             kind = EntryKind.ALBUM,
@@ -239,7 +237,6 @@ class DeadZoneInteractionUiTest {
             tags = listOf("jazz", "modal jazz"),
             drawNumber = 14,
             totalCount = 1001,
-            remainingCount = 988,
             wikipediaUrl = "https://en.wikipedia.org/wiki/Kind_of_Blue",
         )
 

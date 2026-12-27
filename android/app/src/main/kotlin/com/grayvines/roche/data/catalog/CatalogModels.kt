@@ -249,7 +249,6 @@ data class EntryDiaryLogsResult(
 
 data class CollectionGeneratorState(
     val collectionId: String,
-    val collectionSlug: String,
     val collectionTitle: String,
     val enabled: Boolean = false,
     val currentDraw: CollectionDrawSnapshot? = null,
@@ -259,9 +258,6 @@ data class CollectionGeneratorState(
 ) {
     val completedCount: Int
         get() = consumedCount + abandonedCount
-
-    val remainingCount: Int
-        get() = (totalCount - completedCount).coerceAtLeast(0)
 }
 
 data class CatalogSnapshot(

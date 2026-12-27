@@ -122,7 +122,6 @@ internal suspend fun resolveBoardItemForAction(
         fetchedAtIso = nowUtcIso(),
         state = state,
         dedup = dedup,
-        isEphemeralPageItem = true,
     )
 }
 
