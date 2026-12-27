@@ -3,6 +3,7 @@
   import type { ReaderLinkedSource } from '../../lib/api/types';
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
+  import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { safeHttpHref } from '../../lib/utils/format';
   import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
   import {
@@ -119,7 +120,7 @@
       {#if src.feed_id}
         <a
           class="linked-source-feed"
-          href={`/?status=all&feed=${encodeURIComponent(src.feed_id)}`}
+          href={feedAllItemsHref(src.feed_id)}
         >
           {#if pillFavicons.length > 0}
             <FeedFavicon
@@ -260,7 +261,7 @@
                 {#if src.feed_id}
                   <a
                     class="linked-source-row-feed"
-                    href={`/?status=all&feed=${encodeURIComponent(src.feed_id)}`}
+                    href={feedAllItemsHref(src.feed_id)}
                     onclick={() => popover.close(false)}
                   >
                     {#if rowFavicons.length > 0}

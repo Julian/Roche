@@ -83,9 +83,6 @@ describe('FeedPrefsStore', () => {
 
     expect(feedPrefs.loaded).toBe(true);
     expect(feedPrefs.get('pod-1')).toEqual({
-      id: 'pod-1',
-      title: 'Show pod-1',
-      feed_type: 'podcast',
       custom_playback_speed: 1.5,
       skip_intro_secs: 30,
       skip_ending_secs: 15,

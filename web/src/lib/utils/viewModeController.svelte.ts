@@ -75,7 +75,6 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
     );
     mode = $derived<ViewMode>(this.config.mode);
     showLabels = $derived<boolean>(this.config.showLabels);
-    columns = $derived<number | null>(this.config.columns);
     maxColumns = $derived<number>(this.maxColumnsFor(this.scopeKey, this.showLabels));
     effectiveCustomColumns = $derived<number | null>(
       this.effectiveCustomColumnsFor(this.scopeKey, this.config),
@@ -301,23 +300,14 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       });
     }
 
-    emittedQueryParams(params?: {
-      scopeChanged?: boolean;
-      view?: ViewMode | null;
-    }): EmittedViewQueryParams {
-      const scopeChanged = Boolean(params?.scopeChanged);
-      const view =
-        params?.view !== undefined
-          ? params.view || undefined
-          : scopeChanged
-            ? undefined
-            : this.#emittedViewParam;
-      const preserveGridParams =
-        !scopeChanged && (params?.view === undefined || params.view === 'grid');
+    emittedQueryParams(params?: { scopeChanged?: boolean }): EmittedViewQueryParams {
+      if (params?.scopeChanged) {
+        return { view: undefined, labels: undefined, cols: undefined };
+      }
       return {
-        view,
-        labels: preserveGridParams ? this.#emittedLabelsParam : undefined,
-        cols: preserveGridParams ? this.#emittedColsParam : undefined,
+        view: this.#emittedViewParam,
+        labels: this.#emittedLabelsParam,
+        cols: this.#emittedColsParam,
       };
     }
 

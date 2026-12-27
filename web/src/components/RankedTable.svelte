@@ -1,10 +1,7 @@
 <script lang="ts">
   import type { RankedEntryRow } from '../lib/api/types';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import { entryKindLabel } from '../lib/utils/format';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import CreatorLinks from './CreatorLinks.svelte';
   import MathTitle from './MathTitle.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -58,29 +55,14 @@
     {#each rows as row, idx (row.entry.id)}
       {@const prevTier = idx > 0 ? rows[idx - 1]?.tier : row.tier}
       {@const isTierBreak = rankedMode && idx > 0 && row.tier !== prevTier}
-      {@const isPodcastFeed = isSubscribedPodcast(row.entry, subscribedFeedIds)}
-      {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
-      {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
-      {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
-      {@const feedTitle = distinctFeedTitle(
-        entryFeedTitles[row.entry.id],
-        row.entry.creators,
-      )}
-      {@const tvLink = smartTube.resolveLink({
-        url: row.entry.url,
-        kind: row.entry.kind,
-        itemId: hasReader ? row.entry.id : null,
-        title: titlePlain[row.entry.id] ?? row.entry.title,
-        channel: row.entry.creators[0] ?? feedTitle ?? null,
-        preferServerResume: hasReader,
+      {@const p = resolveCatalogEntryPresentation(row.entry, {
+        subscribedFeedIds,
+        readerItemIds,
+        titlePlain,
+        titleHtml,
+        entryFeedTitles,
+        openReaderOnPrimary: false,
       })}
-      {@const dearrowState = dearrow.resolve({
-        url: row.entry.url,
-        originalTitle: titlePlain[row.entry.id] ?? row.entry.title,
-        originalThumbnailUrl: row.entry.thumbnail_url,
-        titleHtml: titleHtml[row.entry.id],
-      })}
-      {@const plainTitle = dearrowState.title}
       <tr class:tier-break={isTierBreak}>
         <td class="rank-col">
           {#if row.is_unranked}
@@ -101,36 +83,36 @@
         <td class="work-col">
           <div class="work-cell">
             <RowThumbnail
-              src={dearrowState.thumbnailUrl}
-              fallbackSrc={dearrowState.fallbackThumbnailUrl}
-              title={plainTitle}
-              href={primaryHref}
-              onclick={tvLink.onclick}
+              src={p.thumbnailUrl}
+              fallbackSrc={p.fallbackThumbnailUrl}
+              title={p.title}
+              href={p.href}
+              onclick={p.tvLink.onclick}
             />
             <div class="work-info">
               <div class="work-title-row">
                 <a
                   class="work-title"
-                  href={primaryHref}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
-                {#if isPodcastFeed || tvLink.canCast}
+                {#if p.isPodcastFeed || p.tvLink.canCast}
                   <a
                     class="badge aux-badge-link"
-                    href={entryHref}
-                    aria-label={`Details for ${plainTitle}`}
+                    href={p.entryHref}
+                    aria-label={`Details for ${p.title}`}
                   >
                     Details
                   </a>
                 {/if}
-                {#if hasReader}
+                {#if p.hasReader}
                   <a
                     class="badge aux-badge-link"
-                    href={`/reader/${encodeURIComponent(row.entry.id)}`}
+                    href={p.readerHref}
                   >
                     Read →
                   </a>
@@ -140,15 +122,15 @@
                 {#if row.entry.creators.length > 0}
                   <CreatorLinks creators={row.entry.creators} {artistLinks} />
                 {/if}
-                {#if feedTitle}
+                {#if p.feedTitle}
                   {#if row.entry.creators.length > 0} · {/if}
-                  <span>{feedTitle}</span>
+                  <span>{p.feedTitle}</span>
                 {/if}
                 {#if row.entry.release_year}
-                  {#if row.entry.creators.length > 0 || feedTitle} · {/if}
+                  {#if row.entry.creators.length > 0 || p.feedTitle} · {/if}
                   {row.entry.release_year}
                 {/if}
-                {#if row.entry.creators.length > 0 || feedTitle || row.entry.release_year} · {/if}
+                {#if row.entry.creators.length > 0 || p.feedTitle || row.entry.release_year} · {/if}
                 <span>{entryKindLabel(row.entry.kind)}</span>
               </div>
             </div>
@@ -168,9 +150,9 @@
             <button
               type="button"
               class="btn btn-small btn-ghost btn-danger-quiet"
-              aria-label={`Remove ${plainTitle} from list`}
+              aria-label={`Remove ${p.title} from list`}
               title="Remove from list"
-              onclick={() => onRemove?.(row.entry.id, plainTitle)}
+              onclick={() => onRemove?.(row.entry.id, p.title)}
             >
               ×
             </button>

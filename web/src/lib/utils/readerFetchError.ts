@@ -3,7 +3,6 @@ import type { ArticleFetchError } from '../api/types';
 export interface ReaderFetchErrorNotice {
   kicker: string;
   message: string;
-  isBotChallenge: boolean;
 }
 
 export function resolveReaderFetchErrorNotice(
@@ -21,7 +20,6 @@ export function resolveReaderFetchErrorNotice(
           ? `Blocked by ${provider} anti-bot challenge`
           : 'Blocked by anti-bot challenge',
         message,
-        isBotChallenge: true,
       };
     }
     case 'http_status':
@@ -31,25 +29,21 @@ export function resolveReaderFetchErrorNotice(
             ? `Could not fetch article (HTTP ${error.status})`
             : 'Could not fetch article',
         message,
-        isBotChallenge: false,
       };
     case 'timeout':
       return {
         kicker: 'Timed out fetching article',
         message,
-        isBotChallenge: false,
       };
     case 'unextractable':
       return {
         kicker: 'Readable text unavailable',
         message,
-        isBotChallenge: false,
       };
     case 'network':
       return {
         kicker: 'Could not fetch article',
         message,
-        isBotChallenge: false,
       };
     default:
       return null;

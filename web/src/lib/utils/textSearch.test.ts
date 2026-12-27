@@ -69,15 +69,26 @@ describe('textSearch utilities', () => {
   });
 
   it('matches tokens across haystack parts with diacritic folding and scheme exclusion', () => {
-    expect(matchesSearchTokens(['CAFÉ WEEKLY', 'editorial.example'], ['cafe'])).toBe(true);
+    expect(matchesSearchTokens(['CAFÉ WEEKLY', 'editorial.example'], tokenizeSearchQuery('CAFÉ'))).toBe(
+      true,
+    );
     expect(
-      matchesSearchTokens([stripUrlScheme('https://editorial.example/rss.xml')], ['https']),
+      matchesSearchTokens(
+        [stripUrlScheme('https://editorial.example/rss.xml')],
+        tokenizeSearchQuery('https'),
+      ),
     ).toBe(false);
     expect(
-      matchesSearchTokens(['Editorial Essays', null, undefined, 'typography'], ['editorial', 'type']),
+      matchesSearchTokens(
+        ['Editorial Essays', null, undefined, 'typography'],
+        tokenizeSearchQuery('editorial type'),
+      ),
     ).toBe(false);
     expect(
-      matchesSearchTokens(['Editorial Essays', null, undefined, 'typography'], ['editorial', 'typo']),
+      matchesSearchTokens(
+        ['Editorial Essays', null, undefined, 'typography'],
+        tokenizeSearchQuery('editorial typo'),
+      ),
     ).toBe(true);
   });
 

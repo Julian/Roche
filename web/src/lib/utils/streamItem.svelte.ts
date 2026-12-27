@@ -8,6 +8,7 @@ import { getCastableYouTubeVideoId, smartTube } from '../cast/smarttube.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
 import { isPlayableAudioItem } from './audio';
+import { feedAllItemsHref } from './entryDetail';
 import {
   computeRemainingSeconds,
   formatClockDuration,
@@ -110,8 +111,6 @@ export function createStreamItemController(props: StreamItemControllerProps) {
           includePodcastFeedFallback: true,
         }),
     );
-    tileArtworkUrl = $derived(this.rowThumbnailUrl);
-    tileArtworkFallbackUrl = $derived(this.rowThumbnailFallbackUrl);
     #audioArtworkUrl = $derived(
       resolvePreferredItemThumbnail(props.item, {
         feedThumbnailUrl: this.#effectiveFeedThumbnailUrl,
@@ -149,7 +148,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     feedLinkHref = $derived.by(() => {
       if (!props.item.feed_id) return null;
       return (props.compact ?? false) || props.item.status !== 'unread'
-        ? `/?status=all&feed=${encodeURIComponent(props.item.feed_id)}`
+        ? feedAllItemsHref(props.item.feed_id)
         : `/?feed=${encodeURIComponent(props.item.feed_id)}`;
     });
 

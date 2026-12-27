@@ -1,4 +1,5 @@
 import type { Feed, WorkspaceSearchResults } from '../api/types';
+import { feedAllItemsHref } from './entryDetail';
 import { formatFeedStatsLabel } from './feedSort';
 import { extractDisplayHost } from './format';
 
@@ -28,7 +29,9 @@ export function hasMoreWorkspaceSearchHits(results: WorkspaceSearchResults): boo
 
 /** Builds the inbox filter link for a subscribed feed (matching `FeedsPage.svelte`). */
 export function feedInboxHref(feed: Pick<Feed, 'id' | 'unread_count'>): string {
-  return `/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`;
+  return feed.unread_count > 0
+    ? `/?status=new&feed=${encodeURIComponent(feed.id)}`
+    : feedAllItemsHref(feed.id);
 }
 
 /**

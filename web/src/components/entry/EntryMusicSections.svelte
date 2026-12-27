@@ -7,14 +7,12 @@
     EntryDetailRichPayload,
     TierLetter,
   } from '../../lib/api/types';
-  import { smartTube } from '../../lib/cast/smarttube.svelte';
+  import { resolveCatalogEntryPresentation } from '../../lib/utils/catalogEntryPresentation';
   import { formatTrackDuration } from '../../lib/utils/dates';
-  import { dearrow } from '../../lib/stores/dearrow.svelte';
   import {
     buildEntryReturnHref,
     computeDiscogTypeCounts,
     formatReleaseMeta,
-    resolveEntryChildHref,
     trackSpotifyUrl,
     type UnifiedDiscogItem,
   } from '../../lib/utils/entryDetail';
@@ -117,41 +115,36 @@
   tier: TierLetter | undefined,
   sectionAspect: ArtworkAspect = 'square',
   includeDataAttr = false,
-  customHref?: string,
+  openReaderOnPrimary = false,
 )}
-  {@const childDearrow = dearrow.resolveEntry(child, data.child_title_plain, data.child_title_html)}
-  {@const plainTitle = childDearrow.title}
-  {@const useContain = aspectForEntryKind(child.kind) !== sectionAspect}
-  {@const cardHref = customHref ?? buildEntryReturnHref(child.id, returnPathname)}
-  {@const hasReader = childReaderIds.has(child.id)}
-  {@const tvLink = smartTube.resolveLink({
-    url: child.url,
-    kind: child.kind,
-    itemId: hasReader ? child.id : null,
-    title: data.child_title_plain[child.id] ?? child.title,
-    channel: child.creators[0] ?? null,
-    preferServerResume: hasReader,
+  {@const p = resolveCatalogEntryPresentation(child, {
+    readerItemIds: childReaderIds,
+    returnTo: returnPathname,
+    titlePlain: data.child_title_plain,
+    titleHtml: data.child_title_html,
+    openReaderOnPrimary,
   })}
+  {@const useContain = aspectForEntryKind(child.kind) !== sectionAspect}
   <li class="disco-tile">
     <a
       class="disco-link"
-      href={cardHref}
+      href={p.href}
       data-disco-entry-id={includeDataAttr ? child.id : undefined}
-      onclick={tvLink.onclick}
+      onclick={p.tvLink.onclick}
     >
       <ArtworkTileFrame
-        src={childDearrow.thumbnailUrl}
-        fallbackSrc={childDearrow.fallbackThumbnailUrl}
+        src={p.thumbnailUrl}
+        fallbackSrc={p.fallbackThumbnailUrl}
         showLabels={true}
         aspect={sectionAspect}
         fit={useContain ? 'contain' : 'cover'}
         focalTop={isPortraitFocalKind(child.kind)}
-        title={plainTitle}
+        title={p.title}
       />
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle html={childDearrow.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
-              deviceName={tvLink.deviceName}
+          <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+              deviceName={p.tvLink.deviceName}
             />{/if}
         </div>
         <div class="disco-sub byline-tabular">
@@ -168,12 +161,12 @@
         </div>
       </div>
     </a>
-    {#if tvLink.canCast}
+    {#if p.tvLink.canCast}
       <div class="disco-card-aux">
         <a
           class="meta-details-link"
-          href={cardHref}
-          aria-label={`Details for ${plainTitle}`}
+          href={p.href}
+          aria-label={`Details for ${p.title}`}
         >
           Details
         </a>
@@ -353,10 +346,7 @@
           data.child_tiers[child.id],
           containsAspect,
           false,
-          resolveEntryChildHref(child, {
-            childReaderItemIds: childReaderIds,
-            returnPathname,
-          }),
+          true,
         )}
       {/each}
     </ul>

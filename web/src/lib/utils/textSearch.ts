@@ -22,6 +22,14 @@ const LATIN_SPECIAL_MAP: Readonly<Record<string, string>> = {
 const LATIN_SPECIAL_RE = /[ßæœøłđðıħŧþ]/g;
 const HAS_ALNUM_RE = /[\p{L}\p{N}]/u;
 
+declare const FOLDED_TOKEN_BRAND: unique symbol;
+
+/**
+ * A search token already normalized by `foldSearchText` (returned by `tokenizeSearchQuery`).
+ * Branded so callers cannot accidentally pass raw un-folded strings to `matchesSearchTokens`.
+ */
+export type FoldedSearchToken = string & { readonly [FOLDED_TOKEN_BRAND]: true };
+
 /**
  * Normalizes text for accent- and case-insensitive search matching across Web,
  * mirroring Rust `fold_latin_diacritics_lowercase` and Android `normalizeForSearchFolded`.
@@ -41,7 +49,7 @@ export function foldSearchText(raw: string): string {
  * scalar values, strips outer double quotes and leading `#` markers per token, requires
  * at least one Unicode letter or digit, and folds diacritics/ligatures.
  */
-export function tokenizeSearchQuery(query: string): string[] {
+export function tokenizeSearchQuery(query: string): FoldedSearchToken[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
   const bounded =
@@ -49,7 +57,7 @@ export function tokenizeSearchQuery(query: string): string[] {
       ? Array.from(trimmed).slice(0, MAX_SEARCH_QUERY_CHARS).join('')
       : trimmed;
 
-  const tokens: string[] = [];
+  const tokens: FoldedSearchToken[] = [];
   for (const piece of bounded.split(/\s+/)) {
     const cleaned = piece
       .replace(/^"+|"+$/g, '')
@@ -59,7 +67,7 @@ export function tokenizeSearchQuery(query: string): string[] {
     if (!cleaned || !HAS_ALNUM_RE.test(cleaned)) continue;
     const folded = foldSearchText(cleaned);
     if (folded) {
-      tokens.push(folded);
+      tokens.push(folded as FoldedSearchToken);
     }
   }
   return tokens;
@@ -81,15 +89,16 @@ export function stripHtmlAndMathDelimiters(raw: string): string {
 }
 
 /**
- * Returns `true` when every token matches somewhere in the folded concatenation of `haystackParts`.
+ * Returns `true` when every pre-folded token (from `tokenizeSearchQuery`)
+ * matches somewhere in the folded concatenation of `haystackParts`.
  */
 export function matchesSearchTokens(
   haystackParts: ReadonlyArray<string | null | undefined>,
-  tokens: readonly string[],
+  foldedTokens: readonly FoldedSearchToken[],
 ): boolean {
-  if (tokens.length === 0) return true;
+  if (foldedTokens.length === 0) return true;
   const folded = foldSearchText(haystackParts.filter(Boolean).join(' '));
-  return tokens.every((token) => folded.includes(foldSearchText(token)));
+  return foldedTokens.every((token) => folded.includes(token));
 }
 
 /**

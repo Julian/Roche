@@ -23,6 +23,7 @@
     buildEntryActionExternalLinks,
     buildEntryReturnHref,
     buildUnifiedDiscography,
+    extractMetadataDurationSeconds,
     formatDiscogSummaryCount,
   } from '../lib/utils/entryDetail';
   import {
@@ -104,13 +105,9 @@
   let isStarred = $derived(Boolean(data?.parent_lists.some((p) => p.slug === 'starred')));
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
   let readerItemId = $derived(data?.has_reader_item ? data.detail.entry.id : null);
-  let entryDurationSeconds = $derived.by(() => {
-    const meta = data?.detail.entry.metadata;
-    if (!meta) return null;
-    if (typeof meta.duration === 'number') return meta.duration;
-    if (typeof meta.duration_seconds === 'number') return meta.duration_seconds;
-    return null;
-  });
+  let entryDurationSeconds = $derived(
+    extractMetadataDurationSeconds(data?.detail.entry.metadata),
+  );
   const videoHero = createVideoHeroController({
     getSource: () => {
       if (!data) return null;

@@ -25,7 +25,6 @@ describe('resolveReaderFetchErrorNotice', () => {
     expect(notice).toEqual({
       kicker: 'Blocked by Cloudflare anti-bot challenge',
       message: 'Blocked by Cloudflare anti-bot challenge. Open in browser or subscribe via RSS.',
-      isBotChallenge: true,
     });
   });
 

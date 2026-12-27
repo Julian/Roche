@@ -39,14 +39,12 @@ export interface DeArrowResolvedItem {
   thumbnailUrl: string | null;
   fallbackThumbnailUrl: string | null;
   titleSource: DeArrowTitleSource;
-  thumbnailSource: DeArrowThumbnailSource;
   activeTitleSource: DeArrowTitleSource;
   activeThumbnailSource: DeArrowThumbnailSource;
   hasTitleOverride: boolean;
   hasThumbnailOverride: boolean;
   hasOverride: boolean;
   isShowingOriginal: boolean;
-  overrideSummary: string | null;
 }
 
 function readStoredEnabled(): boolean {
@@ -134,14 +132,12 @@ function inactiveResult(input: DeArrowResolveInput): DeArrowResolvedItem {
     thumbnailUrl,
     fallbackThumbnailUrl,
     titleSource: 'original',
-    thumbnailSource: 'original',
     activeTitleSource: 'original',
     activeThumbnailSource: 'original',
     hasTitleOverride: false,
     hasThumbnailOverride: false,
     hasOverride: false,
     isShowingOriginal: false,
-    overrideSummary: null,
   };
 }
 
@@ -284,7 +280,6 @@ class DeArrowStore {
       : activePresentation.primary_thumbnail_url;
     const fallbackThumbnailUrl = showOriginal ? null : activePresentation.fallback_thumbnail_url;
     const titleSource = showOriginal ? 'original' : activePresentation.title_source;
-    const thumbnailSource = showOriginal ? 'original' : activePresentation.thumbnail_source;
 
     return {
       videoId,
@@ -293,17 +288,12 @@ class DeArrowStore {
       thumbnailUrl,
       fallbackThumbnailUrl,
       titleSource,
-      thumbnailSource,
       activeTitleSource: activePresentation.title_source,
       activeThumbnailSource: activePresentation.thumbnail_source,
       hasTitleOverride,
       hasThumbnailOverride,
       hasOverride: activePresentation.has_override,
       isShowingOriginal: showOriginal && activePresentation.has_override,
-      overrideSummary: buildDeArrowOverrideSummary(
-        activePresentation.title_source,
-        activePresentation.thumbnail_source,
-      ),
     };
   }
 

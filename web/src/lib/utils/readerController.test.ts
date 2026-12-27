@@ -170,7 +170,12 @@ describe('ReaderController', () => {
     expect(ctrl.videoPlaying).toBe(false);
     expect(ctrl.videoResetKey).toBe(1);
     expect(setTitleSpy).toHaveBeenCalledWith('On Clean Architecture');
-    expect(feedPrefs.get('feed-1')?.title).toBe('Editorial Essays');
+    expect(feedPrefs.get('feed-1')).toEqual({
+      custom_playback_speed: null,
+      skip_intro_secs: 0,
+      skip_ending_secs: 0,
+      volume_boost: null,
+    });
   });
 
   it('switches PDF mode locally when extracted and reloads when switching away from unextracted PDF', async () => {
@@ -478,9 +483,12 @@ describe('ReaderController', () => {
     );
     await ctrl.handleFetchFullArticle();
 
-    // Invoking the stale undo callback from before fetchGen incremented must not suppress auto-finish
-    vi.spyOn(endpoints.items, 'unfinish').mockResolvedValueOnce(makeDetail({ is_finished: false }));
+    // Invoking the stale undo callback from before fetchGen incremented must neither call unfinish nor suppress auto-finish
+    const unfinishSpy = vi
+      .spyOn(endpoints.items, 'unfinish')
+      .mockResolvedValueOnce(makeDetail({ is_finished: false }));
     await staleUndo!();
+    expect(unfinishSpy).not.toHaveBeenCalled();
     expect(ctrl.suppressAutoFinish).toBe(false);
   });
 

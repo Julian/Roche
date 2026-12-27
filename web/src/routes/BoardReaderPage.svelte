@@ -10,15 +10,16 @@
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { boardPreviews } from '../lib/stores/boardPreviews.svelte';
-  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
+  import { feedAllItemsHref } from '../lib/utils/entryDetail';
   import {
     formatCommentsLabel,
     formatRelativeAge,
     safeHttpHref,
     safeUsableArtworkUrl,
   } from '../lib/utils/format';
+  import { createReaderAutoFinish } from '../lib/utils/readerAutoFinish';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
@@ -49,8 +50,7 @@
   let loading = $derived(readerFetch.loading);
   let errorMsg = $derived(readerFetch.error);
 
-  let suppressAutoFinish = $state(false);
-  let autoFinishTriggered = $state(false);
+  const autoFinish = createReaderAutoFinish();
   let busy = $state(false);
 
   let proseEl = $state<HTMLElement | null>(null);
@@ -208,7 +208,7 @@
   );
 
   async function loadBoardReader(): Promise<void> {
-    autoFinishTriggered = false;
+    autoFinish.resetForReload();
     reader.clearShortDwell();
     await readerFetch.run(
       (signal) => endpoints.boards.readerView(boardId, externalId, signal),
@@ -229,7 +229,7 @@
   $effect(() => {
     void boardId;
     void externalId;
-    suppressAutoFinish = false;
+    autoFinish.resetForNavigation();
     videoHero.setFailedPrimaryThumb(null);
     untrack(() => {
       void loadBoardReader();
@@ -260,23 +260,19 @@
   }
 
   async function triggerAutoFinish(): Promise<void> {
-    if (
-      readerFetch.destroyed ||
-      !data ||
-      !hasProse ||
-      autoFinishTriggered ||
-      suppressAutoFinish ||
-      isFinished ||
-      isDismissed
-    ) {
-      return;
-    }
-    autoFinishTriggered = true;
-    try {
-      const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
-      if (readerFetch.destroyed) return;
-      const entryId = res.result.entry_id;
-      if (data) {
+    const snapBoardId = boardId;
+    const snapExternalId = externalId;
+    await autoFinish.trigger({
+      canTrigger: () =>
+        !readerFetch.destroyed && Boolean(data) && hasProse && !isFinished && !isDismissed,
+      commitFinish: async (isCurrent) => {
+        const res = await endpoints.boards.promoteView(snapBoardId, snapExternalId, {
+          action: 'finish',
+        });
+        if (!isCurrent() || !data) {
+          return null;
+        }
+        const entryId = res.result.entry_id;
         data = applyPromoteResponse(data, res, {
           ...data.view.item,
           linked_entry_id: entryId,
@@ -284,30 +280,23 @@
           in_want_to_read: false,
           dismissed_at: null,
         });
-      }
-      toast.show('Marked finished', {
-        onUndo: async () => {
-          try {
-            await endpoints.items.unfinish(entryId, { requeue: false });
-            suppressAutoFinish = true;
-            if (data) {
-              data = {
-                ...data,
-                view: {
-                  ...data.view,
-                  item: { ...data.view.item, is_finished: false },
-                },
-              };
-            }
-            toast.show('Marked unfinished');
-          } catch {
-            toast.show('Could not undo Finished — please try again.', { isError: true });
-          }
-        },
-      });
-    } catch {
-      autoFinishTriggered = false;
-    }
+        return entryId;
+      },
+      requeueOnUndo: false,
+      isStale: () => boardId !== snapBoardId || externalId !== snapExternalId,
+      isDestroyed: () => readerFetch.destroyed,
+      onUndoApplied: () => {
+        if (data && data.view.item.external_id === snapExternalId) {
+          data = {
+            ...data,
+            view: {
+              ...data.view,
+              item: { ...data.view.item, is_finished: false },
+            },
+          };
+        }
+      },
+    });
   }
 
   function patchStoryItem(snapExternalId: string, patch: Partial<BoardItemView>): void {
@@ -368,20 +357,17 @@
 
   async function handleFinishToggle(rankAfter = false): Promise<void> {
     if (!data || !item || busy) return;
+    const targetBoardId = boardId;
+    const targetExternalId = externalId;
     if (isFinished && linkedEntryId) {
-      const targetExternalId = externalId;
       const targetEntryId = linkedEntryId;
-      const confirmed = await confirmDialog.ask({
-        title: 'Undo Finished',
-        message: 'Undo Finished and remove this item from your Diary?',
-        confirmLabel: 'Undo Finished',
-        destructive: true,
-      });
+      const confirmed = await autoFinish.confirmUndoFinished();
       if (
         !confirmed ||
         !data ||
         !item ||
         busy ||
+        boardId !== targetBoardId ||
         externalId !== targetExternalId ||
         linkedEntryId !== targetEntryId ||
         !isFinished
@@ -390,14 +376,36 @@
       }
     }
     busy = true;
+    autoFinish.dismissToast();
     try {
       if (isFinished && linkedEntryId) {
         await endpoints.items.unfinish(linkedEntryId, { requeue: false });
-        suppressAutoFinish = true;
+        if (
+          readerFetch.destroyed ||
+          !data ||
+          !item ||
+          boardId !== targetBoardId ||
+          externalId !== targetExternalId
+        ) {
+          return;
+        }
+        autoFinish.markExplicitlyUnfinished();
         data = { ...data, view: { ...data.view, item: { ...item, is_finished: false } } };
         toast.show('Marked unfinished');
       } else {
-        const res = await endpoints.boards.promoteView(boardId, externalId, { action: 'finish' });
+        const res = await endpoints.boards.promoteView(targetBoardId, targetExternalId, {
+          action: 'finish',
+        });
+        if (
+          readerFetch.destroyed ||
+          !data ||
+          !item ||
+          boardId !== targetBoardId ||
+          externalId !== targetExternalId
+        ) {
+          return;
+        }
+        autoFinish.clearTriggered();
         data = applyPromoteResponse(data, res, {
           ...item,
           linked_entry_id: res.result.entry_id,
@@ -427,10 +435,26 @@
 
   async function toggleDismiss(): Promise<void> {
     if (!data || !item || busy) return;
+    const snapBoardId = boardId;
+    const snapExternalId = externalId;
+    const snapUrl = item.url;
+    const snapReturnTo = returnTo;
+    const wasDismissed = isDismissed;
     busy = true;
+    autoFinish.dismissToast();
     try {
-      if (isDismissed) {
-        await endpoints.boards.undismissView(boardId, externalId, { url: item.url });
+      if (wasDismissed) {
+        await endpoints.boards.undismissView(snapBoardId, snapExternalId, { url: snapUrl });
+        if (
+          readerFetch.destroyed ||
+          !data ||
+          !item ||
+          boardId !== snapBoardId ||
+          externalId !== snapExternalId
+        ) {
+          return;
+        }
+        autoFinish.markExplicitlyUnfinished();
         data = {
           ...data,
           view: {
@@ -447,12 +471,11 @@
         };
         toast.show('Restored to board');
       } else {
-        const snapBoardId = boardId;
-        const snapExternalId = externalId;
-        const snapUrl = item.url;
-        const snapReturnTo = returnTo;
+        autoFinish.clearTriggered();
         await endpoints.boards.dismissView(snapBoardId, snapExternalId, { url: snapUrl });
-        router.navigate(snapReturnTo);
+        if (!readerFetch.destroyed && boardId === snapBoardId && externalId === snapExternalId) {
+          router.navigate(snapReturnTo);
+        }
         toast.show('Dismissed story', {
           onUndo: async () => {
             await endpoints.boards.undismissView(snapBoardId, snapExternalId, { url: snapUrl });
@@ -563,7 +586,7 @@
             <span aria-hidden="true">·</span>
             <a
               class="board-reader-feed-link"
-              href={`/?status=all&feed=${encodeURIComponent(item.linked_feed_id)}`}
+              href={feedAllItemsHref(item.linked_feed_id)}
               title={`In your subscribed feed: ${linkedFeedLabel || 'Subscribed feed'}`}
             >
               <FeedFavicon

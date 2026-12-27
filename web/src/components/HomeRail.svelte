@@ -1,8 +1,6 @@
 <script lang="ts">
   import type { FeedType, HomePayload } from '../lib/api/types';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
     consumptionStatusLabel,
     formatMonthDay,
@@ -125,37 +123,30 @@
       <ul class="home-diary-list">
         {#each data.recent_diary as log (log.id)}
           {@const tier = data.diary_tiers[log.entry.id]}
-          {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
-          {@const plainTitle = dearrowState.title}
-          {@const extHref = externalOnlyVideoHref(log.entry)}
-          {@const hasReader = readerIds.has(log.entry.id)}
-          {@const tvLink = smartTube.resolveLink({
-            url: log.entry.url,
-            kind: log.entry.kind,
-            itemId: hasReader ? log.entry.id : null,
-            title: data.title_plain[log.entry.id] ?? log.entry.title,
-            channel: log.entry.creators[0] ?? null,
-            preferServerResume: hasReader,
+          {@const p = resolveCatalogEntryPresentation(log.entry, {
+            subscribedFeedIds,
+            readerItemIds: readerIds,
+            titlePlain: data.title_plain,
+            titleHtml: data.title_html,
+            openReaderOnPrimary: false,
           })}
-          {@const canCastTv = tvLink.canCast}
-          {@const isEmbeddableYouTube = Boolean(tvLink.videoId)}
-          {@const detailsHref = hasReader
-            ? `/reader/${encodeURIComponent(log.entry.id)}?return_to=${encodeURIComponent(returnTo)}`
-            : `/entries/${encodeURIComponent(log.entry.id)}`}
-          {@const primaryHref =
-            extHref ??
-            (isEmbeddableYouTube
-              ? detailsHref
-              : resolveCatalogEntryHref(log.entry, { subscribedFeedIds }))}
+          {@const extHref = externalOnlyVideoHref(log.entry)}
+          {@const canCastTv = p.tvLink.canCast}
+          {@const detailsHref = p.hasReader
+            ? returnTo
+              ? `${p.readerHref}?return_to=${encodeURIComponent(returnTo)}`
+              : p.readerHref
+            : p.entryHref}
+          {@const primaryHref = extHref ?? (p.tvLink.videoId ? detailsHref : p.href)}
           <li class="home-diary-row">
             <RowThumbnail
-              src={dearrowState.thumbnailUrl}
-              fallbackSrc={dearrowState.fallbackThumbnailUrl}
-              title={plainTitle}
+              src={p.thumbnailUrl}
+              fallbackSrc={p.fallbackThumbnailUrl}
+              title={p.title}
               href={primaryHref}
               target={extHref && !canCastTv ? '_blank' : undefined}
               rel={extHref ? 'noopener noreferrer' : undefined}
-              onclick={tvLink.onclick}
+              onclick={p.tvLink.onclick}
               surface="paper"
             />
             <div class="home-diary-main">
@@ -165,10 +156,10 @@
                   href={primaryHref}
                   target={extHref && !canCastTv ? '_blank' : undefined}
                   rel={extHref ? 'noopener noreferrer' : undefined}
-                  onclick={tvLink.onclick}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if canCastTv}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if canCastTv}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{:else}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
                 </a>
               {:else}
@@ -176,7 +167,7 @@
                   class="home-diary-title"
                   href={primaryHref}
                 >
-                  <MathTitle html={dearrowState.titleHtml} text={plainTitle} />
+                  <MathTitle html={p.titleHtml} text={p.title} />
                 </a>
               {/if}
               <div class="home-diary-sub">
@@ -190,7 +181,7 @@
                   <a
                     class="meta-details-link home-diary-details"
                     href={detailsHref}
-                    aria-label={`Details for ${plainTitle}`}
+                    aria-label={`Details for ${p.title}`}
                   >
                     Details
                   </a>

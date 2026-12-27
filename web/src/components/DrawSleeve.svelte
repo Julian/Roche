@@ -7,7 +7,7 @@
   import { router } from '../lib/router.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import { entryKindLabel } from '../lib/utils/format';
   import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import CreatorLinks from './CreatorLinks.svelte';
@@ -109,33 +109,27 @@
       openDrawer = null;
     });
   });
-  let drawnHref = $derived(
+  let drawnPresentation = $derived(
     drawn
-      ? resolveCatalogEntryHref(drawn, {
+      ? resolveCatalogEntryPresentation(drawn, {
           subscribedFeedIds,
           readerItemIds,
           returnTo,
+          titlePlain,
+          titleHtml,
         })
-      : '',
+      : null,
   );
-  let drawnDearrow = $derived(
-    drawn ? dearrow.resolveEntry(drawn, titlePlain, titleHtml) : null,
+  let drawnHref = $derived(drawnPresentation?.href ?? '');
+  let drawnPlainTitle = $derived(drawnPresentation?.title ?? '');
+  let drawnTvLink = $derived(
+    drawnPresentation?.tvLink ?? {
+      videoId: null,
+      canCast: false,
+      deviceName: null,
+      onclick: undefined,
+    },
   );
-  let drawnPlainTitle = $derived(drawnDearrow?.title ?? '');
-  let drawnTvLink = $derived.by(() => {
-    if (!drawn) {
-      return { videoId: null, canCast: false, deviceName: null, onclick: undefined };
-    }
-    const hasReader = readerItemIds.has(drawn.id);
-    return smartTube.resolveLink({
-      url: drawn.url,
-      kind: drawn.kind,
-      itemId: hasReader ? drawn.id : null,
-      title: titlePlain[drawn.id] ?? drawn.title,
-      channel: drawn.creators[0] ?? null,
-      preferServerResume: hasReader,
-    });
-  });
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
     generator.total_pool > 0 ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100)) : 0,
@@ -230,8 +224,8 @@
           onclick={drawnTvLink.onclick}
         >
           <FallbackImg
-            src={drawnDearrow?.thumbnailUrl ?? null}
-            fallbackSrc={drawnDearrow?.fallbackThumbnailUrl ?? null}
+            src={drawnPresentation?.thumbnailUrl ?? null}
+            fallbackSrc={drawnPresentation?.fallbackThumbnailUrl ?? null}
             class="album-cover"
             decoding={null}
           >
@@ -246,7 +240,7 @@
         <div class="sleeve-info">
           <h3 class="album-title">
             <a href={drawnHref} onclick={drawnTvLink.onclick}>
-              <MathTitle html={drawnDearrow?.titleHtml} text={drawnPlainTitle} />{#if drawnTvLink.canCast}<TvCastMark
+              <MathTitle html={drawnPresentation?.titleHtml} text={drawnPlainTitle} />{#if drawnTvLink.canCast}<TvCastMark
                   deviceName={drawnTvLink.deviceName}
                 />{/if}
             </a>

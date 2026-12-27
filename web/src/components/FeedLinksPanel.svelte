@@ -11,6 +11,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { feedAllItemsHref } from '../lib/utils/entryDetail';
   import { feedLabel, feedTypeLabel } from '../lib/utils/format';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
@@ -520,7 +521,7 @@
       {faviconCandidates}
       size="sm"
     />
-    <a class="feed-link-name" href={`/?status=all&feed=${encodeURIComponent(feedId)}`}>
+    <a class="feed-link-name" href={feedAllItemsHref(feedId)}>
       {title}
     </a>
     <span class="badge badge-kind">{feedTypeLabel(feedType)}</span>

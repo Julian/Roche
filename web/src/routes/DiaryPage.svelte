@@ -7,16 +7,14 @@
     DiaryPagePayload,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { modals } from '../lib/stores/modals.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import { filterDiaryLogs } from '../lib/utils/diaryFilter';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     consumptionStatusLabel,
     entryKindLabel,
@@ -32,7 +30,6 @@
     parseEntryKind,
     resolveCollectionAspect,
     resolveDominantListKind,
-    type ViewMode,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import CreatorLinks from '../components/CreatorLinks.svelte';
@@ -133,7 +130,6 @@
     status?: string | null;
     kind?: string | null;
     page?: number | null;
-    view?: ViewMode | null;
   }): string {
     const nextYear = overrides.year !== undefined ? overrides.year : yearParam;
     const nextStatus = overrides.status !== undefined ? overrides.status : statusParam;
@@ -148,7 +144,7 @@
       status: nextStatus && nextStatus !== 'consumed' ? nextStatus : undefined,
       kind: nextKind || undefined,
       page: nextPage && nextPage > 1 ? nextPage : undefined,
-      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged, view: overrides.view }),
+      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged }),
     });
     return `/diary${qs}`;
   }
@@ -362,35 +358,23 @@
           <ul class="diary-list">
             {#each group.entries as log (log.id)}
               {@const tier = data.diary_tiers[log.entry.id]}
-              {@const dearrowState = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
-              {@const plainTitle = dearrowState.title}
-              {@const feedTitle = distinctFeedTitle(
-                data.entry_feed_titles?.[log.entry.id],
-                log.entry.creators,
-              )}
-              {@const entryHref = resolveCatalogEntryHref(log.entry, {
+              {@const p = resolveCatalogEntryPresentation(log.entry, {
                 subscribedFeedIds,
                 readerItemIds: readerIds,
                 returnTo: router.fullPath,
-              })}
-              {@const hasReader = readerIds.has(log.entry.id)}
-              {@const tvLink = smartTube.resolveLink({
-                url: log.entry.url,
-                kind: log.entry.kind,
-                itemId: hasReader ? log.entry.id : null,
-                title: data.title_plain[log.entry.id] ?? log.entry.title,
-                channel: log.entry.creators[0] ?? feedTitle ?? null,
-                preferServerResume: hasReader,
+                titlePlain: data.title_plain,
+                titleHtml: data.title_html,
+                entryFeedTitles: data.entry_feed_titles,
               })}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>
 
                 <RowThumbnail
-                  src={dearrowState.thumbnailUrl}
-                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
-                  title={plainTitle}
-                  href={entryHref}
-                  onclick={tvLink.onclick}
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
+                  title={p.title}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                   class="diary-thumb-slot"
                 />
 
@@ -398,11 +382,11 @@
                   <div class="diary-title-line">
                     <a
                       class="diary-title"
-                      href={entryHref}
-                      onclick={tvLink.onclick}
+                      href={p.href}
+                      onclick={p.tvLink.onclick}
                     >
-                      <MathTitle html={dearrowState.titleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
-                          deviceName={tvLink.deviceName}
+                      <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                          deviceName={p.tvLink.deviceName}
                         />{/if}
                     </a>
                     {#if log.status !== 'consumed'}
@@ -416,16 +400,16 @@
                       <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
                       ·
                     {/if}
-                    {#if feedTitle}
-                      <span>{feedTitle}</span>
+                    {#if p.feedTitle}
+                      <span>{p.feedTitle}</span>
                       ·
                     {/if}
                     <span>{entryKindLabel(log.entry.kind)}</span>
-                    {#if tvLink.canCast}
+                    {#if p.tvLink.canCast}
                       · <a
                         class="meta-details-link diary-details-link"
-                        href={entryHref}
-                        aria-label={`Details for ${plainTitle}`}
+                        href={p.href}
+                        aria-label={`Details for ${p.title}`}
                       >
                         Details
                       </a>
@@ -449,8 +433,8 @@
                 <button
                   type="button"
                   class="btn btn-small btn-ghost btn-danger-quiet diary-delete-btn"
-                  aria-label={`Delete diary log for ${plainTitle}`}
-                  onclick={() => void handleDeleteLog(log.id, plainTitle)}
+                  aria-label={`Delete diary log for ${p.title}`}
+                  onclick={() => void handleDeleteLog(log.id, p.title)}
                 >
                   ×
                 </button>

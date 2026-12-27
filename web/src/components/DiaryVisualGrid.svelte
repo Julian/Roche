@@ -5,15 +5,13 @@
     TierLetter,
   } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
     consumptionStatusLabel,
     entryKindLabel,
     formatMonthDay,
     statusBadgeClass,
   } from '../lib/utils/format';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     observeGridColumns,
     resolveEntryTileFraming,
@@ -140,30 +138,17 @@
       >
         {#each group.entries as log (log.id)}
           {@const tier = diaryTiers[log.entry.id]}
-          {@const dearrowState = dearrow.resolveEntry(log.entry, titlePlain, titleHtml)}
-          {@const plainTitle = dearrowState.title}
-          {@const resolvedTitleHtml = dearrowState.titleHtml}
-          {@const entryHref = resolveCatalogEntryHref(log.entry, {
+          {@const p = resolveCatalogEntryPresentation(log.entry, {
             subscribedFeedIds,
             readerItemIds,
             returnTo,
+            titlePlain,
+            titleHtml,
+            entryFeedTitles,
           })}
           {@const dateLabel = formatMonthDay(log.ts)}
           {@const creatorText = log.entry.creators.join(', ')}
-          {@const feedTitle = distinctFeedTitle(
-            entryFeedTitles[log.entry.id],
-            log.entry.creators,
-          )}
-          {@const hasReader = readerItemIds.has(log.entry.id)}
-          {@const tvLink = smartTube.resolveLink({
-            url: log.entry.url,
-            kind: log.entry.kind,
-            itemId: hasReader ? log.entry.id : null,
-            title: titlePlain[log.entry.id] ?? log.entry.title,
-            channel: log.entry.creators[0] ?? feedTitle ?? null,
-            preferServerResume: hasReader,
-          })}
-          {@const gallerySubtitle = [creatorText, feedTitle].filter(Boolean).join(' · ')}
+          {@const gallerySubtitle = [creatorText, p.feedTitle].filter(Boolean).join(' · ')}
           {@const framing = resolveEntryTileFraming({
             entryKind: log.entry.kind,
             gridAspect: aspect,
@@ -183,31 +168,31 @@
             >
               <a
                 class="visual-grid-art-link"
-                href={entryHref}
+                href={p.href}
                 tabindex="-1"
                 aria-hidden="true"
-                onclick={tvLink.onclick}
+                onclick={p.tvLink.onclick}
               >
                 <ArtworkTileFrame
-                  src={dearrowState.thumbnailUrl}
-                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
                   showLabels={true}
                   aspect={framing.aspect}
                   fit={framing.fit}
                   focalTop={framing.focalTop}
                   circular={framing.circular}
-                  title={plainTitle}
+                  title={p.title}
                 />
               </a>
 
               <div class="visual-grid-caption diary-grid-caption">
                 <a
                   class="visual-grid-title diary-grid-title"
-                  href={entryHref}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
 
@@ -217,7 +202,7 @@
                     {#if log.entry.creators.length > 0}<CreatorLinks
                         creators={log.entry.creators}
                         {artistLinks}
-                      />{#if feedTitle} · {feedTitle}{/if}{:else if feedTitle}{feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
+                      />{#if p.feedTitle} · {p.feedTitle}{/if}{:else if p.feedTitle}{p.feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
                   </span>
                   {#if log.status !== 'consumed'}
                     <span class={`badge ${statusBadgeClass(log.status)}`}>
@@ -228,11 +213,11 @@
                       <span class="sr-only">Tier </span>{tier}
                     </span>
                   {/if}
-                  {#if tvLink.canCast}
+                  {#if p.tvLink.canCast}
                     <a
                       class="badge aux-badge-link"
-                      href={entryHref}
-                      aria-label={`Details for ${plainTitle}`}
+                      href={p.href}
+                      aria-label={`Details for ${p.title}`}
                     >
                       Details
                     </a>
@@ -248,33 +233,33 @@
             >
               <div class="visual-gallery-surface diary-gallery-surface">
                 <ArtworkTileFrame
-                  src={dearrowState.thumbnailUrl}
-                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
                   showLabels={false}
                   aspect={framing.aspect}
                   fit={framing.fit}
                   focalTop={framing.focalTop}
-                  title={plainTitle}
-                  titleHtml={resolvedTitleHtml}
+                  title={p.title}
+                  titleHtml={p.titleHtml}
                   kicker={sleeveKicker}
                   subtitle={gallerySubtitle}
                 />
 
                 <a
                   class="visual-gallery-cover-link diary-gallery-cover-link"
-                  href={entryHref}
-                  aria-label={buildGalleryAriaLabel(log, plainTitle, dateLabel, tier, tvLink.canCast, feedTitle)}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  aria-label={buildGalleryAriaLabel(log, p.title, dateLabel, tier, p.tvLink.canCast, p.feedTitle)}
+                  onclick={p.tvLink.onclick}
                 >
-                  <span class="sr-only">{plainTitle}</span>
+                  <span class="sr-only">{p.title}</span>
                 </a>
 
-                {#if tvLink.canCast}
+                {#if p.tvLink.canCast}
                   <div class="visual-gallery-actions diary-gallery-actions">
                     <a
                       class="art-overlay-btn"
-                      href={entryHref}
-                      aria-label={`Details for ${plainTitle}`}
+                      href={p.href}
+                      aria-label={`Details for ${p.title}`}
                     >
                       Details
                     </a>
@@ -283,7 +268,7 @@
 
                 <div class="visual-gallery-scrim" aria-hidden="true">
                   <span class="visual-scrim-title">
-                    <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
                         variant="scrim"
                       />{/if}
                   </span>

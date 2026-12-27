@@ -3,7 +3,7 @@
   import type { EntryDetailRichPayload, WebExternalLink } from '../../lib/api/types';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
-  import { podcastEpisodesHref } from '../../lib/utils/entryDetail';
+  import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import {
     entryKindLabel,
     faviconInitial,
@@ -120,7 +120,7 @@
   let resolvedTitleHtml = $derived(
     displayTitlePlain !== undefined ? displayTitleHtml : data.title_html,
   );
-  let episodesHref = $derived(data.is_subscribed_feed ? podcastEpisodesHref(entry.id) : null);
+  let episodesHref = $derived(data.is_subscribed_feed ? feedAllItemsHref(entry.id) : null);
   let doiVal = $derived(entry.identifiers.find((i) => i.scheme === 'doi')?.value);
   let arxivVal = $derived(entry.identifiers.find((i) => i.scheme === 'arxiv')?.value);
   let isbnVal = $derived(entry.identifiers.find((i) => i.scheme === 'isbn')?.value);

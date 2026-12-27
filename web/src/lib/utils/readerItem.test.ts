@@ -157,7 +157,7 @@ describe('deriveReaderItemMeta', () => {
     expect(meta.canToggleFeedFullContent).toBe(true);
     expect(meta.canResumeScroll).toBe(true);
     expect(meta.compareHref).toBe('/rank/articles?focus=item-1');
-    expect(meta.fetchErrorNotice?.isBotChallenge).toBe(true);
+    expect(meta.fetchErrorNotice?.kicker).toBe('Blocked by Cloudflare anti-bot challenge');
 
     // Resume threshold boundaries
     expect(
@@ -553,7 +553,6 @@ describe('simulcast unified reader metadata and payloads', () => {
     expect(meta.videoHref).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     expect(meta.videoThumbnailUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
     expect(meta.videoHeroChannelName).toBe('Mindscape YouTube');
-    expect(meta.videoDurationDisplay).toBe('1:10:00');
     expect(meta.durationDisplay).toBe('1h 5m');
     expect(meta.hasLinkedSources).toBe(true);
     expect(meta.canLinkMoreSources).toBe(true);

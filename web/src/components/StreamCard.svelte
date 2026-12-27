@@ -260,8 +260,8 @@
       onclick={ctrl.handleVideoPrimaryClick}
     >
       <ArtworkTileFrame
-        src={ctrl.tileArtworkUrl}
-        fallbackSrc={ctrl.tileArtworkFallbackUrl}
+        src={ctrl.rowThumbnailUrl}
+        fallbackSrc={ctrl.rowThumbnailFallbackUrl}
         showLabels={true}
         {aspect}
         title={ctrl.plainTitle}
@@ -354,8 +354,8 @@
   >
     <div class="visual-gallery-surface stream-gallery-surface">
       <ArtworkTileFrame
-        src={ctrl.tileArtworkUrl}
-        fallbackSrc={ctrl.tileArtworkFallbackUrl}
+        src={ctrl.rowThumbnailUrl}
+        fallbackSrc={ctrl.rowThumbnailFallbackUrl}
         showLabels={false}
         {aspect}
         hasTopEndDot={affinityTier === 'high'}

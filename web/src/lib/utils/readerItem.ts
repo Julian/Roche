@@ -46,7 +46,6 @@ export interface ReaderItemMeta {
   isPrimaryTitleYouTube: boolean;
   youtubeVideoId: string | null;
   durationDisplay: string | null;
-  videoDurationDisplay: string | null;
   feedLabelText: string | null;
   authorText: string;
   detailFeedTitle: string;
@@ -149,9 +148,6 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const durationDisplay = isVideo
     ? formatClockDuration(videoSource?.duration ?? data?.detail.duration)
     : formatDuration(audioSource?.duration ?? data?.detail.duration);
-  const videoDurationDisplay = formatClockDuration(
-    videoSource?.duration ?? (isVideo ? data?.detail.duration : null),
-  );
 
   const feedLabelText = data?.feed ? feedLabel(data.feed, data.feed_title_plain) : null;
   const feedPlainTitle = (data?.feed_title_plain ?? data?.feed?.title ?? '').trim();
@@ -331,7 +327,6 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     isPrimaryTitleYouTube,
     youtubeVideoId,
     durationDisplay,
-    videoDurationDisplay,
     feedLabelText,
     authorText,
     detailFeedTitle,

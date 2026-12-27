@@ -1,14 +1,11 @@
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
-import type { Feed, FeedType, UpdateFeedRequest, VolumeBoost } from '../api/types';
+import type { Feed, UpdateFeedRequest, VolumeBoost } from '../api/types';
 import { clampPlaybackSpeed, clampTrimSeconds } from '../utils/playbackTrim';
 import { normalizeVolumeBoost } from '../utils/podcastSettings';
 import { toast } from './toast.svelte';
 
 export interface FeedPlaybackPref {
-  id: string;
-  title: string | null;
-  feed_type: FeedType;
   custom_playback_speed: number | null;
   skip_intro_secs: number;
   skip_ending_secs: number;
@@ -28,9 +25,6 @@ function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
       ? clampPlaybackSpeed(feed.custom_playback_speed)
       : null;
   return {
-    id: feed.id,
-    title: feed.title ?? null,
-    feed_type: feed.feed_type,
     custom_playback_speed: speed,
     skip_intro_secs: clampTrimSeconds(feed.skip_intro_secs ?? 0),
     skip_ending_secs: clampTrimSeconds(feed.skip_ending_secs ?? 0),

@@ -7,7 +7,7 @@
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
     clampExcerpt,
     consumptionStatusLabel,
@@ -24,7 +24,6 @@
     formatSearchFeedMeta,
     hasMoreWorkspaceSearchHits,
   } from '../lib/utils/searchFeeds';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import {
     resolvePreferredItemThumbnail,
     resolveSecondaryItemThumbnailFallback,
@@ -265,55 +264,47 @@
         </h3>
         <ul class="search-results-list">
           {#each r.catalog_entries as entry (entry.id)}
-            {@const entryHref = resolveCatalogEntryHref(entry, {
+            {@const p = resolveCatalogEntryPresentation(entry, {
               subscribedFeedIds,
               readerItemIds: readerIds,
               returnTo: router.fullPath,
-            })}
-            {@const da = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
-            {@const feedTitle = distinctFeedTitle(data.entry_feed_titles?.[entry.id], entry.creators)}
-            {@const hasReader = readerIds.has(entry.id)}
-            {@const tvLink = smartTube.resolveLink({
-              url: entry.url,
-              kind: entry.kind,
-              itemId: hasReader ? entry.id : null,
-              title: data.title_plain[entry.id] ?? entry.title,
-              channel: entry.creators[0] ?? feedTitle ?? null,
-              preferServerResume: hasReader,
+              titlePlain: data.title_plain,
+              titleHtml: data.title_html,
+              entryFeedTitles: data.entry_feed_titles,
             })}
             <li class="search-result-row">
               <RowThumbnail
-                src={da.thumbnailUrl}
-                fallbackSrc={da.fallbackThumbnailUrl}
-                title={da.title}
-                href={entryHref}
-                onclick={tvLink.onclick}
+                src={p.thumbnailUrl}
+                fallbackSrc={p.fallbackThumbnailUrl}
+                title={p.title}
+                href={p.href}
+                onclick={p.tvLink.onclick}
               />
               <div class="search-result-body">
                 <a
                   class="result-title"
-                  href={entryHref}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
                 <span class="badge">{entryKindLabel(entry.kind)}</span>
-                {#if entry.creators.length > 0 || feedTitle || entry.release_year || tvLink.canCast}
+                {#if entry.creators.length > 0 || p.feedTitle || entry.release_year || p.tvLink.canCast}
                   <div class="result-meta">
                     <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
-                    {#if feedTitle}
-                      {#if entry.creators.length > 0} · {/if}{feedTitle}
+                    {#if p.feedTitle}
+                      {#if entry.creators.length > 0} · {/if}{p.feedTitle}
                     {/if}
                     {#if entry.release_year}
-                      {#if entry.creators.length > 0 || feedTitle} · {/if}{entry.release_year}
+                      {#if entry.creators.length > 0 || p.feedTitle} · {/if}{entry.release_year}
                     {/if}
-                    {#if tvLink.canCast}
-                      {#if entry.creators.length > 0 || feedTitle || entry.release_year} · {/if}<a
+                    {#if p.tvLink.canCast}
+                      {#if entry.creators.length > 0 || p.feedTitle || entry.release_year} · {/if}<a
                         class="meta-details-link result-details-link"
-                        href={entryHref}
-                        aria-label={`Details for ${da.title}`}
+                        href={p.href}
+                        aria-label={`Details for ${p.title}`}
                       >
                         Details
                       </a>
@@ -370,55 +361,44 @@
         </h3>
         <ul class="search-results-list">
           {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
-            {@const href = resolveCatalogEntryHref(item.entry, {
+            {@const p = resolveCatalogEntryPresentation(item.entry, {
               subscribedFeedIds,
               readerItemIds: readerIds,
               returnTo: router.fullPath,
-            })}
-            {@const da = dearrow.resolveEntry(item.entry, data.title_plain, data.title_html)}
-            {@const feedTitle = distinctFeedTitle(
-              data.entry_feed_titles?.[item.entry.id],
-              item.entry.creators,
-            )}
-            {@const hasReader = readerIds.has(item.entry.id)}
-            {@const tvLink = smartTube.resolveLink({
-              url: item.entry.url,
-              kind: item.entry.kind,
-              itemId: hasReader ? item.entry.id : null,
-              title: data.title_plain[item.entry.id] ?? item.entry.title,
-              channel: item.entry.creators[0] ?? feedTitle ?? null,
-              preferServerResume: hasReader,
+              titlePlain: data.title_plain,
+              titleHtml: data.title_html,
+              entryFeedTitles: data.entry_feed_titles,
             })}
             <li class="search-result-row">
               <RowThumbnail
-                src={da.thumbnailUrl}
-                fallbackSrc={da.fallbackThumbnailUrl}
-                title={da.title}
-                {href}
-                onclick={tvLink.onclick}
+                src={p.thumbnailUrl}
+                fallbackSrc={p.fallbackThumbnailUrl}
+                title={p.title}
+                href={p.href}
+                onclick={p.tvLink.onclick}
               />
               <div class="search-result-body">
                 <a
                   class="result-title"
-                  {href}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
                 <span class="badge badge-started">{item.queue_title}</span>
-                {#if item.entry.creators.length > 0 || feedTitle || tvLink.canCast}
+                {#if item.entry.creators.length > 0 || p.feedTitle || p.tvLink.canCast}
                   <div class="result-meta">
                     <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
-                    {#if feedTitle}
-                      {#if item.entry.creators.length > 0} · {/if}{feedTitle}
+                    {#if p.feedTitle}
+                      {#if item.entry.creators.length > 0} · {/if}{p.feedTitle}
                     {/if}
-                    {#if tvLink.canCast}
-                      {#if item.entry.creators.length > 0 || feedTitle} · {/if}<a
+                    {#if p.tvLink.canCast}
+                      {#if item.entry.creators.length > 0 || p.feedTitle} · {/if}<a
                         class="meta-details-link result-details-link"
-                        {href}
-                        aria-label={`Details for ${da.title}`}
+                        href={p.href}
+                        aria-label={`Details for ${p.title}`}
                       >
                         Details
                       </a>
@@ -535,41 +515,30 @@
         </h3>
         <ul class="search-results-list">
           {#each r.diary_logs as log (log.id)}
-            {@const entryHref = resolveCatalogEntryHref(log.entry, {
+            {@const p = resolveCatalogEntryPresentation(log.entry, {
               subscribedFeedIds,
               readerItemIds: readerIds,
               returnTo: router.fullPath,
-            })}
-            {@const da = dearrow.resolveEntry(log.entry, data.title_plain, data.title_html)}
-            {@const feedTitle = distinctFeedTitle(
-              data.entry_feed_titles?.[log.entry.id],
-              log.entry.creators,
-            )}
-            {@const hasReader = readerIds.has(log.entry.id)}
-            {@const tvLink = smartTube.resolveLink({
-              url: log.entry.url,
-              kind: log.entry.kind,
-              itemId: hasReader ? log.entry.id : null,
-              title: data.title_plain[log.entry.id] ?? log.entry.title,
-              channel: log.entry.creators[0] ?? feedTitle ?? null,
-              preferServerResume: hasReader,
+              titlePlain: data.title_plain,
+              titleHtml: data.title_html,
+              entryFeedTitles: data.entry_feed_titles,
             })}
             <li class="search-result-row">
               <RowThumbnail
-                src={da.thumbnailUrl}
-                fallbackSrc={da.fallbackThumbnailUrl}
-                title={da.title}
-                href={entryHref}
-                onclick={tvLink.onclick}
+                src={p.thumbnailUrl}
+                fallbackSrc={p.fallbackThumbnailUrl}
+                title={p.title}
+                href={p.href}
+                onclick={p.tvLink.onclick}
               />
               <div class="search-result-body">
                 <a
                   class="result-title"
-                  href={entryHref}
-                  onclick={tvLink.onclick}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                      deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
                 <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
@@ -578,17 +547,17 @@
                   {#if log.entry.creators.length > 0}
                     · <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
                   {/if}
-                  {#if feedTitle}
-                    · {feedTitle}
+                  {#if p.feedTitle}
+                    · {p.feedTitle}
                   {/if}
                   {#if log.notes}
                     — {log.notes}
                   {/if}
-                  {#if tvLink.canCast}
+                  {#if p.tvLink.canCast}
                     · <a
                       class="meta-details-link result-details-link"
-                      href={entryHref}
-                      aria-label={`Details for ${da.title}`}
+                      href={p.href}
+                      aria-label={`Details for ${p.title}`}
                     >
                       Details
                     </a>

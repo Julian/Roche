@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ItemReaderPayload } from '../../lib/api/types';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
+  import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { formatShortDate, safeHttpHref } from '../../lib/utils/format';
   import type { ReaderController } from '../../lib/utils/readerController.svelte';
   import type { ReaderDwellController } from '../../lib/utils/readerDwell.svelte';
@@ -177,7 +178,7 @@
     {:else if data.feed && meta.feedLabelText}
       <a
         class="feed-meta-link"
-        href={`/?status=all&feed=${encodeURIComponent(data.feed.id)}`}
+        href={feedAllItemsHref(data.feed.id)}
       >
         <FeedFavicon
           title={meta.feedLabelText}

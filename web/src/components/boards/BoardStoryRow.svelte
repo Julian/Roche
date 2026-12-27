@@ -4,6 +4,7 @@
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import { deriveBoardStoryMeta } from '../../lib/utils/boardActions';
+  import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import {
     clampExcerpt,
@@ -138,7 +139,7 @@
       {#if story.linked_feed_id}
         <a
           class="board-feed-pill"
-          href={`/?status=all&feed=${encodeURIComponent(story.linked_feed_id)}`}
+          href={feedAllItemsHref(story.linked_feed_id)}
           title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
         >
           <FeedFavicon

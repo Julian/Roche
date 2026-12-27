@@ -1,8 +1,7 @@
 <script lang="ts">
   import type { RankedEntryRow, TierLetter } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
-  import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { isSubscribedPodcast, podcastEpisodesHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import { entryKindLabel } from '../lib/utils/format';
   import {
     groupRowsByTier,
@@ -101,21 +100,14 @@
     }}
   >
     {#each listRows as row (row.entry.id)}
-      {@const isPodcastFeed = isSubscribedPodcast(row.entry, subscribedFeedIds)}
-      {@const hasReader = !isPodcastFeed && readerItemIds.has(row.entry.id)}
-      {@const entryHref = `/entries/${encodeURIComponent(row.entry.id)}`}
-      {@const primaryHref = isPodcastFeed ? podcastEpisodesHref(row.entry.id) : entryHref}
-      {@const tvLink = smartTube.resolveLink({
-        url: row.entry.url,
-        kind: row.entry.kind,
-        itemId: hasReader ? row.entry.id : null,
-        title: titlePlain[row.entry.id] ?? row.entry.title,
-        channel: row.entry.creators[0] ?? entryFeedTitles[row.entry.id] ?? null,
-        preferServerResume: hasReader,
+      {@const p = resolveCatalogEntryPresentation(row.entry, {
+        subscribedFeedIds,
+        readerItemIds,
+        titlePlain,
+        titleHtml,
+        entryFeedTitles,
+        openReaderOnPrimary: false,
       })}
-      {@const dearrowState = dearrow.resolveEntry(row.entry, titlePlain, titleHtml)}
-      {@const plainTitle = dearrowState.title}
-      {@const resolvedTitleHtml = dearrowState.titleHtml}
       {@const creatorText = row.entry.creators.join(', ')}
       {@const framing = resolveEntryTileFraming({
         entryKind: row.entry.kind,
@@ -135,20 +127,20 @@
         >
           <a
             class="visual-grid-art-link"
-            href={primaryHref}
+            href={p.href}
             tabindex="-1"
             aria-hidden="true"
-            onclick={tvLink.onclick}
+            onclick={p.tvLink.onclick}
           >
             <ArtworkTileFrame
-              src={dearrowState.thumbnailUrl}
-              fallbackSrc={dearrowState.fallbackThumbnailUrl}
+              src={p.thumbnailUrl}
+              fallbackSrc={p.fallbackThumbnailUrl}
               showLabels={true}
               aspect={framing.aspect}
               fit={framing.fit}
               focalTop={framing.focalTop}
               circular={framing.circular}
-              title={plainTitle}
+              title={p.title}
             />
           </a>
 
@@ -156,20 +148,20 @@
             <div class="catalog-title-row">
               <a
                 class="visual-grid-title catalog-title-link"
-                href={primaryHref}
-                onclick={tvLink.onclick}
+                href={p.href}
+                onclick={p.tvLink.onclick}
               >
-                <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
-                    deviceName={tvLink.deviceName}
+                <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                    deviceName={p.tvLink.deviceName}
                   />{/if}
               </a>
               {#if showRemove}
                 <button
                   type="button"
                   class="btn btn-small btn-ghost btn-danger-quiet catalog-remove-btn"
-                  aria-label={`Remove ${plainTitle} from list`}
+                  aria-label={`Remove ${p.title} from list`}
                   title="Remove from list"
-                  onclick={() => onRemove?.(row.entry.id, plainTitle)}
+                  onclick={() => onRemove?.(row.entry.id, p.title)}
                 >
                   ×
                 </button>
@@ -193,19 +185,19 @@
                 </span>
               {/if}
 
-              {#if isPodcastFeed || tvLink.canCast}
+              {#if p.isPodcastFeed || p.tvLink.canCast}
                 <a
                   class="badge aux-badge-link"
-                  href={entryHref}
-                  aria-label={`Details for ${plainTitle}`}
+                  href={p.entryHref}
+                  aria-label={`Details for ${p.title}`}
                 >
                   Details
                 </a>
               {/if}
-              {#if hasReader}
+              {#if p.hasReader}
                 <a
                   class="badge aux-badge-link"
-                  href={`/reader/${encodeURIComponent(row.entry.id)}`}
+                  href={p.readerHref}
                 >
                   Read →
                 </a>
@@ -217,30 +209,30 @@
         <li class="catalog-tile is-gallery" data-entry-id={row.entry.id}>
           <div class="visual-gallery-surface catalog-gallery-surface">
             <ArtworkTileFrame
-              src={dearrowState.thumbnailUrl}
-              fallbackSrc={dearrowState.fallbackThumbnailUrl}
+              src={p.thumbnailUrl}
+              fallbackSrc={p.fallbackThumbnailUrl}
               showLabels={false}
               aspect={framing.aspect}
               fit={framing.fit}
               focalTop={framing.focalTop}
-              title={plainTitle}
-              titleHtml={resolvedTitleHtml}
+              title={p.title}
+              titleHtml={p.titleHtml}
               kicker={sleeveKicker}
               subtitle={creatorText}
             />
 
             <a
               class="visual-gallery-cover-link catalog-gallery-cover-link"
-              href={primaryHref}
-              aria-label={buildGalleryAriaLabel(row, plainTitle, tvLink.canCast)}
-              onclick={tvLink.onclick}
+              href={p.href}
+              aria-label={buildGalleryAriaLabel(row, p.title, p.tvLink.canCast)}
+              onclick={p.tvLink.onclick}
             >
-              <span class="sr-only">{plainTitle}</span>
+              <span class="sr-only">{p.title}</span>
             </a>
 
             <div class="visual-gallery-scrim" aria-hidden="true">
               <span class="visual-scrim-title">
-                <MathTitle html={resolvedTitleHtml} text={plainTitle} />{#if tvLink.canCast}<TvCastMark
+                <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
                     variant="scrim"
                   />{/if}
               </span>
@@ -263,22 +255,22 @@
               </span>
             </div>
 
-            {#if isPodcastFeed || hasReader || tvLink.canCast || showRemove}
+            {#if p.isPodcastFeed || p.hasReader || p.tvLink.canCast || showRemove}
               <div class="visual-gallery-actions catalog-gallery-actions">
-                {#if isPodcastFeed || tvLink.canCast}
+                {#if p.isPodcastFeed || p.tvLink.canCast}
                   <a
                     class="art-overlay-btn"
-                    href={entryHref}
-                    aria-label={`Details for ${plainTitle}`}
+                    href={p.entryHref}
+                    aria-label={`Details for ${p.title}`}
                   >
                     Details
                   </a>
                 {/if}
-                {#if hasReader}
+                {#if p.hasReader}
                   <a
                     class="art-overlay-btn"
-                    href={`/reader/${encodeURIComponent(row.entry.id)}`}
-                    aria-label={`Read ${plainTitle}`}
+                    href={p.readerHref}
+                    aria-label={`Read ${p.title}`}
                   >
                     Read →
                   </a>
@@ -287,9 +279,9 @@
                   <button
                     type="button"
                     class="art-overlay-btn"
-                    aria-label={`Remove ${plainTitle} from list`}
+                    aria-label={`Remove ${p.title} from list`}
                     title="Remove from list"
-                    onclick={() => onRemove?.(row.entry.id, plainTitle)}
+                    onclick={() => onRemove?.(row.entry.id, p.title)}
                   >
                     ×
                   </button>

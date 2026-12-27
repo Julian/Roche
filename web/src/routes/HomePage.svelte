@@ -336,7 +336,7 @@
       feed: nextFeed || undefined,
       tag: nextTag || undefined,
       q: nextQ || undefined,
-      ...viewMode.emittedQueryParams({ scopeChanged, view: overrides.view }),
+      ...viewMode.emittedQueryParams({ scopeChanged }),
     });
     return `/${qs}`;
   }

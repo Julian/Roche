@@ -24,7 +24,6 @@
     parseEntryKind,
     resolveCollectionAspect,
     resolveDominantListKind,
-    type ViewMode,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import CatalogVisualGrid from '../components/CatalogVisualGrid.svelte';
@@ -205,7 +204,6 @@
     tier?: string | null;
     kind?: string | null;
     q?: string | null;
-    view?: ViewMode | null;
   }): string {
     const canonSlug = data?.view.collection.slug ?? slug;
     const nextPage = overrides.page !== undefined ? overrides.page : pageParam;
@@ -228,7 +226,7 @@
       tier: nextTier || undefined,
       kind: nextKind || undefined,
       q: nextQ || undefined,
-      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged, view: overrides.view }),
+      ...viewMode.emittedQueryParams({ scopeChanged: kindChanged }),
     });
     return `/lists/${encodeURIComponent(canonSlug)}${qs}`;
   }

@@ -133,7 +133,7 @@ describe('createStreamItemController', () => {
     expect(ctrl.busyStar).toBe(false);
   });
 
-  it('restricts tileArtworkUrl feed fallback to podcasts while passing feedType to audio playback artwork', () => {
+  it('restricts rowThumbnailUrl feed fallback to podcasts while passing feedType to audio playback artwork', () => {
     const playSpy = vi.spyOn(player, 'playOrToggle').mockImplementation(() => {});
 
     const item = makeItem({
@@ -156,8 +156,8 @@ describe('createStreamItemController', () => {
       },
     });
 
-    // Non-podcast feedType does not fall back to square feed art on tiles.
-    expect(ctrl.tileArtworkUrl).toBeNull();
+    // Non-podcast feedType does not fall back to square feed art on rows/tiles.
+    expect(ctrl.rowThumbnailUrl).toBeNull();
     expect(ctrl.hasInProgress).toBe(true);
     expect(ctrl.progressPct).toBe(50);
     expect(ctrl.remainingText).toBe('15m left');
@@ -165,7 +165,6 @@ describe('createStreamItemController', () => {
     // Switching feedType to 'podcast' enables row, tile, and audio player artwork fallback.
     feedType = 'podcast';
     expect(ctrl.rowThumbnailUrl).toBe('https://cdn.example/feed-art.jpg');
-    expect(ctrl.tileArtworkUrl).toBe('https://cdn.example/feed-art.jpg');
 
     const triggerEl = {} as HTMLElement;
     ctrl.handlePlay({ currentTarget: triggerEl } as unknown as MouseEvent);
@@ -195,7 +194,6 @@ describe('createStreamItemController', () => {
       });
       expect(localCtrl.rowThumbnailUrl).toBe('/api/v1/media/thumb-media-9');
       expect(localCtrl.rowThumbnailFallbackUrl).toBe('https://cdn.example/remote.jpg');
-      expect(localCtrl.tileArtworkUrl).toBe('/api/v1/media/thumb-media-9');
 
       // YouTube video without stored thumbnail resolves hqdefault.jpg when DeArrow is OFF
       const ytNoThumb = makeItem({
@@ -215,7 +213,6 @@ describe('createStreamItemController', () => {
         },
       });
       expect(ytCtrl.rowThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
-      expect(ytCtrl.tileArtworkUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
       expect(ytCtrl.opensExternally).toBe(false);
       expect(ytCtrl.primaryHref).toBe(ytCtrl.readerHref);
 
@@ -251,7 +248,7 @@ describe('createStreamItemController', () => {
       }
 
       // When DeArrow is ON and thumbnail_is_original is true with null item.thumbnail_url,
-      // tileArtworkUrl still resolves hqdefault.jpg cleanly.
+      // rowThumbnailUrl still resolves hqdefault.jpg cleanly.
       vi.spyOn(endpoints.dearrow, 'branding').mockResolvedValue({
         entries: {
           '9bZkp7q19f0': {
@@ -267,9 +264,8 @@ describe('createStreamItemController', () => {
         failed_ids: [],
       });
       dearrow.setEnabled(true);
-      void ytCtrl.tileArtworkUrl;
+      void ytCtrl.rowThumbnailUrl;
       await vi.advanceTimersByTimeAsync(35);
-      expect(ytCtrl.tileArtworkUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
       expect(ytCtrl.rowThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
     } finally {
       dearrow.resetForTests();
@@ -323,10 +319,10 @@ describe('createStreamItemController', () => {
 
       expect(ctrl.plainTitle).toBe('Clean Technical Talk');
       expect(ctrl.displayTitleHtml).toBeUndefined();
-      expect(ctrl.tileArtworkUrl).toBe(
+      expect(ctrl.rowThumbnailUrl).toBe(
         'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ&time=12.5',
       );
-      expect(ctrl.tileArtworkFallbackUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+      expect(ctrl.rowThumbnailFallbackUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
 
       const triggerEl = {} as HTMLElement;
       ctrl.handlePlay({ currentTarget: triggerEl } as unknown as MouseEvent);

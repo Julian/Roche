@@ -13,7 +13,6 @@ import { smartTube } from '../cast/smarttube.svelte';
 import { returnToReaderBackLabel, safeLocalReturnTo } from '../returnTo';
 import { router } from '../router.svelte';
 import { audioQueue } from '../stores/audioQueue.svelte';
-import { confirmDialog } from '../stores/confirm.svelte';
 import { feedPrefs } from '../stores/feedPrefs.svelte';
 import { player } from '../stores/player.svelte';
 import {
@@ -24,6 +23,7 @@ import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
 import { toggleItemStar } from './itemActions';
 import { ProgressReporter, type ProgressSender } from './progressReporter';
+import { ReaderAutoFinishController } from './readerAutoFinish';
 import {
   buildSmartTubeVideoTarget,
   canAutoTrackReaderScroll,
@@ -99,10 +99,7 @@ export class ReaderController {
   });
   backLabel = $derived(returnToReaderBackLabel(this.returnTo));
 
-  #suppressAutoFinish = false;
-  #autoFinishTriggered = false;
-  #autoFinishedFromQueue = false;
-  #autoFinishToastId: number | null = null;
+  readonly #autoFinish = new ReaderAutoFinishController();
   #fetchGen = 0;
   #pendingProgressBeacon: Promise<void> | null = null;
 
@@ -122,11 +119,11 @@ export class ReaderController {
   }
 
   get suppressAutoFinish(): boolean {
-    return this.#suppressAutoFinish;
+    return this.#autoFinish.suppressed;
   }
 
   get autoFinishTriggered(): boolean {
-    return this.#autoFinishTriggered;
+    return this.#autoFinish.triggered;
   }
 
   #sendTrackedProgress = (
@@ -146,14 +143,11 @@ export class ReaderController {
   };
 
   dismissAutoFinishToast = (): void => {
-    if (this.#autoFinishToastId !== null) {
-      toast.dismiss(this.#autoFinishToastId);
-      this.#autoFinishToastId = null;
-    }
+    this.#autoFinish.dismissToast();
   };
 
   resetForNavigation(): void {
-    this.#suppressAutoFinish = false;
+    this.#autoFinish.resetForNavigation();
   }
 
   abortLoad(): void {
@@ -167,7 +161,7 @@ export class ReaderController {
   destroy(): void {
     this.#readerFetch.destroy();
     this.#fetchFull.destroy();
-    this.dismissAutoFinishToast();
+    this.#autoFinish.destroy();
   }
 
   canAutoTrackScroll = (): boolean => {
@@ -197,53 +191,38 @@ export class ReaderController {
   };
 
   triggerScrollAutoFinish = (): void => {
-    if (
-      this.#readerFetch.destroyed ||
-      !this.data ||
-      this.fetchingFull ||
-      this.#autoFinishTriggered ||
-      this.#suppressAutoFinish ||
-      this.data.triage_state === 'finished' ||
-      this.data.triage_state === 'dismissed'
-    ) {
-      return;
-    }
-    this.#autoFinishTriggered = true;
-    this.#autoFinishedFromQueue = Boolean(this.data.detail.in_want_to_read);
-    const itemId = this.data.detail.id;
+    const itemId = this.data?.detail.id;
     const snapGen = this.#fetchGen;
-    this.#readerProgress.force(itemId, 1, true);
-    this.data = markReaderPayloadFinished(this.data);
-    this.dismissAutoFinishToast();
-    this.#autoFinishToastId = toast.show('Marked finished', {
-      onUndo: async () => {
-        this.#autoFinishToastId = null;
-        try {
-          const updated = await endpoints.items.unfinish(itemId, { requeue: true });
-          if (this.#readerFetch.destroyed || this.#fetchGen !== snapGen) return;
-          this.#autoFinishTriggered = false;
-          this.#autoFinishedFromQueue = false;
-          this.#suppressAutoFinish = true;
-          if (this.data && this.data.detail.id === itemId) {
-            this.data = markReaderPayloadUnfinished(this.data, updated);
-          }
-          toast.show('Marked unfinished');
-        } catch {
-          if (!this.#readerFetch.destroyed) {
-            toast.show('Could not undo Finished — please try again.', { isError: true });
-          }
+    void this.#autoFinish.trigger({
+      canTrigger: () =>
+        !this.#readerFetch.destroyed &&
+        Boolean(this.data) &&
+        !this.fetchingFull &&
+        this.data?.triage_state !== 'finished' &&
+        this.data?.triage_state !== 'dismissed',
+      fromQueue: Boolean(this.data?.detail.in_want_to_read),
+      commitFinish: () => {
+        if (!this.data || !itemId) return null;
+        this.#readerProgress.force(itemId, 1, true);
+        this.data = markReaderPayloadFinished(this.data);
+        return itemId;
+      },
+      requeueOnUndo: true,
+      isStale: () => this.#fetchGen !== snapGen,
+      isDestroyed: () => this.#readerFetch.destroyed,
+      onUndoApplied: (updated) => {
+        if (this.data && this.data.detail.id === itemId) {
+          this.data = markReaderPayloadUnfinished(this.data, updated);
         }
       },
     });
   };
 
   async loadReader(itemId: string, viewParam?: string | null): Promise<void> {
-    this.#autoFinishTriggered = false;
-    this.#autoFinishedFromQueue = false;
+    this.#autoFinish.resetForReload();
     this.#readerProgress.reset(0);
     this.abortFetchFull();
     this.#hooks.onBeforeLoad?.();
-    this.dismissAutoFinishToast();
     await this.#readerFetch.run(
       (signal) => endpoints.items.reader(itemId, { view: viewParam }, signal),
       {
@@ -300,10 +279,10 @@ export class ReaderController {
     this.#hooks.onClearShortDwell?.();
     const itemId = this.data.detail.id;
     const shouldUndoAutoFinish =
-      this.#autoFinishTriggered && this.data.triage_state === 'finished';
-    const requeueNonFeed = this.#autoFinishedFromQueue;
+      this.#autoFinish.triggered && this.data.triage_state === 'finished';
+    const requeueNonFeed = this.#autoFinish.triggeredFromQueue;
     if (shouldUndoAutoFinish) {
-      this.dismissAutoFinishToast();
+      this.#autoFinish.dismissToast();
     }
     await this.#fetchFull.run(
       async (signal) => {
@@ -325,8 +304,7 @@ export class ReaderController {
           this.data = updated;
           this.pdfMode = updated.pdf_mode;
           router.setTitle(updated.title_plain);
-          this.#autoFinishTriggered = false;
-          this.#autoFinishedFromQueue = false;
+          this.#autoFinish.resetForReload();
           this.#readerProgress.reset(0);
           this.#hooks.onResetReadPct?.();
           await (this.#hooks.afterUpdate ?? tick)();
@@ -343,7 +321,7 @@ export class ReaderController {
               updatedTriageState: updated.triage_state,
             })
           ) {
-            this.#suppressAutoFinish = false;
+            this.#autoFinish.allowAutoFinish();
           }
           this.#hooks.onScheduleShortDwell?.();
           toast.show(
@@ -500,12 +478,7 @@ export class ReaderController {
     const targetItemId = this.data.detail.id;
     const wasFinished = this.meta.isFinished;
     if (wasFinished) {
-      const confirmed = await confirmDialog.ask({
-        title: 'Undo Finished',
-        message: 'Undo Finished and remove this item from your Diary?',
-        confirmLabel: 'Undo Finished',
-        destructive: true,
-      });
+      const confirmed = await this.#autoFinish.confirmUndoFinished();
       if (
         !confirmed ||
         !this.data ||
@@ -518,7 +491,7 @@ export class ReaderController {
       }
     }
     this.triageBusy = true;
-    this.dismissAutoFinishToast();
+    this.#autoFinish.dismissToast();
     try {
       if (wasFinished) {
         const updated = await endpoints.items.unfinish(targetItemId, { requeue: true });
@@ -526,9 +499,7 @@ export class ReaderController {
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
           return;
         }
-        this.#autoFinishTriggered = false;
-        this.#autoFinishedFromQueue = false;
-        this.#suppressAutoFinish = true;
+        this.#autoFinish.markExplicitlyUnfinished();
         this.data = markReaderPayloadUnfinished(this.data, updated);
         toast.show('Marked unfinished');
       } else {
@@ -538,8 +509,7 @@ export class ReaderController {
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
           return;
         }
-        this.#autoFinishTriggered = false;
-        this.#autoFinishedFromQueue = false;
+        this.#autoFinish.clearTriggered();
         const rankFocusId = res.rank_entry_id ?? targetItemId;
         this.data = {
           ...this.data,
@@ -574,16 +544,14 @@ export class ReaderController {
     const targetItemId = this.data.detail.id;
     const wasDismissed = this.meta.isDismissed;
     this.triageBusy = true;
-    this.dismissAutoFinishToast();
+    this.#autoFinish.dismissToast();
     try {
       if (wasDismissed) {
         const updated = await endpoints.items.markNew(targetItemId);
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
           return;
         }
-        this.#autoFinishTriggered = false;
-        this.#autoFinishedFromQueue = false;
-        this.#suppressAutoFinish = true;
+        this.#autoFinish.markExplicitlyUnfinished();
         this.data = {
           ...this.data,
           detail: mergeReaderDetail(this.data, updated),
@@ -591,8 +559,7 @@ export class ReaderController {
         };
         toast.show('Put back to Inbox');
       } else {
-        this.#autoFinishTriggered = false;
-        this.#autoFinishedFromQueue = false;
+        this.#autoFinish.clearTriggered();
         const snapReturnTo = this.returnTo;
         await endpoints.items.dismiss(targetItemId);
         this.#pruneAudioQueueForGroup(targetItemId);

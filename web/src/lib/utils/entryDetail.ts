@@ -16,7 +16,6 @@ export interface UnifiedDiscogItem {
   displayTitle: string;
   release_year: number | null;
   release_type: string;
-  thumbnail_url: string | null;
   child?: CatalogEntry;
   tier?: TierLetter;
   external?: DiscographyAlbum;
@@ -50,7 +49,6 @@ export function buildUnifiedDiscography(
       displayTitle: data.child_title_plain?.[child.id] ?? child.title,
       release_year: child.release_year,
       release_type: rt,
-      thumbnail_url: child.thumbnail_url,
       child,
       tier: data.child_tiers[child.id],
     });
@@ -64,7 +62,6 @@ export function buildUnifiedDiscography(
       displayTitle: data.external_discography_title_plain?.[idx] ?? ext.title,
       release_year: ext.release_year,
       release_type: ext.release_type || 'album',
-      thumbnail_url: ext.thumbnail_url,
       external: ext,
     });
   }
@@ -111,13 +108,29 @@ export function trackSpotifyUrl(uri: string | null): string | null {
   return /^[A-Za-z0-9]{10,40}$/.test(tid) ? `https://open.spotify.com/track/${tid}` : null;
 }
 
+export function extractMetadataDurationSeconds(
+  metadata: Record<string, unknown> | null | undefined,
+): number | null {
+  if (!metadata) return null;
+  if (typeof metadata.duration === 'number' && Number.isFinite(metadata.duration)) {
+    return metadata.duration;
+  }
+  if (
+    typeof metadata.duration_seconds === 'number' &&
+    Number.isFinite(metadata.duration_seconds)
+  ) {
+    return metadata.duration_seconds;
+  }
+  return null;
+}
+
 export function buildEntryReturnHref(entryId: string, returnPathname: string): string {
   const base = `/entries/${encodeURIComponent(entryId)}`;
   return returnPathname ? `${base}?return_to=${encodeURIComponent(returnPathname)}` : base;
 }
 
-export function podcastEpisodesHref(entryId: string): string {
-  return `/?status=all&feed=${encodeURIComponent(entryId)}`;
+export function feedAllItemsHref(feedId: string): string {
+  return `/?status=all&feed=${encodeURIComponent(feedId)}`;
 }
 
 export function isSubscribedPodcast(
@@ -125,40 +138,6 @@ export function isSubscribedPodcast(
   subscribedFeedIds?: ReadonlySet<string>,
 ): boolean {
   return entry.kind === 'podcast' && Boolean(subscribedFeedIds?.has(entry.id));
-}
-
-export function resolveCatalogEntryHref(
-  entry: Pick<CatalogEntry, 'id' | 'kind'>,
-  opts?: {
-    subscribedFeedIds?: ReadonlySet<string>;
-    readerItemIds?: ReadonlySet<string>;
-    returnTo?: string;
-  },
-): string {
-  if (isSubscribedPodcast(entry, opts?.subscribedFeedIds)) {
-    return podcastEpisodesHref(entry.id);
-  }
-  const encodedId = encodeURIComponent(entry.id);
-  const base = opts?.readerItemIds?.has(entry.id)
-    ? `/reader/${encodedId}`
-    : `/entries/${encodedId}`;
-  return opts?.returnTo ? `${base}?return_to=${encodeURIComponent(opts.returnTo)}` : base;
-}
-
-export function resolveEntryChildHref(
-  child: Pick<CatalogEntry, 'id' | 'kind'>,
-  opts?: {
-    childReaderItemIds?: ReadonlySet<string>;
-    returnPathname?: string;
-  },
-): string {
-  if (opts?.childReaderItemIds?.has(child.id)) {
-    const base = `/reader/${encodeURIComponent(child.id)}`;
-    return opts.returnPathname
-      ? `${base}?return_to=${encodeURIComponent(opts.returnPathname)}`
-      : base;
-  }
-  return buildEntryReturnHref(child.id, opts?.returnPathname ?? '');
 }
 
 export function buildEntryActionExternalLinks(

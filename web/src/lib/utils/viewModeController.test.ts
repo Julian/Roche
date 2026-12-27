@@ -14,7 +14,7 @@ describe('ScopedViewModeController query serialization', () => {
     vi.restoreAllMocks();
   });
 
-  it('emittedQueryParams preserves view, labels, and cols within the same scope and drops them on scope change or list override', () => {
+  it('emittedQueryParams preserves view, labels, and cols within the same scope and drops them on scope change', () => {
     router.search = '?view=grid&labels=0&cols=4';
     const ctrl = createScopedViewMode({
       getScopeKey: () => 'inbox:all',
@@ -27,33 +27,14 @@ describe('ScopedViewModeController query serialization', () => {
       cols: '4',
     });
 
-    expect(ctrl.emittedQueryParams({ view: 'grid' })).toEqual({
+    expect(ctrl.emittedQueryParams({ scopeChanged: false })).toEqual({
       view: 'grid',
       labels: '0',
       cols: '4',
     });
 
-    expect(ctrl.emittedQueryParams({ view: 'list' })).toEqual({
-      view: 'list',
-      labels: undefined,
-      cols: undefined,
-    });
-
-    expect(ctrl.emittedQueryParams({ view: null })).toEqual({
-      view: undefined,
-      labels: undefined,
-      cols: undefined,
-    });
-
     expect(ctrl.emittedQueryParams({ scopeChanged: true })).toEqual({
       view: undefined,
-      labels: undefined,
-      cols: undefined,
-    });
-
-    // Explicit view override still takes effect even when scope changes, without carrying old grid params.
-    expect(ctrl.emittedQueryParams({ scopeChanged: true, view: 'grid' })).toEqual({
-      view: 'grid',
       labels: undefined,
       cols: undefined,
     });

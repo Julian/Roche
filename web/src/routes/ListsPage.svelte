@@ -3,13 +3,11 @@
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
-  import { smartTube } from '../lib/cast/smarttube.svelte';
   import { router } from '../lib/router.svelte';
-  import { dearrow } from '../lib/stores/dearrow.svelte';
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { resolveCatalogEntryHref } from '../lib/utils/entryDetail';
+  import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
     ALL_SEARCHABLE_KINDS,
     entryKindLabel,
@@ -288,47 +286,39 @@
         {:else}
           <ul class="catalog-search-list">
             {#each data.search_entries as entry (entry.id)}
-              {@const entryHref = resolveCatalogEntryHref(entry, {
+              {@const p = resolveCatalogEntryPresentation(entry, {
                 subscribedFeedIds,
                 readerItemIds: readerIds,
                 returnTo: router.fullPath,
-              })}
-              {@const dearrowState = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
-              {@const hasReader = readerIds.has(entry.id)}
-              {@const tvLink = smartTube.resolveLink({
-                url: entry.url,
-                kind: entry.kind,
-                itemId: hasReader ? entry.id : null,
-                title: data.title_plain[entry.id] ?? entry.title,
-                channel: entry.creators[0] ?? null,
-                preferServerResume: hasReader,
+                titlePlain: data.title_plain,
+                titleHtml: data.title_html,
               })}
               <li class="catalog-search-row">
                 <RowThumbnail
-                  src={dearrowState.thumbnailUrl}
-                  fallbackSrc={dearrowState.fallbackThumbnailUrl}
-                  title={dearrowState.title}
-                  href={entryHref}
-                  onclick={tvLink.onclick}
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
+                  title={p.title}
+                  href={p.href}
+                  onclick={p.tvLink.onclick}
                 />
                 <div class="catalog-search-body">
-                  <a class="entry-link" href={entryHref} onclick={tvLink.onclick}>
-                    <MathTitle html={dearrowState.titleHtml} text={dearrowState.title} />{#if tvLink.canCast}<TvCastMark
-                        deviceName={tvLink.deviceName}
+                  <a class="entry-link" href={p.href} onclick={p.tvLink.onclick}>
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
+                        deviceName={p.tvLink.deviceName}
                       />{/if}
                   </a>
                   <span class="badge">{entryKindLabel(entry.kind)}</span>
-                  {#if entry.creators.length > 0 || entry.release_year || tvLink.canCast}
+                  {#if entry.creators.length > 0 || entry.release_year || p.tvLink.canCast}
                     <div class="entry-sub">
                       <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
                       {#if entry.release_year}
                         {#if entry.creators.length > 0} · {/if}{entry.release_year}
                       {/if}
-                      {#if tvLink.canCast}
+                      {#if p.tvLink.canCast}
                         {#if entry.creators.length > 0 || entry.release_year} · {/if}<a
                           class="meta-details-link"
-                          href={entryHref}
-                          aria-label={`Details for ${dearrowState.title}`}
+                          href={p.href}
+                          aria-label={`Details for ${p.title}`}
                         >
                           Details
                         </a>
