@@ -5,6 +5,7 @@ import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
@@ -595,7 +596,7 @@ private fun mergePromotedEntryMetadata(
 
 private fun sanitizePromotedThumbnailUrl(rawUrl: String?): String? =
     sanitizePublicHttpUrl(rawUrl)?.takeIf {
-        it.length <= PREVIEW_MAX_SYNC_URL_LEN && !isNonThumbnailUrl(it)
+        it.length <= SYNC_MAX_URL_LEN && !isNonThumbnailUrl(it)
     }
 
 private fun resolvePromotedThumbnailUrl(params: BoardPromoteParams): String? =

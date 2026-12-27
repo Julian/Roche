@@ -3,7 +3,6 @@ package com.grayvines.roche.core
 import java.util.Locale
 import uniffi.roche_core_ffi.urlCanonicalizeYoutubeWeb
 import uniffi.roche_core_ffi.urlExtractHostTitle
-import uniffi.roche_core_ffi.urlExtractYoutubeChannelId
 import uniffi.roche_core_ffi.urlExtractYoutubeFeedChannelId
 import uniffi.roche_core_ffi.urlExtractYoutubePlaylistId
 import uniffi.roche_core_ffi.urlExtractYoutubeVideoId
@@ -45,9 +44,6 @@ internal fun buildYoutubeChannelUrl(channelId: String): String =
     "https://www.youtube.com/channel/${channelId.trim()}"
 
 internal fun extractYoutubeFeedChannelId(url: String): String? = urlExtractYoutubeFeedChannelId(url)
-
-internal fun extractYoutubeChannelId(rawInput: String, matchPathOnly: Boolean = false): String? =
-    urlExtractYoutubeChannelId(rawInput, matchPathOnly)
 
 internal fun buildYoutubeChannelFeedUrl(channelId: String): String =
     "$YOUTUBE_FEED_URL_PREFIX${channelId.trim()}"

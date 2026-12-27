@@ -135,7 +135,6 @@ private class ExposedHeadPrefixBuffer(initialCapacity: Int) :
  */
 internal class HtmlHeadEndScanner : Closeable {
     private val native = FfiHtmlHeadEndScanner()
-    private var totalFed: Int = 0
     private var foundOffset: Int = NO_HEAD_END
 
     fun feedChunk(chunk: ByteArray, length: Int = chunk.size): Int {
@@ -143,26 +142,7 @@ internal class HtmlHeadEndScanner : Closeable {
         val effectiveLen = minOf(length, chunk.size).coerceAtLeast(0)
         if (effectiveLen == 0) return NO_HEAD_END
         val slice = if (effectiveLen == chunk.size) chunk else chunk.copyOfRange(0, effectiveLen)
-        val nextTotalFed = minOf(totalFed.toLong() + effectiveLen, Int.MAX_VALUE.toLong()).toInt()
-        return consumeSlice(slice, nextTotalFed)
-    }
-
-    fun advance(buf: ByteArray, length: Int = buf.size): Int {
-        if (foundOffset >= 0) return foundOffset
-        val effectiveLen = minOf(length, buf.size).coerceAtLeast(0)
-        if (effectiveLen <= totalFed) return NO_HEAD_END
-        val slice =
-            if (totalFed == 0 && effectiveLen == buf.size) {
-                buf
-            } else {
-                buf.copyOfRange(totalFed, effectiveLen)
-            }
-        return consumeSlice(slice, effectiveLen)
-    }
-
-    private fun consumeSlice(slice: ByteArray, nextTotalFed: Int): Int {
         val offset = native.feedChunk(slice)
-        totalFed = nextTotalFed
         if (offset != null) {
             foundOffset = minOf(offset, Int.MAX_VALUE.toUInt()).toInt()
         }

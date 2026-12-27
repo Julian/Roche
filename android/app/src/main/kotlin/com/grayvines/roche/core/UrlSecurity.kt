@@ -3,6 +3,7 @@ package com.grayvines.roche.core
 import com.grayvines.roche.BuildConfig
 import java.net.Inet6Address
 import java.net.InetAddress
+import uniffi.roche_core_ffi.syncProtocolLimits
 import uniffi.roche_core_ffi.urlIsAllowedPublicPort
 import uniffi.roche_core_ffi.urlIsDisallowedServerIpBytes
 import uniffi.roche_core_ffi.urlIsLoopbackHost
@@ -17,6 +18,8 @@ import uniffi.roche_core_ffi.urlIsTailscaleHostOrIp
 import uniffi.roche_core_ffi.urlIsTailscaleIpBytes
 import uniffi.roche_core_ffi.urlIsTailscaleUlaBytes
 import uniffi.roche_core_ffi.urlSanitizePublicHttp
+
+internal val SYNC_MAX_URL_LEN: Int by lazy { syncProtocolLimits().maxUrlLen.toInt() }
 
 internal fun isAllowedPublicPort(port: Int): Boolean =
     port == -1 || port in 0..UShort.MAX_VALUE.toInt() && urlIsAllowedPublicPort(port.toUShort())

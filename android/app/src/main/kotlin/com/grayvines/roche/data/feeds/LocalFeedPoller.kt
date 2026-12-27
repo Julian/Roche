@@ -6,7 +6,7 @@ import com.grayvines.roche.core.buildYoutubeChannelFeedUrl
 import com.grayvines.roche.core.buildYoutubePlaylistFeedUrl
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
-import com.grayvines.roche.core.extractYoutubeChannelId
+import com.grayvines.roche.core.extractYoutubeFeedChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.formatBotChallengeError
@@ -98,7 +98,7 @@ internal data class ParsedFeedBatch(
 
 internal fun canonicalizeFeedUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
-    val channelId = extractYoutubeChannelId(trimmed)
+    val channelId = extractYoutubeFeedChannelId(trimmed)
     if (channelId != null) return buildYoutubeChannelFeedUrl(channelId)
     val playlistId = extractYoutubePlaylistId(trimmed)
     return if (playlistId != null) buildYoutubePlaylistFeedUrl(playlistId) else trimmed

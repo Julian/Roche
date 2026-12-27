@@ -267,6 +267,7 @@ class AntennaPodSqliteSafetyTest {
         val prepared = readAndPrepareAntennaPodBackup(fanoutDb)
         assertEquals(listOf(1L, 2L, 3L), prepared.queueItemIds)
         val item1 = prepared.episodes.first { it.apItemId == 1L }
+        assertEquals(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, item1.mapped.podcastMeta.chapters.size)
         val chapters = parseMetadataJsonChapters(item1.mapped.metadataJson)
         assertEquals(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, chapters.size)
         assertEquals(1_000L, chapters.first().startMs)

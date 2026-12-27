@@ -21,12 +21,6 @@ import com.grayvines.roche.data.remote.SyncEntryStateDto
 import com.grayvines.roche.data.remote.SyncFeedSourceDto
 import com.grayvines.roche.data.sync.reconcilePeerSyncResponse
 import com.grayvines.roche.model.EntryIdentifierDto
-import com.grayvines.roche.playback.PODCAST_META_KEY_CHAPTER_URL
-import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_FILE_SIZE
-import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_MIME_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_URL
-import com.grayvines.roche.playback.PODCAST_META_KEY_VIDEO_URL
 import com.grayvines.roche.playback.parseMetadataJsonChapters
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -50,12 +44,12 @@ class PodcastSyncSecurityAndCompatTest {
             val stored = checkNotNull(dao.getEntryById("ep-ssrf"))
             val obj = coreJson.parseToJsonElement(stored.metadataJson) as JsonObject
             assertTrue("discussions" in obj)
-            assertFalse(PODCAST_META_KEY_VIDEO_URL in obj)
-            assertFalse(PODCAST_META_KEY_CHAPTER_URL in obj)
-            assertFalse(PODCAST_META_KEY_TRANSCRIPT_URL in obj)
-            assertFalse(PODCAST_META_KEY_TRANSCRIPT_TYPE in obj)
-            assertFalse(PODCAST_META_KEY_ENCLOSURE_MIME_TYPE in obj)
-            assertFalse(PODCAST_META_KEY_ENCLOSURE_FILE_SIZE in obj)
+            assertFalse("video_url" in obj)
+            assertFalse("podcastindex_chapter_url" in obj)
+            assertFalse("podcastindex_transcript_url" in obj)
+            assertFalse("podcastindex_transcript_type" in obj)
+            assertFalse("enclosure_mime_type" in obj)
+            assertFalse("enclosure_file_size" in obj)
             val chapters = parseMetadataJsonChapters(stored.metadataJson)
             assertEquals(1, chapters.size)
             assertNull(chapters[0].link)

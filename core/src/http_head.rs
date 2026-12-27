@@ -232,7 +232,8 @@ impl HeadEndScanner {
 
     /// Advances the scanner over a growing accumulated buffer (`accumulated_buf`), feeding only
     /// the newly appended trailing bytes since the previous call.
-    pub fn advance(&mut self, accumulated_buf: &[u8]) -> Option<usize> {
+    #[cfg(test)]
+    fn advance(&mut self, accumulated_buf: &[u8]) -> Option<usize> {
         if let HeadScanState::Found(end) = self.state {
             return Some(end);
         }
@@ -312,8 +313,9 @@ impl HeadEndScanner {
 
 /// Scans a complete HTML prefix in one call, returning the byte offset of the end of `<head>`
 /// (immediately after `</head>`, or at `<body` when `</head>` is omitted).
+#[cfg(test)]
 #[must_use]
-pub fn find_html_head_end(bytes: &[u8]) -> Option<usize> {
+fn find_html_head_end(bytes: &[u8]) -> Option<usize> {
     HeadEndScanner::new().feed(bytes)
 }
 

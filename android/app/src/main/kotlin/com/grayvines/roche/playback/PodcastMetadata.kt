@@ -1,17 +1,8 @@
 package com.grayvines.roche.playback
 
 import uniffi.roche_core.PodcastChapter as CorePodcastChapter
-import uniffi.roche_core_ffi.FfiPodcastEpisodeMetaPatch
+import uniffi.roche_core.PodcastEpisodeMeta
 import uniffi.roche_core_ffi.podcastExtractMetadataChapters
-
-internal const val PODCAST_META_KEY_CHAPTERS = "chapters"
-internal const val PODCAST_META_KEY_CHAPTER_URL = "podcastindex_chapter_url"
-internal const val PODCAST_META_KEY_TRANSCRIPT_URL = "podcastindex_transcript_url"
-internal const val PODCAST_META_KEY_TRANSCRIPT_TYPE = "podcastindex_transcript_type"
-internal const val PODCAST_META_KEY_PLAYED_DURATION_MS = "played_duration_ms"
-internal const val PODCAST_META_KEY_ENCLOSURE_MIME_TYPE = "enclosure_mime_type"
-internal const val PODCAST_META_KEY_ENCLOSURE_FILE_SIZE = "enclosure_file_size"
-internal const val PODCAST_META_KEY_VIDEO_URL = "video_url"
 
 internal data class PodcastEpisodeMetadataPatch(
     val chapters: List<PodcastChapter>? = null,
@@ -54,13 +45,12 @@ internal fun List<CorePodcastChapter>.toDomainChapters(): List<PodcastChapter> =
         )
     }
 
-internal fun PodcastEpisodeMetadataPatch.toFfiPatch(): FfiPodcastEpisodeMetaPatch =
-    FfiPodcastEpisodeMetaPatch(
+internal fun PodcastEpisodeMetadataPatch.toCoreMeta(): PodcastEpisodeMeta =
+    PodcastEpisodeMeta(
         chapters = chapters.orEmpty().map(PodcastChapter::toCoreChapter),
         podcastindexChapterUrl = podcastIndexChapterUrl,
         podcastindexTranscriptUrl = podcastIndexTranscriptUrl,
         podcastindexTranscriptType = podcastIndexTranscriptType,
-        playedDurationMs = playedDurationMs,
         enclosureMimeType = enclosureMimeType,
         enclosureFileSize = enclosureFileSize,
         videoUrl = videoUrl,

@@ -255,20 +255,51 @@ fn extract_path_channel_id(parsed: &Url, root_only: bool) -> Option<String> {
     None
 }
 
-#[must_use]
-pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
+#[derive(Clone, Copy)]
+enum YouTubeChannelUrlMode {
+    /// Accepts `?channel_id=<id>` on any `YouTube` web path and `/channel/<id>` at any segment depth.
+    Any,
+    /// Accepts root `/channel/<id>` paths and `/feeds/videos.xml?channel_id=<id>` feed URLs.
+    FeedOrRootPath,
+}
 
+fn extract_youtube_channel_id_with_mode(
+    input: &str,
+    mode: YouTubeChannelUrlMode,
+) -> Option<String> {
+    let trimmed = input.trim();
     if is_valid_youtube_channel_id(trimmed) {
         return Some(trimmed.to_owned());
     }
-
     let parsed = Url::parse(trimmed).ok()?;
-    if !is_youtube_web_host(parsed.host_str()) {
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !is_youtube_web_host(parsed.host_str())
+    {
         return None;
     }
+    match mode {
+        YouTubeChannelUrlMode::Any => {
+            extract_query_channel_id(&parsed).or_else(|| extract_path_channel_id(&parsed, false))
+        }
+        YouTubeChannelUrlMode::FeedOrRootPath => extract_path_channel_id(&parsed, true)
+            .or_else(|| is_youtube_feed_url(&parsed).then(|| extract_query_channel_id(&parsed))?),
+    }
+}
 
-    extract_query_channel_id(&parsed).or_else(|| extract_path_channel_id(&parsed, false))
+/// Extracts a 24-character `UC...` channel ID from a bare ID, a `youtube.com/.../channel/<id>`
+/// URL, or a `youtube.com` URL carrying a `channel_id=<id>` query parameter.
+#[must_use]
+pub fn extract_youtube_channel_id(input: &str) -> Option<String> {
+    extract_youtube_channel_id_with_mode(input, YouTubeChannelUrlMode::Any)
+}
+
+/// Extracts a 24-character `UC...` channel ID from a bare ID, a root `youtube.com/channel/<id>`
+/// URL, or a `youtube.com/feeds/videos.xml?channel_id=<id>` feed URL.
+#[must_use]
+pub fn extract_youtube_feed_channel_id(raw_url: &str) -> Option<String> {
+    extract_youtube_channel_id_with_mode(raw_url, YouTubeChannelUrlMode::FeedOrRootPath)
 }
 
 #[must_use]
@@ -328,56 +359,6 @@ fn extract_youtube_playlist_id_from_url(parsed: &Url) -> Option<String> {
     None
 }
 
-/// Extracts a 24-character `UC...` channel ID from a bare ID or `youtube.com/channel/<id>` URL.
-///
-/// When `match_path_only` is `true`, matches `/channel/<id>` anywhere in the string (used for
-/// HTML `<link rel="canonical">` and `og:url` extraction).
-#[must_use]
-pub fn extract_youtube_channel_path_id(raw_input: &str, match_path_only: bool) -> Option<String> {
-    let trimmed = raw_input.trim();
-    if is_valid_youtube_channel_id(trimmed) {
-        return Some(trimmed.to_owned());
-    }
-    if match_path_only {
-        let lower = trimmed.to_ascii_lowercase();
-        let needle = "/channel/";
-        let mut start = 0;
-        while let Some(rel) = lower[start..].find(needle) {
-            let id_start = start + rel + needle.len();
-            let rest = &trimmed[id_start..];
-            let seg_end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-                .unwrap_or(rest.len());
-            let candidate = &rest[..seg_end];
-            if is_valid_youtube_channel_id(candidate) {
-                return Some(candidate.to_owned());
-            }
-            start = id_start;
-        }
-        return None;
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_web_host(parsed.host_str()) {
-        return None;
-    }
-    extract_path_channel_id(&parsed, true)
-}
-
-/// Extracts a `UC...` channel ID from a bare ID, a `youtube.com/channel/<id>` URL, or a
-/// `youtube.com/feeds/videos.xml?channel_id=<id>` feed URL.
-#[must_use]
-pub fn extract_youtube_feed_channel_id(raw_url: &str) -> Option<String> {
-    let trimmed = raw_url.trim();
-    if let Some(id) = extract_youtube_channel_path_id(trimmed, false) {
-        return Some(id);
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !is_youtube_feed_url(&parsed) {
-        return None;
-    }
-    extract_query_channel_id(&parsed)
-}
-
 /// Returns `true` when `raw_url` points to a `YouTube` channel page (`/@handle`, `/channel/UC...`,
 /// `/c/<name>`, or `/user/<name>`), with optional omitted scheme.
 #[must_use]
@@ -412,7 +393,7 @@ pub fn is_youtube_channel_or_feed(raw_input: &str) -> bool {
         return false;
     }
     is_valid_youtube_handle(trimmed)
-        || extract_youtube_channel_path_id(trimmed, false).is_some()
+        || is_valid_youtube_channel_id(trimmed)
         || is_youtube_channel_page_url(trimmed)
         || extract_youtube_playlist_id_lenient(trimmed).is_some()
         || parse_http_or_https_fallback(trimmed).is_some_and(|u| is_youtube_feed_url(&u))
@@ -867,28 +848,6 @@ mod tests {
         assert!(is_youtube_channel_page_url("https://www.youtube.com/@Veritasium"));
         assert!(is_youtube_channel_page_url("youtube.com/c/Veritasium"));
         assert!(!is_youtube_channel_page_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
-        assert_eq!(
-            extract_youtube_channel_path_id(
-                "https://example.org/channel/UCX6OQ3DkcsbYNE6H8uQQuVA",
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            extract_youtube_channel_path_id(
-                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA/videos",
-                true
-            )
-            .as_deref(),
-            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
-        );
-        assert_eq!(
-            extract_youtube_feed_channel_id(
-                "https://www.youtube.com/feeds/videos.xml?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA"
-            )
-            .as_deref(),
-            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
-        );
         assert!(is_youtube_channel_or_feed("@Veritasium"));
         assert!(is_youtube_channel_or_feed("UCX6OQ3DkcsbYNE6H8uQQuVA"));
         assert!(!is_youtube_channel_or_feed("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
@@ -932,21 +891,65 @@ mod tests {
             extract_all_image_urls_from_html(hidden, None),
             vec!["https://example.com/real.jpg?a=1&b=2"]
         );
-        // Path-only channel extraction stops cleanly on non-ID characters and rejects over-long IDs.
+    }
+
+    #[test]
+    fn test_youtube_channel_id_extractors() {
         assert_eq!(
-            extract_youtube_channel_path_id(
-                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA&feature=1",
-                true
+            extract_youtube_feed_channel_id("https://example.org/channel/UCX6OQ3DkcsbYNE6H8uQQuVA"),
+            None
+        );
+        assert_eq!(
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA/videos"
             )
             .as_deref(),
             Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
         );
         assert_eq!(
-            extract_youtube_channel_path_id(
-                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA_EXTRA",
-                true
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA"
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
+        );
+        assert_eq!(
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/watch?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA"
             ),
             None
+        );
+        assert_eq!(
+            extract_youtube_channel_id(
+                "https://www.youtube.com/watch?channel_id=UCX6OQ3DkcsbYNE6H8uQQuVA"
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
+        );
+        assert_eq!(
+            extract_youtube_channel_id(
+                "https://user:pass@www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA_EXTRA"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_youtube_feed_channel_id(
+                "https://www.youtube.com/foo/channel/UCX6OQ3DkcsbYNE6H8uQQuVA"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_youtube_channel_id(
+                "https://www.youtube.com/foo/channel/UCX6OQ3DkcsbYNE6H8uQQuVA"
+            )
+            .as_deref(),
+            Some("UCX6OQ3DkcsbYNE6H8uQQuVA")
         );
     }
 

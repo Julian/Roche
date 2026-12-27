@@ -35,8 +35,7 @@ import org.junit.jupiter.api.io.TempDir
 import uniffi.roche_core.DeArrowBranding
 import uniffi.roche_core.DeArrowThumbnailSource
 import uniffi.roche_core.DeArrowTitleSource
-import uniffi.roche_core_ffi.dearrowBuildThumbnailUrl
-import uniffi.roche_core_ffi.dearrowFormatFallbackTitle
+import uniffi.roche_core_ffi.dearrowParsePrefixBrandingJson
 import uniffi.roche_core_ffi.dearrowResolveVideoPresentation
 import uniffi.roche_core_ffi.dearrowVideoHashPrefix
 
@@ -461,10 +460,42 @@ class DeArrowRepositoryTest {
         assertTrue(suite.dearrowPresentations.size >= 5)
 
         for (vec in suite.dearrowFallbackTitles) {
-            assertEquals(vec.expected, dearrowFormatFallbackTitle(vec.raw), vec.raw)
+            val actual =
+                dearrowResolveVideoPresentation(
+                    videoId = TEST_VIDEO_ID,
+                    originalTitle = vec.raw,
+                    originalThumbnailUrl = null,
+                    brandingLoaded = true,
+                    branding = null,
+                    showOriginal = false,
+                )
+            assertEquals(vec.expected, actual.displayTitle, vec.raw)
         }
         for (vec in suite.dearrowThumbnailUrls) {
-            assertEquals(vec.expected, dearrowBuildThumbnailUrl(vec.videoId, vec.timestamp))
+            val thumbEntry =
+                vec.timestamp?.let {
+                    """[{"timestamp":$it,"original":false,"votes":1,"locked":false}]"""
+                } ?: "[]"
+            val parsedBranding =
+                dearrowParsePrefixBrandingJson(
+                        """{"${vec.videoId}":{"titles":[],"thumbnails":$thumbEntry}}""",
+                        null,
+                    )
+                    ?.get(vec.videoId)
+            val resolved =
+                dearrowResolveVideoPresentation(
+                    videoId = vec.videoId,
+                    originalTitle = "Sample Title",
+                    originalThumbnailUrl = null,
+                    brandingLoaded = true,
+                    branding = parsedBranding,
+                    showOriginal = false,
+                )
+            assertEquals(
+                vec.expected,
+                resolved.primaryThumbnailUrl,
+                "${vec.videoId}@${vec.timestamp}",
+            )
         }
         for (vec in suite.dearrowPresentations) {
             val actual =

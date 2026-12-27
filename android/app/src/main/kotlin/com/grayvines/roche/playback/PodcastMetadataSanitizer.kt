@@ -32,8 +32,9 @@ internal fun backfillPodcastMetadataJson(
     val fallback = existingJson?.takeIf { it.isNotBlank() } ?: "{}"
     if (patch.isEmpty) return fallback
     return podcastBackfillMetadataJson(
-        existingJson = fallback,
-        patch = patch.toFfiPatch(),
+        existingMetadataJson = fallback,
+        meta = patch.toCoreMeta(),
+        playedDurationMs = patch.playedDurationMs,
         replaceVideoUrl = replaceVideoUrl,
     ) ?: fallback
 }

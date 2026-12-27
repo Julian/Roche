@@ -25,11 +25,10 @@ use roche_core::{
     media_urls::{
         canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
-        extract_preview_thumbnail_from_html, extract_youtube_channel_path_id,
-        extract_youtube_feed_channel_id, extract_youtube_playlist_id_lenient,
-        extract_youtube_video_id, is_non_thumbnail_url, is_valid_arxiv_id,
-        is_valid_youtube_channel_id, is_valid_youtube_handle, is_youtube_channel_or_feed,
-        youtube_thumbnail_url_str,
+        extract_preview_thumbnail_from_html, extract_youtube_feed_channel_id,
+        extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_non_thumbnail_url,
+        is_valid_arxiv_id, is_valid_youtube_channel_id, is_valid_youtube_handle,
+        is_youtube_channel_or_feed, youtube_thumbnail_url_str,
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port,
@@ -221,12 +220,6 @@ pub fn url_canonicalize_youtube_web(raw_url: String) -> String {
 #[must_use]
 pub fn url_extract_youtube_feed_channel_id(raw_url: String) -> Option<String> {
     extract_youtube_feed_channel_id(&raw_url)
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn url_extract_youtube_channel_id(raw_input: String, match_path_only: bool) -> Option<String> {
-    extract_youtube_channel_path_id(&raw_input, match_path_only)
 }
 
 #[uniffi::export]
@@ -623,6 +616,30 @@ mod tests {
             Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
         );
         assert_eq!(url_youtube_thumbnail(s("https://example.com/video")), None);
+        assert_eq!(
+            url_extract_youtube_feed_channel_id(s("UCYO_jab_esuFRV4b17AJtAw")).as_deref(),
+            Some("UCYO_jab_esuFRV4b17AJtAw")
+        );
+        assert_eq!(
+            url_extract_youtube_feed_channel_id(s(
+                "https://www.youtube.com/channel/UCYO_jab_esuFRV4b17AJtAw/videos"
+            ))
+            .as_deref(),
+            Some("UCYO_jab_esuFRV4b17AJtAw")
+        );
+        assert_eq!(
+            url_extract_youtube_feed_channel_id(s(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw"
+            ))
+            .as_deref(),
+            Some("UCYO_jab_esuFRV4b17AJtAw")
+        );
+        assert_eq!(
+            url_extract_youtube_feed_channel_id(s(
+                "https://www.youtube.com/watch?channel_id=UCYO_jab_esuFRV4b17AJtAw"
+            )),
+            None
+        );
         assert_eq!(
             url_extract_preview_thumbnail_from_html(
                 s(concat!(

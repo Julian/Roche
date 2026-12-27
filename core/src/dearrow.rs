@@ -181,7 +181,7 @@ fn format_thumbnail_timestamp(timestamp: f64) -> Option<String> {
 /// Builds a `https://dearrow-thumb.ajay.app/api/v1/getThumbnail` URL for `video_id`,
 /// optionally targeting a specific frame `timestamp` (in seconds).
 #[must_use]
-pub fn dearrow_thumbnail_url(video_id: &str, timestamp: Option<f64>) -> Option<String> {
+pub(crate) fn dearrow_thumbnail_url(video_id: &str, timestamp: Option<f64>) -> Option<String> {
     let trimmed = video_id.trim();
     if !is_valid_dearrow_video_id(trimmed) {
         return None;
@@ -781,7 +781,7 @@ fn token_ends_clause_break(token: &str) -> bool {
 ///   acronyms, dotted acronyms, possessives/plurals, Roman numerals, and model codes) into clean
 ///   Title Case without corrupting mixed-case siblings.
 #[must_use]
-pub fn format_dearrow_fallback_title(raw_title: &str) -> String {
+pub(crate) fn format_dearrow_fallback_title(raw_title: &str) -> String {
     let collapsed = collapse_whitespace_and_bom(raw_title);
     if collapsed.is_empty() {
         return String::new();

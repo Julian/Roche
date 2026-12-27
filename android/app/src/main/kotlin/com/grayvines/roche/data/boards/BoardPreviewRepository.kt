@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.RocheDispatchers
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.extractPreviewThumbnailFromHtml
 import com.grayvines.roche.core.isHttpsUrl
@@ -45,7 +46,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uniffi.roche_core_ffi.FfiHttpBodyException
 
-internal const val PREVIEW_MAX_SYNC_URL_LEN = 2_048
 internal const val PREVIEW_POSITIVE_FRESH_TTL_MS = 6L * 60L * 60L * 1000L
 internal const val PREVIEW_TRANSIENT_ERROR_TTL_MS = 5L * 60L * 1000L
 internal const val PREVIEW_HOST_RATE_LIMIT_COOLDOWN_MS = 10L * 60L * 1000L
@@ -72,12 +72,12 @@ private const val HN_ITEM_PATH = "/item"
 
 internal fun canonicalizePreviewUrl(rawUrl: String?): String? {
     val trimmed = rawUrl?.trim().orEmpty()
-    if (trimmed.isEmpty() || trimmed.length > PREVIEW_MAX_SYNC_URL_LEN) return null
+    if (trimmed.isEmpty() || trimmed.length > SYNC_MAX_URL_LEN) return null
     val withoutFragment = trimmed.substringBefore('#').trim()
-    if (withoutFragment.isEmpty() || withoutFragment.length > PREVIEW_MAX_SYNC_URL_LEN) return null
+    if (withoutFragment.isEmpty() || withoutFragment.length > SYNC_MAX_URL_LEN) return null
     if (!isSyncablePublicUrl(withoutFragment)) return null
     val canonical = canonicalizeSyncUrl(withoutFragment)
-    return canonical.takeIf { it.isNotEmpty() && it.length <= PREVIEW_MAX_SYNC_URL_LEN }
+    return canonical.takeIf { it.isNotEmpty() && it.length <= SYNC_MAX_URL_LEN }
 }
 
 internal fun validateUsablePreviewThumbnail(rawThumb: String?): String? {

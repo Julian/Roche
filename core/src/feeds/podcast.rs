@@ -39,6 +39,7 @@ pub struct PodcastChapter {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PodcastEpisodeMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<PodcastChapter>,

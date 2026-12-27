@@ -5,8 +5,7 @@ use std::collections::HashMap;
 
 use roche_core::dearrow::{
     DeArrowBranding, DeArrowPresentation, dearrow_branding_prefix_url, dearrow_hash_prefix,
-    dearrow_thumbnail_url, extract_dearrow_video_id, format_dearrow_fallback_title,
-    is_valid_dearrow_video_id, parse_dearrow_branding_prefix_response,
+    extract_dearrow_video_id, is_valid_dearrow_video_id, parse_dearrow_branding_prefix_response,
     resolve_dearrow_presentation,
 };
 
@@ -36,23 +35,11 @@ pub fn dearrow_prefix_api_url(prefix: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
-pub fn dearrow_build_thumbnail_url(video_id: String, timestamp: Option<f64>) -> Option<String> {
-    dearrow_thumbnail_url(&video_id, timestamp)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn dearrow_parse_prefix_branding_json(
     json_body: String,
     expected_prefix: Option<String>,
 ) -> Option<HashMap<String, DeArrowBranding>> {
     parse_dearrow_branding_prefix_response(&json_body, expected_prefix.as_deref())
-}
-
-#[uniffi::export]
-#[must_use]
-pub fn dearrow_format_fallback_title(raw_title: String) -> String {
-    format_dearrow_fallback_title(&raw_title)
 }
 
 #[uniffi::export]
@@ -103,7 +90,7 @@ mod tests {
             dearrow_parse_prefix_branding_json("{}".to_owned(), Some("zzzz".to_owned())).is_none()
         );
         let resolved = dearrow_resolve_video_presentation(
-            vid,
+            vid.clone(),
             "SHOCKING TITLE!!!".to_owned(),
             Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned()),
             true,
@@ -118,9 +105,20 @@ mod tests {
             )
         );
         assert!(resolved.has_override);
-        assert_eq!(
-            dearrow_format_fallback_title("WHY RUST IS FAST!!!".to_owned()),
-            "Why Rust Is Fast"
+
+        let fallback = dearrow_resolve_video_presentation(
+            vid,
+            "WHY RUST IS FAST!!!".to_owned(),
+            None,
+            true,
+            None,
+            false,
         );
+        assert_eq!(fallback.display_title, "Why Rust Is Fast");
+        assert_eq!(
+            fallback.primary_thumbnail_url.as_deref(),
+            Some("https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=dQw4w9WgXcQ")
+        );
+        assert!(fallback.has_override);
     }
 }

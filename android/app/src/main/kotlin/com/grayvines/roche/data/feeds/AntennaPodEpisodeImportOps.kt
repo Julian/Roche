@@ -23,7 +23,6 @@ import com.grayvines.roche.core.formatUtcMillisIso
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.parseIsoInstant
-import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.data.boards.resolveDedupEntryIdInDao
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -39,20 +38,12 @@ import com.grayvines.roche.data.local.SQLITE_DELETE_CHUNK_SIZE
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.removeAudioQueueEntryInTx
 import com.grayvines.roche.model.ConsumptionStatus
-import com.grayvines.roche.playback.PODCAST_META_KEY_CHAPTER_URL
-import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_MIME_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_URL
 import com.grayvines.roche.playback.parseMetadataJsonChapters
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.abs
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import uniffi.roche_core_ffi.FfiAntennaPodMappedEpisode
-import uniffi.roche_core_ffi.FfiPodcastEpisodeMetaPatch
 import uniffi.roche_core_ffi.podcastBackfillMetadataJson
-import uniffi.roche_core_ffi.podcastExtractMetadataChapters
 
 internal const val ANTENNAPOD_INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
@@ -336,25 +327,13 @@ private fun hasEpisodeStateChanged(
 private fun backfillEpisodeMetadataJson(
     existingMetadataJson: String,
     mapped: FfiAntennaPodMappedEpisode,
-): String? {
-    val metaObj = parseMetadataJsonObject(mapped.metadataJson)
-    val patch =
-        FfiPodcastEpisodeMetaPatch(
-            chapters = podcastExtractMetadataChapters(mapped.metadataJson),
-            podcastindexChapterUrl =
-                metaObj?.get(PODCAST_META_KEY_CHAPTER_URL)?.jsonPrimitive?.contentOrNull,
-            podcastindexTranscriptUrl =
-                metaObj?.get(PODCAST_META_KEY_TRANSCRIPT_URL)?.jsonPrimitive?.contentOrNull,
-            podcastindexTranscriptType =
-                metaObj?.get(PODCAST_META_KEY_TRANSCRIPT_TYPE)?.jsonPrimitive?.contentOrNull,
-            playedDurationMs = mapped.playedDurationMs,
-            enclosureMimeType =
-                metaObj?.get(PODCAST_META_KEY_ENCLOSURE_MIME_TYPE)?.jsonPrimitive?.contentOrNull,
-            enclosureFileSize = mapped.fileSize,
-            videoUrl = mapped.videoUrl,
-        )
-    return podcastBackfillMetadataJson(existingMetadataJson, patch, replaceVideoUrl = false)
-}
+): String? =
+    podcastBackfillMetadataJson(
+        existingMetadataJson = existingMetadataJson,
+        meta = mapped.podcastMeta,
+        playedDurationMs = mapped.playedDurationMs,
+        replaceVideoUrl = false,
+    )
 
 private fun contentBackfillChanges(
     existing: EntryContentEntity?,
@@ -527,8 +506,9 @@ private suspend fun updateExistingEntryMetaInTx(
     acc: AntennaPodReportAccumulator,
 ): Boolean {
     val nextMeta = backfillEpisodeMetadataJson(snap.entry.metadataJson, mapped)
-    if (!snap.hasChapters && mapped.chaptersCount > 0uL) {
-        acc.chaptersImported += mapped.chaptersCount.toInt()
+    val mappedChaptersCount = mapped.podcastMeta.chapters.size
+    if (!snap.hasChapters && mappedChaptersCount > 0) {
+        acc.chaptersImported += mappedChaptersCount
     }
     if (nextMeta == null && !entryFieldsNeedBackfill(snap.entry, mapped)) return false
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
@@ -653,7 +633,7 @@ private suspend fun insertNewEpisodeInTx(
         acc.finishedLogged++
     }
     acc.episodesCreated++
-    acc.chaptersImported += mapped.chaptersCount.toInt()
+    acc.chaptersImported += mapped.podcastMeta.chapters.size
     return entryId
 }
 

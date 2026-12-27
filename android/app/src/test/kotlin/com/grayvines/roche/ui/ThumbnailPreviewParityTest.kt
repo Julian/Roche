@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui
 
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.data.ManagedTestDatabase
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.boards.BoardItemView
@@ -8,7 +9,6 @@ import com.grayvines.roche.data.boards.BoardPromoteParams
 import com.grayvines.roche.data.boards.BoardReaderHtmlCache
 import com.grayvines.roche.data.boards.loadBoardItemReaderContent
 import com.grayvines.roche.data.boards.promoteBoardItemInTx
-import com.grayvines.roche.data.catalog.MAX_EDITABLE_THUMBNAIL_URL_LEN
 import com.grayvines.roche.data.catalog.UpdateCatalogEntryInput
 import com.grayvines.roche.data.catalog.updateEntryInDao
 import com.grayvines.roche.data.local.BoardEntity
@@ -64,7 +64,7 @@ class ThumbnailPreviewParityTest {
         assertThrows(IllegalArgumentException::class.java) {
             parseOptionalEditThumbnailUrl("https://cdn.example.com/favicon.ico")
         }
-        val oversized = "https://cdn.example.com/" + "a".repeat(MAX_EDITABLE_THUMBNAIL_URL_LEN)
+        val oversized = "https://cdn.example.com/" + "a".repeat(SYNC_MAX_URL_LEN)
         assertThrows(IllegalArgumentException::class.java) {
             parseOptionalEditThumbnailUrl(oversized)
         }

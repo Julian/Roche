@@ -5,6 +5,7 @@ import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_ISBN
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.decodeCreatorsJson
@@ -148,16 +149,14 @@ private fun resolveEditedSummary(
     return patchSummary.trim().takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_SUMMARY_CHARS)
 }
 
-internal const val MAX_EDITABLE_THUMBNAIL_URL_LEN = 2_048
-
 internal fun validateEditableThumbnailUrl(raw: String): String {
     val clean = raw.trim()
-    require(clean.length <= MAX_EDITABLE_THUMBNAIL_URL_LEN) {
-        "Thumbnail URL exceeds maximum length of $MAX_EDITABLE_THUMBNAIL_URL_LEN characters"
+    require(clean.length <= SYNC_MAX_URL_LEN) {
+        "Thumbnail URL exceeds maximum length of $SYNC_MAX_URL_LEN characters"
     }
     val sanitized =
         sanitizePublicHttpUrl(clean)?.takeIf {
-            it.length <= MAX_EDITABLE_THUMBNAIL_URL_LEN && !isNonThumbnailUrl(it)
+            it.length <= SYNC_MAX_URL_LEN && !isNonThumbnailUrl(it)
         }
     require(sanitized != null) { "Thumbnail URL must be a valid public http(s) image URL" }
     return sanitized

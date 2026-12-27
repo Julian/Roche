@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.boards
 
 import com.grayvines.roche.core.RocheDispatchers
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.extractPreviewThumbnailFromHtml
 import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.remote.HtmlHeadEndScanner
@@ -50,7 +51,7 @@ class BoardPreviewRepositoryTest {
         assertNull(canonicalizePreviewUrl("http://192.168.1.5/page"))
         assertNull(canonicalizePreviewUrl("https://user:pass@example.com/page"))
         assertNull(canonicalizePreviewUrl("localpdf://doc-1"))
-        val oversized = "https://example.com/" + "a".repeat(PREVIEW_MAX_SYNC_URL_LEN)
+        val oversized = "https://example.com/" + "a".repeat(SYNC_MAX_URL_LEN)
         assertNull(canonicalizePreviewUrl(oversized))
     }
 
@@ -85,7 +86,7 @@ class BoardPreviewRepositoryTest {
                     .joinToString("\n")
 
             val bytes = html.toByteArray(Charsets.UTF_8)
-            val found = HtmlHeadEndScanner().use { scanner -> scanner.advance(bytes, bytes.size) }
+            val found = HtmlHeadEndScanner().use { scanner -> scanner.feedChunk(bytes, bytes.size) }
             assertTrue(found > 0)
             val prefix = String(bytes, 0, found, Charsets.UTF_8)
             assertTrue(prefix.contains("""og:image"""))

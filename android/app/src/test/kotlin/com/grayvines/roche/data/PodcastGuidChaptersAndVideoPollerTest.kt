@@ -15,12 +15,6 @@ import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.remote.PublicWebFetcher
-import com.grayvines.roche.playback.PODCAST_META_KEY_CHAPTER_URL
-import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_FILE_SIZE
-import com.grayvines.roche.playback.PODCAST_META_KEY_ENCLOSURE_MIME_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_TYPE
-import com.grayvines.roche.playback.PODCAST_META_KEY_TRANSCRIPT_URL
-import com.grayvines.roche.playback.PODCAST_META_KEY_VIDEO_URL
 import com.grayvines.roche.playback.parseMetadataJsonChapters
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
@@ -188,27 +182,27 @@ class PodcastGuidChaptersAndVideoPollerTest {
         val meta = parseMetadataJsonObject(ep.metadataJson)!!
         assertEquals(
             "https://cdn.vpod.example.com/ep1.mp4",
-            meta[PODCAST_META_KEY_VIDEO_URL]?.jsonPrimitive?.contentOrNull,
+            meta["video_url"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals(
             "video/mp4",
-            meta[PODCAST_META_KEY_ENCLOSURE_MIME_TYPE]?.jsonPrimitive?.contentOrNull,
+            meta["enclosure_mime_type"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals(
             98_765_432L,
-            meta[PODCAST_META_KEY_ENCLOSURE_FILE_SIZE]?.jsonPrimitive?.longOrNull,
+            meta["enclosure_file_size"]?.jsonPrimitive?.longOrNull,
         )
         assertEquals(
             "https://vpod.example.com/ep1.chapters.json",
-            meta[PODCAST_META_KEY_CHAPTER_URL]?.jsonPrimitive?.contentOrNull,
+            meta["podcastindex_chapter_url"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals(
             "https://vpod.example.com/ep1.srt",
-            meta[PODCAST_META_KEY_TRANSCRIPT_URL]?.jsonPrimitive?.contentOrNull,
+            meta["podcastindex_transcript_url"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals(
             "application/srt",
-            meta[PODCAST_META_KEY_TRANSCRIPT_TYPE]?.jsonPrimitive?.contentOrNull,
+            meta["podcastindex_transcript_type"]?.jsonPrimitive?.contentOrNull,
         )
     }
 

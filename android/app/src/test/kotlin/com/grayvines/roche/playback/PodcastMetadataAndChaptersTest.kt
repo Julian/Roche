@@ -118,14 +118,14 @@ class PodcastMetadataAndChaptersTest {
         val clean = sanitizePodcastMetadataJson(raw)!!
         val obj = coreJson.parseToJsonElement(clean) as JsonObject
         assertTrue("discussions" in obj)
-        assertFalse(PODCAST_META_KEY_VIDEO_URL in obj)
-        assertFalse(PODCAST_META_KEY_CHAPTER_URL in obj)
-        assertFalse(PODCAST_META_KEY_TRANSCRIPT_URL in obj)
-        assertFalse(PODCAST_META_KEY_TRANSCRIPT_TYPE in obj)
-        assertFalse(PODCAST_META_KEY_ENCLOSURE_MIME_TYPE in obj)
-        assertFalse(PODCAST_META_KEY_ENCLOSURE_FILE_SIZE in obj)
-        assertEquals(12_000L, obj[PODCAST_META_KEY_PLAYED_DURATION_MS]?.jsonPrimitive?.longOrNull)
-        val chapters = obj[PODCAST_META_KEY_CHAPTERS] as JsonArray
+        assertFalse("video_url" in obj)
+        assertFalse("podcastindex_chapter_url" in obj)
+        assertFalse("podcastindex_transcript_url" in obj)
+        assertFalse("podcastindex_transcript_type" in obj)
+        assertFalse("enclosure_mime_type" in obj)
+        assertFalse("enclosure_file_size" in obj)
+        assertEquals(12_000L, obj["played_duration_ms"]?.jsonPrimitive?.longOrNull)
+        val chapters = obj["chapters"] as JsonArray
         assertEquals(1, chapters.size)
         val ch0 = chapters[0] as JsonObject
         assertFalse("link" in ch0)
@@ -159,11 +159,11 @@ class PodcastMetadataAndChaptersTest {
         val obj = coreJson.parseToJsonElement(updated) as JsonObject
         assertEquals(
             "https://cdn.example.com/v2.mp4",
-            obj[PODCAST_META_KEY_VIDEO_URL]?.jsonPrimitive?.contentOrNull,
+            obj["video_url"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals(
             "video/mp4",
-            obj[PODCAST_META_KEY_ENCLOSURE_MIME_TYPE]?.jsonPrimitive?.contentOrNull,
+            obj["enclosure_mime_type"]?.jsonPrimitive?.contentOrNull,
         )
         assertEquals("Synced", parseMetadataJsonChapters(updated).single().title)
     }

@@ -36,33 +36,6 @@ fn invalid_input(err: impl ToString) -> FfiFeedError {
     FfiFeedError::InvalidInput { reason: err.to_string() }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPodcastEpisodeMetaPatch {
-    pub chapters: Vec<PodcastChapter>,
-    pub podcastindex_chapter_url: Option<String>,
-    pub podcastindex_transcript_url: Option<String>,
-    pub podcastindex_transcript_type: Option<String>,
-    pub played_duration_ms: Option<i64>,
-    pub enclosure_mime_type: Option<String>,
-    pub enclosure_file_size: Option<i64>,
-    pub video_url: Option<String>,
-}
-
-impl FfiPodcastEpisodeMetaPatch {
-    fn into_core_and_progress(self) -> (PodcastEpisodeMeta, Option<i64>) {
-        let meta = PodcastEpisodeMeta {
-            chapters: self.chapters,
-            podcastindex_chapter_url: self.podcastindex_chapter_url,
-            podcastindex_transcript_url: self.podcastindex_transcript_url,
-            podcastindex_transcript_type: self.podcastindex_transcript_type,
-            enclosure_mime_type: self.enclosure_mime_type,
-            enclosure_file_size: self.enclosure_file_size,
-            video_url: self.video_url,
-        };
-        (meta, self.played_duration_ms)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Duration helper
 // ---------------------------------------------------------------------------
@@ -112,13 +85,18 @@ pub fn podcast_sanitize_metadata_json(raw_json: String) -> Option<String> {
 #[uniffi::export]
 #[must_use]
 pub fn podcast_backfill_metadata_json(
-    existing_json: String,
-    patch: FfiPodcastEpisodeMetaPatch,
+    existing_metadata_json: String,
+    meta: PodcastEpisodeMeta,
+    played_duration_ms: Option<i64>,
     replace_video_url: bool,
 ) -> Option<String> {
-    let (meta, played_duration_ms) = patch.into_core_and_progress();
     let rotated = replace_video_url.then_some(meta.video_url.as_deref()).flatten();
-    backfill_podcast_metadata_json_with_progress(&existing_json, &meta, played_duration_ms, rotated)
+    backfill_podcast_metadata_json_with_progress(
+        &existing_metadata_json,
+        &meta,
+        played_duration_ms,
+        rotated,
+    )
 }
 
 #[uniffi::export]
@@ -326,14 +304,13 @@ pub struct FfiAntennaPodMappedEpisode {
     pub audio_url: Option<String>,
     pub video_url: Option<String>,
     pub duration_secs: Option<i64>,
-    pub file_size: Option<i64>,
     pub inbox_state: String,
     pub is_finished: bool,
     pub read_at_ms: Option<i64>,
     pub progress: f64,
     pub interaction_updated_at_ms: Option<i64>,
     pub played_duration_ms: Option<i64>,
-    pub chapters_count: u64,
+    pub podcast_meta: PodcastEpisodeMeta,
     pub metadata_json: String,
 }
 
@@ -376,7 +353,6 @@ pub fn antennapod_map_episode(raw: RawAntennaPodEpisode) -> FfiAntennaPodMappedE
     match map_antennapod_episode(&raw) {
         MappedAntennaPodEpisodeOutcome::Import(boxed) => {
             let ep = *boxed;
-            let chapters_count = u64::try_from(ep.podcast_meta.chapters.len()).unwrap_or(0);
             FfiAntennaPodMappedEpisodeResult {
                 episode: Some(FfiAntennaPodMappedEpisode {
                     url: ep.url,
@@ -392,14 +368,13 @@ pub fn antennapod_map_episode(raw: RawAntennaPodEpisode) -> FfiAntennaPodMappedE
                     audio_url: ep.audio_url,
                     video_url: ep.video_url,
                     duration_secs: ep.duration_secs,
-                    file_size: ep.file_size,
                     inbox_state: ep.inbox_state.as_str().to_owned(),
                     is_finished: ep.is_finished,
                     read_at_ms: ep.read_at_ms,
                     progress: ep.progress,
                     interaction_updated_at_ms: ep.interaction_updated_at_ms,
                     played_duration_ms: ep.played_duration_ms,
-                    chapters_count,
+                    podcast_meta: ep.podcast_meta,
                     metadata_json: ep.metadata_json,
                 }),
                 skip_reason: None,
@@ -740,5 +715,43 @@ mod tests {
             "<p>Implement Option&lt;P&gt;</p><p>Usage: cli &lt;address&gt; &lt;header&gt; <a href=\"https://example.com/\" rel=\"noopener noreferrer\">https://example.com</a></p>"
         );
         assert_eq!(youtube_format_plain_description_html("   ".to_owned()), "");
+    }
+
+    #[test]
+    fn test_antennapod_mapped_podcast_meta_backfills_directly_without_reparse() {
+        let mapped_ep = antennapod_map_episode(RawAntennaPodEpisode {
+            title: Some("Ep 1".to_owned()),
+            read: 0,
+            in_queue: false,
+            media_download_url: Some("https://cdn.example.com/ep1.mp3".to_owned()),
+            media_mime_type: Some("audio/mpeg".to_owned()),
+            media_filesize: Some(98_765),
+            media_duration_ms: Some(1_000_000),
+            media_position_ms: Some(500_000),
+            chapters: vec![PodcastChapter {
+                title: "Intro".to_owned(),
+                start_ms: 0,
+                link: None,
+                image_url: None,
+            }],
+            import_now_ms: 1_700_000_000_000,
+            ..Default::default()
+        });
+        let ep = mapped_ep.episode.unwrap();
+        assert_eq!(ep.podcast_meta.chapters.len(), 1);
+        assert_eq!(ep.podcast_meta.enclosure_mime_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(ep.podcast_meta.enclosure_file_size, Some(98_765));
+
+        let backfilled = podcast_backfill_metadata_json(
+            r#"{"keep":true}"#.to_owned(),
+            ep.podcast_meta,
+            ep.played_duration_ms,
+            false,
+        )
+        .unwrap();
+        assert!(backfilled.contains(r#""keep":true"#));
+        assert!(backfilled.contains(r#""enclosure_file_size":98765"#));
+        assert!(backfilled.contains(r#""played_duration_ms":500000"#));
+        assert_eq!(podcast_extract_metadata_chapters(backfilled).len(), 1);
     }
 }

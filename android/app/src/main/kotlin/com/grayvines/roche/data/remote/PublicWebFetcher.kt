@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.YOUTUBE_DESKTOP_USER_AGENT
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.hasPdfMagicHeader
@@ -84,12 +85,12 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         maxBytes: Int = DEFAULT_HTML_HEAD_PREFIX_BYTES,
     ): Result<HtmlHeadPrefix?> = runSuspendCatching {
         val rawTrimmed = url.trim()
-        require(rawTrimmed.length <= MAX_PUBLIC_PREVIEW_URL_LEN) {
-            "Preview URL exceeds maximum length ($MAX_PUBLIC_PREVIEW_URL_LEN)"
+        require(rawTrimmed.length <= SYNC_MAX_URL_LEN) {
+            "Preview URL exceeds maximum length ($SYNC_MAX_URL_LEN)"
         }
         val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(rawTrimmed)
-        require(trimmed.length <= MAX_PUBLIC_PREVIEW_URL_LEN) {
-            "Preview URL exceeds maximum length ($MAX_PUBLIC_PREVIEW_URL_LEN)"
+        require(trimmed.length <= SYNC_MAX_URL_LEN) {
+            "Preview URL exceeds maximum length ($SYNC_MAX_URL_LEN)"
         }
         val boundedMax = maxBytes.coerceIn(1, MAX_PUBLIC_HTML_BYTES)
         val headers = buildMap {
@@ -396,7 +397,6 @@ private const val METHOD_POST_PUBLIC = "POST"
 internal const val MAX_PUBLIC_FEED_BYTES = 50 * 1024 * 1024
 internal const val MAX_PUBLIC_HTML_BYTES = 5 * 1024 * 1024
 internal const val DEFAULT_HTML_HEAD_PREFIX_BYTES = 131_072
-internal const val MAX_PUBLIC_PREVIEW_URL_LEN = 2_048
 internal const val MAX_PUBLIC_JSON_BYTES = 5 * 1024 * 1024
 internal const val MAX_PUBLIC_PDF_BYTES = 25 * 1024 * 1024
 private const val MIN_PDF_BYTES = 5
