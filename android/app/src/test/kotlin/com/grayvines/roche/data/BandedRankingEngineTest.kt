@@ -166,8 +166,12 @@ class BandedRankingEngineTest {
 
             val settlement = catalog.resolveEntrySettlement("up-002", UP_NEXT_COLLECTION_ID)
             assertNotNull(settlement)
-            assertEquals(510, settlement!!.rank)
+            assertEquals(2, settlement!!.rank)
+            assertEquals(2, settlement.comparedCount)
+            assertEquals(510, settlement.totalCount)
+            assertTrue(settlement.isCompared)
             assertNull(settlement.tier)
+            assertEquals(listOf("up-001", "up-002"), settlement.neighbors.map { it.entry.id })
         }
 
     private suspend fun verifyDynamicTierFiltering(
@@ -197,21 +201,30 @@ class BandedRankingEngineTest {
     }
 
     private suspend fun verifyDynamicBandSettlements(catalog: CatalogStore) {
-        // Above-band item transitions into first zero-band neighbor ("book-002").
+        // Compared items rank and neighbor strictly within the compared pool (1..3 of 3 ranked).
         val topSettlement = checkNotNull(catalog.resolveEntrySettlement("book-001", "books"))
         assertEquals(1, topSettlement.rank)
+        assertEquals(3, topSettlement.comparedCount)
+        assertEquals(512, topSettlement.totalCount)
+        assertTrue(topSettlement.isCompared)
         assertEquals(listOf("book-001", "book-002"), topSettlement.neighbors.map { it.entry.id })
 
-        // bandZeroCompared item ("book-002", mean 0.0) transitions back to bandAbove.last().
+        // bandZeroCompared item ("book-002", mean 0.0) neighbors only compared items ("book-001",
+        // "book-003"), never unranked alphabetical items.
         val zeroCompared = checkNotNull(catalog.resolveEntrySettlement("book-002", "books"))
         assertEquals(2, zeroCompared.rank)
+        assertEquals(3, zeroCompared.comparedCount)
+        assertTrue(zeroCompared.isCompared)
         assertEquals(
-            listOf("book-001", "book-002", "book-004"),
+            listOf("book-001", "book-002", "book-003"),
             zeroCompared.neighbors.map { it.entry.id },
         )
 
-        // Uncompared zero-band item ("book-512") transitions forward to bandBelow.first().
+        // Uncompared zero-band item ("book-512") is marked uncompared and keeps full-list band
+        // position.
         val lastZero = checkNotNull(catalog.resolveEntrySettlement("book-512", "books"))
+        assertFalse(lastZero.isCompared)
+        assertEquals(3, lastZero.comparedCount)
         assertEquals(511, lastZero.rank)
         assertEquals(
             listOf("book-511", "book-512", "book-003"),
@@ -219,8 +232,11 @@ class BandedRankingEngineTest {
         )
 
         val bottomSettlement = checkNotNull(catalog.resolveEntrySettlement("book-003", "books"))
-        assertEquals(512, bottomSettlement.rank)
-        assertEquals(listOf("book-512", "book-003"), bottomSettlement.neighbors.map { it.entry.id })
+        assertEquals(3, bottomSettlement.rank)
+        assertEquals(3, bottomSettlement.comparedCount)
+        assertEquals(512, bottomSettlement.totalCount)
+        assertTrue(bottomSettlement.isCompared)
+        assertEquals(listOf("book-002", "book-003"), bottomSettlement.neighbors.map { it.entry.id })
     }
 
     private suspend fun verifyManualZeroBandAndCluster(catalog: CatalogStore) {

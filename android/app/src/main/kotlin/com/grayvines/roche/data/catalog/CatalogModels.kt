@@ -11,6 +11,8 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.ranking.EpRankingEngine
+import com.grayvines.roche.ranking.RankClusterCandidate
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -151,6 +153,20 @@ data class ProvisionalFocusRank(
     val rank: Int,
     val totalCount: Int,
     val tier: Char?,
+    val comparedCount: Int = totalCount,
+    val isCompared: Boolean = true,
+)
+
+data class RankClusterSelection(
+    val candidates: List<RankClusterCandidate>,
+    val settlementReason: EpRankingEngine.FocusedSettlementReason? = null,
+)
+
+data class FocusedRankSessionConfig(
+    val roundCap: Int = 0,
+    val minRoundsBeforeSettle: Int = 0,
+    val bypassSettlement: Boolean = false,
+    val sessionFacedIds: List<String> = emptyList(),
 )
 
 sealed interface DiaryKindFilter {
@@ -319,6 +335,8 @@ data class RankSettlementSummary(
     val thumbnailUrl: String? = null,
     val neighbors: List<RankedCatalogEntry> = emptyList(),
     val url: String? = null,
+    val comparedCount: Int = totalCount,
+    val isCompared: Boolean = true,
 )
 
 data class CollectionDrawStepResult(

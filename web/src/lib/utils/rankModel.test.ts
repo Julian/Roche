@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import crossStackVectors from '../../../../testdata/cross_stack_vectors.json';
 import {
+  FOCUSED_REFINE_EXTENSION_ROUNDS,
+  FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+  MAX_FOCUSED_CUSTOM_ROUNDS,
   MAX_K_DEFAULT,
   MIN_K,
+  buildKeepComparingOverrides,
+  buildKeepRefiningOverrides,
   canMoveDown,
   canMoveUp,
   createRankState,
   dropCardOnTarget,
   excludeCard,
   flattenBuckets,
+  focusedSafetyRoundCap,
+  formatProvisionalFocusRank,
+  formatRankRoundBadge,
   isCardTied,
   isTiedWithAbove,
   jumpCardToSlot,
@@ -116,6 +124,13 @@ describe('rankModel', () => {
     const atFloor = excludeCard(state, 'b');
     expect(flattenBuckets(atFloor.buckets)).toHaveLength(MIN_K);
 
+    // Growing via resizeClusterInMemory restores 'size'-trimmed cards without forcing
+    // 'manual'-excluded unfamiliar cards back onto the board.
+    let grew = resizeClusterInMemory(state, 4);
+    expect(flattenBuckets(grew.buckets)).toEqual(['focus', 'b', 'd']);
+    expect(grew.excluded.get('c')).toBe('manual');
+    expect(grew.excluded.has('d')).toBe(false);
+
     // Restore single card
     state = restoreCard(state, 'c');
     expect(flattenBuckets(state.buckets)).toEqual(['focus', 'b', 'c']);
@@ -170,5 +185,121 @@ describe('rankModel', () => {
     // Verify 1-based jumpCardToSlot delegates cleanly to 0-based moveCardToRankSlot across ties
     expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'd', 2)).toEqual([['a'], ['d'], ['b', 'c']]);
     expect(jumpCardToSlot([['a'], ['b', 'c'], ['d']], 'a', 2)).toEqual([['b', 'c'], ['a'], ['d']]);
+  });
+
+  it('formats round badges, provisional ranks, safety caps, and Keep Refining overrides cleanly', () => {
+    // Active rounds
+    expect(
+      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 0, settled: false }),
+    ).toBe('Round 1');
+    expect(
+      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 3, settled: false }),
+    ).toBe('Round 4');
+    expect(
+      formatRankRoundBadge({ focusId: null, want: true, round: 2, settled: false }),
+    ).toBe('Queue Priority · Round 3');
+    expect(
+      formatRankRoundBadge({ focusId: null, want: false, round: 0, settled: false }),
+    ).toBe('Round 1');
+
+    // Settled rounds (never "Round 0" or off-by-one "Round 4" after 3 rounds)
+    expect(
+      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 0, settled: true }),
+    ).toBe('Settled');
+    expect(
+      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 1, settled: true }),
+    ).toBe('1 round');
+    expect(
+      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 4, settled: true }),
+    ).toBe('4 rounds');
+    expect(
+      formatRankRoundBadge({ focusId: null, want: false, round: 3, settled: true }),
+    ).toBe('3 rounds');
+    expect(
+      formatRankRoundBadge({ focusId: null, want: true, round: 0, settled: true }),
+    ).toBe('Settled');
+
+    // Provisional focus rank: uncompared -> null, sparse -> compared rank/tier, full -> overall rank/tier
+    expect(
+      formatProvisionalFocusRank({
+        focusIsCompared: false,
+        rank: 4512,
+        totalRows: 9031,
+        comparedRows: 30,
+        comparedRank: null,
+        tier: 'B',
+        comparedTier: null,
+      }),
+    ).toBeNull();
+    expect(
+      formatProvisionalFocusRank({
+        focusIsCompared: true,
+        rank: 9020,
+        totalRows: 9031,
+        comparedRows: 31,
+        comparedRank: 20,
+        tier: 'D',
+        comparedTier: 'C',
+      }),
+    ).toEqual({
+      label: 'Provisional ~#20 of 31 ranked',
+      tier: 'C',
+    });
+    expect(
+      formatProvisionalFocusRank({
+        focusIsCompared: true,
+        rank: 7,
+        totalRows: 42,
+        comparedRows: 42,
+        comparedRank: 7,
+        tier: 'A',
+        comparedTier: 'A',
+      }),
+    ).toEqual({
+      label: 'Provisional ~#7 of 42',
+      tier: 'A',
+    });
+
+    expect(focusedSafetyRoundCap(2)).toBe(14);
+    expect(focusedSafetyRoundCap(3)).toBe(12);
+    expect(focusedSafetyRoundCap(4)).toBe(10);
+    expect(focusedSafetyRoundCap(5)).toBe(10);
+
+    expect(FOCUSED_REFINE_MIN_EXTRA_ROUNDS).toBe(2);
+    expect(FOCUSED_REFINE_EXTENSION_ROUNDS).toBe(5);
+    expect(MAX_FOCUSED_CUSTOM_ROUNDS).toBe(50);
+
+    expect(buildKeepRefiningOverrides(4, 'entry-9')).toEqual({
+      round: 4,
+      focus: 'entry-9',
+      min_rounds: 6,
+      max_rounds: 9,
+      done: undefined,
+      covered: undefined,
+      skip: undefined,
+      random: undefined,
+    });
+    expect(buildKeepRefiningOverrides(49, 'entry-9')).toEqual({
+      round: 49,
+      focus: 'entry-9',
+      min_rounds: 50,
+      max_rounds: 50,
+      done: undefined,
+      covered: undefined,
+      skip: undefined,
+      random: undefined,
+    });
+
+    expect(buildKeepComparingOverrides()).toEqual({
+      round: undefined,
+      focus: undefined,
+      max_rounds: undefined,
+      min_rounds: undefined,
+      done: undefined,
+      covered: undefined,
+      excluded: undefined,
+      skip: undefined,
+      random: 1,
+    });
   });
 });

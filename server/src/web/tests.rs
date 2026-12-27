@@ -977,6 +977,19 @@ async fn test_spa_api_home_reader_finish_unfinish_and_rank_session() {
     assert_eq!(rank_get.status(), StatusCode::OK);
     let rank_json = read_body_json(rank_get).await;
     assert_eq!(rank_json["cluster"].as_array().unwrap().len(), 3);
+    assert_eq!(rank_json["max_rounds"], 10);
+
+    let focused_get = get_authed(
+        &app,
+        &format!("/api/v1/catalog/rank/{slug}/session?focus={}&min_rounds=2&max_rounds=5", ids[0]),
+        &cookie,
+    )
+    .await;
+    assert_eq!(focused_get.status(), StatusCode::OK);
+    let focused_json = read_body_json(focused_get).await;
+    assert_eq!(focused_json["focus_id"], ids[0]);
+    assert_eq!(focused_json["max_rounds"], 5);
+    assert_eq!(focused_json["priority_ids"][0], ids[0]);
 
     let rank_submit = post_json_authed(
         &app,

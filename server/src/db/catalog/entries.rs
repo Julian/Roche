@@ -2147,7 +2147,7 @@ impl CatalogRepo<'_> {
         Ok(det_artist_id)
     }
 
-    pub(super) async fn follow_merged_id(&self, id: &str) -> DbResult<Option<String>> {
+    pub async fn follow_merged_id(&self, id: &str) -> DbResult<Option<String>> {
         let mut conn = self.pool.acquire().await?;
         Ok(Self::follow_merged_id_in_tx(&mut conn, id).await?)
     }

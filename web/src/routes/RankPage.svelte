@@ -18,15 +18,21 @@
   } from '../lib/utils/pointerReorder';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import {
+    MAX_FOCUSED_CUSTOM_ROUNDS,
     MAX_K_DEFAULT,
     MIN_K,
     activeCardCount,
+    buildKeepComparingOverrides,
+    buildKeepRefiningOverrides,
     canMoveDown,
     canMoveUp,
     createRankState,
     dropCardOnTarget,
     excludeCard,
     flattenBuckets,
+    focusedSafetyRoundCap,
+    formatProvisionalFocusRank,
+    formatRankRoundBadge,
     isAllTied,
     isCardTied,
     isTiedWithAbove,
@@ -64,6 +70,7 @@
 
   let data = $state<RankSessionPayload | null>(null);
   let board = $state<RankBucketState>(createRankState([], [], null));
+  let preferredK = $state<number>(MAX_K_DEFAULT);
   let loading = $derived(sessionFetch.loading);
   let submitting = $state(false);
   let undoing = $state(false);
@@ -99,11 +106,20 @@
       : `${cardTitle(cardId)} moved to rank ${rank}.`;
   }
 
+  function parseNonNegativeIntParam(raw: string | null): number {
+    if (!raw) return 0;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return 0;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+  }
+
   let wantParam = $derived(router.route.query.get('want') === 'true');
   let focusParam = $derived(router.route.query.get('focus') ?? '');
-  let roundParam = $derived(Number.parseInt(router.route.query.get('round') ?? '0', 10) || 0);
-  let skipParam = $derived(Number.parseInt(router.route.query.get('skip') ?? '0', 10) || 0);
+  let roundParam = $derived(parseNonNegativeIntParam(router.route.query.get('round')));
+  let skipParam = $derived(parseNonNegativeIntParam(router.route.query.get('skip')));
   let maxRoundsParam = $derived(router.route.query.get('max_rounds') ?? '');
+  let minRoundsParam = $derived(router.route.query.get('min_rounds') ?? '');
   let doneParam = $derived(router.route.query.get('done') === 'true');
   let randomParam = $derived(router.route.query.get('random') ?? '');
   let coveredParam = $derived(router.route.query.get('covered') ?? '');
@@ -125,8 +141,17 @@
   let rankNums = $derived(rankNumbersForBuckets(board.buckets));
   let allTied = $derived(isAllTied(board.buckets));
   let excludedList = $derived(Array.from(board.excluded.entries()));
-  let hasManualExcluded = $derived(excludedList.some(([, r]) => r === 'manual'));
+  let manualExcludedCount = $derived(manualExcludedIds(board).length);
+  let hasManualExcluded = $derived(manualExcludedCount > 0);
   let maxSelectableK = $derived(Math.min(data?.total_rows ?? MAX_K_DEFAULT, MAX_K_DEFAULT));
+  let effectivePreferredK = $derived(Math.max(MIN_K, Math.min(maxSelectableK, preferredK)));
+  let sizeCountNote = $derived.by(() => {
+    if (manualExcludedCount > 0) {
+      const denom = Math.max(activeCount + manualExcludedCount, Math.min(effectivePreferredK, loadedMaxK));
+      return `${activeCount} of ${denom} (${manualExcludedCount} excluded)`;
+    }
+    return null;
+  });
   let sizeOptions = $derived.by(() => {
     const opts: number[] = [];
     for (let k = MIN_K; k <= maxSelectableK; k++) opts.push(k);
@@ -143,6 +168,13 @@
     search: string;
   } | null = null;
 
+  function readRankKCookie(): number | null {
+    const match = document.cookie.match(/(?:^|;\s*)roche_rank_k=(\d+)/);
+    if (!match) return null;
+    const parsed = Number.parseInt(match[1]!, 10);
+    return parsed >= MIN_K && parsed <= MAX_K_DEFAULT ? parsed : null;
+  }
+
   function writeRankKCookie(k: number): void {
     const clamped = Math.max(MIN_K, Math.min(MAX_K_DEFAULT, k));
     const secure = window.location.protocol === 'https:' ? '; Secure' : '';
@@ -156,6 +188,7 @@
       round: roundParam > 0 ? roundParam : undefined,
       skip: skipParam > 0 ? skipParam : undefined,
       max_rounds: maxRoundsParam || undefined,
+      min_rounds: minRoundsParam || undefined,
       done: doneParam ? true : undefined,
       random: randomParam || undefined,
       covered: activeCovered || undefined,
@@ -196,9 +229,9 @@
 
   function parseOptionalIntParam(raw: string): number | undefined {
     const trimmed = raw.trim();
-    if (!/^-?\d+$/.test(trimmed)) return undefined;
+    if (!/^\d+$/.test(trimmed)) return undefined;
     const parsed = Number.parseInt(trimmed, 10);
-    return Number.isSafeInteger(parsed) ? parsed : undefined;
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
   }
 
   async function loadSession(): Promise<void> {
@@ -214,6 +247,7 @@
             round: roundParam || undefined,
             skip: skipParam || undefined,
             max_rounds: parseOptionalIntParam(maxRoundsParam),
+            min_rounds: parseOptionalIntParam(minRoundsParam),
             done: doneParam ? true : undefined,
             random: parseOptionalIntParam(randomParam),
             covered: coveredParam || undefined,
@@ -228,6 +262,10 @@
       {
         onSuccess: (payload) => {
           data = payload;
+          const urlK = parseOptionalIntParam(kParam);
+          const cookieK = readRankKCookie();
+          const requestedK = urlK ?? cookieK ?? MAX_K_DEFAULT;
+          preferredK = Math.max(MIN_K, Math.min(MAX_K_DEFAULT, requestedK));
           if (transition) {
             syncCanonicalSessionUrl(payload.covered, payload.excluded);
           }
@@ -236,6 +274,10 @@
             payload.priority_ids,
             payload.focus_id,
           );
+          if (payload.skip_notice) {
+            toast.show(payload.skip_notice);
+            rankAnnouncement = payload.skip_notice;
+          }
           abortActiveDrag?.();
           clearPointerDrag();
           router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
@@ -254,6 +296,7 @@
     void roundParam;
     void skipParam;
     void maxRoundsParam;
+    void minRoundsParam;
     void doneParam;
     void randomParam;
     void coveredParam;
@@ -341,26 +384,94 @@
     }
   }
 
-  function handleExclude(cardId: string): void {
-    if (busy) return;
-    board = excludeCard(board, cardId, 'manual');
+  function focusCardControl(cardId: string, preferredSelectors: string[]): void {
+    const cardEl = document.querySelector<HTMLElement>(
+      `.js-rank-card[data-entry-id="${CSS.escape(cardId)}"]`,
+    );
+    if (!cardEl) return;
+    for (const selector of preferredSelectors) {
+      const btn = cardEl.querySelector<HTMLButtonElement>(`${selector}:not(:disabled)`);
+      if (btn) {
+        btn.focus();
+        return;
+      }
+    }
   }
 
-  function handleRestore(cardId: string): void {
+  function handleToggleTieAll(): void {
     if (busy) return;
-    board = restoreCard(board, cardId);
-    writeRankKCookie(activeCardCount(board));
+    const nextBuckets = toggleTieAll(board.buckets);
+    board = { ...board, buckets: nextBuckets };
+    rankAnnouncement = isAllTied(nextBuckets) ? 'All items tied.' : 'All items untied.';
   }
 
-  function handleRestoreAll(): void {
+  async function handleExclude(cardId: string): Promise<void> {
     if (busy) return;
-    board = restoreAllCards(board);
-    writeRankKCookie(activeCardCount(board));
+    const prevFlat = flattenBuckets(board.buckets);
+    const idx = prevFlat.indexOf(cardId);
+    const title = cardTitle(cardId);
+    const nextBoard = excludeCard(board, cardId, 'manual');
+    if (nextBoard === board) return;
+    board = nextBoard;
+    rankAnnouncement = `Left ${title} out of this comparison.`;
+    const nextFlat = flattenBuckets(nextBoard.buckets);
+    const targetId = nextFlat[Math.min(Math.max(0, idx), nextFlat.length - 1)];
+    await tick();
+    if (targetId) {
+      focusCardControl(targetId, ['.js-card-exclude', '.js-card-up', '.js-card-down']);
+    }
+  }
+
+  async function handleRestore(cardId: string): Promise<void> {
+    if (busy) return;
+    const prevExcluded = Array.from(board.excluded.keys());
+    const exIdx = prevExcluded.indexOf(cardId);
+    const title = cardTitle(cardId);
+    const nextBoard = restoreCard(board, cardId);
+    if (nextBoard === board) return;
+    board = nextBoard;
+    const nextActive = activeCardCount(nextBoard);
+    if (nextActive > preferredK) {
+      preferredK = Math.min(MAX_K_DEFAULT, nextActive);
+      writeRankKCookie(preferredK);
+    }
+    rankAnnouncement = `Restored ${title} to the comparison.`;
+    await tick();
+    const remExcluded = Array.from(nextBoard.excluded.keys());
+    if (remExcluded.length > 0) {
+      const nextChipId = remExcluded[Math.min(Math.max(0, exIdx), remExcluded.length - 1)]!;
+      const chip = document.querySelector<HTMLButtonElement>(
+        `.js-rank-restore-chip[data-restore-id="${CSS.escape(nextChipId)}"]`,
+      );
+      chip?.focus();
+    } else {
+      focusCardControl(cardId, ['.js-card-up', '.js-card-down', '.js-card-exclude']);
+    }
+  }
+
+  async function handleRestoreAll(): Promise<void> {
+    if (busy || board.excluded.size === 0) return;
+    const count = board.excluded.size;
+    const firstRestoredId = Array.from(board.excluded.keys())[0] ?? null;
+    const nextBoard = restoreAllCards(board);
+    board = nextBoard;
+    const nextActive = activeCardCount(nextBoard);
+    if (nextActive > preferredK) {
+      preferredK = Math.min(MAX_K_DEFAULT, nextActive);
+      writeRankKCookie(preferredK);
+    }
+    rankAnnouncement = `Restored ${count === 1 ? '1 item' : `all ${count} items`} to the comparison.`;
+    await tick();
+    const targetId = firstRestoredId ?? flattenBuckets(nextBoard.buckets)[0];
+    if (targetId) {
+      focusCardControl(targetId, ['.js-card-up', '.js-card-down', '.js-card-exclude']);
+    }
   }
 
   function handleSelectSize(targetK: number): void {
     if (busy || errorMsg) return;
     const clamped = Math.max(MIN_K, Math.min(maxSelectableK, targetK));
+    preferredK = clamped;
     writeRankKCookie(clamped);
     if (clamped <= loadedMaxK) {
       board = resizeClusterInMemory(board, clamped);
@@ -373,9 +484,19 @@
           activeIds: activeIds.length > 0 ? activeIds.join(',') : undefined,
         };
       }
+      const defaultCapForK = focusedSafetyRoundCap(clamped);
+      const existingMaxRounds = parseOptionalIntParam(maxRoundsParam);
+      let nextMaxRounds: number | undefined = existingMaxRounds;
+      if (data?.focus_id && data.round >= (existingMaxRounds ?? defaultCapForK)) {
+        nextMaxRounds = Math.min(
+          MAX_FOCUSED_CUSTOM_ROUNDS,
+          Math.max(data.round + 1, defaultCapForK),
+        );
+      }
       navigateAndLoad(
         buildRankUrl({
           k: clamped,
+          max_rounds: nextMaxRounds,
         }),
       );
     }
@@ -387,7 +508,7 @@
     const startNavVersion = router.navVersion;
     submitting = true;
     try {
-      const kToPersist = activeCount;
+      const kToPersist = preferredK;
       const prevCovered = activeCovered;
       const prevExcluded = activeExcluded;
       writeRankKCookie(kToPersist);
@@ -414,6 +535,7 @@
         buildRankUrl({
           round: data.round + 1,
           skip: undefined,
+          random: undefined,
           want: res.want ? true : undefined,
           covered: res.next_covered || undefined,
           excluded: res.next_excluded || undefined,
@@ -435,6 +557,23 @@
     e?.preventDefault();
     if (!data || errorMsg || busy) return;
     const manualExcluded = manualExcludedIds(board);
+    const hasSizeExcluded = excludedList.some(([, reason]) => reason === 'size');
+    if (activeCount + manualExcluded.length >= data.total_rows && !hasSizeExcluded) {
+      const notice =
+        activeCount > MIN_K && manualExcluded.length === 0
+          ? 'All items are shown — lower Compare size to swap items'
+          : activeCount > MIN_K
+            ? 'No other items available — lower Compare size or restore excluded items'
+            : manualExcluded.length > 0
+              ? 'No other items available — restore excluded items to swap'
+              : 'No other combinations to compare right now';
+      toast.show(notice);
+      rankAnnouncement = notice;
+      return;
+    }
+    const kToPersist = preferredK;
+    writeRankKCookie(kToPersist);
+    const kOverride = kToPersist !== MAX_K_DEFAULT ? kToPersist : undefined;
     const activeIds = flattenBuckets(board.buckets);
     if (board.excluded.size > 0 || activeExcluded) {
       pendingTransition = {
@@ -445,6 +584,7 @@
       navigateAndLoad(
         buildRankUrl({
           skip: data.skip + 1,
+          k: kOverride,
         }),
       );
       return;
@@ -452,6 +592,7 @@
     navigateAndLoad(
       buildRankUrl({
         skip: data.skip + 1,
+        k: kOverride,
         covered: data.skip_covered || undefined,
         excluded: data.excluded || undefined,
       }),
@@ -611,18 +752,16 @@
         announceCardPosition(selId, nextBuckets);
       } else if (e.key === 't') {
         e.preventDefault();
-        const nextBuckets = toggleTieAll(board.buckets);
-        board = { ...board, buckets: nextBuckets };
-        rankAnnouncement = isAllTied(nextBuckets) ? 'All items tied.' : 'All items untied.';
+        handleToggleTieAll();
       } else if ((e.key === 'x' || e.key === 'Backspace' || e.key === 'Delete') && selId) {
         e.preventDefault();
-        board = excludeCard(board, selId, 'manual');
+        void handleExclude(selId);
       } else if (e.key === '-' || e.key === '_') {
         e.preventDefault();
-        if (activeCount > MIN_K) handleSelectSize(activeCount - 1);
+        if (effectivePreferredK > MIN_K) handleSelectSize(effectivePreferredK - 1);
       } else if (e.key === '+') {
         e.preventDefault();
-        if (activeCount < maxSelectableK) handleSelectSize(activeCount + 1);
+        if (effectivePreferredK < maxSelectableK) handleSelectSize(effectivePreferredK + 1);
       } else if (e.key === 's') {
         e.preventDefault();
         handleSkip();
@@ -675,14 +814,13 @@
   <div class="list-detail-head">
     <div class="list-detail-title-group">
       <h2>{data.want ? 'Prioritize' : 'Rank'}: {collectionTitle}</h2>
-      <span class="list-count-badge">
-        {#if data.focus_id}
-          Round {data.round + (data.settled ? 0 : 1)} of {data.max_rounds}
-        {:else if data.want}
-          Queue Priority · Round {data.round + 1}
-        {:else}
-          Round {data.round + 1}
-        {/if}
+      <span class="list-count-badge rank-round-badge">
+        {formatRankRoundBadge({
+          focusId: data.focus_id,
+          want: data.want,
+          round: data.round,
+          settled: data.settled,
+        })}
       </span>
     </div>
   </div>
@@ -720,11 +858,25 @@
               <MathTitle html={focusDearrow.titleHtml} text={focusDearrow.title} />
             </h3>
             <p class="lede mb-0">
-              Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
-              {#if data.focus_row.tier}
-                · <strong class="tier-{data.focus_row.tier}">Tier {data.focus_row.tier}</strong>
+              {#if data.focus_is_compared && data.compared_rows < data.total_rows && data.focus_compared_rank !== null}
+                Settled at <strong>#{data.focus_compared_rank}</strong> of {data.compared_rows} ranked
+                {#if data.focus_compared_tier}
+                  · <strong class="tier-{data.focus_compared_tier}">Tier {data.focus_compared_tier}</strong>
+                {/if}
+                {data.round > 0
+                  ? ` after ${data.round} comparison ${data.round === 1 ? 'round' : 'rounds'}.`
+                  : '.'}
+              {:else if data.focus_is_compared}
+                Settled at <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
+                {#if data.focus_row.tier}
+                  · <strong class="tier-{data.focus_row.tier}">Tier {data.focus_row.tier}</strong>
+                {/if}
+                {data.round > 0
+                  ? ` after ${data.round} comparison ${data.round === 1 ? 'round' : 'rounds'}.`
+                  : '.'}
+              {:else}
+                Placed in <strong>{collectionTitle}</strong>.
               {/if}
-              after {data.round} comparison round(s).
             </p>
           </div>
         </div>
@@ -735,8 +887,12 @@
         </p>
       {:else if data.total_rows < 2}
         <p class="lede mb-md">Need at least 2 works in this collection before running comparisons.</p>
+      {:else if data.round > 0}
+        <p class="lede mb-md">
+          Rankings are well-calibrated after {data.round} {data.round === 1 ? 'round' : 'rounds'}.
+        </p>
       {:else}
-        <p class="lede mb-md">Rankings are well-calibrated after {data.round} round(s).</p>
+        <p class="lede mb-md">Rankings are well-calibrated.</p>
       {/if}
 
       <div class="flex-row">
@@ -748,15 +904,10 @@
           </a>
         {/if}
 
-        {#if data.focus_row && data.total_rows >= 2 && data.round < 50}
+        {#if data.focus_row && data.total_rows >= 2 && data.round < MAX_FOCUSED_CUSTOM_ROUNDS}
           <a
             class="btn"
-            href={buildRankUrl({
-              round: data.round,
-              focus: data.focus_row.entry.id,
-              max_rounds: Math.min(50, data.round + 5),
-              done: undefined,
-            })}
+            href={buildRankUrl(buildKeepRefiningOverrides(data.round, data.focus_row.entry.id))}
           >
             Keep Refining
           </a>
@@ -765,12 +916,7 @@
         {#if data.total_rows >= 2}
           <a
             class="btn"
-            href={buildRankUrl({
-              round: undefined,
-              focus: undefined,
-              done: undefined,
-              random: 1,
-            })}
+            href={buildRankUrl(buildKeepComparingOverrides())}
           >
             Keep Comparing
           </a>
@@ -789,15 +935,18 @@
               <button
                 type="button"
                 class="pill js-rank-size-opt"
-                class:is-active={activeCount === kOpt}
+                class:is-active={effectivePreferredK === kOpt}
                 data-rank-k={kOpt}
-                aria-current={activeCount === kOpt ? 'true' : undefined}
+                aria-current={effectivePreferredK === kOpt ? 'true' : undefined}
                 disabled={busy}
                 onclick={() => handleSelectSize(kOpt)}
               >
                 {kOpt}
               </button>
             {/each}
+            {#if sizeCountNote}
+              <span class="rank-size-note js-rank-size-note">{sizeCountNote}</span>
+            {/if}
           </div>
         {/if}
 
@@ -865,7 +1014,7 @@
                             <MathTitle html={cardDearrow.titleHtml} text={plainTitle} />
                           </a>
                           {#if cardId === board.focusId}
-                            <span class="badge">Focus</span>
+                            <span class="badge">Placing</span>
                           {/if}
                         </div>
                         <div class="rank-card-meta">
@@ -945,7 +1094,7 @@
                           disabled={busy || excludeDisabled}
                           onclick={(e) => {
                             e.stopPropagation();
-                            handleExclude(cardId);
+                            void handleExclude(cardId);
                           }}
                         >
                           ×
@@ -970,7 +1119,7 @@
               type="button"
               class="link-btn js-rank-restore-all"
               disabled={busy}
-              onclick={handleRestoreAll}
+              onclick={() => void handleRestoreAll()}
             >
               Restore all
             </button>
@@ -983,10 +1132,11 @@
                 <button
                   type="button"
                   class="pill js-rank-restore-chip"
+                  data-restore-id={exId}
                   disabled={busy}
-                  onclick={() => handleRestore(exId)}
+                  onclick={() => void handleRestore(exId)}
                 >
-                  + {exDearrow.title}
+                  <span aria-hidden="true">+ </span><span class="sr-only">Restore </span>{exDearrow.title}
                 </button>
               {/if}
             {/each}
@@ -1008,11 +1158,9 @@
           <button
             type="button"
             class="btn btn-ghost"
+            aria-pressed={allTied}
             disabled={busy}
-            onclick={() => {
-              if (busy) return;
-              board = { ...board, buckets: toggleTieAll(board.buckets) };
-            }}
+            onclick={handleToggleTieAll}
           >
             {allTied ? 'Untie All' : '= Tie All'}
           </button>
@@ -1025,17 +1173,39 @@
 
       <aside class="rank-rail" aria-label="Session info">
         {#if data.focus_row}
+          {@const provisional = formatProvisionalFocusRank({
+            focusIsCompared: data.focus_is_compared,
+            rank: data.focus_row.rank,
+            totalRows: data.total_rows,
+            comparedRows: data.compared_rows,
+            comparedRank: data.focus_compared_rank,
+            tier: data.focus_row.tier,
+            comparedTier: data.focus_compared_tier,
+          })}
           <section class="rail-block rail-card">
             <h3 class="mt-0">Focus Placement</h3>
-            <p class="meta mb-sm">
-              Provisional: <strong>#{data.focus_row.rank}</strong> of {data.total_rows}
-              {#if data.focus_row.tier}
-                · <strong class="tier-{data.focus_row.tier}">Tier {data.focus_row.tier}</strong>
-              {/if}
-            </p>
+            {#if provisional}
+              <p class="meta rank-provisional mb-sm">
+                {provisional.label}
+                {#if provisional.tier}
+                  · <span class="tier-{provisional.tier}">Tier {provisional.tier}</span>
+                {/if}
+              </p>
+            {:else if data.round === 0}
+              <p class="meta mb-0">Compare against peers to establish a provisional position.</p>
+            {/if}
             {#if data.round >= 1}
-              <a class="btn btn-small btn-ghost" href={buildRankUrl({ done: true })}>
-                Done Placing
+              <a
+                class="btn btn-small btn-ghost"
+                href={buildRankUrl({
+                  done: true,
+                  skip: undefined,
+                  k: effectivePreferredK !== MAX_K_DEFAULT ? effectivePreferredK : undefined,
+                  undo_comp: undoCompParam || undefined,
+                  undo_excluded: undoExcludedParam !== null ? undoExcludedParam : undefined,
+                })}
+              >
+                Stop Placing
               </a>
             {/if}
           </section>
@@ -1063,8 +1233,21 @@
     margin-bottom: 0.45rem;
   }
 
+  .rank-round-badge {
+    color: var(--ink-faint);
+    background: transparent;
+    border-color: var(--rule-soft);
+  }
+
+  .rank-provisional {
+    font-size: 0.84rem;
+    color: var(--ink-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
   .rank-size-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.4rem;
     margin-bottom: 0.9rem;
@@ -1076,6 +1259,13 @@
     letter-spacing: 0.08em;
     color: var(--ink-faint);
     margin-right: 0.25rem;
+  }
+
+  .rank-size-note {
+    font-size: 0.8rem;
+    color: var(--ink-faint);
+    font-variant-numeric: tabular-nums;
+    margin-left: 0.2rem;
   }
 
   .rank-board {

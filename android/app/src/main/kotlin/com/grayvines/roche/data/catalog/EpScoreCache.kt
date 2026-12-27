@@ -2,6 +2,8 @@
 
 package com.grayvines.roche.data.catalog
 
+import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DiaryDao
@@ -896,6 +898,9 @@ internal fun buildEpScoreKey(
         merges = canonicalMergeKeys(redirects),
     )
 
+internal fun normalizeComparisonTsForSort(ts: String): String =
+    parseIsoInstant(ts)?.let(::formatUtcMillisIso) ?: ts
+
 internal suspend fun loadScopedComparisons(
     dao: RocheDao,
     collectionId: String,
@@ -915,6 +920,8 @@ internal suspend fun loadScopedComparisons(
         aliasIds
             .chunked(CATALOG_SQL_BIND_CHUNK_SIZE)
             .flatMap { dao.getScopedComparisonsIn(it) }
-            .sortedWith(compareBy<ComparisonEntity> { it.ts }.thenBy { it.id })
+            .sortedWith(
+                compareBy<ComparisonEntity> { normalizeComparisonTsForSort(it.ts) }.thenBy { it.id }
+            )
     }
 }

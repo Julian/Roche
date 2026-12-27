@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +33,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -79,7 +80,7 @@ internal fun RankSettlementSheetBody(
             cleanCollectionTitle = cleanCollectionTitle,
             roundCount = session.roundIndex,
         )
-        if (neighbors.isNotEmpty()) {
+        if (settlement.isCompared && neighbors.isNotEmpty()) {
             SettlementNeighborsSection(
                 collectionTitle = cleanCollectionTitle,
                 focusEntryId = settlement.entryId,
@@ -88,7 +89,9 @@ internal fun RankSettlementSheetBody(
         }
         SettlementFooterRow(
             canUndoLast = session.history.isNotEmpty(),
-            canKeepRefining = settlement.totalCount >= 2,
+            canKeepRefining =
+                settlement.totalCount >= 2 &&
+                    session.roundIndex < EpRankingEngine.MAX_FOCUSED_CUSTOM_ROUNDS,
             onUndoLast = { onAction(RankSessionAction.UndoLastRound) },
             onKeepRefining = {
                 if (session.focusEntryId != null) {
@@ -161,35 +164,25 @@ private fun SettlementSummaryCard(
 ) {
     val colors = LocalRocheColors.current
     val rankLine =
-        remember(settlement.rank, settlement.totalCount, colors) {
-            buildAnnotatedString {
-                withStyle(
-                    SpanStyle(
-                        color = colors.textPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                ) {
-                    append("#${settlement.rank}")
-                }
-                withStyle(
-                    SpanStyle(
-                        color = colors.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                    )
-                ) {
-                    append(" of ${settlement.totalCount}")
-                }
-            }
+        remember(
+            settlement.isCompared,
+            settlement.rank,
+            settlement.comparedCount,
+            settlement.totalCount,
+            colors,
+        ) {
+            buildSettlementRankLine(
+                settlement = settlement,
+                primaryColor = colors.textPrimary,
+                mutedColor = colors.textMuted,
+            )
         }
     val subText =
-        if (roundCount > 0) {
+        if (!settlement.isCompared || roundCount <= 0) {
+            "Placed in $cleanCollectionTitle"
+        } else {
             val noun = if (roundCount == 1) "round" else "rounds"
             "Settled after $roundCount comparison $noun"
-        } else {
-            "Placed in $cleanCollectionTitle"
         }
     RocheSurfaceCard {
         Row(
@@ -201,9 +194,43 @@ private fun SettlementSummaryCard(
                 Text(text = rankLine)
                 Text(text = subText, color = colors.textSecondary, fontSize = 12.5.sp)
             }
-            if (settlement.tier != null) {
+            if (settlement.isCompared && settlement.tier != null) {
                 TierBadgePill(tier = settlement.tier)
             }
+        }
+    }
+}
+
+private fun buildSettlementRankLine(
+    settlement: RankSettlementSummary,
+    primaryColor: Color,
+    mutedColor: Color,
+) = buildAnnotatedString {
+    val primaryStyle =
+        SpanStyle(
+            color = primaryColor,
+            fontFamily = FontFamily.Monospace,
+            fontSize = SETTLEMENT_RANK_FONT_SIZE,
+            fontWeight = FontWeight.Normal,
+        )
+    if (!settlement.isCompared) {
+        withStyle(primaryStyle) { append("Unranked") }
+    } else {
+        withStyle(primaryStyle) { append("#${settlement.rank}") }
+        withStyle(
+            SpanStyle(
+                color = mutedColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = SETTLEMENT_TOTAL_FONT_SIZE,
+            )
+        ) {
+            val scopeSuffix =
+                if (settlement.comparedCount < settlement.totalCount) {
+                    " of ${settlement.comparedCount} ranked"
+                } else {
+                    " of ${settlement.totalCount}"
+                }
+            append(scopeSuffix)
         }
     }
 }
@@ -251,7 +278,9 @@ private fun SettlementNeighborRow(row: RankedCatalogEntry, isFocus: Boolean) {
             color = if (isFocus) colors.accentBlue else colors.textMuted,
             fontFamily = FontFamily.Monospace,
             fontSize = 11.5.sp,
-            modifier = Modifier.width(30.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 30.dp),
         )
         RankCoverThumb(
             thumbnailUrl = deArrow.primaryThumbnailUrl,
@@ -313,3 +342,6 @@ private fun SettlementFooterRow(
         )
     }
 }
+
+private val SETTLEMENT_RANK_FONT_SIZE = 22.sp
+private val SETTLEMENT_TOTAL_FONT_SIZE = 13.sp

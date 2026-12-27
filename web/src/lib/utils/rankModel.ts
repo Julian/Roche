@@ -1,9 +1,126 @@
 // Pure tie-bucket k-way ranking state model.
 // Separated cleanly from Svelte components so every ranking invariant is unit-tested in Vitest.
 
-import { MAX_K_DEFAULT, MIN_K } from '../api/types';
+import {
+  FOCUSED_REFINE_EXTENSION_ROUNDS,
+  FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+  MAX_FOCUSED_CUSTOM_ROUNDS,
+  MAX_K_DEFAULT,
+  MIN_K,
+  type TierLetter,
+} from '../api/types';
 
-export { MAX_K_DEFAULT, MIN_K };
+export {
+  FOCUSED_REFINE_EXTENSION_ROUNDS,
+  FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+  MAX_FOCUSED_CUSTOM_ROUNDS,
+  MAX_K_DEFAULT,
+  MIN_K,
+};
+
+export function focusedSafetyRoundCap(maxK: number): number {
+  if (maxK <= 2) return 14;
+  if (maxK === 3) return 12;
+  return 10;
+}
+
+export function formatRankRoundBadge(opts: {
+  focusId: string | null;
+  want: boolean;
+  round: number;
+  settled: boolean;
+}): string {
+  if (opts.settled) {
+    return opts.round > 0 ? `${opts.round} ${opts.round === 1 ? 'round' : 'rounds'}` : 'Settled';
+  }
+  if (opts.focusId) {
+    return `Round ${opts.round + 1}`;
+  }
+  if (opts.want) {
+    return `Queue Priority · Round ${opts.round + 1}`;
+  }
+  return `Round ${opts.round + 1}`;
+}
+
+export interface ProvisionalFocusRankInput {
+  focusIsCompared: boolean;
+  rank: number;
+  totalRows: number;
+  comparedRows: number;
+  comparedRank: number | null;
+  tier: TierLetter | null;
+  comparedTier: TierLetter | null;
+}
+
+export interface FormattedProvisionalFocusRank {
+  label: string;
+  tier: TierLetter | null;
+}
+
+export function formatProvisionalFocusRank(
+  opts: ProvisionalFocusRankInput,
+): FormattedProvisionalFocusRank | null {
+  if (!opts.focusIsCompared) return null;
+  if (opts.comparedRows < opts.totalRows && opts.comparedRank !== null) {
+    return {
+      label: `Provisional ~#${opts.comparedRank} of ${opts.comparedRows} ranked`,
+      tier: opts.comparedTier,
+    };
+  }
+  return {
+    label: `Provisional ~#${opts.rank} of ${opts.totalRows}`,
+    tier: opts.tier,
+  };
+}
+
+export function buildKeepRefiningOverrides(
+  round: number,
+  focusId: string,
+): {
+  round: number;
+  focus: string;
+  min_rounds: number;
+  max_rounds: number;
+  done: undefined;
+  covered: undefined;
+  skip: undefined;
+  random: undefined;
+} {
+  return {
+    round,
+    focus: focusId,
+    min_rounds: Math.min(MAX_FOCUSED_CUSTOM_ROUNDS, round + FOCUSED_REFINE_MIN_EXTRA_ROUNDS),
+    max_rounds: Math.min(MAX_FOCUSED_CUSTOM_ROUNDS, round + FOCUSED_REFINE_EXTENSION_ROUNDS),
+    done: undefined,
+    covered: undefined,
+    skip: undefined,
+    random: undefined,
+  };
+}
+
+export function buildKeepComparingOverrides(): {
+  round: undefined;
+  focus: undefined;
+  max_rounds: undefined;
+  min_rounds: undefined;
+  done: undefined;
+  covered: undefined;
+  excluded: undefined;
+  skip: undefined;
+  random: 1;
+} {
+  return {
+    round: undefined,
+    focus: undefined,
+    max_rounds: undefined,
+    min_rounds: undefined,
+    done: undefined,
+    covered: undefined,
+    excluded: undefined,
+    skip: undefined,
+    random: 1,
+  };
+}
 
 export type ExclusionReason = 'manual' | 'size';
 
@@ -282,7 +399,8 @@ export function restoreAllCards(state: RankBucketState): RankBucketState {
 /**
  * Resizes the active cluster in-memory to `targetK` (when `targetK <= loadedTotal`):
  * - Shrinking drops lowest-priority non-focus active cards with reason `'size'`.
- * - Growing restores `'size'`-excluded cards first, then `'manual'`-excluded cards, in priority order.
+ * - Growing restores only `'size'`-trimmed cards in priority order without forcing
+ *   manually excluded unfamiliar cards back onto the board.
  */
 export function resizeClusterInMemory(state: RankBucketState, targetK: number): RankBucketState {
   const clamped = Math.max(MIN_K, Math.min(state.priorityIds.length, targetK));
@@ -303,13 +421,12 @@ export function resizeClusterInMemory(state: RankBucketState, targetK: number): 
     cur = excludeCard(cur, dropCandidate, 'size');
   }
 
-  // Grow if needed: restore 'size' exclusions first in priority order, then 'manual'.
-  for (const targetReason of ['size', 'manual'] as const) {
-    for (const id of cur.priorityIds) {
-      if (activeCardCount(cur) >= clamped) break;
-      if (cur.excluded.get(id) === targetReason) {
-        cur = restoreCard(cur, id);
-      }
+  // Grow if needed: restore only 'size'-trimmed cards in priority order so manually excluded
+  // unfamiliar items stay excluded.
+  for (const id of cur.priorityIds) {
+    if (activeCardCount(cur) >= clamped) break;
+    if (cur.excluded.get(id) === 'size') {
+      cur = restoreCard(cur, id);
     }
   }
 

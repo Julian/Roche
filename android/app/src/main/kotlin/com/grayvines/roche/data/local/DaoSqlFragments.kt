@@ -1152,6 +1152,45 @@ internal const val DIARY_ACTIVE_STARTED_ENTRIES_SQL =
         "ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) DESC, cl.id DESC " +
         "LIMIT :limit"
 
+internal const val RECENT_CONSUMED_IDS_BY_KIND_SQL =
+    "SELECT e.id FROM entries e " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
+        "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE AND cl.status = 'consumed' " +
+        "GROUP BY e.id " +
+        "ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC " +
+        "LIMIT :limit"
+
+internal const val RECENT_CONSUMED_IDS_BY_KINDS_SQL =
+    "SELECT e.id FROM entries e " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
+        "WHERE e.kind IN (:kinds) AND $ACTIVE_ENTRY_WHERE AND cl.status = 'consumed' " +
+        "GROUP BY e.id " +
+        "ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC " +
+        "LIMIT :limit"
+
+internal const val RECENT_CONSUMED_IDS_IN_COLLECTION_SQL =
+    "SELECT e.id FROM collection_entries ce " +
+        "CROSS JOIN entries e ON e.id = ce.entryId AND $ACTIVE_ENTRY_WHERE " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id AND cl.status = 'consumed' " +
+        "WHERE ce.collectionId = :collectionId " +
+        "GROUP BY e.id " +
+        "ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC " +
+        "LIMIT :limit"
+
+internal const val RECENT_CONSUMED_IDS_BOUNDED_SQL =
+    "SELECT cl.entryId FROM consumption_log cl " +
+        "CROSS JOIN entries e ON e.id = cl.entryId AND $ACTIVE_ENTRY_WHERE " +
+        "WHERE cl.status = 'consumed' " +
+        "ORDER BY cl.ts DESC, cl.id DESC " +
+        "LIMIT :scanWindow"
+
+internal const val RECENT_CONSUMED_IDS_BOUNDED_BY_KIND_SQL =
+    "SELECT cl.entryId FROM consumption_log cl " +
+        "CROSS JOIN entries e ON e.id = cl.entryId AND $ACTIVE_ENTRY_WHERE " +
+        "WHERE cl.status = 'consumed' AND e.kind = :kind " +
+        "ORDER BY cl.ts DESC, cl.id DESC " +
+        "LIMIT :scanWindow"
+
 internal const val FEED_ROW_SELECT =
     "SELECT fs.collectionId AS id, " +
         "COALESCE(NULLIF(fs.feedTitle, ''), NULLIF(e.title, ''), fs.feedUrl) AS title, " +

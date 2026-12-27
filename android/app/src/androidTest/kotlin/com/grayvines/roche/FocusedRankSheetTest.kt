@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.ranking.ActiveClusterRankBody
 import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
@@ -179,6 +180,41 @@ class FocusedRankSheetTest {
 
         // Normal upward swipe on card body scrolls vertically without reordering.
         assertCardSwipeScrollsWithoutReordering(submittedOrderings)
+    }
+
+    @Test
+    fun focusedSessionShowsStopPlacingSubtleRoundAndNoFixedRoundTotal() {
+        val focusedRound1 =
+            ActiveRankSessionUiState(
+                collectionIdOrSlug = "albums",
+                collectionTitle = "Albums",
+                focusEntryId = "a",
+                roundIndex = 1,
+                roundCap = 10,
+                targetClusterSize = 3,
+                loadedMaxK = 3,
+                collectionMemberCount = 20,
+                cluster = sampleCluster("a", "b", "c"),
+                provisionalRank = ProvisionalFocusRank(rank = 4, totalCount = 20, tier = 'A'),
+            )
+
+        composeRule.setContent {
+            RocheTheme {
+                ActiveClusterRankBody(
+                    session = focusedRound1,
+                    onAction = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rank_done_placing_btn").assertIsDisplayed()
+        composeRule.onNodeWithText("Stop Placing").assertIsDisplayed()
+        composeRule.onNodeWithText("Done Placing").assertDoesNotExist()
+        composeRule.onNodeWithText("Round 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Round 2 of 10").assertDoesNotExist()
+        composeRule.onNodeWithText("Round 2 of 5").assertDoesNotExist()
+        composeRule.onNodeWithText("~#4 of 20").assertIsDisplayed()
     }
 
     private fun assertLongPressOnTieDoesNotToggle(submittedOrderings: List<List<List<String>>>) {

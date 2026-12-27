@@ -130,6 +130,9 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const READER_AUTO_READ_THRESHOLD = {auto_read};\n\
          export const MIN_K = {min_k};\n\
          export const MAX_K_DEFAULT = {max_k};\n\
+         export const FOCUSED_REFINE_EXTENSION_ROUNDS = {focused_refine_ext};\n\
+         export const FOCUSED_REFINE_MIN_EXTRA_ROUNDS = {focused_refine_min};\n\
+         export const MAX_FOCUSED_CUSTOM_ROUNDS = {max_focused_custom_rounds};\n\
          export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n\
          export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n\
          export const MAX_BOARD_PREVIEW_BATCH_URLS = {max_board_preview_batch};\n\
@@ -141,6 +144,9 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         auto_read = roche_core::domain::READER_AUTO_READ_THRESHOLD,
         min_k = roche_core::ranking::MIN_K,
         max_k = roche_core::ranking::MAX_K_DEFAULT,
+        focused_refine_ext = roche_core::ranking::FOCUSED_REFINE_EXTENSION_ROUNDS,
+        focused_refine_min = roche_core::ranking::FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+        max_focused_custom_rounds = roche_core::ranking::MAX_FOCUSED_CUSTOM_ROUNDS,
         max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
         max_dearrow_batch = roche_core::dearrow::MAX_DEARROW_BATCH_VIDEO_IDS,
         max_board_preview_batch = MAX_BOARD_PREVIEW_BATCH_URLS,

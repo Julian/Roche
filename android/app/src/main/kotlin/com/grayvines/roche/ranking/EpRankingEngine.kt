@@ -3,16 +3,21 @@
 package com.grayvines.roche.ranking
 
 import kotlin.random.Random
-import uniffi.roche_core.ClusterSelectOptions
+import uniffi.roche_core.FocusedSettlementReason as CoreFocusedSettlementReason
 import uniffi.roche_core.Score as CoreScore
 import uniffi.roche_core_ffi.FfiEpComponent
 import uniffi.roche_core_ffi.FfiEpPair
+import uniffi.roche_core_ffi.FfiFocusedConstants
+import uniffi.roche_core_ffi.FfiFocusedSessionContext
+import uniffi.roche_core_ffi.FfiRankClusterRequest
 import uniffi.roche_core_ffi.RankingException
 import uniffi.roche_core_ffi.rankingExtractEpComponents
+import uniffi.roche_core_ffi.rankingFocusedConstants
+import uniffi.roche_core_ffi.rankingFocusedSafetyRoundCap
 import uniffi.roche_core_ffi.rankingInferScores
 import uniffi.roche_core_ffi.rankingRescaleToQuantiles
 import uniffi.roche_core_ffi.rankingRescaleToQuantilesWithUncompared
-import uniffi.roche_core_ffi.rankingSelectClusterPrioritized
+import uniffi.roche_core_ffi.rankingSelectRankCluster
 import uniffi.roche_core_ffi.rankingSolveEpComponent
 import uniffi.roche_core_ffi.rankingValidateOrdering
 
@@ -23,19 +28,63 @@ object EpRankingEngine {
     const val MAX_K_DEFAULT: Int = 5
     const val MAX_COMPARISON_WIDTH: Int = 64
     const val MIN_CONFUSABILITY: Double = 0.15
-    const val RANDOM_SEED_EVERY: Int = 5
     const val N_QUANTILES: Int = 5
     val TIER_LETTERS: CharArray = charArrayOf('D', 'C', 'B', 'A', 'S')
     const val MEAN_TIE_EPSILON: Double = 1e-5
+
+    private val focusedConstants: FfiFocusedConstants by lazy { rankingFocusedConstants() }
+
+    val FOCUSED_REFINE_EXTENSION_ROUNDS: Int
+        get() = focusedConstants.refineExtensionRounds.toInt()
+
+    val FOCUSED_REFINE_MIN_EXTRA_ROUNDS: Int
+        get() = focusedConstants.refineMinExtraRounds.toInt()
+
+    val MAX_FOCUSED_CUSTOM_ROUNDS: Int
+        get() = focusedConstants.maxCustomRounds.toInt()
+
+    enum class FocusedSettlementReason {
+        SAFETY_CAP,
+        NO_CONFUSABLE_PEERS,
+        SETTLED_LOCAL,
+        SETTLED_EXTREME,
+        INSUFFICIENT_ITEMS,
+    }
 
     data class Score(
         val mean: Double = 0.0,
         val variance: Double = COLD_START_VARIANCE,
     )
 
+    data class FocusedSessionContext(
+        val focusId: String,
+        val sessionRound: Int = 0,
+        val roundCap: Int = 0,
+        val minRoundsBeforeSettle: Int = 0,
+        val bypassSettlement: Boolean = false,
+        val sessionFacedIds: List<String> = emptyList(),
+    )
+
+    data class RankClusterRequest(
+        val itemIds: List<String>,
+        val scores: Map<String, Score>,
+        val orderings: List<List<List<String>>> = emptyList(),
+        val maxK: Int = MAX_K_DEFAULT,
+        val roundIndex: Int = 0,
+        val isPriorityScope: Boolean = false,
+        val forceRandomSeed: Boolean = false,
+        val unrestrictedRandomSeed: Boolean = false,
+        val minConfusability: Double = MIN_CONFUSABILITY,
+        val seedPool: List<String>? = null,
+        val excludedIds: List<String> = emptyList(),
+        val recentUncomparedIds: List<String> = emptyList(),
+        val focused: FocusedSessionContext? = null,
+    )
+
     data class SelectedCluster(
         val orderedIds: List<String>,
         val priorityIds: List<String>,
+        val settlementReason: FocusedSettlementReason? = null,
     )
 
     data class EpComponent(
@@ -98,35 +147,23 @@ object EpRankingEngine {
         return out
     }
 
-    fun selectClusterPrioritized(
-        scores: Map<String, Score>,
-        itemIds: List<String>,
-        maxK: Int = MAX_K_DEFAULT,
-        forceRandomSeed: Boolean = false,
-        seedPool: Collection<String>? = null,
+    fun focusedSafetyRoundCap(maxK: Int): Int =
+        rankingFocusedSafetyRoundCap(maxK.coerceAtLeast(0).toUInt()).toInt()
+
+    fun selectRankCluster(
+        request: RankClusterRequest,
         random: Random = Random.Default,
-        minConfusability: Double = MIN_CONFUSABILITY,
-        unrestrictedRandomSeed: Boolean = false,
     ): SelectedCluster {
-        if (itemIds.isEmpty()) return SelectedCluster(emptyList(), emptyList())
+        if (request.itemIds.isEmpty()) {
+            val reason = request.focused?.let { FocusedSettlementReason.INSUFFICIENT_ITEMS }
+            return SelectedCluster(emptyList(), emptyList(), reason)
+        }
         val seed = if (random === Random.Default) null else random.nextLong().toULong()
-        val selected =
-            rankingSelectClusterPrioritized(
-                scores = scores.mapValues { (_, score) -> score.toCore() },
-                itemIds = itemIds,
-                maxK = maxK.coerceAtLeast(MIN_K).toUInt(),
-                forceRandomSeed = forceRandomSeed,
-                seedPool = seedPool?.toList(),
-                options =
-                    ClusterSelectOptions(
-                        minConfusability = minConfusability,
-                        unrestrictedRandomSeed = unrestrictedRandomSeed,
-                    ),
-                seed = seed,
-            )
+        val selected = rankingSelectRankCluster(request = request.toFfi(), seed = seed)
         return SelectedCluster(
             orderedIds = selected.orderedIds,
             priorityIds = selected.priorityIds,
+            settlementReason = selected.settlementReason?.toKotlin(),
         )
     }
 
@@ -175,4 +212,42 @@ object EpRankingEngine {
     private fun Score.toCore(): CoreScore = CoreScore(mean = mean, variance = variance)
 
     private fun CoreScore.toScore(): Score = Score(mean = mean, variance = variance)
+
+    private fun FocusedSessionContext.toFfi(): FfiFocusedSessionContext =
+        FfiFocusedSessionContext(
+            focusId = focusId,
+            sessionRound = sessionRound.coerceAtLeast(0).toUInt(),
+            roundCap = roundCap.coerceAtLeast(0).toUInt(),
+            minRoundsBeforeSettle = minRoundsBeforeSettle.coerceAtLeast(0).toUInt(),
+            bypassSettlement = bypassSettlement,
+            sessionFacedIds = sessionFacedIds,
+        )
+
+    private fun RankClusterRequest.toFfi(): FfiRankClusterRequest =
+        FfiRankClusterRequest(
+            itemIds = itemIds,
+            scores = scores.mapValues { (_, score) -> score.toCore() },
+            orderings = orderings,
+            maxK = maxK.coerceAtLeast(MIN_K).toUInt(),
+            roundIndex = roundIndex.coerceAtLeast(0).toUInt(),
+            isPriorityScope = isPriorityScope,
+            forceRandomSeed = forceRandomSeed,
+            unrestrictedRandomSeed = unrestrictedRandomSeed,
+            minConfusability = minConfusability,
+            seedPool = seedPool,
+            excludedIds = excludedIds,
+            recentUncomparedIds = recentUncomparedIds,
+            focused = focused?.toFfi(),
+        )
+
+    private fun CoreFocusedSettlementReason.toKotlin(): FocusedSettlementReason =
+        when (this) {
+            CoreFocusedSettlementReason.SAFETY_CAP -> FocusedSettlementReason.SAFETY_CAP
+            CoreFocusedSettlementReason.NO_CONFUSABLE_PEERS ->
+                FocusedSettlementReason.NO_CONFUSABLE_PEERS
+            CoreFocusedSettlementReason.SETTLED_LOCAL -> FocusedSettlementReason.SETTLED_LOCAL
+            CoreFocusedSettlementReason.SETTLED_EXTREME -> FocusedSettlementReason.SETTLED_EXTREME
+            CoreFocusedSettlementReason.INSUFFICIENT_ITEMS ->
+                FocusedSettlementReason.INSUFFICIENT_ITEMS
+        }
 }

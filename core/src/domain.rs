@@ -58,8 +58,24 @@ pub fn compute_remaining_duration_secs(duration_secs: Option<i64>, progress: f64
     rem.clamp(0, dur)
 }
 
-/// Canonical focused-placement ranking round budget shared across Web and Android.
-pub const MAX_FOCUSED_ROUNDS: usize = 5;
+/// Additional round budget granted when extending a settled focused-placement session.
+pub const FOCUSED_REFINE_EXTENSION_ROUNDS: usize = 5;
+
+/// Minimum extra rounds before adaptive auto-settlement can re-engage after extending a session.
+pub const FOCUSED_REFINE_MIN_EXTRA_ROUNDS: usize = 2;
+
+/// Hard upper bound for user-extended custom focused-placement round caps.
+pub const MAX_FOCUSED_CUSTOM_ROUNDS: usize = 50;
+
+/// Canonical adaptive focused-placement safety round cap for a given comparison cluster width.
+#[must_use]
+pub const fn focused_safety_round_cap(max_k: usize) -> usize {
+    match max_k {
+        ..=2 => 14,
+        3 => 12,
+        _ => 10,
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]

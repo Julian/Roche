@@ -317,11 +317,14 @@ internal constructor(
                     preferredCollectionIdOrSlug = collectionIdOrSlug,
                     includeNeighbors = false,
                 )
+                ?.takeIf { it.isCompared }
                 ?.let { settlement ->
                     ProvisionalFocusRank(
                         rank = settlement.rank,
                         totalCount = settlement.totalCount,
                         tier = settlement.tier,
+                        comparedCount = settlement.comparedCount,
+                        isCompared = settlement.isCompared,
                     )
                 }
         }
@@ -1133,6 +1136,81 @@ internal constructor(
             deleteInTx = { dao.deleteComparisonById(it) },
         )
 
+    internal suspend fun loadRankCandidatePoolSnapshot(
+        collectionIdOrSlug: String,
+        focusEntryId: String? = null,
+        excludedSamplePadding: Int = 0,
+    ): RankCandidatePoolSnapshot? =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            resolveCollectionSpec(collectionIdOrSlug)?.let { spec ->
+                loadRankCandidatePoolSnapshot(
+                    dao = dao,
+                    spec = spec,
+                    epScoreCache = epScoreCache,
+                    focusEntryId = focusEntryId,
+                    excludedSamplePadding = excludedSamplePadding,
+                )
+            }
+        }
+
+    internal fun selectClusterIdsFromSnapshot(
+        snapshot: RankCandidatePoolSnapshot,
+        query: RankClusterQuery,
+    ): EpRankingEngine.SelectedCluster =
+        selectClusterIdsFromSnapshot(snapshot = snapshot, query = query, random = seeder.random)
+
+    internal suspend fun hydrateRankCandidates(
+        winningIds: List<String>,
+        priorityIds: List<String>,
+        scores: Map<String, EpRankingEngine.Score>,
+    ): List<RankClusterCandidate> =
+        withContext(dispatchers.default) {
+            hydrateRankCandidates(
+                dao = dao,
+                winningIds = winningIds,
+                priorityIds = priorityIds,
+                scores = scores,
+            )
+        }
+
+    suspend fun selectNextRankClusterWithReason(
+        collectionIdOrSlug: String,
+        focusEntryId: String? = null,
+        roundIndex: Int = 0,
+        forceRandomNext: Boolean = false,
+        maxK: Int = EpRankingEngine.MAX_K_DEFAULT,
+        excludedOpponentIds: Set<String> = emptySet(),
+        minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
+        unrestrictedRandomSeed: Boolean = false,
+        focused: FocusedRankSessionConfig = FocusedRankSessionConfig(),
+    ): RankClusterSelection =
+        withContext(dispatchers.default) {
+            ensureSystemSeeded()
+            val spec = resolveCollectionSpec(collectionIdOrSlug)
+            if (spec == null) {
+                RankClusterSelection(emptyList(), null)
+            } else {
+                selectNextRankClusterFromDao(
+                    dao = dao,
+                    spec = spec,
+                    epScoreCache = epScoreCache,
+                    query =
+                        RankClusterQuery(
+                            focusEntryId = focusEntryId,
+                            roundIndex = roundIndex,
+                            forceRandomNext = forceRandomNext,
+                            maxK = maxK,
+                            excludedOpponentIds = excludedOpponentIds,
+                            minConfusability = minConfusability,
+                            unrestrictedRandomSeed = unrestrictedRandomSeed,
+                            focused = focused,
+                        ),
+                    random = seeder.random,
+                )
+            }
+        }
+
     suspend fun selectNextRankCluster(
         collectionIdOrSlug: String,
         focusEntryId: String? = null,
@@ -1142,28 +1220,20 @@ internal constructor(
         excludedOpponentIds: Set<String> = emptySet(),
         minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
         unrestrictedRandomSeed: Boolean = false,
+        focused: FocusedRankSessionConfig = FocusedRankSessionConfig(),
     ): List<RankClusterCandidate> =
-        withContext(dispatchers.default) {
-            ensureSystemSeeded()
-            val spec = resolveCollectionSpec(collectionIdOrSlug)
-            if (spec == null) {
-                emptyList()
-            } else {
-                selectNextRankClusterFromDao(
-                    dao = dao,
-                    spec = spec,
-                    epScoreCache = epScoreCache,
-                    focusEntryId = focusEntryId,
-                    roundIndex = roundIndex,
-                    forceRandomNext = forceRandomNext,
-                    maxK = maxK,
-                    excludedOpponentIds = excludedOpponentIds,
-                    random = seeder.random,
-                    minConfusability = minConfusability,
-                    unrestrictedRandomSeed = unrestrictedRandomSeed,
-                )
-            }
-        }
+        selectNextRankClusterWithReason(
+                collectionIdOrSlug = collectionIdOrSlug,
+                focusEntryId = focusEntryId,
+                roundIndex = roundIndex,
+                forceRandomNext = forceRandomNext,
+                maxK = maxK,
+                excludedOpponentIds = excludedOpponentIds,
+                minConfusability = minConfusability,
+                unrestrictedRandomSeed = unrestrictedRandomSeed,
+                focused = focused,
+            )
+            .candidates
 
     suspend fun resolveCollectionRankMeta(
         collectionIdOrSlug: String,
@@ -1676,20 +1746,27 @@ internal suspend fun computeGlobalTiersFromScores(
     )
 }
 
-internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): RankClusterCandidate =
+internal fun CatalogEntryItem.toRankCandidate(
+    score: EpRankingEngine.Score,
+    selectionPriority: Int = 0,
+): RankClusterCandidate =
     RankClusterCandidate(
-        entryId = entry.id,
-        title = entry.title,
-        subtitle = entry.subtitleLine,
-        thumbnailUrl = entry.thumbnailUrl,
-        mean = mean,
-        variance = variance,
+        entryId = id,
+        title = title,
+        subtitle = subtitleLine,
+        thumbnailUrl = thumbnailUrl,
+        mean = score.mean,
+        variance = score.variance,
         selectionPriority = selectionPriority,
         musicLaunchSnapshot =
-            entry
-                .takeIf { it.kind == EntryKind.ALBUM || it.kind == EntryKind.SONG }
-                ?.toMusicLaunchSnapshot(),
-        url = entry.url,
+            takeIf { kind == EntryKind.ALBUM || kind == EntryKind.SONG }?.toMusicLaunchSnapshot(),
+        url = url,
+    )
+
+internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): RankClusterCandidate =
+    entry.toRankCandidate(
+        score = EpRankingEngine.Score(mean = mean, variance = variance),
+        selectionPriority = selectionPriority,
     )
 
 private const val WANT_SLUG_PREFIX = "want:"

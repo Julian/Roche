@@ -70,7 +70,7 @@ class EpRankingEngineTest {
     }
 
     @Test
-    fun `selectClusterPrioritized terminates focused ranking when seed has no confusable neighbors`() {
+    fun `selectRankCluster terminates focused ranking when seed has no confusable neighbors`() {
         val items = listOf("a", "b", "c")
         val scores =
             mapOf(
@@ -78,17 +78,25 @@ class EpRankingEngineTest {
                 "b" to EpRankingEngine.Score(mean = 0.0, variance = 0.1),
                 "c" to EpRankingEngine.Score(mean = -5.0, variance = 0.1),
             )
-        val cluster =
-            EpRankingEngine.selectClusterPrioritized(
-                    scores = scores,
-                    itemIds = items,
-                    maxK = 5,
-                    forceRandomSeed = false,
-                    seedPool = listOf("a"),
-                    random = Random(42),
-                )
-                .orderedIds
-        assertEquals(listOf("a"), cluster)
+        val sel =
+            EpRankingEngine.selectRankCluster(
+                request =
+                    EpRankingEngine.RankClusterRequest(
+                        itemIds = items,
+                        scores = scores,
+                        maxK = 5,
+                        focused = EpRankingEngine.FocusedSessionContext(focusId = "a"),
+                    ),
+                random = Random(42),
+            )
+        assertTrue(sel.orderedIds.isEmpty())
+        assertEquals(
+            EpRankingEngine.FocusedSettlementReason.NO_CONFUSABLE_PEERS,
+            sel.settlementReason,
+        )
+        assertEquals(14, EpRankingEngine.focusedSafetyRoundCap(2))
+        assertEquals(12, EpRankingEngine.focusedSafetyRoundCap(3))
+        assertEquals(10, EpRankingEngine.focusedSafetyRoundCap(5))
     }
 
     @Test
@@ -103,7 +111,7 @@ class EpRankingEngineTest {
     }
 
     @Test
-    fun `selectClusterPrioritized preserves focus seed and descending confusability order`() {
+    fun `selectRankCluster preserves focus seed and descending confusability order`() {
         val items = listOf("focus", "hi", "near1", "near2", "far")
         val scores =
             mapOf(
@@ -114,14 +122,17 @@ class EpRankingEngineTest {
                 "far" to EpRankingEngine.Score(mean = 0.3, variance = 0.2),
             )
         val sel =
-            EpRankingEngine.selectClusterPrioritized(
-                scores = scores,
-                itemIds = items,
-                maxK = 5,
-                forceRandomSeed = false,
-                seedPool = listOf("focus"),
+            EpRankingEngine.selectRankCluster(
+                request =
+                    EpRankingEngine.RankClusterRequest(
+                        itemIds = items,
+                        scores = scores,
+                        maxK = 5,
+                        focused = EpRankingEngine.FocusedSessionContext(focusId = "focus"),
+                    ),
                 random = Random(7),
             )
+        assertEquals(null, sel.settlementReason)
         assertEquals("hi", sel.orderedIds.first())
         assertEquals("focus", sel.orderedIds.last())
         assertEquals("focus", sel.priorityIds[0])
@@ -130,7 +141,7 @@ class EpRankingEngineTest {
     }
 
     @Test
-    fun `selectClusterPrioritized forceRandomSeed explores beyond k2`() {
+    fun `selectRankCluster forceRandomSeed explores beyond k2`() {
         val items = (0 until 6).map { "i$it" }
         val scores =
             items.withIndex().associate { (idx, id) ->
@@ -140,12 +151,14 @@ class EpRankingEngineTest {
         val seenSeeds = HashSet<String>()
         repeat(80) {
             val sel =
-                EpRankingEngine.selectClusterPrioritized(
-                    scores = scores,
-                    itemIds = items,
-                    maxK = 2,
-                    forceRandomSeed = true,
-                    seedPool = null,
+                EpRankingEngine.selectRankCluster(
+                    request =
+                        EpRankingEngine.RankClusterRequest(
+                            itemIds = items,
+                            scores = scores,
+                            maxK = 2,
+                            forceRandomSeed = true,
+                        ),
                     random = random,
                 )
             assertEquals(2, sel.orderedIds.size)

@@ -39,9 +39,9 @@ pub use self::{
     },
     catalog::{
         CatalogService, ClusterSelectFilter, EntryListAppearance, EntryQueueToggleOutcome,
-        EpScoreCache, QuickLogInput, QuickLogOutcome, RankSessionRequest, RankedCollectionFilter,
-        RankedCollectionView, RankedEntryRow, ResolveAddListEntryOutcome, SongDedupGroupOutcome,
-        SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
+        EpScoreCache, QuickLogInput, QuickLogOutcome, RankSessionRequest, RankSessionSelection,
+        RankedCollectionFilter, RankedCollectionView, RankedEntryRow, ResolveAddListEntryOutcome,
+        SongDedupGroupOutcome, SongDedupMemberSummary, SongDedupProgress, SongDeduplicationOptions,
         SongDeduplicationReport, SongMatchReason, UpdateEntryPatch, WantQueueSort,
     },
     dearrow::{DeArrowBrandingResponse, DeArrowCache, DeArrowService},

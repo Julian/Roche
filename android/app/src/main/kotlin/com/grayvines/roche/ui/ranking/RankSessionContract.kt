@@ -1,11 +1,10 @@
 package com.grayvines.roche.ui.ranking
 
+import com.grayvines.roche.data.catalog.FocusedRankSessionConfig
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
-
-internal const val MAX_FOCUSED_RANK_ROUNDS = 5
 
 data class RankRoundUndoStep(
     val comparisonId: String,
@@ -15,6 +14,8 @@ data class RankRoundUndoStep(
     val previousExcludedOpponents: Set<String> = emptySet(),
     val previousTargetClusterSize: Int = EpRankingEngine.MAX_K_DEFAULT,
     val previousLoadedMaxK: Int = EpRankingEngine.MAX_K_DEFAULT,
+    val previousRoundCap: Int = 0,
+    val previousMinRoundsBeforeSettle: Int = 0,
 )
 
 data class ActiveRankSessionUiState(
@@ -23,7 +24,8 @@ data class ActiveRankSessionUiState(
     val scopeCollectionId: String? = null,
     val focusEntryId: String? = null,
     val roundIndex: Int = 0,
-    val roundCap: Int = MAX_FOCUSED_RANK_ROUNDS,
+    val roundCap: Int = 0,
+    val minRoundsBeforeSettle: Int = 0,
     val skipCount: Int = 0,
     val targetClusterSize: Int = EpRankingEngine.MAX_K_DEFAULT,
     val loadedMaxK: Int = targetClusterSize,
@@ -42,6 +44,39 @@ data class ActiveRankSessionUiState(
 
 internal fun ActiveRankSessionUiState.maxSelectableClusterSize(): Int =
     collectionMemberCount.coerceAtLeast(cluster.size).coerceAtMost(EpRankingEngine.MAX_K_DEFAULT)
+
+internal fun ActiveRankSessionUiState.sessionFacedIds(): List<String> {
+    val focus = focusEntryId ?: return emptyList()
+    val faced = LinkedHashSet<String>()
+    for (clusterIds in judgedClusters) {
+        for (id in clusterIds) {
+            if (id != focus) faced.add(id)
+        }
+    }
+    return faced.toList()
+}
+
+internal fun ActiveRankSessionUiState.toFocusedRankConfig(
+    bypassSettlement: Boolean = false
+): FocusedRankSessionConfig =
+    FocusedRankSessionConfig(
+        roundCap = roundCap,
+        minRoundsBeforeSettle = minRoundsBeforeSettle,
+        bypassSettlement = bypassSettlement,
+        sessionFacedIds = sessionFacedIds(),
+    )
+
+internal fun ActiveRankSessionUiState.resolvedResizedRoundCap(newClusterSize: Int): Int {
+    val targetDefault = EpRankingEngine.focusedSafetyRoundCap(newClusterSize)
+    val isOnDefaultCap =
+        minRoundsBeforeSettle == 0 &&
+            (roundCap == 0 || roundCap == EpRankingEngine.focusedSafetyRoundCap(targetClusterSize))
+    return if (isOnDefaultCap) {
+        maxOf(roundIndex + 1, targetDefault)
+    } else {
+        maxOf(roundCap, targetDefault)
+    }
+}
 
 sealed interface RankSessionAction {
     data object Close : RankSessionAction

@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -391,7 +389,7 @@ private fun ClusterRankBoardScrollArea(
                 .padding(horizontal = horizontalPad, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ClusterRankProgressAndHint(session = session)
+        ClusterRankHint(canExclude = board.size > EpRankingEngine.MIN_K)
         if (maxSelectableK > EpRankingEngine.MIN_K) {
             ClusterSizeSelectorRow(
                 activeSize =
@@ -536,6 +534,21 @@ private fun applyClusterSizeSelection(
     }
 }
 
+internal fun clusterSizeCountNote(
+    comparingCount: Int,
+    totalLoadedCount: Int,
+    activeSize: Int,
+    manualExcludedCount: Int,
+): String {
+    val denominator =
+        maxOf(comparingCount + manualExcludedCount, minOf(activeSize, totalLoadedCount))
+    return when {
+        comparingCount >= totalLoadedCount -> "$comparingCount items"
+        manualExcludedCount > 0 -> "$comparingCount of $denominator ($manualExcludedCount excluded)"
+        else -> "$comparingCount of $totalLoadedCount shown"
+    }
+}
+
 @Composable
 private fun ClusterSizeSelectorRow(
     activeSize: Int,
@@ -544,16 +557,13 @@ private fun ClusterSizeSelectorRow(
     onSelectSize: (Int) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val comparingCount = board.size
-    val totalLoadedCount = board.totalCandidateCount
-    val manualExcludedCount = board.manuallyExcludedIds.size
     val countNote =
-        when {
-            comparingCount >= totalLoadedCount -> "$comparingCount items"
-            manualExcludedCount > 0 ->
-                "$comparingCount of $totalLoadedCount ($manualExcludedCount excluded)"
-            else -> "$comparingCount of $totalLoadedCount shown"
-        }
+        clusterSizeCountNote(
+            comparingCount = board.size,
+            totalLoadedCount = board.totalCandidateCount,
+            activeSize = activeSize,
+            manualExcludedCount = board.manuallyExcludedIds.size,
+        )
     FlowRow(
         modifier = Modifier.fillMaxWidth().testTag("rank_size_selector"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -786,6 +796,30 @@ private fun ExcludedCandidateChip(
     }
 }
 
+internal fun rankHeaderActionLabel(session: ActiveRankSessionUiState): String =
+    if (session.focusEntryId != null && session.roundIndex > 0) "Stop Placing" else "Done"
+
+internal fun rankRoundKickerLabel(session: ActiveRankSessionUiState): String =
+    "Round ${session.roundIndex + 1}"
+
+internal fun provisionalRankSummaryText(provisional: ProvisionalFocusRank): String =
+    if (provisional.comparedCount < provisional.totalCount) {
+        "~#${provisional.rank} of ${provisional.comparedCount} ranked"
+    } else {
+        "~#${provisional.rank} of ${provisional.totalCount}"
+    }
+
+internal fun provisionalRankAccessibilityText(provisional: ProvisionalFocusRank): String {
+    val scopePart =
+        if (provisional.comparedCount < provisional.totalCount) {
+            "${provisional.comparedCount} ranked"
+        } else {
+            "${provisional.totalCount}"
+        }
+    val tierPart = provisional.tier?.let { ", Tier $it" }.orEmpty()
+    return "Provisional rank about ${provisional.rank} of $scopePart$tierPart"
+}
+
 @Composable
 private fun ClusterRankHeader(
     session: ActiveRankSessionUiState,
@@ -800,8 +834,7 @@ private fun ClusterRankHeader(
         } else {
             "Order best to worst"
         }
-    val doneLabel =
-        if (session.focusEntryId != null && session.roundIndex > 0) "Done Placing" else "Done"
+    val doneLabel = rankHeaderActionLabel(session)
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -850,16 +883,19 @@ private fun ClusterRankHeader(
 @Composable
 private fun ProvisionalRankBadgeRow(provisional: ProvisionalFocusRank) {
     val colors = LocalRocheColors.current
+    val accessibilityLabel = remember(provisional) { provisionalRankAccessibilityText(provisional) }
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.testTag("rank_provisional_badge"),
+        modifier =
+            Modifier.semantics(mergeDescendants = true) { contentDescription = accessibilityLabel }
+                .testTag("rank_provisional_badge"),
     ) {
         Text(
-            text = "Provisional #${provisional.rank} of ${provisional.totalCount}",
-            color = colors.textSecondary,
+            text = provisionalRankSummaryText(provisional),
+            color = colors.textMuted,
             fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
         )
         if (provisional.tier != null) {
             TierBadgePill(tier = provisional.tier)
@@ -870,18 +906,15 @@ private fun ProvisionalRankBadgeRow(provisional: ProvisionalFocusRank) {
 @Composable
 private fun ClusterRankKickerRow(session: ActiveRankSessionUiState) {
     val colors = LocalRocheColors.current
+    val cleanTitle =
+        remember(session.collectionTitle) { stripInlineMathDelimiters(session.collectionTitle) }
     val kicker =
         if (session.scopeCollectionId != null) {
-            "PRIORITIZE · ${session.collectionTitle.uppercase()}"
+            "PRIORITIZE · ${cleanTitle.uppercase()}"
         } else {
-            session.collectionTitle.uppercase()
+            cleanTitle.uppercase()
         }
-    val roundLabel =
-        if (session.focusEntryId != null) {
-            "Round ${session.roundIndex + 1} of ${session.roundCap}"
-        } else {
-            "Round ${session.roundIndex + 1}"
-        }
+    val roundLabel = rankRoundKickerLabel(session)
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -899,13 +932,13 @@ private fun ClusterRankKickerRow(session: ActiveRankSessionUiState) {
         Box(
             modifier =
                 Modifier.clip(RocheShapes.Pill)
-                    .background(colors.background)
-                    .border(1.dp, colors.border, RocheShapes.Pill)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .background(colors.background.copy(alpha = 0.6f))
+                    .border(1.dp, colors.border.copy(alpha = 0.65f), RocheShapes.Pill)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
         ) {
             Text(
                 text = roundLabel,
-                color = colors.textSecondary,
+                color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
             )
@@ -914,26 +947,16 @@ private fun ClusterRankKickerRow(session: ActiveRankSessionUiState) {
 }
 
 @Composable
-private fun ClusterRankProgressAndHint(session: ActiveRankSessionUiState) {
+private fun ClusterRankHint(canExclude: Boolean) {
     val colors = LocalRocheColors.current
-    if (session.focusEntryId != null) {
-        val cap = session.roundCap.coerceAtLeast(1)
-        val fraction = ((session.roundIndex + 1).toFloat() / cap.toFloat()).coerceIn(0.15f, 1f)
-        Box(
-            modifier =
-                Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(colors.border)
-        ) {
-            Box(
-                modifier =
-                    Modifier.fillMaxWidth(fraction)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(colors.accentBlue)
-            )
+    val hintText =
+        if (canExclude) {
+            "Drag cards to reorder — drop onto another card to tie, or tap × to exclude."
+        } else {
+            "Drag cards to reorder — drop onto another card to tie."
         }
-    }
     Text(
-        text = "Drag cards to reorder — drop onto another card to tie, or tap × to exclude.",
+        text = hintText,
         color = colors.textMuted,
         fontSize = 12.5.sp,
     )
@@ -1012,6 +1035,7 @@ private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics {
                     selected = active
+                    contentDescription = if (active) "Untie all items" else "Tie all items"
                     stateDescription = if (active) "Active" else "Off"
                 }
                 .testTag("rank_tie_all_btn"),
@@ -1030,6 +1054,7 @@ private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
                 color = if (active) colors.accentEcru else colors.textSecondary,
                 fontSize = 12.sp,
                 maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }

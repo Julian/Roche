@@ -420,3 +420,89 @@ pub(super) fn cody_erfc(x: f64) -> f64 {
 
     if x < 0.0 { 2.0 - res } else { res }
 }
+
+/// Acklam's rational approximation for the inverse standard normal CDF `Phi^{-1}(p)`.
+///
+/// Relative error is `< 1.15e-9` across `(0, 1)`. Non-finite inputs return `0.0` and extreme
+/// probabilities are clamped to `[1e-12, 1 - 1e-12]` so results are always finite.
+#[must_use]
+pub(super) fn inv_norm(p: f64) -> f64 {
+    const P_LOW: f64 = 0.02425;
+    const P_HIGH: f64 = 1.0 - P_LOW;
+    const A: [f64; 6] = [
+        -3.969_683_028_665_376e+01,
+        2.209_460_984_245_205e+02,
+        -2.759_285_104_469_687e+02,
+        1.383_577_518_672_69e2,
+        -3.066_479_806_614_716e+01,
+        2.506_628_277_459_239e+00,
+    ];
+    const B: [f64; 5] = [
+        -5.447_609_879_822_406e+01,
+        1.615_858_368_580_409e+02,
+        -1.556_989_798_598_866e+02,
+        6.680_131_188_771_972e+01,
+        -1.328_068_155_288_572e+01,
+    ];
+    const C: [f64; 6] = [
+        -7.784_894_002_430_293e-03,
+        -3.223_964_580_411_365e-01,
+        -2.400_758_277_161_838e+00,
+        -2.549_732_539_343_734e+00,
+        4.374_664_141_464_968e+00,
+        2.938_163_982_698_783e+00,
+    ];
+    const D: [f64; 4] = [
+        7.784_695_709_041_462e-03,
+        3.224_671_290_700_398e-01,
+        2.445_134_137_142_996e+00,
+        3.754_408_661_907_416e+00,
+    ];
+
+    if !p.is_finite() {
+        return 0.0;
+    }
+    let pc = p.clamp(1e-12, 1.0 - 1e-12);
+    if pc < P_LOW {
+        let q = (-2.0 * pc.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if pc <= P_HIGH {
+        let q = pc - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - pc).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inv_norm_inverts_normal_cdf_and_handles_edges() {
+        assert!((inv_norm(0.5) - 0.0).abs() <= 1e-15);
+        assert!((inv_norm(f64::NAN) - 0.0).abs() <= 1e-15);
+        assert!(inv_norm(0.0).is_finite() && inv_norm(0.0) < -5.0);
+        assert!(inv_norm(1.0).is_finite() && inv_norm(1.0) > 5.0);
+
+        for k in 1..100 {
+            let p = f64::from(k) / 100.0;
+            let z = inv_norm(p);
+            let cdf = 0.5 * cody_erfc(-z / SQRT2);
+            assert!((cdf - p).abs() < 1e-8, "p={p} z={z} cdf={cdf}");
+            let z_sym = inv_norm(1.0 - p);
+            assert!((z + z_sym).abs() < 1e-8, "asymmetry at p={p}: {z} vs {z_sym}");
+        }
+        // Extreme tails.
+        for p in [0.001, 0.01, 0.02425, 0.97575, 0.99, 0.999] {
+            let z = inv_norm(p);
+            let cdf = 0.5 * cody_erfc(-z / SQRT2);
+            assert!((cdf - p).abs() < 1e-8, "tail p={p} z={z} cdf={cdf}");
+        }
+    }
+}

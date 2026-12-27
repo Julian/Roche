@@ -51,6 +51,18 @@ interface ListStatusDao {
     // --- Dynamic Kind List Queries ---
 
     @Query(
+        "SELECT e.id FROM entries e " +
+            "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
+            "AND $LIST_STATUS_FILTER_PREDICATE " +
+            "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC"
+    )
+    suspend fun getKindEntryIdsByStatus(
+        kind: String,
+        statusMode: String,
+        comparedJson: String?,
+    ): List<String>
+
+    @Query(
         "SELECT e.* FROM entries e " +
             "WHERE e.kind = :kind AND $ACTIVE_ENTRY_WHERE " +
             "AND $LIST_STATUS_FILTER_PREDICATE " +
@@ -203,6 +215,20 @@ interface ListStatusDao {
     suspend fun getAllKindsConsumedThumbs(limitPerKind: Int): List<EntryThumbnailRow>
 
     // --- Manual / Generator Collection Queries ---
+
+    @Query(
+        "SELECT e.id FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :collectionId " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "AND $LIST_STATUS_FILTER_PREDICATE " +
+            "ORDER BY ce.addedAt DESC, ce.entryId DESC"
+    )
+    suspend fun getColMemberIdsByStatus(
+        collectionId: String,
+        statusMode: String,
+        comparedJson: String?,
+    ): List<String>
 
     @Query(
         "SELECT e.*, ce.addedAt AS addedAt FROM collection_entries ce " +

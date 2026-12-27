@@ -415,12 +415,12 @@ pub(super) struct RankArgs {
     /// Rank the want-queue priority order for `target`
     #[arg(long)]
     pub(super) want: bool,
-    /// Maximum cluster size per round (2..=5)
+    /// Maximum cluster size per round (2..=9)
     #[arg(short = 'k', long = "max-k", default_value_t = 5)]
     pub(super) max_k: usize,
-    /// Maximum comparison rounds in this session
-    #[arg(short = 'n', long = "max-iters", default_value_t = 50)]
-    pub(super) max_iters: usize,
+    /// Maximum comparison rounds in this session (defaults to 50, or adaptive safety cap in `--focus` mode)
+    #[arg(short = 'n', long = "max-iters")]
+    pub(super) max_iters: Option<usize>,
     /// Seed clusters around a specific item (title, UUID, or external ID) until settled
     #[arg(long)]
     pub(super) focus: Option<String>,

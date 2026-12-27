@@ -538,7 +538,7 @@ pub(super) async fn run_log_entry_cmd(
                 target: list_slug,
                 want: false,
                 max_k: 5,
-                max_iters: 25,
+                max_iters: None,
                 focus: Some(logged.entry.id.clone()),
                 recent: None,
                 by: None,

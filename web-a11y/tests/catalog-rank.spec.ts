@@ -137,6 +137,15 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await page.keyboard.press('+');
     await expect(page.locator('.js-rank-card')).toHaveCount(4);
 
+    // Skipping when all items in the list are already shown stays on the board without falsely settling
+    await page.locator('#rank-skip-form button[type="submit"]').click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+    await expect(page.locator('.settled-card')).toHaveCount(0);
+    await expect(page.locator('#roche-toast-region')).toContainText(
+      'All items are shown — lower Compare size to swap items',
+    );
+    await page.locator('#roche-toast-region .roche-toast-close').first().click();
+
     // Submit the comparison, verify Undo banner, then verify RankedTable renders numeric ScoreMark values cleanly
     const [submitResp] = await Promise.all([
       page.waitForResponse(
@@ -159,6 +168,283 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     }
     await assertNoHorizontalOverflow(page, '/lists/design-classics (ranked with ScoreMark)');
     await assertAccessible(page, '/lists/design-classics (ranked with ScoreMark)');
+
+    // 3b. Focused ranking board (k=2 on the #1 tied book so Round 2 stays deterministically active):
+    //     Placing badge, de-emphasized round badge, quiet provisional rank, "Stop Placing" preserving Undo,
+    //     and "Keep Refining" with min_rounds + max_rounds and clean covered/skip/random params
+    const topRankedHref = await page
+      .locator('table.ranked tbody tr')
+      .first()
+      .locator('a[href^="/entries/"]')
+      .first()
+      .getAttribute('href');
+    expect(topRankedHref).toBeTruthy();
+    const focusEntryId = topRankedHref!.replace(/^\/entries\//, '').split('?')[0]!;
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/rank/design-classics?focus=${encodeURIComponent(focusEntryId)}&k=2`,
+      '/rank/design-classics',
+    );
+    await expect(page.locator('.js-rank-card')).toHaveCount(2);
+    await expect(page.locator('.js-rank-card .badge', { hasText: 'Placing' })).toHaveCount(1);
+    const roundBadge = page.locator('.rank-round-badge');
+    await expect(roundBadge).toHaveText('Round 1');
+    await expect(roundBadge).not.toContainText('of ');
+    await expect(page.locator('.rank-provisional')).toContainText(/Provisional ~#\d+ of \d+/);
+    await assertNoHorizontalOverflow(page, '/rank/design-classics (focused round 1)');
+    await assertAccessible(page, '/rank/design-classics (focused round 1)');
+
+    // Tie the pair in Round 1 so the focused item keeps a confusable neighbor for Round 2
+    await page.locator('.js-rank-card').nth(1).locator('.js-card-tie').click();
+    const [focusSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(focusSubmitResp.status()).toBe(201);
+    await expect(roundBadge).toHaveText('Round 2');
+    const stopPlacingLink = page.locator('.rank-rail a', { hasText: 'Stop Placing' });
+    await expect(stopPlacingLink).toBeVisible();
+    await expect(page.locator('.rank-rail a', { hasText: 'Done Placing' })).toHaveCount(0);
+    await stopPlacingLink.click();
+
+    await expect(page.locator('.settled-card')).toBeVisible();
+    await expect(page.locator('.undo-banner')).toBeVisible();
+    await expect(roundBadge).toHaveText('1 round');
+    await expect(page.locator('.settled-card')).toContainText('after 1 comparison round.');
+    const keepRefiningLink = page.locator('.settled-card a', { hasText: 'Keep Refining' });
+    await expect(keepRefiningLink).toBeVisible();
+    const keepRefiningHref = await keepRefiningLink.getAttribute('href');
+    expect(keepRefiningHref).toContain('min_rounds=3');
+    expect(keepRefiningHref).toContain('max_rounds=6');
+    expect(keepRefiningHref).not.toContain('covered=');
+    expect(keepRefiningHref).not.toContain('skip=');
+    expect(keepRefiningHref).not.toContain('random=');
+    await assertNoHorizontalOverflow(page, '/rank/design-classics (focused settled)');
+    await assertAccessible(page, '/rank/design-classics (focused settled)');
+
+    // Clicking "Keep Refining" resumes active comparison rounds instead of re-settling
+    await keepRefiningLink.click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(2);
+    await expect(roundBadge).toHaveText('Round 2');
+
+    // 3c. Focused "Keep Refining" at default k on the 4-item list stays active across refinement rounds
+    await page.evaluate(() => {
+      document.cookie = 'roche_rank_k=5; Path=/; Max-Age=31536000; SameSite=Lax';
+    });
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/rank/design-classics?focus=${encodeURIComponent(focusEntryId)}`,
+      '/rank/design-classics',
+    );
+    await expect(page.locator('.js-rank-card').nth(1)).toBeVisible();
+    const tieAllBtn = page.locator('.rank-actions button', { hasText: 'Tie All' });
+    await expect(tieAllBtn).toHaveAttribute('aria-pressed', 'false');
+    await tieAllBtn.click();
+    await expect(tieAllBtn).toHaveAttribute('aria-pressed', 'true');
+    const [defaultKSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          r.url().includes('/session') &&
+          r.url().includes('round=1'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(defaultKSubmitResp.status()).toBe(201);
+    await expect(page.locator('.undo-banner')).toBeVisible();
+    await expect(page.locator('.settled-card, .rank-rail a:has-text("Stop Placing")')).toBeVisible();
+    if ((await page.locator('.settled-card').count()) === 0) {
+      await page.locator('.rank-rail a', { hasText: 'Stop Placing' }).click();
+    }
+    await expect(page.locator('.settled-card')).toBeVisible();
+    await expect(page.locator('.undo-banner')).toBeVisible();
+    await page.locator('.settled-card a', { hasText: 'Keep Refining' }).click();
+    await expect(page.locator('.settled-card')).toHaveCount(0);
+    await expect(page.locator('.js-rank-card').nth(1)).toBeVisible();
+    await expect(roundBadge).toHaveText('Round 2');
+    await page.locator('.rank-actions button', { hasText: 'Tie All' }).click();
+    const [refineRoundSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(refineRoundSubmitResp.status()).toBe(201);
+    await expect(page.locator('.settled-card')).toHaveCount(0);
+    await expect(page.locator('.js-rank-card').nth(1)).toBeVisible();
+    await expect(roundBadge).toHaveText('Round 3');
+    await page.locator('.rank-rail a', { hasText: 'Stop Placing' }).click();
+    await expect(page.locator('.settled-card')).toBeVisible();
+    await expect(page.locator('.undo-banner')).toBeVisible();
+    await expect(roundBadge).toHaveText('2 rounds');
+    await expect(page.locator('.settled-card')).toContainText('after 2 comparison rounds.');
+
+    // 3d. Manual exclude (`×`) + Submit preserves Compare size (k=4) instead of shrinking to 3
+    await gotoAndAssertOk(page, baseUrl, '/rank/design-classics?k=4', '/rank/design-classics');
+    await expect(page.locator('.js-rank-card').nth(2)).toBeVisible();
+    const initialCardsBeforeExclude = await page.locator('.js-rank-card').count();
+    await page.locator('.js-rank-card').last().locator('.js-card-exclude').click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(initialCardsBeforeExclude - 1);
+    await expect(page.locator('.js-rank-size-opt[data-rank-k="4"]')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await expect(page.locator('.js-rank-size-note')).toContainText('(1 excluded)');
+    const [excludeSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(excludeSubmitResp.status()).toBe(201);
+    const excludeSubmitPayload = excludeSubmitResp.request().postDataJSON() as { k?: number } | null;
+    expect(excludeSubmitPayload?.k).toBe(4);
+    await expect(page.locator('.js-rank-card').nth(1)).toBeVisible();
+    await expect(page.locator('.js-rank-size-opt[data-rank-k="4"]')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    expect(new URL(page.url()).searchParams.get('k')).toBe('4');
+    expect(await page.evaluate(() => document.cookie)).toContain('roche_rank_k=4');
+
+    // 3e & 3f. Dedicated fresh 7-book list for deterministic Stop Placing k-preservation and
+    //          well-calibrated unfocused Keep Comparing (random=1 -> submit clears random)
+    const sessionAuthResp = await page.request.get(`${baseUrl}/api/v1/auth/session`);
+    expect(sessionAuthResp.ok()).toBe(true);
+    const sessionAuthJson = (await sessionAuthResp.json()) as { csrf_token?: string };
+    expect(sessionAuthJson.csrf_token).toBeTruthy();
+    const csrfHeaders = { 'X-Roche-Csrf': sessionAuthJson.csrf_token! };
+
+    const createCalListResp = await page.request.post(`${baseUrl}/api/v1/catalog/lists`, {
+      headers: csrfHeaders,
+      data: { title: 'Calibration Smoke List' },
+    });
+    expect(createCalListResp.ok()).toBe(true);
+    const calListJson = (await createCalListResp.json()) as { slug?: string | null; id: string };
+    const calSlug = calListJson.slug || calListJson.id;
+    const calIds: string[] = [];
+    for (const title of [
+      'Calibration Book Alpha',
+      'Calibration Book Beta',
+      'Calibration Book Gamma',
+      'Calibration Book Delta',
+      'Calibration Book Epsilon',
+      'Calibration Book Zeta',
+      'Calibration Book Eta',
+    ]) {
+      const addResp = await page.request.post(
+        `${baseUrl}/api/v1/catalog/lists/${encodeURIComponent(calSlug)}/entries/resolve`,
+        {
+          headers: csrfHeaders,
+          data: { title_or_id: title, kind: 'book' },
+        },
+      );
+      expect(addResp.ok()).toBe(true);
+      const addJson = (await addResp.json()) as { entry: { id: string } };
+      calIds.push(addJson.entry.id);
+    }
+
+    // Seed the 6 peer books as compared anchors (tied) so focused placement of Alpha at k=4
+    // deals 3 peers in Round 1 and the remaining 3 peers in Round 2 (guaranteed active Round 2).
+    const seedPeersResp = await page.request.post(
+      `${baseUrl}/api/v1/catalog/rank/${encodeURIComponent(calSlug)}/submit`,
+      {
+        headers: csrfHeaders,
+        data: { ordering: [calIds.slice(1)], want: false, k: 4 },
+      },
+    );
+    expect(seedPeersResp.status()).toBe(201);
+
+    // 3e. Focused in-memory Compare size shrink (`k=4 -> Compare 2`) is preserved across
+    //     `Stop Placing -> Keep Refining` instead of snapping back to URL `k=4`
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/rank/${encodeURIComponent(calSlug)}?focus=${encodeURIComponent(calIds[0]!)}&k=4`,
+      `/rank/${encodeURIComponent(calSlug)}`,
+    );
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+    await page.locator('.rank-actions button', { hasText: 'Tie All' }).click();
+    const [shrinkFocusSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          r.url().includes('/session') &&
+          r.url().includes('round=1'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(shrinkFocusSubmitResp.status()).toBe(201);
+    await expect(roundBadge).toHaveText('Round 2');
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+    expect(new URL(page.url()).searchParams.get('k')).toBe('4');
+    await page.locator('.js-rank-size-opt[data-rank-k="2"]').click();
+    await expect(page.locator('.js-rank-card')).toHaveCount(2);
+    // URL still has k=4 during in-memory shrink; Stop Placing must emit k=2
+    expect(new URL(page.url()).searchParams.get('k')).toBe('4');
+    const shrinkStopPlacing = page.locator('.rank-rail a', { hasText: 'Stop Placing' });
+    await expect(shrinkStopPlacing).toHaveAttribute('href', /[?&]k=2(?:&|$)/);
+    await shrinkStopPlacing.click();
+    await expect(page.locator('.settled-card')).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('k')).toBe('2');
+    await page.locator('.settled-card a', { hasText: 'Keep Refining' }).click();
+    await expect(page.locator('.settled-card')).toHaveCount(0);
+    await expect(page.locator('.js-rank-card')).toHaveCount(2);
+    await expect(page.locator('.js-rank-size-opt[data-rank-k="2"]')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    expect(new URL(page.url()).searchParams.get('k')).toBe('2');
+
+    // 3f. Well-calibrated settled unfocused list: `Keep Comparing` (`random=1`) deals a board
+    //     instead of bouncing back to settled, and submitting drops `random` from the URL
+    const strictOrdering = calIds.map((id) => [id]);
+    for (let i = 0; i < 16; i++) {
+      const calResp = await page.request.post(
+        `${baseUrl}/api/v1/catalog/rank/${encodeURIComponent(calSlug)}/submit`,
+        {
+          headers: csrfHeaders,
+          data: { ordering: strictOrdering, want: false, k: 4 },
+        },
+      );
+      expect(calResp.status()).toBe(201);
+    }
+
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/rank/${encodeURIComponent(calSlug)}?k=4`,
+      `/rank/${encodeURIComponent(calSlug)}`,
+    );
+    await expect(page.locator('.settled-card')).toBeVisible();
+    await expect(page.locator('.settled-card')).toContainText('Rankings are well-calibrated.');
+    const keepComparingLink = page.locator('.settled-card a', { hasText: 'Keep Comparing' });
+    await expect(keepComparingLink).toBeVisible();
+    await expect(keepComparingLink).toHaveAttribute('href', /[?&]random=1(?:&|$)/);
+    await keepComparingLink.click();
+
+    await expect(page.locator('.settled-card')).toHaveCount(0);
+    await expect(page.locator('.js-rank-card')).toHaveCount(4);
+    expect(new URL(page.url()).searchParams.get('random')).toBe('1');
+    const [keepComparingSubmitResp] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
+      ),
+      page.locator('.rank-actions button.btn-primary').click(),
+    ]);
+    expect(keepComparingSubmitResp.status()).toBe(201);
+    await expect(page.locator('.undo-banner')).toBeVisible();
+    expect(new URL(page.url()).searchParams.has('random')).toBe(false);
 
     // 4. Global search (/search), masthead + Log modal, unified Diary status labels
     await gotoAndAssertOk(page, baseUrl, '/search?q=Design', '/search');

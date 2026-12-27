@@ -171,22 +171,15 @@ class EpParallelAndComponentCacheTest {
                 "b" to EpRankingEngine.Score(mean = 0.1, variance = 0.5),
                 "c" to EpRankingEngine.Score(mean = 0.0, variance = 0.5),
             )
-        val first =
-            EpRankingEngine.selectClusterPrioritized(
-                scores = scores,
+        val request =
+            EpRankingEngine.RankClusterRequest(
                 itemIds = listOf("a", "b", "c"),
+                scores = scores,
                 maxK = 2,
                 forceRandomSeed = true,
-                random = Random(99),
             )
-        val second =
-            EpRankingEngine.selectClusterPrioritized(
-                scores = scores,
-                itemIds = listOf("a", "b", "c"),
-                maxK = 2,
-                forceRandomSeed = true,
-                random = Random(99),
-            )
+        val first = EpRankingEngine.selectRankCluster(request = request, random = Random(99))
+        val second = EpRankingEngine.selectRankCluster(request = request, random = Random(99))
         assertEquals(first, second)
     }
 

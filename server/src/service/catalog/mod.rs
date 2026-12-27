@@ -13,7 +13,7 @@ use roche_core::identity::WANT_TO_READ_SLUG;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    cluster::{ClusterSelectFilter, RankSessionRequest},
+    cluster::{ClusterSelectFilter, RankSessionRequest, RankSessionSelection},
     ep_cache::EpScoreCache,
     ranking::{
         EntryListAppearance, RankedCollectionFilter, RankedCollectionView, RankedEntryRow,

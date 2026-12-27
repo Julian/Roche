@@ -5,12 +5,14 @@
 use std::collections::HashMap;
 
 use roche_core::ranking::{
-    ClusterSelectOptions, EpComponent, RankBoard, RankBoardRow, RankDropZone, RankableItemRef,
-    Score, SelectedCluster, SplitBandIndices, decode_ep_component_scores,
-    encode_ep_component_scores, ep_component_digest, extract_ep_components, infer_scores,
-    partition_ep_lpt_buckets, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
-    select_cluster_with_seed, should_offload_ep_components, solve_ep_component,
-    sort_item_indices_by_score_and_title, split_compared_band_indices, validate_ordering,
+    EpComponent, FOCUSED_REFINE_EXTENSION_ROUNDS, FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+    FocusedSessionContext, MAX_FOCUSED_CUSTOM_ROUNDS, RankBoard, RankBoardRow, RankClusterRequest,
+    RankDropZone, RankableItemRef, Score, SelectedCluster, SplitBandIndices,
+    decode_ep_component_scores, encode_ep_component_scores, ep_component_digest,
+    extract_ep_components, focused_safety_round_cap, infer_scores, partition_ep_lpt_buckets,
+    rescale_to_quantiles, rescale_to_quantiles_with_uncompared, select_rank_cluster_with_seed,
+    should_offload_ep_components, solve_ep_component, sort_item_indices_by_score_and_title,
+    split_compared_band_indices, validate_ordering,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -227,27 +229,97 @@ pub fn ranking_rescale_to_quantiles_with_uncompared(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFocusedSessionContext {
+    pub focus_id: String,
+    pub session_round: u32,
+    pub round_cap: u32,
+    pub min_rounds_before_settle: u32,
+    pub bypass_settlement: bool,
+    pub session_faced_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiRankClusterRequest {
+    pub item_ids: Vec<String>,
+    pub scores: HashMap<String, Score>,
+    pub orderings: Vec<Vec<Vec<String>>>,
+    pub max_k: u32,
+    pub round_index: u32,
+    pub is_priority_scope: bool,
+    pub force_random_seed: bool,
+    pub unrestricted_random_seed: bool,
+    pub min_confusability: f64,
+    pub seed_pool: Option<Vec<String>>,
+    pub excluded_ids: Vec<String>,
+    pub recent_uncompared_ids: Vec<String>,
+    pub focused: Option<FfiFocusedSessionContext>,
+}
+
+impl From<FfiFocusedSessionContext> for FocusedSessionContext {
+    fn from(ctx: FfiFocusedSessionContext) -> Self {
+        Self {
+            focus_id: ctx.focus_id,
+            session_round: to_usize_saturating(ctx.session_round),
+            round_cap: to_usize_saturating(ctx.round_cap),
+            min_rounds_before_settle: to_usize_saturating(ctx.min_rounds_before_settle),
+            bypass_settlement: ctx.bypass_settlement,
+            session_faced_ids: ctx.session_faced_ids,
+        }
+    }
+}
+
+impl From<FfiRankClusterRequest> for RankClusterRequest {
+    fn from(req: FfiRankClusterRequest) -> Self {
+        Self {
+            item_ids: req.item_ids,
+            scores: req.scores,
+            orderings: req.orderings,
+            max_k: to_usize_saturating(req.max_k),
+            round_index: to_usize_saturating(req.round_index),
+            is_priority_scope: req.is_priority_scope,
+            force_random_seed: req.force_random_seed,
+            unrestricted_random_seed: req.unrestricted_random_seed,
+            min_confusability: req.min_confusability,
+            seed_pool: req.seed_pool,
+            excluded_ids: req.excluded_ids,
+            recent_uncompared_ids: req.recent_uncompared_ids,
+            focused: req.focused.map(FocusedSessionContext::from),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFocusedConstants {
+    pub refine_extension_rounds: u32,
+    pub refine_min_extra_rounds: u32,
+    pub max_custom_rounds: u32,
+}
+
 #[uniffi::export]
 #[must_use]
-pub fn ranking_select_cluster_prioritized(
-    scores: HashMap<String, Score>,
-    item_ids: Vec<String>,
-    max_k: u32,
-    force_random_seed: bool,
-    seed_pool: Option<Vec<String>>,
-    options: ClusterSelectOptions,
+pub fn ranking_focused_constants() -> FfiFocusedConstants {
+    FfiFocusedConstants {
+        refine_extension_rounds: to_u32_saturating(FOCUSED_REFINE_EXTENSION_ROUNDS),
+        refine_min_extra_rounds: to_u32_saturating(FOCUSED_REFINE_MIN_EXTRA_ROUNDS),
+        max_custom_rounds: to_u32_saturating(MAX_FOCUSED_CUSTOM_ROUNDS),
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_focused_safety_round_cap(max_k: u32) -> u32 {
+    to_u32_saturating(focused_safety_round_cap(to_usize_saturating(max_k)))
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn ranking_select_rank_cluster(
+    request: FfiRankClusterRequest,
     seed: Option<u64>,
 ) -> SelectedCluster {
-    let cap = to_usize_saturating(max_k);
-    select_cluster_with_seed(
-        &scores,
-        &item_ids,
-        cap,
-        force_random_seed,
-        seed_pool.as_deref(),
-        options,
-        seed,
-    )
+    let core_req = RankClusterRequest::from(request);
+    select_rank_cluster_with_seed(&core_req, seed)
 }
 
 #[uniffi::export]
@@ -347,7 +419,7 @@ mod tests {
         assert!(scores["a"].mean > scores["b"].mean);
         assert!(scores["b"].mean > scores["c"].mean);
 
-        let comps = ranking_extract_ep_components(items.clone(), orderings);
+        let comps = ranking_extract_ep_components(items, orderings);
         assert_eq!(comps.len(), 1);
         let digest = ranking_ep_component_digest(comps[0].clone());
         assert_eq!(digest.len(), 32);
@@ -386,24 +458,9 @@ mod tests {
         assert_eq!(q["a"], 4);
         assert_eq!(q["c"], 0);
 
-        let q_uncomp = ranking_rescale_to_quantiles_with_uncompared(scores.clone(), 4, 5);
+        let q_uncomp = ranking_rescale_to_quantiles_with_uncompared(scores, 4, 5);
         assert!(q_uncomp.uncompared.is_some());
         assert_eq!(q_uncomp.compared.len(), 3);
-
-        let opts =
-            ClusterSelectOptions { min_confusability: 0.15, unrestricted_random_seed: false };
-        let cluster_a = ranking_select_cluster_prioritized(
-            scores.clone(),
-            items.clone(),
-            3,
-            false,
-            None,
-            opts,
-            Some(42),
-        );
-        let cluster_b =
-            ranking_select_cluster_prioritized(scores, items, 3, false, None, opts, Some(42));
-        assert_eq!(cluster_a, cluster_b);
 
         let buckets = vec![vec![s("a")], vec![s("b")], vec![s("c")]];
         let tied = rank_board_toggle_tie_with_above(buckets, s("b"));
@@ -441,5 +498,98 @@ mod tests {
             RankableItemRef { id: s("aa"), title: s("An American Tail"), mean: 0.0 },
         ];
         assert_eq!(ranking_sort_item_indices_by_score_and_title(article_refs), vec![3, 1, 0, 2]);
+    }
+
+    #[test]
+    fn ffi_ranking_select_rank_cluster_and_safety_cap() {
+        assert_eq!(ranking_focused_safety_round_cap(2), 14);
+        assert_eq!(ranking_focused_safety_round_cap(3), 12);
+        assert_eq!(ranking_focused_safety_round_cap(5), 10);
+        assert_eq!(
+            ranking_focused_constants(),
+            FfiFocusedConstants {
+                refine_extension_rounds: to_u32_saturating(FOCUSED_REFINE_EXTENSION_ROUNDS),
+                refine_min_extra_rounds: to_u32_saturating(FOCUSED_REFINE_MIN_EXTRA_ROUNDS),
+                max_custom_rounds: to_u32_saturating(MAX_FOCUSED_CUSTOM_ROUNDS),
+            }
+        );
+
+        let items = vec![s("a"), s("b"), s("c")];
+        let orderings = vec![vec![vec![s("a")], vec![s("b")], vec![s("c")]]];
+        let scores = ranking_infer_scores(items.clone(), orderings.clone());
+
+        let req = FfiRankClusterRequest {
+            item_ids: items.clone(),
+            scores: scores.clone(),
+            orderings: orderings.clone(),
+            max_k: 3,
+            round_index: 0,
+            is_priority_scope: false,
+            force_random_seed: false,
+            unrestricted_random_seed: false,
+            min_confusability: 0.15,
+            seed_pool: None,
+            excluded_ids: Vec::new(),
+            recent_uncompared_ids: Vec::new(),
+            focused: None,
+        };
+        let cluster_a = ranking_select_rank_cluster(req.clone(), Some(42));
+        let cluster_b = ranking_select_rank_cluster(req, Some(42));
+        assert_eq!(cluster_a, cluster_b);
+        assert_eq!(cluster_a.settlement_reason, None);
+        assert_eq!(cluster_a.ordered_ids.len(), 3);
+
+        let settled_req = FfiRankClusterRequest {
+            item_ids: items,
+            scores,
+            orderings,
+            max_k: 3,
+            round_index: 0,
+            is_priority_scope: false,
+            force_random_seed: false,
+            unrestricted_random_seed: false,
+            min_confusability: 0.15,
+            seed_pool: None,
+            excluded_ids: Vec::new(),
+            recent_uncompared_ids: Vec::new(),
+            focused: Some(FfiFocusedSessionContext {
+                focus_id: s("a"),
+                session_round: 12,
+                round_cap: 0,
+                min_rounds_before_settle: 0,
+                bypass_settlement: false,
+                session_faced_ids: Vec::new(),
+            }),
+        };
+        let settled = ranking_select_rank_cluster(settled_req, Some(42));
+        assert_eq!(settled.ordered_ids, Vec::<String>::new());
+        assert_eq!(
+            settled.settlement_reason,
+            Some(roche_core::ranking::FocusedSettlementReason::SafetyCap)
+        );
+
+        // Extreme / malformed FFI inputs (`u32::MAX`, `NaN`, non-finite scores) must never panic
+        // or over-allocate.
+        let extreme_req = FfiRankClusterRequest {
+            item_ids: vec![s("a"), s("b"), s("c")],
+            scores: HashMap::from([
+                (s("a"), Score { mean: f64::NAN, variance: f64::INFINITY }),
+                (s("b"), Score { mean: f64::NEG_INFINITY, variance: -2.0 }),
+                (s("c"), Score { mean: 0.2, variance: 0.5 }),
+            ]),
+            orderings: Vec::new(),
+            max_k: u32::MAX,
+            round_index: 0,
+            is_priority_scope: false,
+            force_random_seed: false,
+            unrestricted_random_seed: false,
+            min_confusability: f64::NAN,
+            seed_pool: None,
+            excluded_ids: Vec::new(),
+            recent_uncompared_ids: Vec::new(),
+            focused: None,
+        };
+        let extreme = ranking_select_rank_cluster(extreme_req, Some(7));
+        assert_eq!(extreme.ordered_ids.len(), 3);
     }
 }

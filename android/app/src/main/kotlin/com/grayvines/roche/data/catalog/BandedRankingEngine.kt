@@ -73,11 +73,9 @@ internal interface BandedSourceAdapter {
 
     suspend fun sampleRandomEntries(limit: Int): List<EntryEntity>
 
-    suspend fun loadRankExtraEntries(
-        comparedIds: Set<String>,
-        focusEntryId: String?,
-        alreadyLoadedIds: Set<String>,
-    ): List<EntryEntity>
+    suspend fun filterRecentMemberIds(recentConsumedIds: List<String>): List<String>
+
+    suspend fun containsFocusEntry(focusEntryId: String): Boolean
 }
 
 internal class DynamicKindBandedSource(
@@ -267,57 +265,25 @@ internal class DynamicKindBandedSource(
     override suspend fun sampleRandomEntries(limit: Int): List<EntryEntity> =
         dao.getRandomKindEntriesByStatus(kind.wireValue, poolStatusWire, comparedJson, limit)
 
-    override suspend fun loadRankExtraEntries(
-        comparedIds: Set<String>,
-        focusEntryId: String?,
-        alreadyLoadedIds: Set<String>,
-    ): List<EntryEntity> {
-        val kindCompared = loadComparedIdsForKind(comparedIds)
-        val missingIds = LinkedHashSet<String>()
-        for (id in kindCompared) {
-            if (id !in alreadyLoadedIds) missingIds.add(id)
-        }
-        val shouldAddFocus =
-            focusEntryId != null &&
-                focusEntryId !in alreadyLoadedIds &&
-                isFocusAllowed(focusEntryId)
-        if (shouldAddFocus) {
-            missingIds.add(focusEntryId)
-        }
-        return loadEntriesByIdsChunked(missingIds.toList()).filter {
-            it.mergedIntoId.isNullOrBlank() && it.kind == kind.wireValue
-        }
-    }
-
-    private suspend fun isFocusAllowed(entryId: String): Boolean =
-        !ruleConsumedOnly || dao.hasConsumedLogForEntry(entryId)
-
-    private suspend fun loadComparedIdsForKind(comparedIds: Set<String>): List<String> {
-        if (comparedIds.isEmpty()) return emptyList()
-        val result = ArrayList<String>()
-        for (chunk in comparedIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            val rows =
-                if (ruleConsumedOnly) {
-                    dao.getConsumedEntryKindsByIds(chunk)
-                } else {
-                    dao.getActiveEntryKindsByIds(chunk)
-                }
-            for (row in rows) {
+    override suspend fun filterRecentMemberIds(recentConsumedIds: List<String>): List<String> {
+        if (recentConsumedIds.isEmpty()) return emptyList()
+        val matching = HashSet<String>()
+        for (chunk in recentConsumedIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+            for (row in dao.getActiveEntryKindsByIds(chunk)) {
                 if (row.kind == kind.wireValue) {
-                    result.add(row.id)
+                    matching.add(row.id)
                 }
             }
         }
-        return result
+        return recentConsumedIds.filter { it in matching }.take(RECENT_UNCOMPARED_LIMIT)
     }
 
-    private suspend fun loadEntriesByIdsChunked(ids: List<String>): List<EntryEntity> {
-        if (ids.isEmpty()) return emptyList()
-        val result = ArrayList<EntryEntity>(ids.size)
-        for (chunk in ids.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            result.addAll(dao.getEntriesByIds(chunk))
-        }
-        return result
+    override suspend fun containsFocusEntry(focusEntryId: String): Boolean {
+        val raw =
+            dao.getEntryById(focusEntryId)?.takeIf { it.mergedIntoId.isNullOrBlank() }
+                ?: return false
+        if (EntryKind.fromWireValue(raw.kind) != kind) return false
+        return !ruleConsumedOnly || dao.hasConsumedLogForEntry(focusEntryId)
     }
 }
 
@@ -510,36 +476,23 @@ internal class ManualCollectionBandedSource(
     override suspend fun sampleRandomEntries(limit: Int): List<EntryEntity> =
         dao.getRandomColByStatus(collectionId, poolStatusWire, comparedJson, limit)
 
-    override suspend fun loadRankExtraEntries(
-        comparedIds: Set<String>,
-        focusEntryId: String?,
-        alreadyLoadedIds: Set<String>,
-    ): List<EntryEntity> {
-        val missingIds = LinkedHashSet<String>()
-        for (id in comparedIds) {
-            if (id !in alreadyLoadedIds) missingIds.add(id)
+    override suspend fun filterRecentMemberIds(recentConsumedIds: List<String>): List<String> {
+        if (recentConsumedIds.isEmpty()) return emptyList()
+        val matching = HashSet<String>()
+        for (chunk in recentConsumedIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+            for (row in
+                dao.getColStubsByStatus(collectionId, chunk, poolStatusWire, comparedJson)) {
+                matching.add(row.id)
+            }
         }
-        val extra = loadMembersInChunked(missingIds, poolStatusWire).toMutableList()
-        if (
-            focusEntryId != null &&
-                focusEntryId !in alreadyLoadedIds &&
-                extra.none { it.id == focusEntryId }
-        ) {
-            extra.addAll(loadMembersInChunked(listOf(focusEntryId), ListStatusFilter.ALL.wireValue))
-        }
-        return extra
+        return recentConsumedIds.filter { it in matching }.take(RECENT_UNCOMPARED_LIMIT)
     }
 
-    private suspend fun loadMembersInChunked(
-        candidateIds: Collection<String>,
-        statusMode: String,
-    ): List<EntryEntity> {
-        if (candidateIds.isEmpty()) return emptyList()
-        val result = ArrayList<EntryEntity>()
-        for (chunk in candidateIds.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
-            result.addAll(dao.getColMembersByStatus(collectionId, chunk, statusMode, comparedJson))
-        }
-        return result
+    override suspend fun containsFocusEntry(focusEntryId: String): Boolean {
+        val raw =
+            dao.getEntryById(focusEntryId)?.takeIf { it.mergedIntoId.isNullOrBlank() }
+                ?: return false
+        return dao.hasCollectionMembership(collectionId, raw.id) > 0
     }
 }
 
@@ -730,12 +683,26 @@ internal class BandedRankingEngine(
         entryId: String,
         specTitle: String,
         includeNeighbors: Boolean,
+        preferComparedPool: Boolean = true,
     ): RankSettlementSummary? {
         val raw =
             dao.getEntryById(entryId)?.takeIf { it.mergedIntoId.isNullOrBlank() } ?: return null
         if (!source.containsEntry(raw)) return null
         val ctx = buildContext()
-        val placement = resolvePlacement(raw, ctx, includeNeighbors)
+        val comparedCount = ctx.comparedScores.size
+        val isCompared = entryId in ctx.comparedScores
+        val placement =
+            if (preferComparedPool && isCompared && comparedCount < ctx.totalCount) {
+                resolveComparedPoolPlacement(
+                    dao = dao,
+                    raw = raw,
+                    ctx = ctx,
+                    isPriorityScoped = source.descriptor.isPriorityScoped,
+                    includeNeighbors = includeNeighbors,
+                )
+            } else {
+                resolvePlacement(raw, ctx, includeNeighbors)
+            }
         val entry = placement.ranked.entry
         return RankSettlementSummary(
             entryId = entryId,
@@ -749,41 +716,24 @@ internal class BandedRankingEngine(
             thumbnailUrl = entry.thumbnailUrl,
             neighbors = placement.neighbors,
             url = entry.url,
+            comparedCount = comparedCount,
+            isCompared = isCompared,
         )
     }
 
-    suspend fun loadRankCandidates(
-        focusEntryId: String?,
-        excludedOpponentIds: Set<String>,
-    ): List<RankedCatalogEntry> {
-        val scope = source.loadScopeSnapshot(epScoreCache)
-        val comparedStubs = source.loadComparedMemberStubs(scope.comparedIds)
-        val comparedMemberIds = comparedStubs.map { it.id }.toSet()
-        val targetScores = resolveTargetScores(scope, comparedMemberIds)
-        val sampleLimit = LARGE_RANK_UNCOMPARED_SAMPLE_SIZE + excludedOpponentIds.size
-        val sampleRaw = source.sampleRandomEntries(sampleLimit)
-        val rawById =
-            LinkedHashMap<String, EntryEntity>(sampleRaw.size + comparedMemberIds.size + 1)
-        for (row in sampleRaw) {
-            if (row.id !in excludedOpponentIds) rawById[row.id] = row
-        }
-        val extraRows = source.loadRankExtraEntries(comparedMemberIds, focusEntryId, rawById.keys)
-        for (row in extraRows) {
-            rawById[row.id] = row
-        }
-        val domainEntries = hydrateDomainEntriesFromDao(dao, rawById.values.toList())
-        return domainEntries.mapIndexed { idx, entry ->
-            val score = targetScores[entry.id] ?: EpRankingEngine.Score()
-            RankedCatalogEntry(
-                entry = entry,
-                rank = idx + 1,
-                mean = score.mean,
-                variance = score.variance,
-                scoreOutOfTen = 5.0,
-                tier = null,
-            )
-        }
-    }
+    suspend fun loadRankPoolSnapshot(
+        resolvedFocusId: String?,
+        excludedSamplePadding: Int,
+        recentConsumedIds: List<String> = emptyList(),
+    ): RankCandidatePoolSnapshot =
+        loadBandedRankPoolSnapshot(
+            dao = dao,
+            source = source,
+            epScoreCache = epScoreCache,
+            resolvedFocusId = resolvedFocusId,
+            excludedSamplePadding = excludedSamplePadding,
+            recentConsumedIds = recentConsumedIds,
+        )
 
     private suspend fun buildContext(): BandedRankingContext {
         val desc = source.descriptor
@@ -1417,3 +1367,127 @@ internal fun encodeOptionalSqlJsonArray(values: List<String>): String? =
     if (values.isEmpty()) null else encodeSqlStringJsonArray(values)
 
 private const val MAX_SLICE_INIT_CAP = 256
+
+internal data class RankCandidatePoolSnapshot(
+    val memberIds: List<String>,
+    val scores: Map<String, EpRankingEngine.Score>,
+    val orderings: List<List<List<String>>>,
+    val isPriorityScope: Boolean,
+    val recentUncomparedIds: List<String>,
+    val resolvedFocusId: String?,
+) {
+    val memberIdSet: Set<String> = memberIds.toHashSet()
+}
+
+internal suspend fun resolveComparedPoolPlacement(
+    dao: RocheDao,
+    raw: EntryEntity,
+    ctx: BandedRankingContext,
+    isPriorityScoped: Boolean,
+    includeNeighbors: Boolean,
+): EntryPlacementWithNeighbors {
+    val allComparedStubs = ctx.bands.bandAbove + ctx.bands.bandZeroCompared + ctx.bands.bandBelow
+    val sortedStubs =
+        sortItemsByScoreAndTitle(
+            items = allComparedStubs,
+            scores = ctx.comparedScores,
+            idOf = ComparedMemberStub::id,
+            titleOf = ComparedMemberStub::title,
+        )
+    val idx = sortedStubs.indexOfFirst { it.id == raw.id }.coerceAtLeast(0)
+    val quantiles =
+        if (!isPriorityScoped && ctx.comparedScores.isNotEmpty()) {
+            EpRankingEngine.rescaleToQuantiles(ctx.comparedScores)
+        } else {
+            emptyMap()
+        }
+    val minMean = ctx.comparedScores.values.minOfOrNull { it.mean } ?: 0.0
+    val maxMean = ctx.comparedScores.values.maxOfOrNull { it.mean } ?: 0.0
+
+    fun toComparedRanked(entry: CatalogEntryItem, rank: Int): RankedCatalogEntry {
+        val score = ctx.comparedScores[entry.id] ?: EpRankingEngine.Score()
+        return RankedCatalogEntry(
+            entry = entry,
+            rank = rank,
+            mean = score.mean,
+            variance = score.variance,
+            scoreOutOfTen = EpRankingEngine.displayScoreOutOfTen(score.mean, minMean, maxMean),
+            tier = quantiles[entry.id]?.let(EpRankingEngine::tierLabel),
+        )
+    }
+
+    if (!includeNeighbors || sortedStubs.size < 2) {
+        val domain = hydrateDomainEntriesFromDao(dao, listOf(raw)).single()
+        return EntryPlacementWithNeighbors(toComparedRanked(domain, idx + 1), emptyList())
+    }
+    val start = (idx - 1).coerceAtLeast(0)
+    val end = (idx + 1).coerceAtMost(sortedStubs.lastIndex)
+    val windowStubs = sortedStubs.subList(start, end + 1)
+    val rawEntries =
+        dao.getEntriesByIds(windowStubs.map { it.id }.distinct()).filter {
+            it.mergedIntoId.isNullOrBlank()
+        }
+    val domainById = hydrateDomainEntriesFromDao(dao, rawEntries).associateBy { it.id }
+    val neighbors = windowStubs.mapIndexedNotNull { offset, stub ->
+        domainById[stub.id]?.let { entry -> toComparedRanked(entry, start + offset + 1) }
+    }
+    val self =
+        neighbors.firstOrNull { it.entry.id == raw.id }
+            ?: toComparedRanked(hydrateDomainEntriesFromDao(dao, listOf(raw)).single(), idx + 1)
+    return EntryPlacementWithNeighbors(self, neighbors)
+}
+
+internal suspend fun loadBandedRankPoolSnapshot(
+    dao: RocheDao,
+    source: BandedSourceAdapter,
+    epScoreCache: EpScoreCache?,
+    resolvedFocusId: String?,
+    excludedSamplePadding: Int,
+    recentConsumedIds: List<String>,
+): RankCandidatePoolSnapshot {
+    val scope = source.loadScopeSnapshot(epScoreCache)
+    val comparedMemberIds = source.loadComparedMemberStubs(scope.comparedIds).map { it.id }
+    val comparedSet = comparedMemberIds.toHashSet()
+    val targetScores =
+        if (comparedMemberIds.isEmpty() || scope.orderings.isEmpty()) {
+            emptyMap()
+        } else {
+            epScoreCache?.resolveScoresForTargets(
+                snapshot = scope,
+                targetIds = comparedMemberIds,
+                dao = dao,
+                persistToSqlite = true,
+            ) ?: EpRankingEngine.inferScores(comparedMemberIds, scope.orderings)
+        }
+    val isPriorityScope = source.descriptor.isPriorityScoped
+    val recentUncomparedIds =
+        if (resolvedFocusId == null && !isPriorityScope && recentConsumedIds.isNotEmpty()) {
+            source
+                .filterRecentMemberIds(recentConsumedIds.filter { it !in comparedSet })
+                .take(RECENT_UNCOMPARED_LIMIT)
+        } else {
+            emptyList()
+        }
+    val sampleLimit = LARGE_RANK_UNCOMPARED_SAMPLE_SIZE + excludedSamplePadding.coerceAtLeast(0)
+    val sampleIds = source.sampleRandomEntries(sampleLimit).map { it.id }
+    val capHint = comparedMemberIds.size + recentUncomparedIds.size + sampleIds.size + 1
+    val memberIds = LinkedHashSet<String>(capHint)
+    memberIds.addAll(comparedMemberIds)
+    memberIds.addAll(recentUncomparedIds)
+    memberIds.addAll(sampleIds)
+    if (
+        resolvedFocusId != null &&
+            resolvedFocusId !in memberIds &&
+            source.containsFocusEntry(resolvedFocusId)
+    ) {
+        memberIds.add(resolvedFocusId)
+    }
+    return RankCandidatePoolSnapshot(
+        memberIds = memberIds.toList(),
+        scores = targetScores,
+        orderings = scope.orderings,
+        isPriorityScope = isPriorityScope,
+        recentUncomparedIds = recentUncomparedIds,
+        resolvedFocusId = resolvedFocusId,
+    )
+}

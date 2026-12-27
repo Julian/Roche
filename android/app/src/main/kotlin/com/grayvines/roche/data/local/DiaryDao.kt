@@ -41,6 +41,24 @@ interface DiaryDao {
     )
     suspend fun getConsumedEntryIdsIn(entryIds: List<String>): List<String>
 
+    @Query(RECENT_CONSUMED_IDS_BY_KIND_SQL)
+    suspend fun getRecentConsumedEntryIdsByKind(kind: String, limit: Int): List<String>
+
+    @Query(RECENT_CONSUMED_IDS_BY_KINDS_SQL)
+    suspend fun getRecentConsumedEntryIdsByKinds(kinds: List<String>, limit: Int): List<String>
+
+    @Query(RECENT_CONSUMED_IDS_IN_COLLECTION_SQL)
+    suspend fun getRecentConsumedEntryIdsInCollection(
+        collectionId: String,
+        limit: Int,
+    ): List<String>
+
+    @Query(RECENT_CONSUMED_IDS_BOUNDED_SQL)
+    suspend fun getRecentConsumedEntryIdsBounded(scanWindow: Int): List<String>
+
+    @Query(RECENT_CONSUMED_IDS_BOUNDED_BY_KIND_SQL)
+    suspend fun getRecentConsumedEntryIdsBoundedByKind(kind: String, scanWindow: Int): List<String>
+
     @Query(
         "SELECT e.kind AS kind, COUNT(*) AS count " +
             "FROM (SELECT DISTINCT entryId FROM consumption_log WHERE status = 'consumed') c " +
@@ -499,12 +517,13 @@ interface DiaryDao {
     @Query(
         "SELECT * FROM comparisons " +
             "WHERE scopeCollectionId IS NULL OR scopeCollectionId = '' " +
-            "ORDER BY ts ASC, id ASC"
+            "ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ts), ts) ASC, id ASC"
     )
     suspend fun getGlobalComparisons(): List<ComparisonEntity>
 
     @Query(
-        "SELECT * FROM comparisons WHERE scopeCollectionId IN (:scopeIds) ORDER BY ts ASC, id ASC"
+        "SELECT * FROM comparisons WHERE scopeCollectionId IN (:scopeIds) " +
+            "ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ts), ts) ASC, id ASC"
     )
     suspend fun getScopedComparisonsIn(scopeIds: List<String>): List<ComparisonEntity>
 

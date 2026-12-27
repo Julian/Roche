@@ -413,21 +413,99 @@ impl CatalogRepo<'_> {
         Ok(resolved)
     }
 
-    /// Returns up to `limit` most recently consumed entry IDs ordered newest-first.
-    pub async fn load_recent_consumed_entry_ids(&self, limit: usize) -> DbResult<Vec<String>> {
-        let recent_cap = i64::try_from(limit).unwrap_or(50);
-        let recent_ids = sqlx::query_scalar!(
-            r#"SELECT entry_id as "entry_id!"
-                   FROM consumption_log
-                   WHERE status = 'consumed'
-                   GROUP BY entry_id
-                   ORDER BY MAX(strftime('%Y-%m-%dT%H:%M:%fZ', ts)) DESC
-                   LIMIT ?"#,
-            recent_cap,
-        )
-        .fetch_all(self.pool)
-        .await?;
-        Ok(recent_ids)
+    /// Returns up to `limit` most recently consumed entry IDs scoped to a collection so high-volume
+    /// song scrobbles cannot drown out recent books/movies/albums and never trigger a full table scan
+    /// over `consumption_log`.
+    pub async fn load_recent_consumed_entry_ids_for_collection(
+        &self,
+        collection_id: &str,
+        rule_json: Option<&str>,
+        limit: usize,
+    ) -> DbResult<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(64);
+        let clean_rule = rule_json.map(str::trim).filter(|s| !s.is_empty());
+
+        // 1. Manual collection: drive directly from `collection_entries` (`CROSS JOIN`) so only
+        //    this list's members probe `idx_consumption_log_entry_ts_iso`.
+        if clean_rule.is_none() {
+            let mut qb = build_manual_recent_consumed_query("", collection_id, limit_i64);
+            let rows: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
+            return Ok(rows);
+        }
+
+        let rule_kinds = parse_dynamic_collection_rule(clean_rule)
+            .as_ref()
+            .map_or_else(Vec::new, collect_rule_kinds);
+
+        // 2. Dynamic non-song kind(s): drive from `entries` (`idx_entries_kind_lower_title_id`)
+        //    CROSS JOIN `consumption_log` (`idx_consumption_log_entry_ts_iso`) so song scrobbles
+        //    are ignored.
+        if !rule_kinds.is_empty() && !rule_kinds.contains(&EntryKind::Song) {
+            let mut qb = build_non_song_recent_consumed_query("", &rule_kinds, limit_i64);
+            let rows: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
+            return Ok(rows);
+        }
+
+        // 3. Dynamic `song` / mixed-with-song / unfiltered fallback: scan a bounded window off
+        //    `idx_consumption_log_ts_iso` and deduplicate in Rust up to `limit`, never
+        //    full-scanning 200k+ rows.
+        self.load_bounded_recent_consumed_ids(&rule_kinds, limit, BOUNDED_RECENT_SCAN_LIMIT).await
+    }
+
+    async fn load_bounded_recent_consumed_ids(
+        &self,
+        kinds: &[EntryKind],
+        limit: usize,
+        scan_limit: i64,
+    ) -> DbResult<Vec<String>> {
+        let mut qb = build_bounded_recent_consumed_query("", kinds, scan_limit);
+        let raw_ids: Vec<String> = qb.build_query_scalar().fetch_all(self.pool).await?;
+
+        let mut seen: HashSet<String> = HashSet::with_capacity(limit.min(raw_ids.len()));
+        let mut deduped = Vec::with_capacity(limit.min(raw_ids.len()));
+        for id in raw_ids {
+            if seen.insert(id.clone()) {
+                deduped.push(id);
+                if deduped.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(deduped)
+    }
+
+    #[cfg(test)]
+    pub async fn explain_recent_consumed_plan_for_collection(
+        &self,
+        collection_id: &str,
+        rule_json: Option<&str>,
+        limit: usize,
+    ) -> DbResult<Vec<String>> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(64);
+        let clean_rule = rule_json.map(str::trim).filter(|s| !s.is_empty());
+        let rows: Vec<(i64, i64, i64, String)> = if clean_rule.is_none() {
+            let mut qb =
+                build_manual_recent_consumed_query("EXPLAIN QUERY PLAN ", collection_id, limit_i64);
+            qb.build_query_as().fetch_all(self.pool).await?
+        } else {
+            let rule_kinds = parse_dynamic_collection_rule(clean_rule)
+                .as_ref()
+                .map_or_else(Vec::new, collect_rule_kinds);
+            let mut qb = if !rule_kinds.is_empty() && !rule_kinds.contains(&EntryKind::Song) {
+                build_non_song_recent_consumed_query("EXPLAIN QUERY PLAN ", &rule_kinds, limit_i64)
+            } else {
+                build_bounded_recent_consumed_query(
+                    "EXPLAIN QUERY PLAN ",
+                    &rule_kinds,
+                    BOUNDED_RECENT_SCAN_LIMIT,
+                )
+            };
+            qb.build_query_as().fetch_all(self.pool).await?
+        };
+        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
     /// Lightweight revision tuple `(count, max_sync_seq, sum_sync_seq)` for comparisons in
@@ -1499,4 +1577,98 @@ fn append_optional_kind_and_query_filters(
         qb.push(")");
     }
     qb.push(")");
+}
+
+const BOUNDED_RECENT_SCAN_LIMIT: i64 = 512;
+
+fn collect_rule_kinds(rule: &DynamicCollectionRule) -> Vec<EntryKind> {
+    let mut kinds = Vec::new();
+    if let Some(kind) = rule.kind {
+        kinds.push(kind);
+    }
+    for &kind in &rule.kinds {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+fn build_manual_recent_consumed_query(
+    prefix: &str,
+    collection_id: &str,
+    limit_i64: i64,
+) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    qb.push(
+        "SELECT e.id
+         FROM collection_entries ce
+         CROSS JOIN entries e ON e.id = ce.entry_id AND e.merged_into_id IS NULL
+         CROSS JOIN consumption_log cl ON cl.entry_id = e.id AND cl.status = 'consumed'
+         WHERE ce.collection_id = ",
+    )
+    .push_bind(collection_id.to_owned())
+    .push(
+        " GROUP BY e.id
+          ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC
+          LIMIT ",
+    )
+    .push_bind(limit_i64);
+    qb
+}
+
+fn build_non_song_recent_consumed_query(
+    prefix: &str,
+    kinds: &[EntryKind],
+    limit_i64: i64,
+) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    qb.push(
+        "SELECT e.id
+         FROM entries e
+         CROSS JOIN consumption_log cl ON cl.entry_id = e.id
+         WHERE e.kind IN (",
+    );
+    {
+        let mut sep = qb.separated(", ");
+        for &kind in kinds {
+            sep.push_bind(kind);
+        }
+    }
+    qb.push(
+        ") AND e.merged_into_id IS NULL AND cl.status = 'consumed'
+         GROUP BY e.id
+         ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC
+         LIMIT ",
+    )
+    .push_bind(limit_i64);
+    qb
+}
+
+fn build_bounded_recent_consumed_query(
+    prefix: &str,
+    kinds: &[EntryKind],
+    scan_limit: i64,
+) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    qb.push(
+        "SELECT cl.entry_id
+         FROM consumption_log cl
+         CROSS JOIN entries e ON e.id = cl.entry_id AND e.merged_into_id IS NULL
+         WHERE cl.status = 'consumed'",
+    );
+    if !kinds.is_empty() {
+        qb.push(" AND e.kind IN (");
+        let mut sep = qb.separated(", ");
+        for &kind in kinds {
+            sep.push_bind(kind);
+        }
+        qb.push(")");
+    }
+    qb.push(
+        " ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts) DESC, cl.id DESC
+          LIMIT ",
+    )
+    .push_bind(scan_limit);
+    qb
 }

@@ -254,11 +254,44 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
     let focus = ids[0].clone();
     let opp1 = ids[1].clone();
     let opp2 = ids[2].clone();
-    // Tie `focus` with `opp1` so `opp1` stays highly confusable with `focus`.
+    // Calibrate the peer pool (`ids[1..]`), then tie `focus` with `opp1` so `opp1` stays highly
+    // confusable with `focus`.
+    svc.append_comparison(
+        None,
+        &ids[1..].iter().map(|id| vec![id.clone()]).collect::<Vec<_>>(),
+        None,
+    )
+    .await
+    .unwrap();
     svc.append_comparison(None, &[vec![focus.clone(), opp1.clone()]], None).await.unwrap();
 
     let ranked = svc.get_ranked_collection("movies", false).await.unwrap();
     let covered_pair: HashSet<String> = [focus.clone(), opp1.clone()].into_iter().collect();
+
+    // Round 0 (prior-session tie with `opp1`): `opp1` is rejected via `is_covered`, retried with
+    // exclusion, and `opp2` is honored from `excluded_ids`.
+    let covered_retry_filter = ClusterSelectFilter {
+        max_k: 2,
+        iteration: 0,
+        focus_ids: vec![focus.clone()],
+        excluded_ids: vec![opp2.clone()],
+        ..ClusterSelectFilter::default()
+    };
+    let retried = svc
+        .select_uncovered_cluster_prioritized_from_ranked_view(
+            &ranked,
+            &covered_retry_filter,
+            |cand| cand.iter().all(|c| covered_pair.contains(&c.id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.entries.len(), 2);
+    assert_eq!(retried.priority_ids[0], focus);
+    assert!(retried.entries.iter().any(|e| e.id == focus));
+    assert!(retried.entries.iter().all(|e| e.id != opp1));
+    assert!(retried.entries.iter().all(|e| e.id != opp2));
+
+    // Round 1 (same-session tie with `opp1`): avoids both session-faced `opp1` and excluded `opp2`.
     let filter = ClusterSelectFilter {
         max_k: 2,
         iteration: 1,
@@ -2119,7 +2152,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
     assert!(!session.focus_missing);
     assert!(session.cluster.entries.iter().any(|e| e.id == unstarted.id));
 
-    let (_col, cluster_entries, _scores) = svc
+    let (col, cluster_entries, _scores) = svc
         .select_next_cluster(
             "albums",
             false,
@@ -2132,6 +2165,8 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
         .await
         .unwrap();
     assert!(cluster_entries.iter().any(|e| e.id == unstarted.id));
+    assert_eq!(col.member_count, session.collection.member_count);
+    assert_eq!(col.comparison_count, session.collection.comparison_count);
 
     // 6. Once compared, the unstarted album joins the Engaged ranking pool with a real rank & tier.
     svc.append_comparison(None, &[vec![unstarted.id.clone()], vec![finished.id.clone()]], None)
@@ -2813,4 +2848,1242 @@ async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() 
         .unwrap();
     let desc_titles: Vec<&str> = items_desc.items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(desc_titles, ["The Strokes", "The Beatles", "Beatles", "An American Tail"]);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_prepare_rank_session_adaptive_focused_settlement_skip_and_keep_refining() {
+    use crate::ranking::{
+        FOCUSED_REFINE_EXTENSION_ROUNDS, FOCUSED_REFINE_MIN_EXTRA_ROUNDS, focused_safety_round_cap,
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let mut ranked_ids = Vec::new();
+    for i in 0..20usize {
+        let entry = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: format!("Movie {i:02}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo()
+            .log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None)
+            .await
+            .unwrap();
+        ranked_ids.push(entry.id);
+    }
+    // Seed overlapping k=5 windows + cross-links for a well-calibrated main component.
+    for start in (0..ranked_ids.len().saturating_sub(1)).step_by(2) {
+        let end = (start + 5).min(ranked_ids.len());
+        if end - start >= 2 {
+            let ord: Vec<Vec<String>> =
+                ranked_ids[start..end].iter().map(|id| vec![id.clone()]).collect();
+            svc.append_comparison(None, &ord, None).await.unwrap();
+        }
+    }
+    for offset in [0usize, 1, 2, 3] {
+        let ord: Vec<Vec<String>> =
+            (0..5).map(|j| vec![ranked_ids[offset + j * 4].clone()]).collect();
+        svc.append_comparison(None, &ord, None).await.unwrap();
+    }
+
+    // Add a new uncompared focus movie whose true rank sits near the middle (#10).
+    let focus_entry = svc
+        .repo()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Focus Film".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.repo()
+        .log_consumption(&focus_entry.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+
+    let baseline = svc.get_ranked_collection("movies", false).await.unwrap();
+    let mut oracle_rank: HashMap<String, usize> = HashMap::new();
+    let target_pos = 10usize;
+    let mut idx = 0usize;
+    for row in &baseline.rows {
+        if row.entry.id == focus_entry.id {
+            continue;
+        }
+        oracle_rank.insert(row.entry.id.clone(), if idx < target_pos { idx } else { idx + 1 });
+        idx += 1;
+    }
+    oracle_rank.insert(focus_entry.id.clone(), target_pos);
+
+    let safety_cap = focused_safety_round_cap(5);
+    assert_eq!(safety_cap, 10);
+
+    let mut round = 0usize;
+    let mut covered_sets: Vec<HashSet<String>> = Vec::new();
+    while round < safety_cap {
+        let sess = svc
+            .prepare_rank_session(
+                &RankSessionRequest {
+                    slug_or_id: "movies",
+                    focus_id: Some(&focus_entry.id),
+                    round,
+                    effective_k: 5,
+                    ..RankSessionRequest::default()
+                },
+                |s| s,
+                |cand| covered_sets.iter().any(|prev| cand.iter().all(|id| prev.contains(id))),
+            )
+            .await
+            .unwrap();
+        if sess.cluster.entries.len() < 2 {
+            break;
+        }
+        assert_eq!(sess.cluster.priority_ids[0], focus_entry.id);
+        let mut dealt_ids: Vec<String> =
+            sess.cluster.entries.iter().map(|e| e.id.clone()).collect();
+        covered_sets.push(dealt_ids.iter().cloned().collect());
+        dealt_ids.sort_by_key(|id| oracle_rank[id]);
+        let ord: Vec<Vec<String>> = dealt_ids.into_iter().map(|id| vec![id]).collect();
+        svc.append_comparison(None, &ord, None).await.unwrap();
+        round += 1;
+    }
+
+    assert!(
+        (2..safety_cap).contains(&round),
+        "expected adaptive settlement before safety cap ({safety_cap}), settled at round {round}"
+    );
+
+    // 1. Focused Skip (`skip_count > 0`) MUST NOT settle prematurely even at the settled round,
+    //    and should dodge opponents passed in `session_faced_tokens`.
+    let last_opps: HashSet<String> = covered_sets
+        .last()
+        .unwrap()
+        .iter()
+        .filter(|id| id.as_str() != focus_entry.id.as_str())
+        .cloned()
+        .collect();
+    let skip_sess = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "movies",
+                focus_id: Some(&focus_entry.id),
+                round,
+                skip_count: 1,
+                effective_k: 5,
+                session_faced_tokens: Some(&last_opps),
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| covered_sets.iter().any(|prev| cand.iter().all(|id| prev.contains(id))),
+        )
+        .await
+        .unwrap();
+    assert!(
+        skip_sess.cluster.entries.len() >= 2,
+        "focused Skip must bypass auto-settlement and return an alternate cluster"
+    );
+    assert_eq!(skip_sess.cluster.priority_ids[0], focus_entry.id);
+    assert!(
+        skip_sess
+            .cluster
+            .entries
+            .iter()
+            .filter(|e| e.id != focus_entry.id)
+            .all(|e| !last_opps.contains(&e.id)),
+        "focused Skip should avoid previously skipped/faced opponents when alternatives exist"
+    );
+
+    // 2. Keep Refining (`min_rounds` + extended `max_rounds`) continues instead of re-settling.
+    let refine_sess = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "movies",
+                focus_id: Some(&focus_entry.id),
+                round,
+                min_rounds: round + FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+                max_rounds: round + FOCUSED_REFINE_EXTENSION_ROUNDS,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| covered_sets.iter().any(|prev| cand.iter().all(|id| prev.contains(id))),
+        )
+        .await
+        .unwrap();
+    assert!(
+        refine_sess.cluster.entries.len() >= 2,
+        "Keep Refining with min_rounds > round must return a fresh refinement cluster"
+    );
+    assert_eq!(refine_sess.cluster.priority_ids[0], focus_entry.id);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_island_stitching() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let mut calibrated_ids = Vec::new();
+    for i in 0..12usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: format!("Calibrated Album {i:02}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let ts =
+            UtcDateTime::from_ymd_hms(2025, 1, u32::try_from(i + 1).unwrap(), 12, 0, 0).unwrap();
+        svc.repo()
+            .log_consumption(&e.id, ConsumptionStatus::Consumed, None, Some(ts))
+            .await
+            .unwrap();
+        calibrated_ids.push(e.id);
+    }
+    for start in (0..calibrated_ids.len().saturating_sub(1)).step_by(2) {
+        let end = (start + 5).min(calibrated_ids.len());
+        if end - start >= 2 {
+            let ord: Vec<Vec<String>> =
+                calibrated_ids[start..end].iter().map(|id| vec![id.clone()]).collect();
+            svc.append_comparison(None, &ord, None).await.unwrap();
+        }
+    }
+
+    // Add 15 uncompared albums: 12 older (2025) and 3 most recently consumed (2026).
+    let mut uncompared_ids = HashSet::new();
+    let mut recent_uncompared = HashSet::new();
+    for i in 0..15usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: format!("Backlog Album {i:02}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let ts = if i >= 12 {
+            recent_uncompared.insert(e.id.clone());
+            UtcDateTime::from_ymd_hms(2026, 6, u32::try_from(i - 10).unwrap(), 12, 0, 0).unwrap()
+        } else {
+            UtcDateTime::from_ymd_hms(2025, 2, u32::try_from(i + 1).unwrap(), 12, 0, 0).unwrap()
+        };
+        svc.repo()
+            .log_consumption(&e.id, ConsumptionStatus::Consumed, None, Some(ts))
+            .await
+            .unwrap();
+        uncompared_ids.insert(e.id);
+    }
+
+    // Add a disconnected 2-album island (`isl_a > isl_b`).
+    let mut island_ids = HashSet::new();
+    let mut island_vec = Vec::new();
+    for title in ["Island A", "Island B"] {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: title.to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo()
+            .log_consumption(
+                &e.id,
+                ConsumptionStatus::Consumed,
+                None,
+                Some(UtcDateTime::from_ymd_hms(2025, 3, 1, 12, 0, 0).unwrap()),
+            )
+            .await
+            .unwrap();
+        island_ids.insert(e.id.clone());
+        island_vec.push(e.id);
+    }
+    svc.append_comparison(None, &[vec![island_vec[0].clone()], vec![island_vec[1].clone()]], None)
+        .await
+        .unwrap();
+
+    // 1. Round 0 (unfocused quality scope): stitches the disconnected island against main-component
+    //    calibrated anchors (0 uncompared items).
+    let stitch_sess = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "albums",
+                round: 0,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stitch_sess.cluster.entries.len(), 5);
+    assert!(
+        island_ids.contains(&stitch_sess.cluster.priority_ids[0]),
+        "expected disconnected island item as seed, got {}",
+        stitch_sess.cluster.priority_ids[0]
+    );
+    for opp in &stitch_sess.cluster.priority_ids[1..] {
+        assert!(
+            calibrated_ids.contains(opp),
+            "expected island seed to stitch against main-component calibrated anchor, got {opp}"
+        );
+    }
+
+    // Stitch the island into the main component so remaining rounds run on a unified graph.
+    let stitch_ord: Vec<Vec<String>> =
+        stitch_sess.cluster.entries.iter().map(|e| vec![e.id.clone()]).collect();
+    svc.append_comparison(None, &stitch_ord, None).await.unwrap();
+
+    // 2. Quality scope round 1 (`1 % 3 != 2`): pure calibrated refinement (0 uncompared items).
+    let cal_sess = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "albums",
+                round: 1,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!((2..=5).contains(&cal_sess.cluster.entries.len()));
+    assert!(
+        cal_sess.cluster.entries.iter().all(|e| !uncompared_ids.contains(&e.id)),
+        "quality calibrated round must contain 0 uncompared items"
+    );
+
+    // 3. Quality scope round 2 (`2 % 3 == 2`): backlog round with exactly 1 uncompared item
+    //    anchored to 4 calibrated items, preferring recently consumed items.
+    let mut recent_hits = 0usize;
+    for _ in 0..16 {
+        let backlog_sess = svc
+            .prepare_rank_session(
+                &RankSessionRequest {
+                    slug_or_id: "albums",
+                    round: 2,
+                    effective_k: 5,
+                    ..RankSessionRequest::default()
+                },
+                |s| s,
+                |_| false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(backlog_sess.cluster.entries.len(), 5);
+        let uncomp_in_cluster: Vec<&str> = backlog_sess
+            .cluster
+            .entries
+            .iter()
+            .filter(|e| uncompared_ids.contains(&e.id))
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            uncomp_in_cluster.len(),
+            1,
+            "backlog round must pair exactly 1 uncompared item with 4 calibrated anchors"
+        );
+        assert_eq!(backlog_sess.cluster.priority_ids[0], uncomp_in_cluster[0]);
+        if recent_uncompared.contains(uncomp_in_cluster[0]) {
+            recent_hits += 1;
+        }
+    }
+    assert!(
+        recent_hits >= 4,
+        "expected recent consumed uncompared items to be preferred, got {recent_hits}/16"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_prepare_rank_session_sparse_library_compared_rank_and_tier() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    // Build a sparse library: 30 ranked books + 100 unranked books + 1 focus book.
+    let mut ranked_ids = Vec::new();
+    for i in 0..30usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Ranked Book {i:02}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        ranked_ids.push(e.id);
+    }
+    for start in (0..ranked_ids.len().saturating_sub(1)).step_by(2) {
+        let end = (start + 5).min(ranked_ids.len());
+        if end - start >= 2 {
+            let ord: Vec<Vec<String>> =
+                ranked_ids[start..end].iter().map(|id| vec![id.clone()]).collect();
+            svc.append_comparison(None, &ord, None).await.unwrap();
+        }
+    }
+
+    for i in 0..100usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Unranked Book {i:03}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    }
+
+    let focus = svc
+        .repo()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Middle Unranked Focus".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.repo().log_consumption(&focus.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    // Round 0 (uncompared focus): `focus_is_compared == false`, compared rank & tier are `None`,
+    // while `focus_row.rank` still matches `get_ranked_collection`.
+    let round0 = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "books",
+                focus_id: Some(&focus.id),
+                round: 0,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(round0.total_rows, 131);
+    assert_eq!(round0.compared_rows, 30);
+    assert!(!round0.focus_is_compared);
+    assert_eq!(round0.focus_compared_rank, None);
+    assert_eq!(round0.focus_compared_tier, None);
+    let full_before = svc.get_ranked_collection("books", false).await.unwrap();
+    let expected_r0 = full_before.rows.iter().find(|r| r.entry.id == focus.id).unwrap();
+    assert_eq!(round0.focus_row.as_ref().unwrap().rank, expected_r0.rank);
+
+    // Place focus below the median among the 30 ranked books (around #20 of 31 ranked),
+    // which pushes its overall rank past all 100 unranked zero-mean books (> #115 of 131!).
+    svc.append_comparison(
+        None,
+        &[
+            vec![ranked_ids[15].clone()],
+            vec![ranked_ids[18].clone()],
+            vec![focus.id.clone()],
+            vec![ranked_ids[22].clone()],
+            vec![ranked_ids[26].clone()],
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    svc.append_comparison(
+        None,
+        &[
+            vec![ranked_ids[17].clone()],
+            vec![ranked_ids[19].clone()],
+            vec![focus.id.clone()],
+            vec![ranked_ids[20].clone()],
+            vec![ranked_ids[23].clone()],
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+
+    let after = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "books",
+                focus_id: Some(&focus.id),
+                round: 2,
+                done: true,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(after.total_rows, 131);
+    assert_eq!(after.compared_rows, 31);
+    assert!(after.focus_is_compared);
+
+    let full_after = svc.get_ranked_collection("books", false).await.unwrap();
+    let expected_after = full_after.rows.iter().find(|r| r.entry.id == focus.id).unwrap();
+    // Overall `focus_row.rank` stays > 100 (matches RankedCollectionView parity)...
+    assert_eq!(after.focus_row.as_ref().unwrap().rank, expected_after.rank);
+    assert!(
+        expected_after.rank > 100,
+        "below-median ranked book should sit below unranked 0-band in overall list, got #{}",
+        expected_after.rank
+    );
+    // ...while `focus_compared_rank` reports strictly within the 31 ranked books (~#18..#24)
+    // and `focus_compared_tier` reflects quantiles strictly over the 31 compared books!
+    let comp_rank = after.focus_compared_rank.expect("compared rank");
+    assert!(
+        (16..=25).contains(&comp_rank),
+        "expected focus_compared_rank near #20 of 31 ranked, got #{comp_rank}"
+    );
+    assert!(
+        matches!(after.focus_compared_tier, Some('B' | 'C')),
+        "expected compared-only tier B or C instead of collapsed D, got {:?}",
+        after.focus_compared_tier
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_load_recent_consumed_entry_ids_for_collection_resists_song_scrobble_drowning() {
+    use jiff::SignedDuration;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let repo = db.catalog();
+    let base = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
+
+    let mut album_ids = Vec::new();
+    let mut book_ids = Vec::new();
+    let manual = repo
+        .create_manual_collection(
+            "Curated Mix",
+            Some("curated-mix"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    for i in 0..3i64 {
+        let album = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: format!("Recent Album {i}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &album.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(i)),
+        )
+        .await
+        .unwrap();
+        album_ids.push(album.id);
+
+        let book = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Recent Book {i}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &book.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(10 + i)),
+        )
+        .await
+        .unwrap();
+        repo.add_collection_entry(&manual.id, &book.id, None).await.unwrap();
+        book_ids.push(book.id);
+    }
+
+    // Log 200 NEWER song plays after all albums/books (simulating high-volume scrobbling).
+    let mut song_ids = Vec::new();
+    for i in 0..200i64 {
+        let song = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: format!("Scrobble Track {}", i % 10),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &song.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(100) + SignedDuration::from_mins(i)),
+        )
+        .await
+        .unwrap();
+        if !song_ids.contains(&song.id) {
+            song_ids.push(song.id);
+        }
+    }
+
+    // 1. Dynamic single non-song kind (`albums`) still returns all 3 albums newest-first.
+    let albums_recent = repo
+        .load_recent_consumed_entry_ids_for_collection("albums", Some(r#"{"kind":"album"}"#), 64)
+        .await
+        .unwrap();
+    assert_eq!(
+        albums_recent,
+        vec![album_ids[2].clone(), album_ids[1].clone(), album_ids[0].clone()]
+    );
+
+    // 2. Dynamic single non-song kind (`books`) still returns all 3 books newest-first.
+    let books_recent = repo
+        .load_recent_consumed_entry_ids_for_collection("books", Some(r#"{"kind":"book"}"#), 64)
+        .await
+        .unwrap();
+    assert_eq!(books_recent, vec![book_ids[2].clone(), book_ids[1].clone(), book_ids[0].clone()]);
+
+    // 3. Manual collection returns its 3 books newest-first despite 200 newer song scrobbles.
+    let manual_recent =
+        repo.load_recent_consumed_entry_ids_for_collection(&manual.id, None, 64).await.unwrap();
+    assert_eq!(manual_recent, vec![book_ids[2].clone(), book_ids[1].clone(), book_ids[0].clone()]);
+
+    // 4. Dynamic `songs` collection scans bounded window and deduplicates up to limit.
+    let songs_recent = repo
+        .load_recent_consumed_entry_ids_for_collection("songs", Some(r#"{"kind":"song"}"#), 64)
+        .await
+        .unwrap();
+    assert_eq!(songs_recent.len(), 10);
+    assert!(songs_recent.iter().all(|id| song_ids.contains(id)));
+}
+
+#[tokio::test]
+async fn test_prepare_rank_session_unfocused_four_and_five_compared_plus_backlog_never_stalls() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let mut ids = Vec::new();
+    for i in 0..55usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: format!("Backlog Movie {i:02}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        ids.push(e.id);
+    }
+
+    // Seed 4 compared items (`compared.len() == 4 < k = 5`) + 51 uncompared items.
+    svc.append_comparison(
+        None,
+        &ids[0..4].iter().map(|id| vec![id.clone()]).collect::<Vec<_>>(),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut covered_sets: Vec<HashSet<String>> = vec![ids[0..4].iter().cloned().collect()];
+
+    // Consecutive unfocused rounds across compared.len() == 4, 5, 6 must NEVER settle prematurely!
+    for round in 0..4usize {
+        let sess = svc
+            .prepare_rank_session(
+                &RankSessionRequest {
+                    slug_or_id: "movies",
+                    round,
+                    effective_k: 5,
+                    ..RankSessionRequest::default()
+                },
+                |s| s,
+                |cand| covered_sets.iter().any(|prev| cand.iter().all(|id| prev.contains(id))),
+            )
+            .await
+            .unwrap();
+        if round <= 2 {
+            // Rounds 0 (compared=4 < cap), 1 (compared=5 == cap), and 2 (backlog cadence) must
+            // bring in an uncompared item anchored to 4 calibrated items (full 5-item cluster).
+            assert_eq!(
+                sess.cluster.entries.len(),
+                5,
+                "round {round} with compared={} and 50+ backlog must deal a full 5-item cluster",
+                sess.compared_rows
+            );
+        } else {
+            // Round 3 (compared=7 > cap, calibrated refinement) stays active without stalling.
+            assert!(
+                (2..=5).contains(&sess.cluster.entries.len()),
+                "round {round} with compared={} must stay active (2..=5), got {}",
+                sess.compared_rows,
+                sess.cluster.entries.len()
+            );
+        }
+        let ord: Vec<Vec<String>> =
+            sess.cluster.entries.iter().map(|e| vec![e.id.clone()]).collect();
+        covered_sets.push(sess.cluster.entries.iter().map(|e| e.id.clone()).collect());
+        svc.append_comparison(None, &ord, None).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_prepare_rank_session_small_list_skip_partial_swap_keep_refining_random_and_merge() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    // 1. 5-item list at k=5: Skip must NOT settle and must return `skip_notice`.
+    let col5 = svc
+        .repo()
+        .create_manual_collection("Five List", Some("five-list"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let mut ids5 = Vec::new();
+    for i in 0..5usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Five Book {i}"),
+                parent_collection_id: Some(col5.id.clone()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        ids5.push(e.id);
+    }
+    svc.append_comparison(None, &ids5.iter().map(|id| vec![id.clone()]).collect::<Vec<_>>(), None)
+        .await
+        .unwrap();
+    let all5_set: HashSet<String> = ids5.iter().cloned().collect();
+
+    // Unfocused skip on 5-item list at k=5
+    let skip5_unfocused = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                skip_count: 1,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| cand.iter().all(|id| all5_set.contains(id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(skip5_unfocused.cluster.entries.len(), 5, "5-item skip must not settle");
+    assert_eq!(
+        skip5_unfocused.skip_notice.as_deref(),
+        Some("All items are shown — lower Compare size to swap items")
+    );
+
+    // Focused skip on 5-item list at k=5
+    let opps5: HashSet<String> = ids5[1..].iter().cloned().collect();
+    let skip5_focused = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                focus_id: Some(&ids5[0]),
+                round: 2,
+                skip_count: 1,
+                effective_k: 5,
+                session_faced_tokens: Some(&opps5),
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| cand.iter().all(|id| all5_set.contains(id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(skip5_focused.cluster.entries.len(), 5, "focused 5-item skip must not settle");
+    assert_eq!(
+        skip5_focused.skip_notice.as_deref(),
+        Some("All items are shown — lower Compare size to swap items")
+    );
+
+    // Keep Refining on 5-item list at k=5 (both with cleared covered AND with covered 5-item set)
+    for covered_all in [false, true] {
+        let refine5 = svc
+            .prepare_rank_session(
+                &RankSessionRequest {
+                    slug_or_id: "five-list",
+                    focus_id: Some(&ids5[0]),
+                    round: 2,
+                    min_rounds: 4,
+                    max_rounds: 7,
+                    effective_k: 5,
+                    ..RankSessionRequest::default()
+                },
+                |s| s,
+                |cand| covered_all && cand.iter().all(|id| all5_set.contains(id)),
+            )
+            .await
+            .unwrap();
+        assert!(
+            (2..=5).contains(&refine5.cluster.entries.len()),
+            "Keep Refining on 5-item list (covered_all={covered_all}) must stay active (2..=5), got {}",
+            refine5.cluster.entries.len()
+        );
+        assert_eq!(
+            refine5.cluster.priority_ids.first().map(String::as_str),
+            Some(ids5[0].as_str())
+        );
+        assert_eq!(refine5.skip_notice, None);
+    }
+
+    // 2. `?focus=<invalid>&random=1` ignores invalid focus and returns a valid random cluster.
+    let random_with_bad_focus = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                focus_id: Some("definitely-missing-id"),
+                random: true,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!(!random_with_bad_focus.focus_missing);
+    assert!(random_with_bad_focus.focus_row.is_none());
+    assert!(
+        (2..=5).contains(&random_with_bad_focus.cluster.entries.len()),
+        "expected valid random cluster of 2..=5 cards on 5-item list, got {}",
+        random_with_bad_focus.cluster.entries.len()
+    );
+
+    // 3. 6-item list at k=5: partial-swap Skip keeps 5 cards instead of shrinking to 2!
+    let sixth = svc
+        .repo()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Sixth Book".to_owned(),
+            parent_collection_id: Some(col5.id.clone()),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.repo().log_consumption(&sixth.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    // Focused partial-swap skip on 6-item list at k=5
+    let skip6_focused = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                focus_id: Some(&ids5[0]),
+                round: 1,
+                skip_count: 1,
+                effective_k: 5,
+                session_faced_tokens: Some(&opps5),
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| cand.iter().all(|id| all5_set.contains(id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        skip6_focused.cluster.entries.len(),
+        5,
+        "6-item focused Skip at k=5 must partial-swap to a full 5-item cluster instead of shrinking to 2"
+    );
+    assert_eq!(skip6_focused.skip_notice, None);
+    assert!(skip6_focused.cluster.entries.iter().any(|e| e.id == ids5[0]));
+    assert!(skip6_focused.cluster.entries.iter().any(|e| e.id == sixth.id));
+
+    // Unfocused partial-swap skip on 6-item list at k=5
+    let skip6_unfocused = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                skip_count: 1,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |cand| cand.iter().all(|id| all5_set.contains(id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        skip6_unfocused.cluster.entries.len(),
+        5,
+        "6-item unfocused Skip at k=5 must keep 5 cards"
+    );
+    assert_eq!(skip6_unfocused.skip_notice, None);
+    assert!(skip6_unfocused.cluster.entries.iter().any(|e| e.id == sixth.id));
+
+    // 4. Merged `focus_id` canonicalizes cleanly to the surviving entry!
+    let dup = svc
+        .repo()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Duplicate Five Book 0".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.repo().merge_entries(&dup.id, &ids5[0]).await.unwrap();
+
+    let merged_focus = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "five-list",
+                focus_id: Some(&dup.id),
+                round: 0,
+                effective_k: 5,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!(!merged_focus.focus_missing);
+    assert_eq!(merged_focus.focus_row.as_ref().unwrap().entry.id, ids5[0]);
+    assert_eq!(
+        merged_focus.cluster.priority_ids.first().map(String::as_str),
+        Some(ids5[0].as_str())
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_load_recent_consumed_multi_kind_non_song_and_query_plans() {
+    use jiff::SignedDuration;
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let repo = db.catalog();
+    let base = UtcDateTime::from_ymd_hms(2026, 2, 1, 0, 0, 0).unwrap();
+
+    let manual = repo
+        .create_manual_collection("Plan Mix", Some("plan-mix"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+
+    let mut book_ids = Vec::new();
+    let mut movie_ids = Vec::new();
+    for i in 0..2i64 {
+        let book = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Multi Book {i}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &book.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(i * 2)),
+        )
+        .await
+        .unwrap();
+        repo.add_collection_entry(&manual.id, &book.id, None).await.unwrap();
+        book_ids.push(book.id);
+
+        let movie = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: format!("Multi Movie {i}"),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &movie.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(i * 2 + 1)),
+        )
+        .await
+        .unwrap();
+        movie_ids.push(movie.id);
+    }
+
+    // Add 200 newer song scrobbles after all books & movies.
+    for i in 0..200i64 {
+        let song = repo
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: format!("Heavy Scrobble {}", i % 20),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        repo.log_consumption(
+            &song.id,
+            ConsumptionStatus::Consumed,
+            None,
+            Some(base + SignedDuration::from_hours(100) + SignedDuration::from_mins(i)),
+        )
+        .await
+        .unwrap();
+    }
+
+    // Multi-kind non-song dynamic rule (`kinds: ["book", "movie"]`) must NOT be drowned out by
+    // 200 newer song scrobbles and must return all 4 items newest-first.
+    let expected_newest_first =
+        vec![movie_ids[1].clone(), book_ids[1].clone(), movie_ids[0].clone(), book_ids[0].clone()];
+    let multi_recent = repo
+        .load_recent_consumed_entry_ids_for_collection(
+            "books-and-movies",
+            Some(r#"{"kinds":["book","movie"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(multi_recent, expected_newest_first);
+
+    // Combining `kind` + `kinds` deduplicates and also stays on the non-song branch.
+    let combined_recent = repo
+        .load_recent_consumed_entry_ids_for_collection(
+            "books-and-movies-combined",
+            Some(r#"{"kind":"book","kinds":["movie","book"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(combined_recent, expected_newest_first);
+
+    // Run ANALYZE so SQLite has real table stats before checking EXPLAIN QUERY PLAN.
+    sqlx::query("ANALYZE").execute(db.pool()).await.unwrap();
+
+    // Verify `load_bounded_recent_consumed_ids` ALWAYS walks `idx_consumption_log_ts_iso`
+    // with ZERO `USE TEMP B-TREE` across song, mixed-with-song, and unfiltered dynamic rules.
+    for rule in [r#"{"kind":"song"}"#, r#"{"kinds":["song","book"]}"#, r"{}"] {
+        let plan = repo
+            .explain_recent_consumed_plan_for_collection("bounded", Some(rule), 64)
+            .await
+            .unwrap();
+        let joined = plan.join("\n");
+        assert!(
+            joined.contains("idx_consumption_log_ts_iso"),
+            "expected bounded recent query for rule {rule} to scan idx_consumption_log_ts_iso, got:\n{joined}"
+        );
+        assert!(
+            !joined.to_ascii_uppercase().contains("USE TEMP B-TREE"),
+            "expected bounded recent query for rule {rule} to avoid temp B-tree sort, got:\n{joined}"
+        );
+    }
+
+    // Verify manual collection drives from `collection_entries` (`ce`) via CROSS JOIN.
+    let manual_plan =
+        repo.explain_recent_consumed_plan_for_collection(&manual.id, None, 64).await.unwrap();
+    let manual_joined = manual_plan.join("\n");
+    assert!(
+        manual_plan
+            .first()
+            .is_some_and(|line| line.contains("SEARCH ce USING PRIMARY KEY (collection_id=?)")),
+        "expected manual recent query to drive from collection_entries (ce), got:\n{manual_joined}"
+    );
+    assert!(
+        manual_joined.contains("idx_consumption_log_entry_ts_iso"),
+        "expected manual recent query to probe idx_consumption_log_entry_ts_iso, got:\n{manual_joined}"
+    );
+
+    // Verify multi-kind non-song drives from `entries` (`e`) -> `consumption_log` (`cl`).
+    let non_song_plan = repo
+        .explain_recent_consumed_plan_for_collection(
+            "books-and-movies",
+            Some(r#"{"kinds":["book","movie"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    let non_song_joined = non_song_plan.join("\n");
+    assert!(
+        non_song_plan.first().is_some_and(|line| line.contains("SEARCH e USING")),
+        "expected multi-kind non-song query to drive from entries (e), got:\n{non_song_joined}"
+    );
+    assert!(
+        non_song_joined.contains("idx_consumption_log_entry_ts_iso"),
+        "expected multi-kind non-song query to probe idx_consumption_log_entry_ts_iso, got:\n{non_song_joined}"
+    );
+}
+
+#[tokio::test]
+async fn test_prepare_rank_session_keep_comparing_random_breaks_well_calibrated_settlement() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let col = svc
+        .repo()
+        .create_manual_collection(
+            "Settled Books",
+            Some("settled-books"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for i in 0..4usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Book),
+                title: format!("Calibrated Book {i}"),
+                parent_collection_id: Some(col.id.clone()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        ids.push(e.id);
+    }
+
+    // Submit repeated consistent strict orderings so every pair separates well past
+    // `MIN_CONFUSABILITY` (0.15) and unfocused ranking naturally settles.
+    let strict_ordering: Vec<Vec<String>> = ids.iter().map(|id| vec![id.clone()]).collect();
+    for _ in 0..6 {
+        svc.append_comparison(None, &strict_ordering, None).await.unwrap();
+    }
+
+    let settled = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "settled-books",
+                effective_k: 4,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        settled.cluster.entries.is_empty(),
+        "expected well-calibrated unfocused collection to settle without random=1, got {} cards",
+        settled.cluster.entries.len()
+    );
+
+    // Keep Comparing passes `random: true`, relaxing `min_confusability` to 0.0 and dealing a board.
+    let keep_comparing = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "settled-books",
+                random: true,
+                effective_k: 4,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        keep_comparing.cluster.entries.len(),
+        4,
+        "Keep Comparing (random=true) must deal a valid cluster instead of bouncing back to settled"
+    );
+    assert_eq!(keep_comparing.skip_notice, None);
+}
+
+#[tokio::test]
+async fn test_select_next_cluster_updates_counts_after_appending_missing_focus_ids() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let mut engaged_ids = Vec::new();
+    for i in 0..2usize {
+        let e = svc
+            .repo()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: format!("Creator Album {i}"),
+                creators: vec!["Shared Artist".to_owned()],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        svc.repo().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        engaged_ids.push(e.id);
+    }
+    let unstarted_focus = svc
+        .repo()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Unstarted Creator Album".to_owned(),
+            creators: vec!["Shared Artist".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    svc.append_comparison(
+        None,
+        &[vec![engaged_ids[0].clone()], vec![engaged_ids[1].clone()]],
+        None,
+    )
+    .await
+    .unwrap();
+
+    let session = svc
+        .prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "albums",
+                focus_id: Some(&unstarted_focus.id),
+                effective_k: 3,
+                ..RankSessionRequest::default()
+            },
+            |s| s,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.collection.member_count, 3);
+    assert_eq!(session.collection.comparison_count, 1);
+
+    let (plain_col, plain_cluster, _) = svc
+        .select_next_cluster(
+            "albums",
+            false,
+            &ClusterSelectFilter {
+                focus_ids: vec![unstarted_focus.id.clone()],
+                max_k: 3,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain_col.member_count, session.collection.member_count);
+    assert_eq!(plain_col.comparison_count, session.collection.comparison_count);
+    assert!(plain_cluster.iter().any(|e| e.id == unstarted_focus.id));
+
+    let (creator_col, creator_cluster, _) = svc
+        .select_next_cluster(
+            "albums",
+            false,
+            &ClusterSelectFilter {
+                focus_ids: vec![unstarted_focus.id.clone()],
+                by_creator: Some("Shared Artist".to_owned()),
+                max_k: 3,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(creator_col.member_count, session.collection.member_count);
+    assert_eq!(creator_col.comparison_count, session.collection.comparison_count);
+    assert!(creator_cluster.iter().any(|e| e.id == unstarted_focus.id));
 }

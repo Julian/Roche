@@ -16,9 +16,9 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
-import com.grayvines.roche.ui.ranking.MAX_FOCUSED_RANK_ROUNDS
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -111,7 +111,10 @@ class CatalogRankAndDiaryFlowsTest {
                     viewModel.rankSessionState.first { it?.cluster?.isNotEmpty() == true }
                 )
             assertEquals(0, session0.roundIndex)
-            assertEquals(MAX_FOCUSED_RANK_ROUNDS, session0.roundCap)
+            assertEquals(
+                EpRankingEngine.focusedSafetyRoundCap(EpRankingEngine.MAX_K_DEFAULT),
+                session0.roundCap,
+            )
             assertEquals(focusId, session0.focusEntryId)
             val initialClusterIds = session0.cluster.map { it.entryId }.toSet()
 
@@ -160,11 +163,20 @@ class CatalogRankAndDiaryFlowsTest {
     @Test
     fun `FinishRankEarly settles immediately and KeepRefiningRank extends roundCap by five`() =
         runTest {
-            val albumIds = seedAlbums(8)
+            val albumIds = seedAlbums(12)
+            val calibrated = albumIds.drop(1)
+            for (start in 0 until calibrated.size - 1 step 2) {
+                val end = minOf(start + 5, calibrated.size)
+                if (end - start >= 2) {
+                    env.repository.catalog.recordComparison(
+                        calibrated.subList(start, end).map(::listOf)
+                    )
+                }
+            }
             val focusId = albumIds.first()
             val listsJob = collectInBackground(viewModel.listsState)
             viewModel.listsState.first {
-                it.catalog.lists.any { list -> list.entryCount >= 8 }
+                it.catalog.lists.any { list -> list.entryCount >= 12 }
             }
 
             viewModel.dispatch(MainAction.StartRankingSession("albums", focusId))
@@ -188,7 +200,14 @@ class CatalogRankAndDiaryFlowsTest {
                         s != null && s.settlement == null && s.cluster.isNotEmpty()
                     }
                 )
-            assertEquals(1 + MAX_FOCUSED_RANK_ROUNDS, refinedSession.roundCap)
+            assertEquals(
+                1 + EpRankingEngine.FOCUSED_REFINE_EXTENSION_ROUNDS,
+                refinedSession.roundCap,
+            )
+            assertEquals(
+                1 + EpRankingEngine.FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
+                refinedSession.minRoundsBeforeSettle,
+            )
             assertEquals(focusId, refinedSession.focusEntryId)
             assertTrue(refinedSession.judgedClusters.isEmpty())
             val followUpOrdering = listOf(refinedSession.cluster.map { it.entryId })
@@ -202,6 +221,10 @@ class CatalogRankAndDiaryFlowsTest {
     fun `k2 focused session persists cluster size and avoids premature settlement after tie`() =
         runTest {
             val albumIds = seedAlbums(8)
+            val calibrated = albumIds.drop(1)
+            // Single 7-way comparison calibrates all 7 peers while keeping every item confusable
+            // with at least 2 neighbors so reopening unfocused at k = 3 always deals 3 cards.
+            env.repository.catalog.recordComparison(calibrated.map(::listOf))
             val focusId = albumIds.first()
             val listsJob = collectInBackground(viewModel.listsState)
             val settingsJob = collectInBackground(viewModel.settingsState)

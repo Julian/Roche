@@ -7,6 +7,7 @@ mod board;
 mod cache;
 mod cluster;
 mod ep;
+mod history;
 mod math;
 mod quantiles;
 
@@ -24,8 +25,8 @@ pub use self::{
         ep_component_digest, partition_ep_lpt_buckets, should_offload_ep_components,
     },
     cluster::{
-        ClusterRng, ClusterSelectOptions, SelectedCluster, select_cluster_prioritized,
-        select_cluster_with_seed,
+        ClusterRng, FocusedSessionContext, FocusedSettlementReason, RankClusterRequest,
+        SelectedCluster, select_rank_cluster, select_rank_cluster_with_seed,
     },
     ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
     quantiles::{
@@ -33,7 +34,10 @@ pub use self::{
         sort_by_score_with_ties,
     },
 };
-pub use crate::domain::MAX_FOCUSED_ROUNDS;
+pub use crate::domain::{
+    FOCUSED_REFINE_EXTENSION_ROUNDS, FOCUSED_REFINE_MIN_EXTRA_ROUNDS, MAX_FOCUSED_CUSTOM_ROUNDS,
+    focused_safety_round_cap,
+};
 
 const EP_SOLVER_VERSION: u32 = 1;
 const PRIOR_ALPHA: f64 = 1.0;
@@ -41,7 +45,7 @@ const COLD_START_VARIANCE: f64 = 1.0 / PRIOR_ALPHA;
 pub const MIN_K: usize = 2;
 pub const MAX_K_DEFAULT: usize = 5;
 pub(crate) const MAX_COMPARISON_WIDTH: usize = 64;
-const MIN_CONFUSABILITY: f64 = 0.15;
+pub const MIN_CONFUSABILITY: f64 = 0.15;
 pub const RANDOM_SEED_EVERY: usize = 5;
 pub const N_QUANTILES: usize = 5;
 const TIER_LETTERS: [char; N_QUANTILES] = ['D', 'C', 'B', 'A', 'S'];
@@ -58,6 +62,20 @@ pub struct Score {
 impl Default for Score {
     fn default() -> Self {
         Self { mean: 0.0, variance: COLD_START_VARIANCE }
+    }
+}
+
+/// Sanitizes an untrusted [`Score`]: non-finite `mean` maps to `0.0`, non-finite `variance` maps
+/// to [`COLD_START_VARIANCE`], and negative `variance` clamps to `0.0`.
+#[must_use]
+pub(super) const fn sanitize_score(score: Score) -> Score {
+    Score {
+        mean: if score.mean.is_finite() { score.mean } else { 0.0 },
+        variance: if score.variance.is_finite() {
+            score.variance.max(0.0)
+        } else {
+            COLD_START_VARIANCE
+        },
     }
 }
 
@@ -158,10 +176,20 @@ mod tests {
         scores.insert("c".to_owned(), Score { mean: -5.0, variance: 0.1 });
 
         let mut rng = ClusterRng::from_system_time();
-        let focus = vec!["a".to_owned()];
-        let cluster = select_cluster_prioritized(&scores, &items, 5, false, Some(&focus), &mut rng)
-            .ordered_ids;
-        assert_eq!(cluster, vec!["a".to_owned()]);
+        let req = RankClusterRequest {
+            item_ids: items,
+            scores,
+            max_k: 5,
+            focused: Some(FocusedSessionContext {
+                focus_id: "a".to_owned(),
+                session_round: 0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sel = select_rank_cluster(&req, &mut rng);
+        assert!(sel.ordered_ids.len() < MIN_K);
+        assert_eq!(sel.settlement_reason, Some(FocusedSettlementReason::NoConfusablePeers));
     }
 
     #[test]
@@ -237,8 +265,18 @@ mod tests {
         ]);
 
         let mut rng = ClusterRng::from_seed(7);
-        let focus = vec!["focus".to_owned()];
-        let sel = select_cluster_prioritized(&scores, &items, 5, false, Some(&focus), &mut rng);
+        let req = RankClusterRequest {
+            item_ids: items,
+            scores,
+            max_k: 5,
+            focused: Some(FocusedSessionContext {
+                focus_id: "focus".to_owned(),
+                session_round: 0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sel = select_rank_cluster(&req, &mut rng);
 
         // Display order sorts descending by posterior mean, placing `focus` near the bottom...
         assert_eq!(sel.ordered_ids.first().map(String::as_str), Some("hi"));
@@ -260,13 +298,20 @@ mod tests {
         let mut rng = ClusterRng::from_seed(42);
         let mut seen_seeds = HashSet::new();
         for _ in 0..80 {
-            let sel = select_cluster_prioritized(&scores, &items, 2, true, None, &mut rng);
+            let req = RankClusterRequest {
+                item_ids: items.clone(),
+                scores: scores.clone(),
+                max_k: 2,
+                force_random_seed: true,
+                ..Default::default()
+            };
+            let sel = select_rank_cluster(&req, &mut rng);
             assert_eq!(sel.ordered_ids.len(), 2);
             seen_seeds.insert(sel.priority_ids[0].clone());
         }
         assert!(
-            seen_seeds.len() >= 3,
-            "expected random seed pool >= MAX_K_DEFAULT even at max_k=2, saw {seen_seeds:?}"
+            seen_seeds.len() >= 4,
+            "expected force_random_seed to explore across all compared items, saw {seen_seeds:?}"
         );
     }
 
