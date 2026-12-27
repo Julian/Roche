@@ -2,11 +2,13 @@ use std::borrow::Cow;
 
 use url::Url;
 
+use super::semantic::contains_ascii_case_insensitive;
 use crate::{
     document_meta::strip_prefix_ignore_ascii_case, media_urls::resolve_and_validate_thumbnail_url,
 };
 
 const MAX_PROSE_ID_LEN: usize = 128;
+const MIN_CONTENT_IMG_DIMENSION_PX: u32 = 32;
 
 /// Container tags whose entire contents must be discarded during head/image/feed metadata scans.
 pub const META_CLEAN_CONTENT_TAGS: [&str; 6] =
@@ -365,6 +367,57 @@ pub(crate) fn is_core_prose_block_tag_ignore_ascii_case(tag: &str) -> bool {
     })
 }
 
+/// Parses a non-negative HTML pixel dimension attribute (e.g. `"32"`, `"32px"`, `"0"`), rejecting
+/// percentages, negative numbers, and values overflowing `i32`.
+#[must_use]
+pub(super) fn parse_non_negative_html_pixel_dimension(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('%') {
+        return None;
+    }
+    let without_px = if trimmed.len() >= 2
+        && trimmed.as_bytes()[trimmed.len() - 2..].eq_ignore_ascii_case(b"px")
+    {
+        &trimmed[..trimmed.len() - 2]
+    } else {
+        trimmed
+    };
+    without_px.trim().parse::<u32>().ok().filter(|&px| i32::try_from(px).is_ok())
+}
+
+const fn is_small_icon_dimension(width: Option<u32>, height: Option<u32>) -> bool {
+    matches!(width, Some(w) if w <= MIN_CONTENT_IMG_DIMENSION_PX)
+        || matches!(height, Some(h) if h <= MIN_CONTENT_IMG_DIMENSION_PX)
+}
+
+pub(super) fn has_emoji_image_class(class_attr: Option<&str>) -> bool {
+    class_attr.is_some_and(|cls| {
+        // `b"smiley"` also covers `wp-smiley`.
+        contains_ascii_case_insensitive(cls, b"emoji")
+            || contains_ascii_case_insensitive(cls, b"smiley")
+    })
+}
+
+pub(super) fn is_footnote_backarrow_alt(alt: &str) -> bool {
+    let mut chars =
+        alt.chars().filter(|&c| !c.is_whitespace() && !matches!(c, '\u{FE0E}' | '\u{FE0F}'));
+    chars.next() == Some('↩') && chars.next().is_none()
+}
+
+/// Returns `true` when an `<img>` element's metadata marks it as a non-content image (small icon
+/// `<= 32px`, `WordPress`/emoji CSS class, or footnote backarrow `alt` text).
+#[must_use]
+pub(super) fn is_rejected_content_img_attrs(
+    width: Option<u32>,
+    height: Option<u32>,
+    class_attr: Option<&str>,
+    alt_attr: Option<&str>,
+) -> bool {
+    is_small_icon_dimension(width, height)
+        || has_emoji_image_class(class_attr)
+        || alt_attr.is_some_and(is_footnote_backarrow_alt)
+}
+
 /// Validates and resolves a candidate thumbnail `<img>` from parsed HTML attributes, rejecting tiny
 /// icons (`<= 32px`), `WordPress` smilies/emojis, footnote backarrows, SVGs, and non-public URLs.
 #[must_use]
@@ -376,37 +429,13 @@ pub(crate) fn resolve_thumbnail_from_img_attrs(
     alt_attr: Option<&str>,
     base_url: Option<&Url>,
 ) -> Option<String> {
-    if width.is_some_and(is_small_thumbnail_dimension)
-        || height.is_some_and(is_small_thumbnail_dimension)
-    {
-        return None;
-    }
-
-    if let Some(cls) = class_attr {
-        let lower = cls.to_ascii_lowercase();
-        if lower.contains("wp-smiley") || lower.contains("emoji") || lower.contains("smiley") {
-            return None;
-        }
-    }
-
-    if alt_attr.is_some_and(|a| matches!(a.trim(), "↩" | "↩︎")) {
+    let parsed_width = width.and_then(parse_non_negative_html_pixel_dimension);
+    let parsed_height = height.and_then(parse_non_negative_html_pixel_dimension);
+    if is_rejected_content_img_attrs(parsed_width, parsed_height, class_attr, alt_attr) {
         return None;
     }
 
     resolve_and_validate_thumbnail_url(src?, base_url)
-}
-
-fn is_small_thumbnail_dimension(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let without_px = if trimmed.len() >= 2
-        && trimmed.as_bytes()[trimmed.len() - 2..].eq_ignore_ascii_case(b"px")
-    {
-        &trimmed[..trimmed.len() - 2]
-    } else {
-        trimmed
-    }
-    .trim();
-    without_px.parse::<u32>().is_ok_and(|dim| dim <= 32)
 }
 
 #[cfg(test)]
@@ -443,5 +472,66 @@ mod tests {
                 "expected false for {excluded}"
             );
         }
+    }
+
+    #[test]
+    fn test_resolve_thumbnail_from_img_attrs_rejects_icons_emojis_and_backarrows() {
+        let base = Url::parse("https://example.com/post/").ok();
+        assert_eq!(
+            resolve_thumbnail_from_img_attrs(
+                Some("/zero.png"),
+                Some("0"),
+                None,
+                None,
+                None,
+                base.as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_thumbnail_from_img_attrs(
+                Some("/icon.png"),
+                Some("32px"),
+                None,
+                None,
+                None,
+                base.as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_thumbnail_from_img_attrs(
+                Some("/smile.png"),
+                None,
+                None,
+                Some("WP-Smiley"),
+                None,
+                base.as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_thumbnail_from_img_attrs(
+                Some("/back.png"),
+                None,
+                None,
+                None,
+                Some("↩\u{FE0F}"),
+                base.as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_thumbnail_from_img_attrs(
+                Some("/hero.png"),
+                Some("33px"),
+                Some("40"),
+                None,
+                Some("Hero"),
+                base.as_ref()
+            )
+            .as_deref(),
+            Some("https://example.com/hero.png")
+        );
     }
 }

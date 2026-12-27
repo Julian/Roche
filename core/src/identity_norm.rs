@@ -1,6 +1,6 @@
 use crate::{
     boards::extract_hn_item_id,
-    document_meta::{normalize_doi, normalize_isbn},
+    document_meta::{normalize_doi, normalize_isbn, strip_prefix_ignore_ascii_case},
     domain::{EntryIdentifier, EntryKind},
     identity::{
         canonicalize_sync_url, deterministic_catalog_entry_id, deterministic_title_entry_id,
@@ -49,8 +49,11 @@ pub const PREFERRED_IDENTIFIER_SCHEMES: [&str; 15] = [
 /// trailing dot).
 #[must_use]
 pub fn is_wikipedia_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "wikipedia.org" || lower.ends_with(".wikipedia.org")
+    const SUFFIX: &[u8] = b".wikipedia.org";
+    let bytes = host.trim_end_matches('.').as_bytes();
+    bytes.eq_ignore_ascii_case(b"wikipedia.org")
+        || (bytes.len() >= SUFFIX.len()
+            && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX))
 }
 
 /// Returns `true` for canonical `MusicBrainz` web hosts (`musicbrainz.org` and
@@ -89,10 +92,44 @@ pub fn is_valid_spotify_id(id: &str) -> bool {
     (15..=30).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// Validates a Spotify entity identifier token extracted from a URI or URL path segment
+/// (`1..=64` ASCII alphanumeric characters).
+#[must_use]
+pub(crate) fn is_valid_spotify_entity_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 64 && token.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn validate_spotify_entity_token(raw: &str) -> Option<String> {
     let clean = raw.split('?').next().unwrap_or(raw).trim();
-    (!clean.is_empty() && clean.len() <= 64 && clean.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| clean.to_owned())
+    is_valid_spotify_entity_token(clean).then(|| clean.to_owned())
+}
+
+/// Maps a catalog [`EntryKind`] to its canonical Spotify entity segment (`"album"`, `"track"`,
+/// `"artist"`, `"episode"`, `"show"`), returning `None` for non-catalog/unsupported kinds.
+#[must_use]
+pub(crate) const fn spotify_entity_for_entry_kind(kind: EntryKind) -> Option<&'static str> {
+    match kind {
+        EntryKind::Album => Some("album"),
+        EntryKind::Song => Some("track"),
+        EntryKind::Artist => Some("artist"),
+        EntryKind::PodcastEpisode => Some("episode"),
+        EntryKind::Podcast => Some("show"),
+        _ => None,
+    }
+}
+
+/// Maps a Spotify entity segment (`"album"`, `"track"`, `"artist"`, `"episode"`, `"show"`) back
+/// to its corresponding catalog [`EntryKind`].
+#[must_use]
+pub(crate) fn entry_kind_for_spotify_entity(entity: &str) -> Option<EntryKind> {
+    match entity {
+        "album" => Some(EntryKind::Album),
+        "track" => Some(EntryKind::Song),
+        "artist" => Some(EntryKind::Artist),
+        "episode" => Some(EntryKind::PodcastEpisode),
+        "show" => Some(EntryKind::Podcast),
+        _ => None,
+    }
 }
 
 /// Parses a `spotify:<entity>:<id>` or `spotify:user:<user>:playlist:<id>` URI into
@@ -217,15 +254,7 @@ pub fn normalize_spotify_identifier(kind: EntryKind, raw: &str) -> String {
     if let Some((entity, ident)) = extract_spotify_web_entity_and_id(raw) {
         return format!("spotify:{entity}:{ident}");
     }
-    let spotify_entity = match kind {
-        EntryKind::Album => Some("album"),
-        EntryKind::Song => Some("track"),
-        EntryKind::Artist => Some("artist"),
-        EntryKind::PodcastEpisode => Some("episode"),
-        EntryKind::Podcast => Some("show"),
-        _ => None,
-    };
-    if let Some(entity) = spotify_entity
+    if let Some(entity) = spotify_entity_for_entry_kind(kind)
         && !raw.contains(':')
         && !raw.contains('/')
     {
@@ -234,29 +263,27 @@ pub fn normalize_spotify_identifier(kind: EntryKind, raw: &str) -> String {
     raw.to_owned()
 }
 
+/// Validates a single `tt<digits>` `IMDb` title identifier token (at least 2 digits, ASCII
+/// case-insensitive `"tt"` prefix) and returns its canonical lowercase `"tt<digits>"` form.
+#[must_use]
+pub(crate) fn canonicalize_imdb_title_id(token: &str) -> Option<String> {
+    let digits = strip_prefix_ignore_ascii_case(token, "tt")?;
+    (digits.len() >= 2 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("tt{digits}"))
+}
+
 fn normalize_imdb_identifier(raw: &str) -> String {
     // Extract `tt<digits>` from URLs (`https://www.imdb.com/title/tt0079944/...`) or uppercase IDs (`TT0079944`).
-    for token in raw.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if token.len() >= 4
-            && token[..2].eq_ignore_ascii_case("tt")
-            && token[2..].bytes().all(|b| b.is_ascii_digit())
-        {
-            return format!("tt{}", &token[2..]);
-        }
-    }
-    raw.to_owned()
+    raw.split(|c: char| !c.is_ascii_alphanumeric())
+        .find_map(canonicalize_imdb_title_id)
+        .unwrap_or_else(|| raw.to_owned())
 }
 
 #[must_use]
 pub fn normalize_isrc(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let without_prefix = if trimmed.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("urn:isrc:")) {
-        &trimmed[9..]
-    } else if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("isrc:")) {
-        &trimmed[5..]
-    } else {
-        trimmed
-    };
+    let without_prefix = strip_prefix_ignore_ascii_case(trimmed, "urn:isrc:")
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "isrc:"))
+        .unwrap_or(trimmed);
     let mut cleaned = String::with_capacity(12);
     for ch in without_prefix.chars() {
         if matches!(ch, '-' | ' ' | '\t') {

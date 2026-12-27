@@ -1,13 +1,16 @@
 use url::Url;
 
 use crate::{
-    document_meta::normalize_doi,
+    document_meta::{normalize_doi, strip_prefix_ignore_ascii_case},
     domain::EntryKind,
     external_links::{
         external_identifier_label, is_allowed_host_for_scheme, is_safe_bare_identifier,
         sanitize_youtube_music_token,
     },
-    identity_norm::{extract_spotify_web_entity_and_id, normalize_musicbrainz_id},
+    identity_norm::{
+        canonicalize_imdb_title_id, entry_kind_for_spotify_entity,
+        extract_spotify_web_entity_and_id, is_valid_spotify_entity_token, normalize_musicbrainz_id,
+    },
     media_urls::{canonical_arxiv_id_from_url, is_valid_youtube_video_id},
     url_guard::decode_percent_utf8,
 };
@@ -209,8 +212,12 @@ fn classify_book_or_screen(parsed: &Url, host: &str) -> Option<ClassifiedCatalog
     if is_allowed_host_for_scheme("imdb", host) {
         let ident = segs
             .windows(2)
-            .find(|w| w[0].eq_ignore_ascii_case("title") && is_imdb_title_id(w[1]))
-            .map(|w| ("imdb", format!("tt{}", &w[1][2..])));
+            .find_map(|w| {
+                w[0].eq_ignore_ascii_case("title")
+                    .then(|| canonicalize_imdb_title_id(w[1]))
+                    .flatten()
+            })
+            .map(|id| ("imdb", id));
         return Some(build_classified("imdb", Some(EntryKind::Movie), ident));
     }
     if is_allowed_host_for_scheme("tmdb", host) {
@@ -225,13 +232,6 @@ fn is_openlibrary_work_id(seg: &str) -> bool {
         && seg[..2].eq_ignore_ascii_case("ol")
         && seg[seg.len() - 1..].eq_ignore_ascii_case("w")
         && seg[2..seg.len() - 1].bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_imdb_title_id(seg: &str) -> bool {
-    seg.is_ascii()
-        && seg.len() >= 4
-        && seg[..2].eq_ignore_ascii_case("tt")
-        && seg[2..].bytes().all(|b| b.is_ascii_digit())
 }
 
 fn classify_tmdb(segs: &[&str]) -> ClassifiedCatalogUrl {
@@ -291,17 +291,10 @@ fn classify_game_or_music(parsed: &Url, raw_url: &str, host: &str) -> Option<Cla
 
 fn classify_spotify(raw_url: &str) -> ClassifiedCatalogUrl {
     if let Some((entity, id)) = extract_spotify_web_entity_and_id(raw_url)
-        && !id.is_empty()
-        && id.len() <= 64
-        && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        && is_valid_spotify_entity_token(&id)
     {
-        let kind = match entity.as_str() {
-            "album" => EntryKind::Album,
-            "track" => EntryKind::Song,
-            "episode" => EntryKind::PodcastEpisode,
-            "show" => EntryKind::Podcast,
-            "artist" => EntryKind::Artist,
-            _ => return build_classified("spotify", None, None),
+        let Some(kind) = entry_kind_for_spotify_entity(&entity) else {
+            return build_classified("spotify", None, None);
         };
         return build_classified(
             "spotify",
@@ -313,12 +306,7 @@ fn classify_spotify(raw_url: &str) -> ClassifiedCatalogUrl {
 }
 
 fn strip_optional_apple_id_prefix(segment: &str) -> Option<&str> {
-    let digits = segment
-        .strip_prefix("id")
-        .or_else(|| segment.strip_prefix("ID"))
-        .or_else(|| segment.strip_prefix("Id"))
-        .or_else(|| segment.strip_prefix("iD"))
-        .unwrap_or(segment);
+    let digits = strip_prefix_ignore_ascii_case(segment, "id").unwrap_or(segment);
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
 }
 

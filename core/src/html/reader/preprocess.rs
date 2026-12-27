@@ -1,29 +1,34 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use url::Url;
 
 use super::{
     FOOTNOTE_BACKARROW_TEXT, MAX_TABLE_COLS, MAX_TABLE_ROWS, PROSE_ID_PREFIX,
-    advance_past_invisible_entity, extract_same_page_fragment, is_footnote_backarrow_alt,
-    is_footnote_backarrow_src, is_invisible_char, is_latex_img_src, parse_html_pixel_dimension,
-    parse_optional_base_url, reciprocal_footnote_candidates, resolve_safe_anchor_href_with_url,
-    scan_html_tag_end, strip_leading_variation_selectors, strip_variation_chars,
+    advance_past_invisible_entity, extract_same_page_fragment, is_footnote_backarrow_src,
+    is_invisible_char, is_latex_img_src, parse_optional_base_url, reciprocal_footnote_candidates,
+    resolve_safe_anchor_href_with_url, scan_html_tag_end, strip_leading_variation_selectors,
+    strip_variation_chars,
 };
 use crate::{
     html::{
         dom::{DomElement, DomNode, extract_plain_text, parse_html_fragment, serialize_nodes},
-        policy::{PLAIN_TEXT_SKIP_TAGS, is_void_tag},
+        policy::{
+            PLAIN_TEXT_SKIP_TAGS, has_emoji_image_class, is_footnote_backarrow_alt,
+            is_rejected_content_img_attrs, is_void_tag, parse_non_negative_html_pixel_dimension,
+        },
         semantic::{contains_ascii_case_insensitive, preprocess_reader_fragment_nodes},
     },
     html_escape::{push_escaped_html, push_escaped_html_text},
     math::{MathScript, StyledMathRun, render_latex_expr_styled_runs, render_mathml_styled_runs},
-    media_urls::{is_emoji_image_url, resolve_article_image_url},
+    media_urls::{is_emoji_image_url, resolve_and_validate_thumbnail_url},
 };
 
 pub(super) const BR_XHTML: &str = "<br/>";
 pub(super) const DOUBLE_BR_XHTML: &str = "<br/><br/>";
 
-const MIN_INLINE_IMG_DIMENSION_PX: u32 = 32;
 const MAX_NESTING_PASSES: usize = 4;
 const LINE_NUMBER_TABLE_PRE_COUNT: usize = 2;
 const BLANK_LINE_NEWLINES: usize = 2;
@@ -646,19 +651,8 @@ fn sanitize_anchor_links(
     *nodes = out;
 }
 
-fn is_small_icon_dimension(width: Option<u32>, height: Option<u32>) -> bool {
-    width.is_some_and(|w| w <= MIN_INLINE_IMG_DIMENSION_PX)
-        || height.is_some_and(|h| h <= MIN_INLINE_IMG_DIMENSION_PX)
-}
-
 fn is_inline_emoji_source(src: &str, class_attr: Option<&str>) -> bool {
-    if is_emoji_image_url(src) {
-        return true;
-    }
-    class_attr.is_some_and(|cls| {
-        let lower = cls.to_ascii_lowercase();
-        lower.contains("wp-smiley") || lower.contains("emoji") || lower.contains("smiley")
-    })
+    is_emoji_image_url(src) || has_emoji_image_class(class_attr)
 }
 
 fn is_inline_latex_source(src: &str, class_lower: &str) -> bool {
@@ -669,24 +663,28 @@ pub(super) fn validate_article_img_element(
     img: &DomElement,
     base_url: Option<&Url>,
 ) -> Option<ValidatedArticleImg> {
-    let raw_src = img.attr("src").map(str::trim).filter(|s| !s.is_empty());
-    let width = img.attr("width").and_then(parse_html_pixel_dimension);
-    let height = img.attr("height").and_then(parse_html_pixel_dimension);
+    let raw_src = img.attr("src").map(str::trim).filter(|s| !s.is_empty())?;
+    let width = img.attr("width").and_then(parse_non_negative_html_pixel_dimension);
+    let height = img.attr("height").and_then(parse_non_negative_html_pixel_dimension);
     let class_attr = img.attr("class");
     let alt = img
         .attr("alt")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| img.attr("title"))
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .filter(|s| !s.is_empty());
 
-    let base_str = base_url.map(Url::as_str);
-    let resolved_url = raw_src.and_then(|src| resolve_article_image_url(src, base_str))?;
-    let is_allowed = !is_small_icon_dimension(width, height)
-        && !is_inline_emoji_source(raw_src.unwrap_or(""), class_attr)
-        && !alt.as_deref().is_some_and(is_footnote_backarrow_alt);
-    is_allowed.then_some(ValidatedArticleImg { url: resolved_url, alt, width, height })
+    if is_rejected_content_img_attrs(width, height, class_attr, alt) || is_emoji_image_url(raw_src)
+    {
+        return None;
+    }
+    let candidate_src = if raw_src.contains("&amp;") {
+        Cow::Owned(raw_src.replace("&amp;", "&"))
+    } else {
+        Cow::Borrowed(raw_src)
+    };
+    let resolved_url = resolve_and_validate_thumbnail_url(&candidate_src, base_url)?;
+    Some(ValidatedArticleImg { url: resolved_url, alt: alt.map(str::to_owned), width, height })
 }
 
 fn transform_inline_images(nodes: &mut Vec<DomNode>, base_url: Option<&Url>) -> bool {

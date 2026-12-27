@@ -33,7 +33,7 @@ thiserror = "2"
 ts-rs = { version = "12", features = ["no-serde-warnings"], optional = true }
 unicode-normalization = "0.1"
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"], optional = true }
-url = { version = "2", features = ["serde"] }
+url = "2"
 
 [lints.rust]
 # Optional `uniffi` macro scaffolding emits `unsafe` FFI glue; `#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]`

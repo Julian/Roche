@@ -149,11 +149,7 @@ impl BoardSourceSpec {
         match resolved_adapter {
             BoardType::HackerNews => {
                 let raw_section = section.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
-                    source_config
-                        .and_then(|v| v.get("section"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    source_config.and_then(HackerNewsSection::section_str_from_config_value)
                 });
                 let parsed_section = match raw_section {
                     Some(raw) => HackerNewsSection::parse_flexible(raw)?,
@@ -187,15 +183,10 @@ impl BoardSourceSpec {
     ) -> Result<HackerNewsSection> {
         match adapter_type {
             BoardType::HackerNews => {
-                if !source_config_json.trim().is_empty()
-                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(source_config_json)
-                    && let Some(sec_str) = val
-                        .get("section")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                if let Some(sec_str) =
+                    HackerNewsSection::extract_section_from_config_json(source_config_json)
                 {
-                    return HackerNewsSection::parse_flexible(sec_str);
+                    return HackerNewsSection::parse_flexible(&sec_str);
                 }
                 if !source_key.trim().is_empty() {
                     return HackerNewsSection::parse_flexible(source_key);
@@ -466,6 +457,26 @@ mod tests {
 
         assert!(BoardSourceSpec::from_url("http://127.0.0.1/news").is_err());
         assert!(BoardSourceSpec::from_url("https://example.com/news").is_err());
+
+        // `parse_hn_section` preserves strict error semantics for explicit invalid config section
+        // while falling back to `source_key` (or `Top`) when config omits/leaves section blank.
+        assert!(
+            BoardSourceSpec::parse_hn_section(
+                BoardType::HackerNews,
+                "ask",
+                r#"{"section":"bogus"}"#
+            )
+            .is_err()
+        );
+        assert_eq!(
+            BoardSourceSpec::parse_hn_section(BoardType::HackerNews, "ask", r#"{"section":"  "}"#)
+                .unwrap(),
+            HackerNewsSection::Ask
+        );
+        assert_eq!(
+            BoardSourceSpec::parse_hn_section(BoardType::HackerNews, "", "{}").unwrap(),
+            HackerNewsSection::Top
+        );
     }
 
     #[test]

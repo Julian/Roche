@@ -4,8 +4,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     COLD_START_VARIANCE, MAX_COMPARISON_WIDTH, MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K,
     RANDOM_SEED_EVERY, Score, focused_safety_round_cap,
@@ -113,10 +111,8 @@ pub(super) fn confusability(a: Score, b: Score) -> f64 {
 }
 
 /// Reason a focused-placement session stopped automatically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[serde(rename_all = "snake_case")]
 pub enum FocusedSettlementReason {
     SafetyCap,
     NoConfusablePeers,

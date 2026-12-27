@@ -162,13 +162,13 @@ impl UtcDateTime {
 
     /// Returns the UTC hour (`0..=23`).
     #[must_use]
-    pub fn hour(self) -> u32 {
+    pub(crate) fn hour(self) -> u32 {
         u32::try_from(self.to_utc_datetime().hour()).unwrap_or(0)
     }
 
     /// Returns the UTC minute (`0..=59`).
     #[must_use]
-    pub fn minute(self) -> u32 {
+    pub(crate) fn minute(self) -> u32 {
         u32::try_from(self.to_utc_datetime().minute()).unwrap_or(0)
     }
 

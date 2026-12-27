@@ -489,16 +489,6 @@ pub enum ReadAtPatch {
     MarkUnread,
 }
 
-impl From<Option<Option<UtcDateTime>>> for ReadAtPatch {
-    fn from(opt: Option<Option<UtcDateTime>>) -> Self {
-        match opt {
-            None => Self::Unchanged,
-            Some(Some(ts)) => Self::MarkRead(ts),
-            Some(None) => Self::MarkUnread,
-        }
-    }
-}
-
 /// Maximum number of item IDs processed in a single batch dismiss or batch restore request.
 pub const MAX_BATCH_DISMISS_IDS: usize = 5_000;
 
@@ -1301,14 +1291,6 @@ pub fn derive_manual_collection_slug_and_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_read_at_patch_from_option_option() {
-        let now = UtcDateTime::now();
-        assert_eq!(ReadAtPatch::from(None), ReadAtPatch::Unchanged);
-        assert_eq!(ReadAtPatch::from(Some(Some(now))), ReadAtPatch::MarkRead(now));
-        assert_eq!(ReadAtPatch::from(Some(None)), ReadAtPatch::MarkUnread);
-    }
 
     #[test]
     fn test_archive_batch_scope_from_request() {

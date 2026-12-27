@@ -49,7 +49,7 @@ pub trait PollableFeed {
 }
 
 /// Plain value implementation of [`PollableFeed`] for pure tests and non-DB callers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedPollState {
     pub url: String,
     pub poll_interval: i64,

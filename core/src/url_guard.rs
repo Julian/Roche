@@ -690,15 +690,14 @@ pub fn extract_query_param(raw_query: &str, key: &str) -> Option<String> {
 }
 
 pub(crate) fn clean_display_host(host: &str) -> Option<String> {
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    if normalized.is_empty() {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() {
         return None;
     }
-    let clean = normalized
-        .strip_prefix("www.")
+    let stripped = crate::document_meta::strip_prefix_ignore_ascii_case(trimmed, "www.")
         .filter(|rest| rest.contains('.'))
-        .unwrap_or(normalized.as_str());
-    Some(clean.to_owned())
+        .unwrap_or(trimmed);
+    Some(stripped.to_ascii_lowercase())
 }
 
 pub(crate) fn extract_clean_domain_opt(raw_url: &str) -> Option<String> {

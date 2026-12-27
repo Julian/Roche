@@ -2,7 +2,7 @@ use std::{collections::HashSet, str::FromStr};
 
 use crate::UtcDateTime;
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use url::Url;
 
 use super::BoardOrderMode;
@@ -16,8 +16,7 @@ pub const HN_WEB_HOST: &str = "news.ycombinator.com";
 const HN_WWW_WEB_HOST: &str = "www.news.ycombinator.com";
 const HN_API_HOST: &str = "hacker-news.firebaseio.com";
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HackerNewsSection {
     #[default]
     Top,
@@ -156,6 +155,26 @@ impl HackerNewsSection {
         None
     }
 
+    /// Extracts a trimmed, non-empty `"section"` string from a parsed JSON config value.
+    #[must_use]
+    pub(super) fn section_str_from_config_value(val: &serde_json::Value) -> Option<&str> {
+        val.get("section")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Extracts a trimmed, non-empty `"section"` string from a serialized JSON config object.
+    #[must_use]
+    pub(super) fn extract_section_from_config_json(source_config_json: &str) -> Option<String> {
+        let trimmed = source_config_json.trim();
+        if trimmed.is_empty() || trimmed == "{}" {
+            return None;
+        }
+        let val = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+        Self::section_str_from_config_value(&val).map(str::to_owned)
+    }
+
     /// Resolves a Hacker News section from `source_config_json` (`{"section": "..."}`), falling
     /// back to `fallback_source_key` if missing/invalid. Returns `None` if neither resolves.
     #[must_use]
@@ -164,12 +183,7 @@ impl HackerNewsSection {
         fallback_source_key: Option<&str>,
     ) -> Option<Self> {
         let from_config = source_config_json
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "{}")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|val| {
-                val.get("section").and_then(serde_json::Value::as_str).map(str::to_owned)
-            })
+            .and_then(Self::extract_section_from_config_json)
             .and_then(|sec| Self::parse_flexible(&sec).ok());
         from_config.or_else(|| fallback_source_key.and_then(|k| Self::parse_flexible(k).ok()))
     }
@@ -571,5 +585,33 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(with_html.title, "Review in <i>Nature</i>: Vec<T> — α");
+    }
+
+    #[test]
+    fn test_from_source_config_json_falls_back_on_invalid_or_blank_config() {
+        assert_eq!(
+            HackerNewsSection::from_source_config_json(
+                Some(r#"{"section":" ask_hn "}"#),
+                Some("top")
+            ),
+            Some(HackerNewsSection::Ask)
+        );
+        // Invalid config section falls back to `fallback_source_key`.
+        assert_eq!(
+            HackerNewsSection::from_source_config_json(
+                Some(r#"{"section":"bogus"}"#),
+                Some("show")
+            ),
+            Some(HackerNewsSection::Show)
+        );
+        assert_eq!(
+            HackerNewsSection::from_source_config_json(Some(r#"{"section":"   "}"#), Some("best")),
+            Some(HackerNewsSection::Best)
+        );
+        assert_eq!(HackerNewsSection::from_source_config_json(Some("{}"), None), None);
+        assert_eq!(
+            HackerNewsSection::from_source_config_json(Some("not-json"), Some("new")),
+            Some(HackerNewsSection::New)
+        );
     }
 }

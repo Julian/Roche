@@ -3,7 +3,7 @@ use url::Url;
 
 use crate::{
     media_urls::{canonical_arxiv_id_from_url, extract_youtube_video_id},
-    url_guard::decode_percent_utf8,
+    url_guard::{clean_display_host, decode_percent_utf8},
 };
 
 const TRACKING_QUERY_KEYS: [&str; 28] = [
@@ -144,8 +144,7 @@ pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let raw_host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if raw_host.is_empty() {
+    if parsed.host_str().is_none_or(|h| h.trim_end_matches('.').is_empty()) {
         return None;
     }
 
@@ -156,10 +155,7 @@ pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
         return Some(format!("https://youtube.com/watch?v={video_id}"));
     }
 
-    let host = raw_host
-        .strip_prefix("www.")
-        .filter(|rest| rest.contains('.'))
-        .unwrap_or(raw_host.as_str());
+    let host = clean_display_host(parsed.host_str()?)?;
     let port_part = match parsed.port() {
         Some(port) if port != 80 && port != 443 => format!(":{port}"),
         _ => String::new(),
@@ -186,7 +182,7 @@ pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
         "https://".len() + host.len() + port_part.len() + norm_path.len() + 32,
     );
     out.push_str("https://");
-    out.push_str(host);
+    out.push_str(&host);
     out.push_str(&port_part);
     out.push_str(norm_path);
     if !kept_params.is_empty() {

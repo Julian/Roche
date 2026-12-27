@@ -259,11 +259,6 @@ fn strip_leading_variation_selectors(raw: &mut String) {
     }
 }
 
-#[cfg(any(feature = "uniffi", test))]
-fn is_footnote_backarrow_alt(alt: &str) -> bool {
-    strip_variation_chars(alt).trim() == "↩"
-}
-
 fn is_footnote_backarrow_src(src: &str) -> bool {
     let trimmed = src.trim().as_bytes();
     trimmed.len() >= 9
@@ -285,26 +280,6 @@ fn is_inline_emoji_img(src: &str, alt: &str) -> bool {
 
 fn is_latex_img_src(src: &str) -> bool {
     contains_ascii_case_insensitive(src, b"/latex.php")
-}
-
-fn parse_non_negative_html_pixel_dimension(raw: &str) -> Option<u32> {
-    let trimmed = raw.trim();
-    if trimmed.ends_with('%') {
-        return None;
-    }
-    let without_px = if trimmed.len() >= 2
-        && trimmed.as_bytes()[trimmed.len() - 2..].eq_ignore_ascii_case(b"px")
-    {
-        &trimmed[..trimmed.len() - 2]
-    } else {
-        trimmed
-    };
-    without_px.trim().parse::<u32>().ok().filter(|&px| i32::try_from(px).is_ok())
-}
-
-#[cfg(any(feature = "uniffi", test))]
-fn parse_html_pixel_dimension(raw: &str) -> Option<u32> {
-    parse_non_negative_html_pixel_dimension(raw).filter(|&px| px > 0)
 }
 
 /// Normalizes an article title or heading string for duplicate-heading comparison by stripping

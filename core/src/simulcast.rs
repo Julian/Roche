@@ -204,6 +204,63 @@ pub fn sanitize_static_video_feed_id(
         .map(str::to_owned)
 }
 
+struct LinkLwwMeta<'a, O> {
+    status: LinkStatus,
+    origin: O,
+    origin_priority: u8,
+    updated_at: UtcDateTime,
+    hlc: &'a str,
+}
+
+/// Outcome of a CRDT LWW merge for a simulcast link row (`feed_links` or `entry_links`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkMergeOutcome<S> {
+    pub state: S,
+    pub incoming_won: bool,
+    pub changed: bool,
+}
+
+fn resolve_lww_link<S: Clone + PartialEq, O: Copy>(
+    existing: Option<&S>,
+    norm_inc: S,
+    local_dirty: bool,
+    meta: impl Fn(&S) -> LinkLwwMeta<'_, O>,
+    join_equal_hlc: impl FnOnce(&S, S, LinkStatus, O, UtcDateTime, String) -> S,
+) -> LinkMergeOutcome<S> {
+    let Some(ex) = existing else {
+        return LinkMergeOutcome { state: norm_inc, incoming_won: true, changed: true };
+    };
+
+    let ex_meta = meta(ex);
+    let inc_meta = meta(&norm_inc);
+    let ex_hlc = ex_meta.hlc.trim();
+    let cmp = if ex_hlc.is_empty() { Ordering::Greater } else { compare_hlc(inc_meta.hlc, ex_hlc) };
+    if cmp == Ordering::Greater || (cmp == Ordering::Equal && !local_dirty) {
+        let changed = norm_inc != *ex;
+        return LinkMergeOutcome { state: norm_inc, incoming_won: true, changed };
+    }
+    if cmp == Ordering::Less {
+        return LinkMergeOutcome { state: ex.clone(), incoming_won: false, changed: false };
+    }
+
+    let status =
+        if ex_meta.status == LinkStatus::Rejected || inc_meta.status == LinkStatus::Rejected {
+            LinkStatus::Rejected
+        } else {
+            LinkStatus::Linked
+        };
+    let origin = if inc_meta.origin_priority > ex_meta.origin_priority {
+        inc_meta.origin
+    } else {
+        ex_meta.origin
+    };
+    let inc_status = inc_meta.status;
+    let updated_at = ex_meta.updated_at.max(inc_meta.updated_at);
+    let merged = join_equal_hlc(ex, norm_inc, status, origin, updated_at, ex_hlc.to_owned());
+    let changed = merged != *ex;
+    LinkMergeOutcome { state: merged, incoming_won: changed && status == inc_status, changed }
+}
+
 /// Pure CRDT value representation of a `feed_links` row for LWW HLC merging.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedLinkMergeSnapshot {
@@ -215,12 +272,7 @@ pub struct FeedLinkMergeSnapshot {
 }
 
 /// Outcome of [`resolve_merged_feed_link`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedLinkMergeOutcome {
-    pub state: FeedLinkMergeSnapshot,
-    pub incoming_won: bool,
-    pub changed: bool,
-}
+pub type FeedLinkMergeOutcome = LinkMergeOutcome<FeedLinkMergeSnapshot>;
 
 /// Pure CRDT LWW merge for a `feed_links` row shared between Server and Android.
 ///
@@ -250,40 +302,18 @@ pub fn resolve_merged_feed_link(
         hlc: incoming.hlc.trim().to_owned(),
     };
 
-    let Some(ex) = existing else {
-        return FeedLinkMergeOutcome { state: norm_inc, incoming_won: true, changed: true };
-    };
-
-    let ex_hlc = ex.hlc.trim();
-    if ex_hlc.is_empty() {
-        let changed = norm_inc != *ex;
-        return FeedLinkMergeOutcome { state: norm_inc, incoming_won: true, changed };
-    }
-
-    match compare_hlc(&norm_inc.hlc, ex_hlc) {
-        Ordering::Greater => {
-            let changed = norm_inc != *ex;
-            FeedLinkMergeOutcome { state: norm_inc, incoming_won: true, changed }
-        }
-        Ordering::Less => {
-            FeedLinkMergeOutcome { state: ex.clone(), incoming_won: false, changed: false }
-        }
-        Ordering::Equal => {
-            if !local_dirty {
-                let changed = norm_inc != *ex;
-                return FeedLinkMergeOutcome { state: norm_inc, incoming_won: true, changed };
-            }
-            let status =
-                if ex.status == LinkStatus::Rejected || norm_inc.status == LinkStatus::Rejected {
-                    LinkStatus::Rejected
-                } else {
-                    LinkStatus::Linked
-                };
-            let origin = if norm_inc.origin.tie_priority() > ex.origin.tie_priority() {
-                norm_inc.origin
-            } else {
-                ex.origin
-            };
+    resolve_lww_link(
+        existing,
+        norm_inc,
+        local_dirty,
+        |s| LinkLwwMeta {
+            status: s.status,
+            origin: s.origin,
+            origin_priority: s.origin.tie_priority(),
+            updated_at: s.updated_at,
+            hlc: &s.hlc,
+        },
+        |ex, inc, status, origin, updated_at, hlc| {
             let ex_static = sanitize_static_video_feed_id(
                 ex.static_video_feed_id.as_deref(),
                 first_feed_id,
@@ -292,24 +322,15 @@ pub fn resolve_merged_feed_link(
             let static_video_feed_id = if status == LinkStatus::Rejected {
                 None
             } else {
-                match (ex_static, norm_inc.static_video_feed_id) {
+                match (ex_static, inc.static_video_feed_id) {
                     (Some(a), Some(b)) => Some(if a.as_bytes() <= b.as_bytes() { a } else { b }),
                     (Some(x), None) | (None, Some(x)) => Some(x),
                     (None, None) => None,
                 }
             };
-            let merged = FeedLinkMergeSnapshot {
-                status,
-                origin,
-                static_video_feed_id,
-                updated_at: ex.updated_at.max(norm_inc.updated_at),
-                hlc: ex_hlc.to_owned(),
-            };
-            let changed = merged != *ex;
-            let incoming_won = changed && merged.status == norm_inc.status;
-            FeedLinkMergeOutcome { state: merged, incoming_won, changed }
-        }
-    }
+            FeedLinkMergeSnapshot { status, origin, static_video_feed_id, updated_at, hlc }
+        },
+    )
 }
 
 /// Pure CRDT value representation of an `entry_links` row for LWW HLC merging.
@@ -333,12 +354,7 @@ impl PartialEq for EntryLinkMergeSnapshot {
 }
 
 /// Outcome of [`resolve_merged_entry_link`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct EntryLinkMergeOutcome {
-    pub state: EntryLinkMergeSnapshot,
-    pub incoming_won: bool,
-    pub changed: bool,
-}
+pub type EntryLinkMergeOutcome = LinkMergeOutcome<EntryLinkMergeSnapshot>;
 
 /// Pure CRDT LWW merge for an `entry_links` row shared between Server and Android.
 ///
@@ -362,58 +378,26 @@ pub fn resolve_merged_entry_link(
         hlc: incoming.hlc.trim().to_owned(),
     };
 
-    let Some(ex) = existing else {
-        return EntryLinkMergeOutcome { state: norm_inc, incoming_won: true, changed: true };
-    };
-
-    let ex_hlc = ex.hlc.trim();
-    if ex_hlc.is_empty() {
-        let changed = norm_inc != *ex;
-        return EntryLinkMergeOutcome { state: norm_inc, incoming_won: true, changed };
-    }
-
-    match compare_hlc(&norm_inc.hlc, ex_hlc) {
-        Ordering::Greater => {
-            let changed = norm_inc != *ex;
-            EntryLinkMergeOutcome { state: norm_inc, incoming_won: true, changed }
-        }
-        Ordering::Less => {
-            EntryLinkMergeOutcome { state: ex.clone(), incoming_won: false, changed: false }
-        }
-        Ordering::Equal => {
-            if !local_dirty {
-                let changed = norm_inc != *ex;
-                return EntryLinkMergeOutcome { state: norm_inc, incoming_won: true, changed };
-            }
-            let status =
-                if ex.status == LinkStatus::Rejected || norm_inc.status == LinkStatus::Rejected {
-                    LinkStatus::Rejected
-                } else {
-                    LinkStatus::Linked
-                };
-            let origin = if norm_inc.origin.tie_priority() > ex.origin.tie_priority() {
-                norm_inc.origin
-            } else {
-                ex.origin
-            };
-            let confidence = match (sanitize_link_confidence(ex.confidence), norm_inc.confidence) {
+    resolve_lww_link(
+        existing,
+        norm_inc,
+        local_dirty,
+        |s| LinkLwwMeta {
+            status: s.status,
+            origin: s.origin,
+            origin_priority: s.origin.tie_priority(),
+            updated_at: s.updated_at,
+            hlc: &s.hlc,
+        },
+        |ex, inc, status, origin, updated_at, hlc| {
+            let confidence = match (sanitize_link_confidence(ex.confidence), inc.confidence) {
                 (Some(a), Some(b)) => Some(a.max(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
+                (Some(x), None) | (None, Some(x)) => Some(x),
                 (None, None) => None,
             };
-            let merged = EntryLinkMergeSnapshot {
-                status,
-                origin,
-                confidence,
-                updated_at: ex.updated_at.max(norm_inc.updated_at),
-                hlc: ex_hlc.to_owned(),
-            };
-            let changed = merged != *ex;
-            let incoming_won = changed && merged.status == norm_inc.status;
-            EntryLinkMergeOutcome { state: merged, incoming_won, changed }
-        }
-    }
+            EntryLinkMergeSnapshot { status, origin, confidence, updated_at, hlc }
+        },
+    )
 }
 
 #[cfg(test)]

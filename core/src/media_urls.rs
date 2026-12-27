@@ -642,17 +642,6 @@ pub fn resolve_and_validate_thumbnail_url(raw: &str, base_url: Option<&Url>) -> 
     Some(parsed.into())
 }
 
-/// Resolves an article `<img src>` URL against an optional `base_url`, unescaping `&amp;` and
-/// enforcing full public-URL SSRF validation alongside emoji, tracking-pixel, and `.svg`/`.ico`
-/// filtering.
-#[cfg(any(feature = "uniffi", test))]
-#[must_use]
-pub(crate) fn resolve_article_image_url(raw_url: &str, base_url: Option<&str>) -> Option<String> {
-    let candidate = raw_url.trim().replace("&amp;", "&");
-    let parsed_base = base_url.and_then(|b| Url::parse(b.trim()).ok());
-    resolve_and_validate_thumbnail_url(&candidate, parsed_base.as_ref())
-}
-
 fn contains_ascii_img_tag_hint(html: &str) -> bool {
     let bytes = html.as_bytes();
     let mut pos = 0usize;
@@ -968,13 +957,11 @@ mod tests {
             "https://example.com/wp-includes/images/smilies/icon_smile.gif"
         ));
         assert!(is_non_thumbnail_url("https://example.com/icon.svg?v=2"));
+        let post_base = Url::parse("https://example.com/post/").expect("valid post base url");
+        let private_base = Url::parse("http://127.0.0.1/post/").expect("valid private base url");
         assert_eq!(
-            resolve_article_image_url("/b.jpg", Some("https://example.com/post/")).as_deref(),
+            resolve_and_validate_thumbnail_url("/b.jpg", Some(&post_base)).as_deref(),
             Some("https://example.com/b.jpg")
-        );
-        assert_eq!(
-            resolve_article_image_url("https://example.com/a.jpg?x=1&amp;y=2", None).as_deref(),
-            Some("https://example.com/a.jpg?x=1&y=2")
         );
 
         // SSRF targets (loopback, private, link-local, CGNAT, Tailnet, credentialed, non-canonical
@@ -1002,16 +989,13 @@ mod tests {
             "data:image/png;base64,AAAA",
         ] {
             assert_eq!(
-                resolve_article_image_url(bad, Some("https://example.com/post/")),
+                resolve_and_validate_thumbnail_url(bad, Some(&post_base)),
                 None,
-                "resolve_article_image_url must reject {bad}"
+                "resolve_and_validate_thumbnail_url must reject {bad}"
             );
         }
         // Relative image against a private base_url must also be rejected.
-        assert_eq!(
-            resolve_article_image_url("/internal.png", Some("http://127.0.0.1/post/")),
-            None
-        );
+        assert_eq!(resolve_and_validate_thumbnail_url("/internal.png", Some(&private_base)), None);
 
         let html = concat!(
             r#"<img src="http://127.0.0.1/ssrf.png">"#,

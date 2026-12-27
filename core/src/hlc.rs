@@ -1,7 +1,6 @@
 use std::fmt;
 
 use jiff::SignedDuration;
-use serde::{Deserialize, Serialize};
 
 use crate::UtcDateTime;
 
@@ -69,7 +68,7 @@ pub fn clamp_incoming_upper_timestamp(ts: UtcDateTime, now: UtcDateTime) -> UtcD
 ///
 /// The canonical string representation is strictly order-preserving under standard ASCII / UTF-8
 /// byte comparison (`strcmp` and SQLite `BINARY` `TEXT` collation).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HlcTimestamp {
     pub wall_ms: i64,

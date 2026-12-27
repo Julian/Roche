@@ -877,3 +877,35 @@ fn adversarial_dos_inputs_complete_in_linear_time() {
 
     assert!(start.elapsed().as_secs() < 5, "adversarial inputs took {:?}", start.elapsed());
 }
+
+#[test]
+fn article_image_validation_unescapes_double_amp_and_rejects_icons_emojis_and_ssrf() {
+    let doc = parse_html_article_document(
+        concat!(
+            r#"<img src="/zero.png" width="0" height="100">"#,
+            r#"<img src="/tiny.png" width="32px">"#,
+            r#"<img src="/smiley.png" class="WP-Smiley">"#,
+            r#"<img src="/back.png" alt="↩&#xFE0F;">"#,
+            r#"<img src="http://127.0.0.1/ssrf.png">"#,
+            r#"<img src="https://example.com/photo.jpg?x=1&amp;amp;y=2" width="640" height="480" alt="Photo">"#,
+        ),
+        Some("https://example.com/posts/1/"),
+        None,
+    );
+    assert_eq!(
+        doc.blocks,
+        vec![
+            ArticleBlock::Paragraph { html: "↩\u{fe0e}".to_owned() },
+            ArticleBlock::ImageBlock {
+                url: "https://example.com/photo.jpg?x=1&y=2".to_owned(),
+                alt: Some("Photo".to_owned()),
+                caption_html: None,
+                caption_plain_text: None,
+                width: Some(640),
+                height: Some(480),
+                link_url: None,
+                is_video_embed: false,
+            },
+        ]
+    );
+}

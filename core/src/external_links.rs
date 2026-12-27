@@ -1,9 +1,13 @@
+use std::borrow::Cow;
+
 use crate::{
     boards::{HN_WEB_HOST, is_valid_hn_item_id},
+    document_meta::strip_prefix_ignore_ascii_case,
     domain::EntryKind,
     identity_norm::{
         extract_spotify_web_entity_and_id, is_musicbrainz_host, is_spotify_host, is_wikipedia_host,
         normalize_identifier_scheme, parse_spotify_uri_entity_and_id,
+        spotify_entity_for_entry_kind,
     },
     media_urls::{
         is_arxiv_host, is_valid_youtube_channel_id, is_valid_youtube_video_id, is_youtube_host,
@@ -128,15 +132,36 @@ fn parse_branded_https_url(scheme: &str, v: &str) -> Option<url::Url> {
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    is_allowed_host_for_scheme(scheme, &host).then_some(parsed)
+    is_allowed_host_for_scheme(scheme, parsed.host_str()?).then_some(parsed)
 }
 
 fn validated_branded_https_url(scheme: &str, v: &str) -> Option<String> {
     parse_branded_https_url(scheme, v).map(String::from)
 }
 
-pub(crate) fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
+/// Returns `true` when `host` is an allowed branded host for `scheme` (case-insensitive,
+/// optional trailing dot, normalizing hyphens in `scheme`).
+#[must_use]
+pub fn is_allowed_host_for_scheme(scheme: &str, host: &str) -> bool {
+    let trimmed_host = host.trim().trim_end_matches('.');
+    if trimmed_host.is_empty() {
+        return false;
+    }
+    let norm_host = if trimmed_host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(trimmed_host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(trimmed_host)
+    };
+    let trimmed_scheme = scheme.trim();
+    let norm_scheme = if trimmed_scheme.bytes().any(|b| b.is_ascii_uppercase() || b == b'-') {
+        Cow::Owned(normalize_identifier_scheme(trimmed_scheme))
+    } else {
+        Cow::Borrowed(trimmed_scheme)
+    };
+    is_allowed_host_for_scheme_normalized(&norm_scheme, &norm_host)
+}
+
+fn is_allowed_host_for_scheme_normalized(scheme: &str, host: &str) -> bool {
     match scheme {
         "wikipedia" => is_wikipedia_host(host),
         "bandcamp" => host == "bandcamp.com" || host.ends_with(".bandcamp.com"),
@@ -248,12 +273,12 @@ fn format_youtube_music_url(v: &str) -> Option<String> {
 
 const fn spotify_default_entity_for_kind(kind: Option<EntryKind>) -> &'static str {
     match kind {
-        Some(EntryKind::Song) => "track",
-        Some(EntryKind::Artist) => "artist",
-        Some(EntryKind::Podcast) => "show",
-        Some(EntryKind::PodcastEpisode) => "episode",
         Some(EntryKind::Collection) => "playlist",
-        _ => "album",
+        Some(k) => match spotify_entity_for_entry_kind(k) {
+            Some(entity) => entity,
+            None => "album",
+        },
+        None => "album",
     }
 }
 
@@ -309,11 +334,7 @@ fn format_doi_external_url(v: &str) -> Option<String> {
     if is_http_url(v) {
         return validated_branded_https_url("doi", v);
     }
-    let clean = v
-        .get(..4)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("doi:"))
-        .map_or(v, |_| &v[4..])
-        .trim();
+    let clean = strip_prefix_ignore_ascii_case(v, "doi:").unwrap_or(v).trim();
     is_safe_bare_identifier(clean).then(|| format!("https://doi.org/{clean}"))
 }
 
@@ -412,7 +433,17 @@ pub fn external_identifier_url_for_kind(
 
 #[cfg(test)]
 mod tests {
-    use super::external_identifier_url;
+    use super::{external_identifier_url, is_allowed_host_for_scheme};
+
+    #[test]
+    fn test_is_allowed_host_for_scheme_normalizes_host_and_scheme() {
+        assert!(is_allowed_host_for_scheme("tidal", "www.tidal.com"));
+        assert!(is_allowed_host_for_scheme("TIDAL", "WWW.TIDAL.COM."));
+        assert!(is_allowed_host_for_scheme("apple-music", "Music.Apple.Com."));
+        assert!(is_allowed_host_for_scheme("bandcamp", "artist.bandcamp.com"));
+        assert!(!is_allowed_host_for_scheme("tidal", "evil-tidal.com"));
+        assert!(!is_allowed_host_for_scheme("tidal", ""));
+    }
 
     #[test]
     fn test_external_identifier_url_handles_bare_ids_browse_ids_and_full_urls() {

@@ -5,15 +5,15 @@ use url::Url;
 use super::{
     FOOTNOTE_BACKARROW_TEXT, PROSE_ID_PREFIX, extract_same_page_fragment, heading_tag_for_level,
     is_footnote_backarrow_emoji, is_inline_emoji_img, is_latex_img_src,
-    normalize_title_for_comparison, parse_heading_level, parse_non_negative_html_pixel_dimension,
-    reciprocal_footnote_candidates, strip_leading_variation_selectors,
+    normalize_title_for_comparison, parse_heading_level, reciprocal_footnote_candidates,
+    strip_leading_variation_selectors,
 };
 use crate::{
     html::{
         HtmlSanitizer,
         code_lang::{extract_language_hint_from_class, normalize_code_class_attr},
         dom::{DomElement, DomNode, extract_plain_text_excerpt, has_non_ws_text, serialize_nodes},
-        policy::normalize_prose_id,
+        policy::{normalize_prose_id, parse_non_negative_html_pixel_dimension},
         semantic::preprocess_semantic_fragment_nodes,
     },
     math::render_latex_expr_to_mathml,

@@ -43,7 +43,6 @@ pub use podcast::{
     sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::matches_podcast_episode_filter;
-use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 pub use xml_feed::parse_duration_secs;
 pub use youtube_browse::{
@@ -73,8 +72,7 @@ pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
 
 /// Validated feed creation source: a full [`Url`], a 24-character `YouTube` channel ID (`UC...`),
 /// or a bare `YouTube` `@handle` (e.g. `@3Blue1Brown`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedSource {
     Url(Url),
     YouTubeChannelId(String),
@@ -201,16 +199,6 @@ impl FeedSource {
             anyhow::bail!("URL points to a single arXiv paper, not an arXiv feed");
         }
         Ok(())
-    }
-}
-
-impl<'de> Deserialize<'de> for FeedSource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
     }
 }
 

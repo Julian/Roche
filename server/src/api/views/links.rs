@@ -1,6 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use roche_core::{boards::DiscussionLink, identity::canonicalize_sync_url};
+use roche_core::{
+    boards::DiscussionLink,
+    external_links::{external_identifier_display_label, is_allowed_host_for_scheme},
+    identity::canonicalize_sync_url,
+    identity_norm::is_wikipedia_host,
+};
 
 pub use crate::util::url_guard::sanitize_public_http_href as sanitize_non_local_href;
 use crate::{db::CatalogEntry, domain::EntryKind, service::RocheService};
@@ -70,34 +75,19 @@ fn is_web_visible_scheme(kind: EntryKind, scheme: &str) -> bool {
 }
 
 fn is_ignored_music_host(host: &str) -> bool {
-    matches!(
-        host,
-        "music.apple.com"
-            | "itunes.apple.com"
-            | "tidal.com"
-            | "listen.tidal.com"
-            | "deezer.com"
-            | "www.deezer.com"
-            | "open.qobuz.com"
-            | "play.qobuz.com"
-            | "www.qobuz.com"
-            | "qobuz.com"
-            | "music.youtube.com"
-            | "music.amazon.com"
-            | "bandcamp.com"
-    ) || host.ends_with(".bandcamp.com")
+    IGNORED_WEB_MUSIC_SCHEMES.iter().any(|scheme| is_allowed_host_for_scheme(scheme, host))
 }
 
 fn classify_url_host(raw_url: &str) -> Option<UrlHostClass> {
     let parsed = url::Url::parse(raw_url).ok()?;
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if is_ignored_music_host(&host) {
+    let host = parsed.host_str()?;
+    if is_ignored_music_host(host) {
         return Some(UrlHostClass::IgnoredMusic);
     }
-    if crate::util::is_spotify_host(Some(host.as_str())) {
+    if crate::util::is_spotify_host(Some(host)) {
         return Some(UrlHostClass::Spotify);
     }
-    if host == "wikipedia.org" || host.ends_with(".wikipedia.org") {
+    if is_wikipedia_host(host) {
         return Some(UrlHostClass::Wikipedia);
     }
     None
@@ -150,17 +140,11 @@ fn build_standalone_url_link(
 /// non-blank label to the canonical source label (or `"Discussion"` when the source is blank).
 #[must_use]
 pub fn discussion_link_label(disc: &DiscussionLink) -> String {
-    disc.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(
-        || {
-            let src = disc.source.trim();
-            if src.is_empty() {
-                "Discussion".to_owned()
-            } else {
-                roche_core::external_links::external_identifier_label(src).to_owned()
-            }
-        },
-        ToOwned::to_owned,
-    )
+    disc.label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| external_identifier_display_label(&disc.source), ToOwned::to_owned)
 }
 
 /// Collects deduplicated external links to render in the web UI.
@@ -308,4 +292,82 @@ pub fn extract_entry_tags(entry: &CatalogEntry) -> Vec<String> {
         }
     }
     tags
+}
+
+#[cfg(test)]
+mod tests {
+    use roche_core::UtcDateTime;
+
+    use super::*;
+    use crate::domain::EntryIdentifier;
+
+    fn sample_entry(
+        kind: EntryKind,
+        url: Option<&str>,
+        identifiers: Vec<EntryIdentifier>,
+        metadata: serde_json::Value,
+    ) -> CatalogEntry {
+        let now = UtcDateTime::UNIX_EPOCH;
+        CatalogEntry {
+            id: "entry-1".to_owned(),
+            kind,
+            title: "Sample".to_owned(),
+            creators: Vec::new(),
+            release_year: None,
+            url: url.map(str::to_owned),
+            published_at: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata,
+            merged_into_id: None,
+            identifiers,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn suppresses_www_tidal_and_other_ignored_music_hosts() {
+        let entry = sample_entry(
+            EntryKind::Article,
+            Some("https://www.tidal.com/browse/album/12345"),
+            vec![
+                EntryIdentifier {
+                    scheme: "url".to_owned(),
+                    value: "https://www.tidal.com/browse/track/999".to_owned(),
+                },
+                EntryIdentifier {
+                    scheme: "url".to_owned(),
+                    value: "https://artist.bandcamp.com/album/demo".to_owned(),
+                },
+                EntryIdentifier {
+                    scheme: "url".to_owned(),
+                    value: "https://en.wikipedia.org/wiki/Kind_of_Blue".to_owned(),
+                },
+            ],
+            serde_json::json!({}),
+        );
+
+        let links = collect_web_external_links(&entry, Some("Source"));
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].label, "Wikipedia");
+        assert_eq!(links[0].icon, WebLinkIcon::Wikipedia);
+        assert_eq!(links[0].href, "https://en.wikipedia.org/wiki/Kind_of_Blue");
+    }
+
+    #[test]
+    fn discussion_link_label_normalizes_case_hyphens_and_blanks() {
+        let disc = |source: &str, label: Option<&str>| DiscussionLink {
+            source: source.to_owned(),
+            url: "https://news.ycombinator.com/item?id=1".to_owned(),
+            external_id: None,
+            label: label.map(str::to_owned),
+        };
+
+        assert_eq!(discussion_link_label(&disc("Hacker-News", None)), "Hacker News");
+        assert_eq!(discussion_link_label(&disc("HACKER_NEWS", Some("   "))), "Hacker News");
+        assert_eq!(discussion_link_label(&disc("  ", None)), "Discussion");
+        assert_eq!(discussion_link_label(&disc("Lobsters", None)), "Lobsters");
+        assert_eq!(discussion_link_label(&disc("hacker_news", Some("  HN Thread  "))), "HN Thread");
+    }
 }
