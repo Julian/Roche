@@ -8,6 +8,7 @@ mod feeds;
 mod items;
 mod link_preview;
 mod media;
+pub mod rebroadcast_scan;
 mod refresh;
 mod simulcast;
 pub mod simulcast_scan;
@@ -53,6 +54,9 @@ pub use self::{
     items::ItemDetail,
     link_preview::{BoardPreviewsResponse, LinkPreviewCache, LinkPreviewService},
     media::unlink_and_delete_media_rows,
+    rebroadcast_scan::{
+        ProposedRebroadcastAction, RebroadcastScanOptions, RebroadcastScanReport, scan_rebroadcasts,
+    },
     simulcast_scan::{
         FeedLinkSuggestionView, SimulcastScanOptions, SimulcastScanReport,
         auto_link_after_feed_poll, scan_simulcasts,

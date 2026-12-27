@@ -18,6 +18,7 @@ mod items;
 mod maintenance;
 mod media;
 pub mod query_util;
+mod rebroadcast;
 pub mod search_sql;
 mod simulcast;
 mod sync;
@@ -87,6 +88,7 @@ pub use maintenance::{
 #[cfg(test)]
 pub use maintenance::{DbStorageStats, flush_fts_pending, verify_and_heal_fts_index};
 pub use media::{Media, MediaRepo, NewMediaSpec};
+pub use rebroadcast::{RebroadcastRepo, RebroadcastScanEntryRow};
 pub use simulcast::{
     FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, ScanEntryRow,
     SimulcastRepo, SplitEntryOutcome, compute_group_progress,
@@ -387,6 +389,11 @@ impl Db {
     #[must_use]
     pub const fn simulcast(&self) -> SimulcastRepo<'_> {
         SimulcastRepo::new(&self.pool, &self.write_lock)
+    }
+
+    #[must_use]
+    pub const fn rebroadcast(&self) -> RebroadcastRepo<'_> {
+        RebroadcastRepo::new(&self.pool)
     }
 }
 

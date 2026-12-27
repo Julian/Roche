@@ -7,7 +7,7 @@ use clap::Parser;
 use super::{
     args::{
         BackupCommand, BackupRunArgs, CatalogCommand, CliFeedType, FeedCommand, MediaEntryArgs,
-        RankArgs, SimulcastCommand,
+        RankArgs, RebroadcastCommand, SimulcastCommand,
     },
     backup::run_backup_cmd,
     catalog::{run_catalog_apply_cmd, run_log_entry_cmd},
@@ -170,6 +170,70 @@ fn test_cli_parses_media_catalog_ranking_and_draw_commands() {
                 json: true,
             },
         })
+    );
+}
+
+#[test]
+fn test_cli_parses_rebroadcast_scan_command() {
+    let rebroadcast_feed_cmd = Cli::try_parse_from([
+        "roche",
+        "rebroadcast",
+        "scan",
+        "--dry-run",
+        "--feed",
+        "99% Invisible",
+        "--min-confidence",
+        "0.75",
+        "--no-standalone",
+        "--limit",
+        "25",
+        "--json",
+    ])
+    .unwrap();
+    assert!(!rebroadcast_feed_cmd.is_server_daemon());
+    assert_eq!(
+        rebroadcast_feed_cmd.command,
+        Some(Command::Rebroadcast {
+            action: RebroadcastCommand::Scan {
+                dry_run: true,
+                feed: Some("99% Invisible".to_owned()),
+                all_feeds: false,
+                min_confidence: Some(0.75),
+                no_standalone: true,
+                limit: Some(25),
+                json: true,
+            },
+        })
+    );
+
+    let rebroadcast_all_cmd =
+        Cli::try_parse_from(["roche", "rebroadcast", "scan", "--all-feeds", "--limit", "0"])
+            .unwrap();
+    assert_eq!(
+        rebroadcast_all_cmd.command,
+        Some(Command::Rebroadcast {
+            action: RebroadcastCommand::Scan {
+                dry_run: false,
+                feed: None,
+                all_feeds: true,
+                min_confidence: None,
+                no_standalone: false,
+                limit: Some(0),
+                json: false,
+            },
+        })
+    );
+
+    assert!(
+        Cli::try_parse_from([
+            "roche",
+            "rebroadcast",
+            "scan",
+            "--feed",
+            "99% Invisible",
+            "--all-feeds",
+        ])
+        .is_err()
     );
 }
 

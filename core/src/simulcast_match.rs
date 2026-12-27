@@ -509,7 +509,7 @@ fn clean_known_html_tags(raw: &str) -> String {
 
 /// Folds Latin/Greek/Cyrillic diacritics and lowercases `raw` while preserving CJK, Hebrew,
 /// Arabic, and other non-ASCII scripts, then strips possessive `'s` / `’s` and folds apostrophes.
-fn fold_and_clean_text(raw: &str) -> String {
+pub(crate) fn fold_and_clean_text(raw: &str) -> String {
     let tag_cleaned = clean_known_html_tags(raw);
     let folded = fold_latin_diacritics_lowercase(&tag_cleaned);
     let mut out = String::with_capacity(folded.len());
@@ -566,7 +566,7 @@ fn normalize_alnum_key(raw: &str) -> String {
     folded.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-fn tokenize_alnum(folded: &str) -> Vec<String> {
+pub(crate) fn tokenize_alnum(folded: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     for ch in folded.chars() {
@@ -582,7 +582,7 @@ fn tokenize_alnum(folded: &str) -> Vec<String> {
     tokens
 }
 
-fn is_content_stopword(tok: &str) -> bool {
+pub(crate) fn is_content_stopword(tok: &str) -> bool {
     CONTENT_STOPWORDS.binary_search(&tok).is_ok()
 }
 
@@ -598,7 +598,7 @@ fn is_preview_or_clip_marker(tok: &str) -> bool {
     PREVIEW_OR_CLIP_MARKERS.binary_search(&tok).is_ok()
 }
 
-fn has_preview_or_clip_marker(raw: &str) -> bool {
+pub(crate) fn has_preview_or_clip_marker(raw: &str) -> bool {
     let folded = fold_and_clean_text(raw);
     tokenize_alnum(&folded).iter().any(|tok| is_preview_or_clip_marker(tok))
 }
@@ -607,11 +607,11 @@ fn has_asymmetric_preview_or_clip_marker(raw_a: &str, raw_b: &str) -> bool {
     has_preview_or_clip_marker(raw_a) != has_preview_or_clip_marker(raw_b)
 }
 
-fn has_non_latin_script(text: &str) -> bool {
+pub(crate) fn has_non_latin_script(text: &str) -> bool {
     text.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
 }
 
-fn is_clip_duration_mismatch(d1: Option<i64>, d2: Option<i64>) -> bool {
+pub(crate) fn is_clip_duration_mismatch(d1: Option<i64>, d2: Option<i64>) -> bool {
     if let (Some(first_dur), Some(second_dur)) = (d1, d2)
         && first_dur > 0
         && second_dur > 0
@@ -1218,7 +1218,7 @@ pub fn extract_cross_link_urls<S: BuildHasher>(
     out
 }
 
-const fn has_conflicting_part_number(p1: Option<u32>, p2: Option<u32>) -> bool {
+pub(crate) const fn has_conflicting_part_number(p1: Option<u32>, p2: Option<u32>) -> bool {
     match (p1, p2) {
         (Some(a), Some(b)) => a != b,
         // Block unlabeled Part 1 from merging with Part Two / Pt2 / Part 3+.
@@ -1227,14 +1227,17 @@ const fn has_conflicting_part_number(p1: Option<u32>, p2: Option<u32>) -> bool {
     }
 }
 
-const fn has_conflicting_season_episode(se1: Option<(u32, u32)>, se2: Option<(u32, u32)>) -> bool {
+pub(crate) const fn has_conflicting_season_episode(
+    se1: Option<(u32, u32)>,
+    se2: Option<(u32, u32)>,
+) -> bool {
     match (se1, se2) {
         (Some((sa, ea)), Some((sb, eb))) => sa != sb || ea != eb,
         _ => false,
     }
 }
 
-const fn has_conflicting_season_number(s1: Option<u32>, s2: Option<u32>) -> bool {
+pub(crate) const fn has_conflicting_season_number(s1: Option<u32>, s2: Option<u32>) -> bool {
     match (s1, s2) {
         (Some(a), Some(b)) => a != b,
         // Block unlabeled Season 1 / bare `#N` from merging with Season 2+ (`S02E05` vs `#5`).
@@ -1243,12 +1246,12 @@ const fn has_conflicting_season_number(s1: Option<u32>, s2: Option<u32>) -> bool
     }
 }
 
-fn has_conflicting_podcast_label(first: Option<&str>, second: Option<&str>) -> bool {
+pub(crate) fn has_conflicting_podcast_label(first: Option<&str>, second: Option<&str>) -> bool {
     matches!((first, second), (Some(a), Some(b)) if a != b)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TitleDate {
+pub(crate) enum TitleDate {
     /// Unambiguous calendar date (`YYYY-MM-DD`, `Dec 26 2026`, `26 Dec 2026`, `12/26/2026`).
     Exact(Date),
     /// Month-level date (`December 2026`).
@@ -1257,11 +1260,16 @@ enum TitleDate {
     Ambiguous { mdy: Date, dmy: Date },
 }
 
-fn dates_within_drift(first: Date, second: Date, max_drift_days: i32) -> bool {
+pub(crate) fn dates_within_drift(first: Date, second: Date, max_drift_days: i32) -> bool {
     first.until(second).is_ok_and(|span| span.get_days().abs() <= max_drift_days)
 }
 
-fn date_matches_year_month(date: Date, year: i16, month: i8, max_drift_days: i32) -> bool {
+pub(crate) fn date_matches_year_month(
+    date: Date,
+    year: i16,
+    month: i8,
+    max_drift_days: i32,
+) -> bool {
     if date.year() == year && date.month() == month {
         return true;
     }
@@ -1272,7 +1280,7 @@ fn date_matches_year_month(date: Date, year: i16, month: i8, max_drift_days: i32
         })
 }
 
-fn has_conflicting_title_date(
+pub(crate) fn has_conflicting_title_date(
     first: Option<TitleDate>,
     second: Option<TitleDate>,
     ep_match: bool,
@@ -1403,25 +1411,25 @@ pub fn validate_tier1_cross_link_pair(
 // Tier 2: Structured Content Matcher
 // ---------------------------------------------------------------------------
 
-struct ParsedEntryTitle {
-    core_alnum: String,
-    content_tokens: Vec<String>,
-    part_number: Option<u32>,
-    season_episode: Option<(u32, u32)>,
-    season_number: Option<u32>,
-    episode_number: Option<u32>,
-    title_date: Option<TitleDate>,
-    podcast_label: Option<String>,
-    is_show_episode_only: bool,
+pub(crate) struct ParsedEntryTitle {
+    pub(crate) core_alnum: String,
+    pub(crate) content_tokens: Vec<String>,
+    pub(crate) part_number: Option<u32>,
+    pub(crate) season_episode: Option<(u32, u32)>,
+    pub(crate) season_number: Option<u32>,
+    pub(crate) episode_number: Option<u32>,
+    pub(crate) title_date: Option<TitleDate>,
+    pub(crate) podcast_label: Option<String>,
+    pub(crate) is_show_episode_only: bool,
 }
 
-struct TokenOverlap {
-    shared: usize,
-    jaccard: f64,
-    min_overlap: f64,
+pub(crate) struct TokenOverlap {
+    pub(crate) shared: usize,
+    pub(crate) jaccard: f64,
+    pub(crate) min_overlap: f64,
 }
 
-fn compute_content_token_overlap(first: &[String], second: &[String]) -> TokenOverlap {
+pub(crate) fn compute_content_token_overlap(first: &[String], second: &[String]) -> TokenOverlap {
     let set_first: HashSet<&str> = first.iter().map(String::as_str).collect();
     let set_second: HashSet<&str> = second.iter().map(String::as_str).collect();
     if set_first.is_empty() || set_second.is_empty() {
@@ -1437,12 +1445,12 @@ fn compute_content_token_overlap(first: &[String], second: &[String]) -> TokenOv
     TokenOverlap { shared, jaccard, min_overlap }
 }
 
-struct ShowAffixVocab {
-    tokens: HashSet<String>,
-    title_stopwords: HashSet<String>,
+pub(crate) struct ShowAffixVocab {
+    pub(crate) tokens: HashSet<String>,
+    pub(crate) title_stopwords: HashSet<String>,
 }
 
-fn build_show_affix_vocab_from_iter<'a>(
+pub(crate) fn build_show_affix_vocab_from_iter<'a>(
     feed_titles: impl IntoIterator<Item = &'a str>,
 ) -> ShowAffixVocab {
     let mut tokens: HashSet<String> = HashSet::new();
@@ -1692,7 +1700,7 @@ fn extract_episode_number(folded: &str, show_tokens: &HashSet<String>) -> Option
     None
 }
 
-fn split_title_segments(folded: &str) -> Vec<&str> {
+pub(crate) fn split_title_segments(folded: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;
     let chars: Vec<(usize, char)> = folded.char_indices().collect();
@@ -1724,7 +1732,7 @@ fn split_title_segments(folded: &str) -> Vec<&str> {
     segments
 }
 
-fn parse_calendar_month(tok: &str) -> Option<i8> {
+pub(crate) fn parse_calendar_month(tok: &str) -> Option<i8> {
     CALENDAR_MONTH_NAMES
         .binary_search_by_key(&tok, |&(name, _)| name)
         .ok()
@@ -1743,7 +1751,7 @@ fn is_bare_show_connector_word(tok: &str) -> bool {
     BARE_SHOW_CONNECTOR_WORDS.binary_search(&tok).is_ok()
 }
 
-fn parse_calendar_year(tok: &str) -> Option<i16> {
+pub(crate) fn parse_calendar_year(tok: &str) -> Option<i16> {
     if tok.len() != 4 || !tok.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1769,7 +1777,7 @@ fn parse_small_calendar_num(tok: &str, max_val: i8) -> Option<i8> {
     tok.parse::<i8>().ok().filter(|&v| (1..=max_val).contains(&v))
 }
 
-fn parse_calendar_day(tok: &str) -> Option<i8> {
+pub(crate) fn parse_calendar_day(tok: &str) -> Option<i8> {
     let digits = tok
         .strip_suffix("st")
         .or_else(|| tok.strip_suffix("nd"))
@@ -1779,7 +1787,7 @@ fn parse_calendar_day(tok: &str) -> Option<i8> {
     parse_small_calendar_num(digits, 31)
 }
 
-fn make_civil_date(year: i16, month: i8, day: i8) -> Option<Date> {
+pub(crate) fn make_civil_date(year: i16, month: i8, day: i8) -> Option<Date> {
     Date::new(year, month, day).ok()
 }
 
@@ -1790,7 +1798,7 @@ fn make_civil_date(year: i16, month: i8, day: i8) -> Option<Date> {
 /// Always requires a modern calendar year (`1990..=2100`, or slash-delimited `90..=99`/`00..=49`)
 /// so yearless holiday/historical topics (`July 4th`, `September 11`, `May 1968`) never parse as
 /// publish-date affixes.
-fn parse_date_affix_segment(segment: &str) -> Option<TitleDate> {
+pub(crate) fn parse_date_affix_segment(segment: &str) -> Option<TitleDate> {
     let mut text = segment.trim();
     if let Some(inner) = text
         .strip_prefix('(')
@@ -2160,7 +2168,7 @@ fn strip_leading_and_trailing_show_tokens(
     if end.saturating_sub(start) >= 2 { tokens[start..end].to_vec() } else { tokens }
 }
 
-fn parse_entry_title(raw_title: &str, vocab: &ShowAffixVocab) -> ParsedEntryTitle {
+pub(crate) fn parse_entry_title(raw_title: &str, vocab: &ShowAffixVocab) -> ParsedEntryTitle {
     let folded = fold_and_clean_text(raw_title);
     let raw_segments = split_title_segments(&folded);
 

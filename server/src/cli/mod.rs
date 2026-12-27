@@ -5,6 +5,7 @@ mod db;
 mod feeds;
 mod format;
 mod rank;
+mod rebroadcast;
 mod simulcast;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ use self::{
     db::run_db_cmd,
     feeds::run_feeds_cmd,
     rank::{run_draw_cmd, run_rank_cmd},
+    rebroadcast::run_rebroadcast_cmd,
     simulcast::run_simulcast_cmd,
 };
 use crate::{
@@ -243,6 +245,7 @@ impl Cli {
             }
             Some(Command::Catalog { action }) => run_catalog_cmd(&cfg, action).await,
             Some(Command::Simulcast { action }) => run_simulcast_cmd(&cfg, action).await,
+            Some(Command::Rebroadcast { action }) => run_rebroadcast_cmd(&cfg, action).await,
         }
     }
 }

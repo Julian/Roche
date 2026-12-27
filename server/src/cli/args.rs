@@ -201,6 +201,39 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: SimulcastCommand,
     },
+    /// Detect same-feed rebroadcasted podcast episodes and edition chains (dry-run preview)
+    Rebroadcast {
+        #[command(subcommand)]
+        action: RebroadcastCommand,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub(super) enum RebroadcastCommand {
+    /// Scan subscribed feeds for rebroadcasted episodes and standalone rerun cues (read-only)
+    Scan {
+        /// Preview findings without modifying the database (currently always read-only)
+        #[arg(long)]
+        dry_run: bool,
+        /// Restrict the scan to a specific feed (UUID or exact title, any feed type)
+        #[arg(long, value_name = "FEED")]
+        feed: Option<String>,
+        /// Scan all subscribed feed types instead of podcast feeds only
+        #[arg(long, conflicts_with = "feed")]
+        all_feeds: bool,
+        /// Minimum match confidence threshold in `[0.0, 1.0]` (default: 0.80)
+        #[arg(long, value_name = "SCORE")]
+        min_confidence: Option<f64>,
+        /// Hide standalone self-declared reruns whose original episode is not in the database
+        #[arg(long)]
+        no_standalone: bool,
+        /// Cap the number of matched pairs, multi-edition chains, and standalone cues printed in human-readable output
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        /// Emit machine-readable JSON report to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
