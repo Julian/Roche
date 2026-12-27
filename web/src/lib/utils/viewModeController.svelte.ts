@@ -448,3 +448,5 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
 
   return new ScopedViewModeController();
 }
+
+export type ScopedViewMode = ReturnType<typeof createScopedViewMode>;

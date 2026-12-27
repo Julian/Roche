@@ -1,0 +1,454 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/client';
+import { endpoints } from '../api/endpoints';
+import type { CatalogEntry, RankSessionPayload } from '../api/types';
+import { router } from '../router.svelte';
+import { modals } from '../stores/modals.svelte';
+import { toast } from '../stores/toast.svelte';
+import {
+  RankSessionController,
+  UNDO_EMPTY_SENTINEL,
+  UNDO_STORAGE_PREFIX,
+} from './rankSessionController.svelte';
+
+function makeEntry(id: string, title: string): CatalogEntry {
+  return {
+    id,
+    kind: 'book',
+    title,
+    creators: ['Author'],
+    release_year: 2020,
+    published_at: null,
+    url: `https://books.example/${id}`,
+    thumbnail_url: null,
+    summary: null,
+    metadata: {},
+    identifiers: [],
+    merged_into_id: null,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+}
+
+function makeSessionPayload(overrides: Partial<RankSessionPayload> = {}): RankSessionPayload {
+  const entries = [
+    makeEntry('e1', 'Book Alpha'),
+    makeEntry('e2', 'Book Beta'),
+    makeEntry('e3', 'Book Gamma'),
+    makeEntry('e4', 'Book Delta'),
+  ];
+  return {
+    collection: {
+      id: 'col-1',
+      title: 'Design Classics',
+      slug: 'design-classics',
+      summary: null,
+      kind: 'book',
+      role: 'list',
+      rule_json: null,
+      color: null,
+      member_count: 4,
+      comparison_count: 0,
+      has_generator: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+    want: false,
+    is_priority_scope: false,
+    settled: false,
+    round: 0,
+    max_rounds: 10,
+    skip: 0,
+    covered: '',
+    skip_covered: 'e1,e2,e3,e4',
+    excluded: '',
+    skip_notice: null,
+    cluster: entries,
+    priority_ids: ['e1', 'e2', 'e3', 'e4'],
+    focus_id: null,
+    focus_row: null,
+    focus_missing: false,
+    focus_is_compared: false,
+    focus_compared_rank: null,
+    focus_compared_tier: null,
+    total_rows: 4,
+    compared_rows: 0,
+    comparison_count: 0,
+    open_urls: { e1: 'https://books.example/e1' },
+    title_html: {},
+    title_plain: {
+      e1: 'Book Alpha',
+      e2: 'Book Beta',
+      e3: 'Book Gamma',
+      e4: 'Book Delta',
+    },
+    artist_links: {},
+    ...overrides,
+  };
+}
+
+function setRouterLocation(pathname: string, search = ''): void {
+  router.pathname = pathname;
+  router.search = search;
+  router.navVersion += 1;
+}
+
+describe('RankSessionController', () => {
+  let cookieJar = '';
+  let storageMap: Map<string, string>;
+
+  beforeEach(() => {
+    cookieJar = '';
+    storageMap = new Map();
+    toast.items = [];
+    setRouterLocation('/rank/design-classics', '');
+
+    vi.stubGlobal('document', {
+      get cookie() {
+        return cookieJar;
+      },
+      set cookie(val: string) {
+        const pair = val.split(';')[0] ?? '';
+        cookieJar = pair;
+      },
+      title: '',
+      querySelector: vi.fn(() => null),
+    });
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storageMap.set(k, v),
+      removeItem: (k: string) => storageMap.delete(k),
+    });
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', origin: 'https://roche.example' },
+      open: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    toast.items = [];
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('loads session payload, initializes board/preferredK from cookie or URL, and announces skip_notice', async () => {
+    cookieJar = 'roche_rank_k=3';
+    const payload = makeSessionPayload({ skip_notice: 'Swapped to next cluster.' });
+    const sessionSpy = vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(payload);
+    const setTitleSpy = vi.spyOn(router, 'setTitle').mockImplementation(() => {});
+
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+
+    await ctrl.loadSession();
+
+    expect(sessionSpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.loading).toBe(false);
+    expect(ctrl.data?.collection.slug).toBe('design-classics');
+    expect(ctrl.board.buckets).toEqual([['e1'], ['e2'], ['e3'], ['e4']]);
+    expect(ctrl.preferredK).toBe(3);
+    expect(ctrl.effectivePreferredK).toBe(3);
+    expect(setTitleSpy).toHaveBeenCalledWith('Rank: Design Classics');
+    expect(toast.items.at(-1)?.message).toBe('Swapped to next cluster.');
+    expect(ctrl.rankAnnouncement).toBe('Swapped to next cluster.');
+
+    // Explicit ?k=2 overrides cookie
+    setRouterLocation('/rank/design-classics', '?k=2');
+    sessionSpy.mockResolvedValueOnce(makeSessionPayload({ skip_notice: null }));
+    await ctrl.loadSession();
+    expect(ctrl.preferredK).toBe(2);
+  });
+
+  it('resizes cluster in memory when k <= loadedMaxK and reloads with canonical URL sync when k > loadedMaxK', async () => {
+    const initial = makeSessionPayload({
+      cluster: [makeEntry('e1', 'A'), makeEntry('e2', 'B'), makeEntry('e3', 'C')],
+      priority_ids: ['e1', 'e2', 'e3'],
+      total_rows: 6,
+      focus_id: 'e1',
+      round: 10,
+    });
+    const expanded = makeSessionPayload({
+      cluster: [
+        makeEntry('e1', 'A'),
+        makeEntry('e2', 'B'),
+        makeEntry('e3', 'C'),
+        makeEntry('e4', 'D'),
+      ],
+      priority_ids: ['e1', 'e2', 'e3', 'e4'],
+      total_rows: 6,
+      focus_id: 'e1',
+      round: 10,
+      covered: 'e1,e2',
+      excluded: 'e3',
+    });
+
+    const sessionSpy = vi
+      .spyOn(endpoints.catalog, 'rankSession')
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(expanded);
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+      const parsed = new URL(url, 'https://roche.example');
+      setRouterLocation(parsed.pathname, parsed.search);
+    });
+    const replaceSpy = vi.spyOn(router, 'replaceSearch').mockImplementation((params) => {
+      const q = params.toString();
+      router.search = q ? `?${q}` : '';
+    });
+
+    setRouterLocation('/rank/design-classics', '?focus=e1&round=10&k=3');
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    // In-memory shrink 3 -> 2
+    ctrl.handleSelectSize(2);
+    expect(ctrl.activeCount).toBe(2);
+    expect(ctrl.excludedList).toEqual([['e3', 'size']]);
+    expect(navSpy).not.toHaveBeenCalled();
+
+    // Grow past loadedMaxK (3) to 4 -> triggers navigate with extended max_rounds and pending transition
+    ctrl.handleSelectSize(4);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+    const navigatedUrl = navSpy.mock.calls[0]![0];
+    expect(navigatedUrl).toContain('k=4');
+    expect(navigatedUrl).toContain('max_rounds=11');
+
+    await ctrl.loadSession();
+    expect(sessionSpy).toHaveBeenLastCalledWith(
+      'design-classics',
+      expect.objectContaining({
+        k: 4,
+        max_rounds: 11,
+        active_ids: 'e1,e2',
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(router.search).toContain('covered=e1%2Ce2');
+    expect(router.search).toContain('excluded=e3');
+
+    // Canonical URL rewrite must suppress redundant fetch in syncFromRoute()
+    const callsBefore = sessionSpy.mock.calls.length;
+    const cleanup = ctrl.syncFromRoute();
+    expect(cleanup).toBeUndefined();
+    expect(sessionSpy).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it('handles manual exclude, restore, and restoreAll while keeping preferredK synced', async () => {
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(makeSessionPayload());
+    setRouterLocation('/rank/design-classics', '?k=3');
+
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+    ctrl.handleSelectSize(3);
+    expect(ctrl.activeCount).toBe(3);
+
+    await ctrl.handleExclude('e3');
+    expect(ctrl.activeCount).toBe(2);
+    expect(ctrl.manualExcludedCount).toBe(1);
+    expect(ctrl.sizeCountNote).toBe('2 of 3 (1 excluded)');
+
+    await ctrl.handleRestore('e3');
+    expect(ctrl.activeCount).toBe(3);
+    expect(ctrl.manualExcludedCount).toBe(0);
+    expect(ctrl.sizeCountNote).toBeNull();
+
+    await ctrl.handleRestoreAll();
+    expect(ctrl.activeCount).toBe(4);
+    expect(ctrl.preferredK).toBe(4);
+    expect(cookieJar).toBe('roche_rank_k=4');
+  });
+
+  it('submits comparison preserving preferredK + round_excluded, saves undo snapshot, and restores cleanly on Undo', async () => {
+    setRouterLocation('/rank/design-classics', '?k=4&random=1&covered=c0&excluded=ex0');
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(
+      makeSessionPayload({
+        round: 1,
+        covered: 'c0',
+        excluded: 'ex0',
+      }),
+    );
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+      const parsed = new URL(url, 'https://roche.example');
+      setRouterLocation(parsed.pathname, parsed.search);
+    });
+
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    // Manually exclude e4 -> activeCount is 3, preferredK remains 4
+    await ctrl.handleExclude('e4');
+    expect(ctrl.activeCount).toBe(3);
+    expect(ctrl.preferredK).toBe(4);
+
+    const submitSpy = vi.spyOn(endpoints.catalog, 'submitRank').mockResolvedValueOnce({
+      comparison: { id: 'cmp-99' } as never,
+      want: false,
+      next_covered: 'c1',
+      next_excluded: 'ex1',
+      undo_excluded: '',
+    });
+
+    await ctrl.handleSubmitComparison();
+
+    expect(submitSpy).toHaveBeenCalledWith('design-classics', {
+      ordering: [['e1'], ['e2'], ['e3']],
+      want: false,
+      covered: 'c0',
+      excluded: 'ex0',
+      round_excluded: ['e4'],
+      k: 4,
+    });
+    expect(storageMap.get(`${UNDO_STORAGE_PREFIX}cmp-99`)).toBe(
+      JSON.stringify({ prevExcluded: 'ex0', prevCovered: 'c0' }),
+    );
+    const submitNavUrl = navSpy.mock.calls.at(-1)![0];
+    expect(submitNavUrl).toContain('round=2');
+    expect(submitNavUrl).toContain('k=4');
+    expect(submitNavUrl).toContain('undo_comp=cmp-99');
+    expect(submitNavUrl).toContain(`undo_excluded=${UNDO_EMPTY_SENTINEL}`);
+    expect(submitNavUrl).not.toContain('random=');
+
+    // Load round 2 state, then Undo -> restores prevCovered & prevExcluded from sessionStorage
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(
+      makeSessionPayload({ round: 2, covered: 'c1', excluded: 'ex1' }),
+    );
+    await ctrl.loadSession();
+    const undoSpy = vi.spyOn(endpoints.catalog, 'undoComparison').mockResolvedValueOnce(undefined);
+
+    await ctrl.handleUndoComparison();
+
+    expect(undoSpy).toHaveBeenCalledWith('cmp-99');
+    expect(storageMap.has(`${UNDO_STORAGE_PREFIX}cmp-99`)).toBe(false);
+    const undoNavUrl = navSpy.mock.calls.at(-1)![0];
+    expect(undoNavUrl).toContain('round=1');
+    expect(undoNavUrl).toContain('covered=c0');
+    expect(undoNavUrl).toContain('excluded=ex0');
+    expect(undoNavUrl).not.toContain('undo_comp=');
+  });
+
+  it('falls back to undo_excluded URL sentinel when sessionStorage snapshot is unavailable and handles submit errors', async () => {
+    setRouterLocation(
+      '/rank/design-classics',
+      `?round=2&done=true&covered=c1&excluded=ex1&undo_comp=cmp-42&undo_excluded=${UNDO_EMPTY_SENTINEL}`,
+    );
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(
+      makeSessionPayload({ round: 2, settled: true, covered: 'c1', excluded: 'ex1' }),
+    );
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    vi.spyOn(endpoints.catalog, 'undoComparison').mockResolvedValueOnce(undefined);
+
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    await ctrl.handleUndoComparison();
+    const undoUrl = navSpy.mock.calls[0]![0];
+    expect(undoUrl).toContain('round=1');
+    expect(undoUrl).toContain('covered=c1');
+    expect(undoUrl).not.toContain('excluded=');
+    expect(undoUrl).not.toContain('done=');
+
+    // Submit API error surfaces error toast without navigating
+    vi.spyOn(endpoints.catalog, 'submitRank').mockRejectedValueOnce(
+      new ApiError({ status: 400, message: 'Invalid ordering' }),
+    );
+    ctrl.data = makeSessionPayload({ settled: false });
+    navSpy.mockClear();
+    await ctrl.handleSubmitComparison();
+    expect(navSpy).not.toHaveBeenCalled();
+    expect(toast.items.at(-1)).toMatchObject({ message: 'Invalid ordering', isError: true });
+  });
+
+  it('blocks skip with guidance when all items are already shown, and skips cleanly when other items exist', async () => {
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(makeSessionPayload({ total_rows: 4 }));
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    // All 4 of 4 items shown -> warns instead of navigating
+    ctrl.handleSkip();
+    expect(navSpy).not.toHaveBeenCalled();
+    expect(toast.items.at(-1)?.message).toBe(
+      'All items are shown — lower Compare size to swap items',
+    );
+
+    // Shrinking to 3 enables skipping via pending transition
+    ctrl.handleSelectSize(3);
+    ctrl.handleSkip();
+    expect(navSpy).toHaveBeenCalledTimes(1);
+    expect(navSpy.mock.calls[0]![0]).toContain('skip=1');
+    expect(navSpy.mock.calls[0]![0]).toContain('k=3');
+  });
+
+  it('handles keyboard shortcuts for selection, reorder, tie, tie-all, slot jump, exclude, open, and Enter submit', async () => {
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(makeSessionPayload());
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    const makeKeyEvent = (key: string, extra: Partial<KeyboardEvent> = {}): KeyboardEvent =>
+      ({
+        key,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        target: null,
+        preventDefault: vi.fn(),
+        ...extra,
+      }) as unknown as KeyboardEvent;
+
+    // j moves selection from e1 -> e2
+    ctrl.handleKeyDown(makeKeyEvent('j'));
+    expect(ctrl.board.selectedId).toBe('e2');
+
+    // K moves e2 up above e1
+    ctrl.handleKeyDown(makeKeyEvent('K', { shiftKey: true }));
+    expect(ctrl.board.buckets).toEqual([['e2'], ['e1'], ['e3'], ['e4']]);
+
+    // j selects e1, = ties e1 with e2
+    ctrl.handleKeyDown(makeKeyEvent('j'));
+    ctrl.handleKeyDown(makeKeyEvent('='));
+    expect(ctrl.board.buckets).toEqual([['e2', 'e1'], ['e3'], ['e4']]);
+
+    // t ties all, t again unties all
+    ctrl.handleKeyDown(makeKeyEvent('t'));
+    expect(ctrl.allTied).toBe(true);
+    ctrl.handleKeyDown(makeKeyEvent('t'));
+    expect(ctrl.allTied).toBe(false);
+
+    // Modal open blocks shortcuts
+    modals.shortcutsOpen = true;
+    ctrl.handleKeyDown(makeKeyEvent('t'));
+    expect(ctrl.allTied).toBe(false);
+    modals.shortcutsOpen = false;
+
+    // 'o' opens selected card's external URL
+    ctrl.board = { ...ctrl.board, selectedId: 'e1' };
+    ctrl.handleKeyDown(makeKeyEvent('o'));
+    expect(window.open).toHaveBeenCalledWith(
+      'https://books.example/e1',
+      '_blank',
+      'noopener,noreferrer',
+    );
+  });
+});

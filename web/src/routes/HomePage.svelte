@@ -1,11 +1,10 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
-  import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -23,7 +22,6 @@
   import {
     computeReloadWindowPerPage,
     mergeAppendItems,
-    observeIntersection,
   } from '../lib/utils/infiniteScroll';
   import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import {
@@ -31,17 +29,10 @@
     computeUnreadRemovalEffect,
   } from '../lib/utils/inboxUnread';
   import {
-    BATCH_DISMISS_UNDO_DURATION_MS,
-    buildBatchDismissCommitPayload,
-    buildBatchDismissConfirmOptions,
-    buildBatchDismissPreviewPayload,
     canOfferBatchDismiss,
-    formatBatchDismissedToast,
-    formatBatchRestoredToast,
-    formatEmptyBatchDismissToast,
     isBatchDismissEligibleItem,
-    type BatchDismissScope,
   } from '../lib/utils/batchDismiss';
+  import { HomeBatchDismissController } from '../lib/utils/homeBatchDismiss.svelte';
   import {
     dismissItem,
     finishItem,
@@ -50,7 +41,7 @@
     toggleItemStar,
   } from '../lib/utils/itemActions';
   import { handleListKeyDown } from '../lib/utils/listNav';
-  import { createRouteFetch, isAbortError, watchDataRevision } from '../lib/utils/routeFetch.svelte';
+  import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     computeInitialBackfillMaxPages,
     DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
@@ -68,10 +59,10 @@
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import HomeBackfillFooter from '../components/HomeBackfillFooter.svelte';
+  import HomeMobileFilters from '../components/HomeMobileFilters.svelte';
   import HomeRail from '../components/HomeRail.svelte';
   import HomeSidebar, {
-    FORMAT_OPTIONS,
-    STATUS_TABS,
     formatOptionLabel,
     type HomeHrefOverrides,
   } from '../components/HomeSidebar.svelte';
@@ -120,11 +111,15 @@
   let selectedIdx = $state(-1);
   let loadedFilterKey = $state('');
   let streamHeadingEl = $state<HTMLHeadingElement | null>(null);
-  let batchInFlight = false;
-  let batchPreviewController: AbortController | null = null;
-  let batchRequestBusy = $state(false);
-  let batchUndoInFlight = $state(0);
-  let overflowBusy = $derived(batchRequestBusy || batchUndoInFlight > 0);
+  const batchDismiss = new HomeBatchDismissController({
+    getFilterKey: () => currentFilterKey,
+    isDestroyed: () => streamFetch.destroyed,
+    getFallbackFocusEl: () => streamHeadingEl,
+    reloadAfterMutation: async () => {
+      pager.clearExcluded();
+      await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
+    },
+  });
   let feedInboxBusy = $state(false);
   let backfillAnnouncement = $state('');
   const ytBackfill = sharedYouTubeBackfill;
@@ -215,9 +210,6 @@
   );
 
   let hasNarrowingFilters = $derived(Boolean(kindParam || tagParam || qParam));
-  let activeMobileFilterCount = $derived(
-    (kindParam ? 1 : 0) + (feedParam ? 1 : 0) + (tagParam ? 1 : 0),
-  );
   let isDefaultView = $derived(
     statusParam === 'new' && !feedParam && !hasNarrowingFilters,
   );
@@ -520,14 +512,14 @@
     void currentFilterKey;
     untrack(() => {
       backfillAnnouncement = '';
-      abortBatchPreview();
+      batchDismiss.abortPreview();
       void loadStream({ clearOnError: true });
     });
     return () => streamFetch.abort();
   });
 
   onDestroy(() => {
-    abortBatchPreview();
+    batchDismiss.abortPreview();
   });
 
   $effect(() => {
@@ -684,141 +676,6 @@
   function handleSearchSubmit(e: SubmitEvent): void {
     e.preventDefault();
     router.navigate(buildHomeHref({ q: searchDraft.trim() || null }));
-  }
-
-  function abortBatchPreview(): void {
-    if (batchPreviewController) {
-      batchPreviewController.abort();
-      batchPreviewController = null;
-    }
-  }
-
-  async function restoreFocusAfterBatch(overflowTriggerEl: HTMLElement | null): Promise<void> {
-    await tick();
-    if (typeof document === 'undefined' || streamFetch.destroyed) return;
-    if (document.activeElement !== document.body) return;
-    if (
-      overflowTriggerEl &&
-      overflowTriggerEl.isConnected &&
-      !('disabled' in overflowTriggerEl && (overflowTriggerEl as HTMLButtonElement).disabled)
-    ) {
-      overflowTriggerEl.focus();
-      return;
-    }
-    if (streamHeadingEl?.isConnected) {
-      streamHeadingEl.focus();
-    }
-  }
-
-  async function handleBatchDismiss(
-    scope: BatchDismissScope,
-    overflowTriggerEl: HTMLElement | null,
-  ): Promise<void> {
-    if (batchInFlight || batchUndoInFlight > 0) return;
-    const filterKeyAtStart = currentFilterKey;
-    const previewController = new AbortController();
-    batchInFlight = true;
-    batchRequestBusy = true;
-    batchPreviewController = previewController;
-    let shouldRestoreFocus = false;
-
-    try {
-      const preview = await endpoints.items.dismissBatch(
-        buildBatchDismissPreviewPayload(scope),
-        previewController.signal,
-      );
-      if (batchPreviewController === previewController) {
-        batchPreviewController = null;
-      }
-      batchRequestBusy = false;
-      if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
-
-      if (preview.archived_count === 0 || preview.archived_ids.length === 0) {
-        toast.show(formatEmptyBatchDismissToast(scope, preview));
-        shouldRestoreFocus = true;
-        return;
-      }
-
-      const confirmOpts = buildBatchDismissConfirmOptions(scope, preview);
-      const confirmed = await confirmDialog.ask({
-        ...confirmOpts,
-        triggerEl: overflowTriggerEl,
-        fallbackFocusEl: streamHeadingEl,
-      });
-      if (!confirmed || streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
-
-      batchRequestBusy = true;
-      const res = await endpoints.items.dismissBatch(
-        buildBatchDismissCommitPayload(scope, preview.archived_ids),
-      );
-
-      if (streamFetch.destroyed) {
-        void refresh.syncUnread();
-        refresh.invalidateData();
-      } else {
-        pager.clearExcluded();
-        await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
-        shouldRestoreFocus = true;
-      }
-
-      if (res.archived_count === 0) {
-        if (!streamFetch.destroyed) {
-          toast.show(formatEmptyBatchDismissToast(scope, res));
-        }
-        return;
-      }
-
-      const archivedIds = res.archived_ids;
-      const remainingCount = preview.remaining_count;
-      toast.show(formatBatchDismissedToast(res.archived_count, remainingCount), {
-        durationMs: BATCH_DISMISS_UNDO_DURATION_MS,
-        onUndo:
-          archivedIds.length > 0
-            ? async () => {
-                const mountedAtStart = !streamFetch.destroyed;
-                if (mountedAtStart) {
-                  batchUndoInFlight += 1;
-                }
-                try {
-                  const restored = await endpoints.items.restoreBatch({
-                    item_ids: archivedIds,
-                  });
-                  if (!streamFetch.destroyed) {
-                    pager.clearExcluded();
-                    await Promise.all([loadStream(), loadHomeWidgets(), loadFeedsAndTags()]);
-                  } else {
-                    void refresh.syncUnread();
-                    refresh.invalidateData();
-                  }
-                  toast.show(formatBatchRestoredToast(restored.restored_count));
-                } finally {
-                  if (mountedAtStart) {
-                    batchUndoInFlight = Math.max(0, batchUndoInFlight - 1);
-                  }
-                }
-              }
-            : undefined,
-      });
-    } catch (err) {
-      if (isAbortError(err)) return;
-      if (!streamFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss items.', {
-          isError: true,
-        });
-        if (currentFilterKey === filterKeyAtStart) {
-          shouldRestoreFocus = true;
-        }
-      }
-    } finally {
-      if (batchPreviewController === previewController) {
-        batchPreviewController = null;
-      }
-      batchRequestBusy = false;
-      batchInFlight = false;
-      if (shouldRestoreFocus && !streamFetch.destroyed && currentFilterKey === filterKeyAtStart) {
-        void restoreFocusAfterBatch(overflowTriggerEl);
-      }
-    }
   }
 
   async function handleToggleActiveFeedShowInInbox(feed: Feed): Promise<void> {
@@ -1088,96 +945,18 @@
   />
 
   <section class="home-main" aria-label="Feed stream">
-    <div class="inbox-mobile-filters">
-      <div class="mobile-status-strip">
-        <div class="pill-bar mobile-status-pills mt-0 mb-0">
-          {#each STATUS_TABS as tab (tab.key)}
-            <a
-              class="pill"
-              class:is-active={statusParam === tab.key}
-              aria-current={statusParam === tab.key ? 'page' : undefined}
-              href={buildHomeHref({ status: tab.key })}
-            >
-              {tab.key === 'new' ? `New (${totalUnread})` : tab.label}
-            </a>
-          {/each}
-        </div>
-        {#if homeData}
-          <a class="pill mobile-rail-jump" href="#home-rail">Widgets ↓</a>
-        {/if}
-      </div>
-
-      <details
-        class="mobile-disclosure mobile-filter-disclosure"
-        data-default-open="1"
-        open={activeMobileFilterCount > 0 || undefined}
-      >
-        <summary>
-          Filters{#if activeMobileFilterCount > 0} ({activeMobileFilterCount}){/if}
-        </summary>
-        <div class="mobile-filter-grid">
-          <div>
-            <label for="mobile-kind-select" class="sr-only">Select format</label>
-            <select
-              id="mobile-kind-select"
-              class="w-full"
-              value={kindParam}
-              onchange={(e) => {
-                const val = (e.currentTarget as HTMLSelectElement).value;
-                router.navigate(buildHomeHref({ kind: val || null }));
-              }}
-            >
-              <option value="">All formats</option>
-              {#each FORMAT_OPTIONS as fmt (fmt.key)}
-                <option value={fmt.key}>{fmt.label}</option>
-              {/each}
-            </select>
-          </div>
-
-          {#if sortedActiveFeeds.length > 0}
-            <div>
-              <label for="mobile-feed-select" class="sr-only">Select feed</label>
-              <select
-                id="mobile-feed-select"
-                class="w-full"
-                value={feedParam}
-                onchange={(e) => {
-                  const val = (e.currentTarget as HTMLSelectElement).value;
-                  router.navigate(buildHomeHref({ feed: val || null }));
-                }}
-              >
-                <option value="">All active feeds</option>
-                {#each sortedActiveFeeds as feed (feed.id)}
-                  <option value={feed.id}>
-                    {displayFeedLabel(feed)}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
-                  </option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-
-          {#if sortedTags.length > 0}
-            <div>
-              <label for="mobile-tag-select" class="sr-only">Select tag</label>
-              <select
-                id="mobile-tag-select"
-                class="w-full"
-                value={tagParam}
-                onchange={(e) => {
-                  const val = (e.currentTarget as HTMLSelectElement).value;
-                  router.navigate(buildHomeHref({ tag: val || null }));
-                }}
-              >
-                <option value="">All tags</option>
-                {#each sortedTags as tag (tag.id)}
-                  <option value={tag.id}>#{tag.name}</option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-        </div>
-      </details>
-    </div>
+    <HomeMobileFilters
+      {statusParam}
+      {kindParam}
+      {feedParam}
+      {tagParam}
+      {totalUnread}
+      {sortedActiveFeeds}
+      {feedTitlePlain}
+      {sortedTags}
+      hasWidgets={Boolean(homeData)}
+      buildHref={buildHomeHref}
+    />
 
     {#if showInProgress && homeData}
       <div class="section-head section-head-link mt-0">
@@ -1303,11 +1082,11 @@
             shownNewCount={shownNewIds.length}
             feedId={feedParam || null}
             resetKey={currentFilterKey}
-            busy={overflowBusy}
+            busy={batchDismiss.busy}
             onDismissShown={(triggerEl) =>
-              void handleBatchDismiss({ kind: 'shown', itemIds: [...shownNewIds] }, triggerEl)}
+              void batchDismiss.run({ kind: 'shown', itemIds: [...shownNewIds] }, triggerEl)}
             onDismissOlderThan={(days, triggerEl) =>
-              void handleBatchDismiss(
+              void batchDismiss.run(
                 feedParam
                   ? {
                       kind: 'feed',
@@ -1319,7 +1098,7 @@
                 triggerEl,
               )}
             onDismissAll={(triggerEl) =>
-              void handleBatchDismiss(
+              void batchDismiss.run(
                 feedParam
                   ? {
                       kind: 'feed',
@@ -1498,44 +1277,16 @@
 
     {#if activeFeed?.feed_type === 'youtube' && !waitingInitialPaint && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
       {@const youtubeFeed = activeFeed}
-      {@const isAutoPausedScan = (activeBackfillCursor?.consecutiveZeroInserts ?? 0) >= 1 && activeBackfillCursor?.hasMore !== false}
-      <div
-        class="inbox-backfill-footer"
-        use:observeIntersection={{
-          enabled: canAutoBackfill,
-          rootMargin: '240px 0px',
-          reobserveKey: `${youtubeFeed.id}:${items.length}:${activeBackfillCursor?.continuation ?? ''}`,
-          onIntersect: () => void handleBackfillYouTube(youtubeFeed, { silent: true }),
-        }}
-      >
-        {#if activeBackfillCursor?.loadedOnce && !activeBackfillCursor.hasMore}
-          <p class="inbox-backfill-note" role="status">All available videos loaded</p>
-        {:else}
-          <button
-            type="button"
-            class="btn btn-ghost inbox-backfill-btn"
-            aria-disabled={activeBackfillBusy || streamLoading || pager.loadingMore}
-            aria-busy={activeBackfillBusy}
-            onclick={() => {
-              if (activeBackfillBusy || streamLoading || pager.loadingMore) return;
-              void handleBackfillYouTube(youtubeFeed);
-            }}
-          >
-            {#if activeBackfillBusy}
-              Loading older videos…
-            {:else if activeBackfillCursor?.failed}
-              Retry loading older videos
-            {:else if isAutoPausedScan}
-              Continue scanning older videos
-            {:else}
-              Load older videos
-            {/if}
-          </button>
-          {#if isAutoPausedScan && !activeBackfillBusy}
-            <p class="inbox-backfill-note" role="status">Skipped already-loaded pages</p>
-          {/if}
-        {/if}
-      </div>
+      <HomeBackfillFooter
+        feedId={youtubeFeed.id}
+        itemCount={items.length}
+        cursor={activeBackfillCursor}
+        busy={activeBackfillBusy}
+        disabled={activeBackfillBusy || streamLoading || pager.loadingMore}
+        {canAutoBackfill}
+        onAutoBackfill={() => void handleBackfillYouTube(youtubeFeed, { silent: true })}
+        onManualBackfill={() => void handleBackfillYouTube(youtubeFeed)}
+      />
     {/if}
   </section>
 
@@ -1554,43 +1305,6 @@
 </div>
 
 <style>
-  .inbox-mobile-filters {
-    display: none;
-    margin-bottom: 0.9rem;
-  }
-
-  .mobile-status-strip {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .mobile-status-pills {
-    flex: 1 1 auto;
-    min-width: 0;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .mobile-status-pills::-webkit-scrollbar {
-    display: none;
-  }
-
-  .mobile-status-pills .pill,
-  .mobile-rail-jump {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
-
-  .mobile-filter-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-    gap: 0.45rem;
-  }
-
   .home-stream-title-group {
     align-items: center;
   }
@@ -1631,35 +1345,9 @@
     margin-top: 0.85rem;
   }
 
-  .inbox-backfill-footer {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.35rem;
-    margin: 1.35rem 0 0.5rem;
-  }
-
-  .inbox-backfill-note {
-    margin: 0;
-    font-size: 0.84rem;
-    color: var(--ink-faint);
-  }
-
-  @media (pointer: coarse) {
-    .inbox-backfill-btn {
-      min-height: 44px;
-    }
-  }
-
   @media (max-width: 1220px) and (min-width: 881px) {
     .tablet-rail-jump {
       display: inline-flex;
-    }
-  }
-
-  @media (max-width: 880px) {
-    .inbox-mobile-filters {
-      display: block;
     }
   }
 

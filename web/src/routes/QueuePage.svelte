@@ -33,16 +33,10 @@
   } from '../lib/utils/queueState';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
-    aspectForEntryKind,
     computeArtworkCoverage,
-    countRowKinds,
     defaultWantQueueViewConfig,
-    parseEntryKind,
     registerViewModeShortcut,
-    resolveCollectionAspect,
-    resolveDominantListKind,
     wantQueueViewScopeKey,
-    type ArtworkAspect,
     type ViewMode,
     type ViewModeConfig,
   } from '../lib/utils/viewMode';
@@ -52,9 +46,7 @@
   import ItemRow from '../components/ItemRow.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
   import QuickSaveUrlForm from '../components/QuickSaveUrlForm.svelte';
-  import ViewModeControls from '../components/ViewModeControls.svelte';
-  import WantQueueRow from '../components/WantQueueRow.svelte';
-  import WantQueueVisualGrid from '../components/WantQueueVisualGrid.svelte';
+  import WantQueueSection from '../components/WantQueueSection.svelte';
 
   const queuesFetch = createRouteFetch({
     initialLoading: true,
@@ -114,32 +106,6 @@
     );
   }
 
-  function dominantKindForQueue(q: {
-    collection: CollectionSummary;
-    rows: RankedEntryRow[];
-  }): EntryKind | null {
-    if (selectedKind !== 'all') {
-      return parseEntryKind(selectedKind);
-    }
-    const baseRows = baselineQueueMeta[q.collection.id]?.rows ?? q.rows;
-    return resolveDominantListKind({
-      ruleJson: q.collection.rule_json,
-      kindCounts: countRowKinds(baseRows),
-      slug: q.collection.slug,
-      title: q.collection.title,
-    });
-  }
-
-  function aspectForQueue(q: {
-    collection: CollectionSummary;
-    rows: RankedEntryRow[];
-  }): ArtworkAspect {
-    const dominantKind = dominantKindForQueue(q);
-    if (dominantKind) return aspectForEntryKind(dominantKind);
-    const baseRows = baselineQueueMeta[q.collection.id]?.rows ?? q.rows;
-    return resolveCollectionAspect(null, countRowKinds(baseRows));
-  }
-
   function syncUrl(opts?: {
     resetViewForQueue?: boolean;
     explicitView?: ViewMode | null;
@@ -181,40 +147,6 @@
       syncUrl({ explicitView: nextMode });
     } else if (router.route.query.has('view')) {
       syncUrl();
-    }
-  }
-
-  function handleQueueShowLabelsChange(
-    q: { collection: CollectionSummary; rows: RankedEntryRow[] },
-    nextShowLabels: boolean,
-  ): void {
-    viewMode.saveShowLabelsFor(
-      wantQueueViewScopeKey(q.collection.id),
-      defaultConfigForQueue(q),
-      nextShowLabels,
-    );
-    const isLegacyGallery = router.route.query.get('view')?.trim().toLowerCase() === 'gallery';
-    if (selectedQueue === q.collection.id && (router.route.query.has('labels') || isLegacyGallery)) {
-      syncUrl({
-        fallbackView: isLegacyGallery ? 'grid' : undefined,
-        dropLabelsParam: true,
-      });
-    }
-  }
-
-  function handleQueueColumnsChange(
-    q: { collection: CollectionSummary; rows: RankedEntryRow[] },
-    nextColumns: number,
-  ): void {
-    viewMode.saveColumnsFor(
-      wantQueueViewScopeKey(q.collection.id),
-      defaultConfigForQueue(q),
-      viewConfigForQueue(q),
-      aspectForQueue(q),
-      nextColumns,
-    );
-    if (selectedQueue === q.collection.id && router.route.query.has('cols')) {
-      syncUrl({ dropColsParam: true });
     }
   }
 
@@ -881,122 +813,29 @@
         {/if}
 
         {#each visibleQueues as qview (qview.collection.id)}
-          {@const qSlug = qview.collection.slug ?? qview.collection.id}
-          {@const baseSlug = qSlug.startsWith('want:') ? qSlug.slice(5) : qSlug}
-          {@const queueScopeKey = wantQueueViewScopeKey(qview.collection.id)}
-          {@const queueViewConfig = viewConfigForQueue(qview)}
-          {@const queueAspect = aspectForQueue(qview)}
-          {@const queueMaxColumns = viewMode.maxColumnsFor(
-            queueScopeKey,
-            queueViewConfig.showLabels,
-          )}
-          {@const queueCustomColumns = viewMode.effectiveCustomColumnsFor(
-            queueScopeKey,
-            queueViewConfig,
-          )}
-          {@const queueEffectiveColumns = viewMode.effectiveColumnsFor(
-            queueScopeKey,
-            queueViewConfig,
-            queueAspect,
-          )}
-          {@const queueTileDensity = viewMode.tileDensityFor(
-            queueScopeKey,
-            queueEffectiveColumns,
-            queueViewConfig.showLabels,
-          )}
-          <section class="queue-section" data-want-queue-id={qview.collection.id}>
-            <div class="section-head queue-section-head">
-              <h3>
-                {qview.collection.title}
-                <span class="list-count-badge">
-                  {#if qview.rows.length !== qview.totalCount}
-                    {qview.rows.length} of {qview.totalCount}
-                  {:else}
-                    {qview.rows.length}
-                  {/if}
-                </span>
-              </h3>
-              <div class="queue-section-actions">
-                <ViewModeControls
-                  mode={queueViewConfig.mode}
-                  showLabels={queueViewConfig.showLabels}
-                  columns={queueEffectiveColumns}
-                  maxColumns={queueMaxColumns}
-                  onModeChange={(next) => handleQueueViewModeChange(qview, next)}
-                  onShowLabelsChange={(next) => handleQueueShowLabelsChange(qview, next)}
-                  onColumnsChange={(next) => handleQueueColumnsChange(qview, next)}
-                  ariaLabel={`${qview.collection.title} view mode`}
-                />
-                {#if qview.totalCount >= 2}
-                  <a
-                    class="section-action"
-                    href={`/rank/${encodeURIComponent(baseSlug)}?want=true`}
-                  >
-                    Rank Queue →
-                  </a>
-                {/if}
-              </div>
-            </div>
-
-            {#if queueViewConfig.mode === 'list'}
-              <ol class="queue-list">
-                {#each qview.rows as row, idx (row.entry.id)}
-                  <WantQueueRow
-                    {row}
-                    index={idx}
-                    {sort}
-                    showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
-                    titleHtml={data.title_html[row.entry.id]}
-                    titlePlain={data.title_plain[row.entry.id]}
-                    feedTitle={data.entry_feed_titles?.[row.entry.id]}
-                    faviconCandidates={data.favicon_candidates[row.entry.id] ?? []}
-                    artistLinks={data.artist_links}
-                    isReader={readerIds.has(row.entry.id)}
-                    isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}
-                    returnTo={router.fullPath}
-                    durationSeconds={data.entry_durations?.[row.entry.id] ?? null}
-                    inProgressFraction={inProgressFractionById[row.entry.id] ?? 0}
-                    inProgressBadge={inProgressBadgeById[row.entry.id]}
-                    finishedTarget={finishedRows[row.entry.id] ?? null}
-                    busy={Boolean(busyEntryIds[row.entry.id])}
-                    onComplete={(entryId, plainTitle) =>
-                      handleComplete(qview.collection.id, qSlug, entryId, plainTitle)}
-                    onRemove={(entryId, plainTitle) =>
-                      handleRemove(qview.collection.id, qSlug, entryId, plainTitle)}
-                  />
-                {/each}
-              </ol>
-            {:else}
-              <WantQueueVisualGrid
-                rows={qview.rows}
-                scopeKey={queueScopeKey}
-                showLabels={queueViewConfig.showLabels}
-                columns={queueCustomColumns}
-                tileDensity={queueTileDensity}
-                onGridLayout={(layout) =>
-                  viewMode.recordGridLayoutFor(queueScopeKey, queueViewConfig, queueAspect, layout)}
-                aspect={queueAspect}
-                circularArtist={dominantKindForQueue(qview) === 'artist'}
-                {sort}
-                showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
-                titleHtml={data.title_html}
-                titlePlain={data.title_plain}
-                artistLinks={data.artist_links}
-                readerItemIds={readerIds}
-                {subscribedFeedIds}
-                returnTo={router.fullPath}
-                entryDurations={data.entry_durations}
-                {inProgressFractionById}
-                {inProgressBadgeById}
-                {finishedRows}
-                {busyEntryIds}
-                onComplete={(entryId, plainTitle) =>
-                  handleComplete(qview.collection.id, qSlug, entryId, plainTitle)}
-                onRemove={(entryId, plainTitle) =>
-                  handleRemove(qview.collection.id, qSlug, entryId, plainTitle)}
-              />
-            {/if}
-          </section>
+          <WantQueueSection
+            collection={qview.collection}
+            rows={qview.rows}
+            totalCount={qview.totalCount}
+            baseline={baselineQueueMeta[qview.collection.id]}
+            isSelectedQueue={selectedQueue === qview.collection.id}
+            {selectedKind}
+            {viewMode}
+            {sort}
+            showPriorityRank={sort === 'priority' && loadedSort === 'priority'}
+            payload={data}
+            {readerIds}
+            {subscribedFeedIds}
+            returnTo={router.fullPath}
+            {inProgressFractionById}
+            {inProgressBadgeById}
+            {finishedRows}
+            {busyEntryIds}
+            onModeChange={(next) => handleQueueViewModeChange(qview, next)}
+            onSyncUrl={(opts) => syncUrl(opts)}
+            onComplete={handleComplete}
+            onRemove={handleRemove}
+          />
         {/each}
       {/if}
       </div>
@@ -1101,24 +940,6 @@
 
   .queue-section {
     margin-bottom: 1.75rem;
-  }
-
-  .queue-section-head {
-    align-items: center;
-  }
-
-  .queue-section-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-    max-width: 100%;
-  }
-
-  ol.queue-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
   }
 
   @media (max-width: 600px) {
