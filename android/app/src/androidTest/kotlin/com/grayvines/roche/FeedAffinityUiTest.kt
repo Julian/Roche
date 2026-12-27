@@ -117,7 +117,7 @@ class FeedAffinityUiTest {
         }
 
         composeRule.onNodeWithTag("entry_row_e-fav").assertIsDisplayed()
-        composeRule.onNodeWithTag("unread_dot_e-fav").assertIsDisplayed()
+        composeRule.onNodeWithTag("unread_dot_e-fav", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

@@ -3056,10 +3056,11 @@ async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_islan
         }
     }
 
-    // Add 15 uncompared albums: 12 older (2025) and 3 most recently consumed (2026).
+    // Add 32 uncompared albums: 24 older (2025) and 8 most recently consumed (2026), filling
+    // `RECENT_UNCOMPARED_TOP_WINDOW = 8` (25% uniform baseline vs 85% biased selection rate).
     let mut uncompared_ids = HashSet::new();
     let mut recent_uncompared = HashSet::new();
-    for i in 0..15usize {
+    for i in 0..32usize {
         let e = svc
             .repo()
             .upsert_entry(&UpsertEntryInput {
@@ -3069,9 +3070,9 @@ async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_islan
             })
             .await
             .unwrap();
-        let ts = if i >= 12 {
+        let ts = if i >= 24 {
             recent_uncompared.insert(e.id.clone());
-            UtcDateTime::from_ymd_hms(2026, 6, u32::try_from(i - 10).unwrap(), 12, 0, 0).unwrap()
+            UtcDateTime::from_ymd_hms(2026, 6, u32::try_from(i - 23).unwrap(), 12, 0, 0).unwrap()
         } else {
             UtcDateTime::from_ymd_hms(2025, 2, u32::try_from(i + 1).unwrap(), 12, 0, 0).unwrap()
         };
@@ -3166,8 +3167,10 @@ async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_islan
 
     // 3. Quality scope round 2 (`2 % 3 == 2`): backlog round with exactly 1 uncompared item
     //    anchored to 4 calibrated items, preferring recently consumed items.
+    //    With 8 recent out of 32 uncompared albums, biased rate = 0.85 (expected 27.2/32) vs
+    //    uniform baseline = 0.25 (expected 8.0/32); P(hits < 18 | p = 0.85) < 3e-5.
     let mut recent_hits = 0usize;
-    for _ in 0..16 {
+    for _ in 0..32 {
         let backlog_sess = svc
             .prepare_rank_session(
                 &RankSessionRequest {
@@ -3200,8 +3203,8 @@ async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_islan
         }
     }
     assert!(
-        recent_hits >= 4,
-        "expected recent consumed uncompared items to be preferred, got {recent_hits}/16"
+        recent_hits >= 18,
+        "expected recent consumed uncompared items to be preferred, got {recent_hits}/32"
     );
 }
 
@@ -3865,6 +3868,31 @@ async fn test_load_recent_consumed_multi_kind_non_song_and_query_plans() {
         .unwrap();
     assert_eq!(combined_recent, expected_newest_first);
 
+    let assert_non_song_plan = |plan: &[String], phase: &str| {
+        let joined = plan.join("\n");
+        assert!(
+            plan.first().is_some_and(|line| {
+                line.contains("SEARCH e USING") && line.contains("idx_entries_kind_lower_title_id")
+            }),
+            "expected multi-kind non-song query ({phase}) to drive from entries (e) via idx_entries_kind_lower_title_id, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("idx_consumption_log_entry_ts_iso"),
+            "expected multi-kind non-song query ({phase}) to probe idx_consumption_log_entry_ts_iso, got:\n{joined}"
+        );
+    };
+
+    // Verify multi-kind non-song plan BEFORE ANALYZE.
+    let pre_analyze_non_song_plan = repo
+        .explain_recent_consumed_plan_for_collection(
+            "books-and-movies",
+            Some(r#"{"kinds":["book","movie"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_non_song_plan(&pre_analyze_non_song_plan, "before ANALYZE");
+
     // Run ANALYZE so SQLite has real table stats before checking EXPLAIN QUERY PLAN.
     sqlx::query("ANALYZE").execute(db.pool()).await.unwrap();
 
@@ -3901,7 +3929,7 @@ async fn test_load_recent_consumed_multi_kind_non_song_and_query_plans() {
         "expected manual recent query to probe idx_consumption_log_entry_ts_iso, got:\n{manual_joined}"
     );
 
-    // Verify multi-kind non-song drives from `entries` (`e`) -> `consumption_log` (`cl`).
+    // Verify multi-kind non-song drives from `entries` (`e`) -> `consumption_log` (`cl`) AFTER ANALYZE.
     let non_song_plan = repo
         .explain_recent_consumed_plan_for_collection(
             "books-and-movies",
@@ -3910,15 +3938,39 @@ async fn test_load_recent_consumed_multi_kind_non_song_and_query_plans() {
         )
         .await
         .unwrap();
-    let non_song_joined = non_song_plan.join("\n");
-    assert!(
-        non_song_plan.first().is_some_and(|line| line.contains("SEARCH e USING")),
-        "expected multi-kind non-song query to drive from entries (e), got:\n{non_song_joined}"
-    );
-    assert!(
-        non_song_joined.contains("idx_consumption_log_entry_ts_iso"),
-        "expected multi-kind non-song query to probe idx_consumption_log_entry_ts_iso, got:\n{non_song_joined}"
-    );
+    assert_non_song_plan(&non_song_plan, "after ANALYZE");
+
+    // Seed a larger skewed song table (400 distinct songs) and re-run ANALYZE to confirm
+    // `GROUP BY +e.id` stays deterministic and never regresses to a full `entries` PK scan.
+    for i in 0..400i64 {
+        repo.upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: format!("Catalog Skew Song {i:04}"),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    }
+    sqlx::query("ANALYZE").execute(db.pool()).await.unwrap();
+
+    let skewed_non_song_plan = repo
+        .explain_recent_consumed_plan_for_collection(
+            "books-and-movies",
+            Some(r#"{"kinds":["book","movie"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_non_song_plan(&skewed_non_song_plan, "after large song skew + ANALYZE");
+    let skewed_recent = repo
+        .load_recent_consumed_entry_ids_for_collection(
+            "books-and-movies",
+            Some(r#"{"kinds":["book","movie"]}"#),
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(skewed_recent, expected_newest_first);
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -73,12 +74,17 @@ internal class BoardsFeatureModel(
 
     private val activePromotionKeysLock = Any()
     private val activePromotionKeys = HashSet<Pair<String, String>>()
+    private val inFlightPromotionCount = MutableStateFlow(0)
     private val itemLocks = KeyedMutexMap<Pair<String, String>>()
     private val dismissCoordinator = OptimisticBoardDismissCoordinator(itemLocks, domainStreams)
     private var readerLoadJob: Job? = null
 
     val dismissSettlementTick: StateFlow<Long>
         get() = dismissCoordinator.finishTick
+
+    suspend fun awaitActivePromotionsForTest() {
+        inFlightPromotionCount.first { it == 0 }
+    }
 
     fun prepareOptimisticDismiss(action: MainAction.DismissBoardItem): suspend () -> Unit =
         prepareOptimisticBoardDismissOp(optimisticDismissEnv(), action)
@@ -252,24 +258,24 @@ internal class BoardsFeatureModel(
             is MainAction.UndismissBoardItem ->
                 performUndismissItem(action.boardId, action.externalId, action.itemUrl)
             is MainAction.ToggleBoardItemStar ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performToggleStar(action)
+                withItemPromotionGuard(action.boardId, action.externalId) { env ->
+                    performToggleBoardItemStar(env, action)
                 }
             is MainAction.ToggleBoardItemQueue ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performToggleQueue(action)
+                withItemPromotionGuard(action.boardId, action.externalId) { env ->
+                    performToggleBoardItemQueue(env, action)
                 }
             is MainAction.FinishBoardItem ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performFinishItem(action)
+                withItemPromotionGuard(action.boardId, action.externalId) { env ->
+                    performFinishBoardItem(env, action)
                 }
             is MainAction.UnfinishBoardItem ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performUnfinishItem(action)
+                withItemPromotionGuard(action.boardId, action.externalId) { env ->
+                    performUnfinishBoardItem(env, action)
                 }
             is MainAction.PromoteBoardItemToList ->
-                withItemPromotionGuard(action.boardId, action.externalId) {
-                    performPromoteToList(action)
+                withItemPromotionGuard(action.boardId, action.externalId) { env ->
+                    performPromoteBoardItemToList(env, action)
                 }
             is MainAction.RetryLoadBoardReader ->
                 loadBoardReader(
@@ -284,25 +290,34 @@ internal class BoardsFeatureModel(
 
     private fun syncReaderPromotingLocked(key: Pair<String, String>) {
         val isPromoting = key in activePromotionKeys
+        _state.update { current -> syncReaderPromotingInState(current, key, isPromoting) }
+    }
+
+    private fun applyPromotionReleaseLocked(
+        key: Pair<String, String>,
+        patch: ((BoardItemView) -> BoardItemView)?,
+    ) {
         _state.update { current ->
-            val reader = current.readerState
-            if (reader != null && reader.boardId == key.first && reader.externalId == key.second) {
-                current.copy(readerState = reader.copy(isPromoting = isPromoting))
-            } else {
-                current
-            }
+            val patched =
+                if (patch != null) {
+                    patchBoardItemInState(current, key.first, key.second, patch)
+                } else {
+                    current
+                }
+            syncReaderPromotingInState(patched, key, isPromoting = key in activePromotionKeys)
         }
     }
 
     private suspend fun withItemPromotionGuard(
         boardId: String,
         externalId: String,
-        block: suspend () -> Unit,
+        block: suspend (BoardItemPromoteEnv) -> Unit,
     ) {
         val key = boardId to externalId
         val acquired =
             synchronized(activePromotionKeysLock) {
                 if (activePromotionKeys.add(key)) {
+                    inFlightPromotionCount.update { it + 1 }
                     syncReaderPromotingLocked(key)
                     true
                 } else {
@@ -310,13 +325,21 @@ internal class BoardsFeatureModel(
                 }
             }
         if (!acquired) return
-        try {
-            itemLocks.withKeyLock(key) { block() }
-        } finally {
+        var released = false
+        val finishGuard: (((BoardItemView) -> BoardItemView)?) -> Unit = { patch ->
             synchronized(activePromotionKeysLock) {
-                activePromotionKeys.remove(key)
-                syncReaderPromotingLocked(key)
+                if (!released) {
+                    released = true
+                    activePromotionKeys.remove(key)
+                    applyPromotionReleaseLocked(key, patch)
+                }
             }
+        }
+        try {
+            itemLocks.withKeyLock(key) { block(promoteEnv(finishGuard)) }
+        } finally {
+            finishGuard(null)
+            inFlightPromotionCount.update { it - 1 }
         }
     }
 
@@ -557,35 +580,18 @@ internal class BoardsFeatureModel(
             .invoke()
     }
 
-    private fun promoteEnv(): BoardItemPromoteEnv =
+    private fun promoteEnv(
+        finishPromotionGuard: (((BoardItemView) -> BoardItemView)?) -> Unit
+    ): BoardItemPromoteEnv =
         BoardItemPromoteEnv(
             boardRepository = boardRepository,
             catalog = catalog,
             resolveCurrentItem = ::resolveCurrentItem,
             patchTrackedBoardItem = ::patchTrackedBoardItem,
+            finishPromotionGuard = finishPromotionGuard,
             onShowStatusMessage = onShowStatusMessage,
             onOpenRankSession = onOpenRankSession,
         )
-
-    private suspend fun performToggleStar(action: MainAction.ToggleBoardItemStar) {
-        performToggleBoardItemStar(promoteEnv(), action)
-    }
-
-    private suspend fun performToggleQueue(action: MainAction.ToggleBoardItemQueue) {
-        performToggleBoardItemQueue(promoteEnv(), action)
-    }
-
-    private suspend fun performFinishItem(action: MainAction.FinishBoardItem) {
-        performFinishBoardItem(promoteEnv(), action)
-    }
-
-    private suspend fun performUnfinishItem(action: MainAction.UnfinishBoardItem) {
-        performUnfinishBoardItem(promoteEnv(), action)
-    }
-
-    private suspend fun performPromoteToList(action: MainAction.PromoteBoardItemToList) {
-        performPromoteBoardItemToList(promoteEnv(), action)
-    }
 
     private fun resolveCurrentItem(
         boardId: String,
@@ -837,15 +843,30 @@ internal suspend fun removeBoardEntryFromWants(catalog: CatalogStore, entryId: S
     }
 }
 
+internal fun syncReaderPromotingInState(
+    current: BoardsFeatureState,
+    key: Pair<String, String>,
+    isPromoting: Boolean,
+): BoardsFeatureState {
+    val reader = current.readerState
+    return if (reader != null && reader.boardId == key.first && reader.externalId == key.second) {
+        current.copy(readerState = reader.copy(isPromoting = isPromoting))
+    } else {
+        current
+    }
+}
+
 internal suspend fun openBoardRankSessionForEntry(
     catalog: CatalogStore,
     entryId: String,
     alreadyFinished: Boolean,
     onOpenRankSession: suspend (String, String) -> Boolean,
     onShowStatusMessage: (String) -> Unit,
+    onBeforeStatusMessage: () -> Unit = {},
 ) {
     val slug = catalog.resolveEntrySystemListSlug(entryId) ?: EntryKind.ARTICLE.systemListSlug
     val opened = onOpenRankSession(slug, entryId)
+    onBeforeStatusMessage()
     if (!opened) {
         val msg =
             if (alreadyFinished) {

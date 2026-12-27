@@ -157,6 +157,7 @@ class TopBarConsistencyTest {
                     )
                     .also { viewModels.add(it) }
             val modalJob = collectInBackground(vm.modalState)
+            val shellJob = collectInBackground(vm.shellState)
 
             vm.dispatch(MainAction.OpenFeedContextSheet("feed-systems"))
             val openedModal = vm.modalState.first { it.contextSheetFeed?.id == "feed-systems" }
@@ -164,10 +165,12 @@ class TopBarConsistencyTest {
 
             vm.dispatch(MainAction.ArchiveFeedUnread("feed-systems"))
             vm.modalState.first { it.contextSheetFeed == null }
+            vm.shellState.first { it.undoEvent?.kind is UndoActionKind.RestoreBatchArchive }
             val afterArchive = loadFeedContextModalDataFromDao(dao, "feed-systems")
             assertEquals(0, afterArchive.feed?.unreadCount)
 
             modalJob.cancel()
+            shellJob.cancel()
         }
 
     @Test

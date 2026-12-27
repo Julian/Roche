@@ -33,6 +33,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardFallbackKind
 import com.grayvines.roche.ui.boards.BoardPaginationState
+import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
 import com.grayvines.roche.ui.boards.BoardsFeatureState
@@ -79,6 +80,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -871,21 +873,99 @@ class BoardsViewModelIntegrationTest {
                 vm.listsState.first { state ->
                     state.catalog.lists.firstOrNull { it.collectionId == listId }?.entryCount == 1
                 }
+            vm.boardsFeature.awaitActivePromotionsForTest()
             assertEquals(1, afterList.catalog.lists.first { it.collectionId == listId }.entryCount)
             boardsJob.cancel()
             listsJob.cancel()
+        }
+
+    @Test
+    fun `BoardsFeatureModel releases promotion guard before status callback so follow-up action is not dropped`() =
+        runTest {
+            val env =
+                TestRocheEnv(
+                        tempDir,
+                        "boards_guard_handoff.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                    .also { envOrNull = it }
+            seedBoardWithStories(env, boardId = "board-hn", count = 1)
+            val story = sampleBoardItem(boardId = "board-hn", externalId = "1001", rank = 1)
+            val statusMessages = mutableListOf<String>()
+            var sawPromotingDuringBanner = true
+            var sawStarredDuringBanner = false
+            var followUpJob: Job? = null
+            lateinit var feature: BoardsFeatureModel
+            feature =
+                BoardsFeatureModel(
+                    scope = backgroundScope,
+                    boardRepository = env.repository.boards,
+                    catalog = env.repository.catalog,
+                    latestBoards = { env.repository.domainStreams.latestBoards },
+                    onShowStatusMessage = { msg ->
+                        statusMessages += msg
+                        if (msg == "Starred") {
+                            val reader = requireNotNull(feature.state.value.readerState)
+                            sawPromotingDuringBanner = reader.isPromoting
+                            sawStarredDuringBanner = reader.initialItem?.isStarred == true
+                            followUpJob =
+                                backgroundScope.launch(testDispatcher) {
+                                    feature.execute(
+                                        MainAction.ToggleBoardItemQueue(
+                                            "board-hn",
+                                            story.externalId,
+                                            story,
+                                        )
+                                    )
+                                }
+                        }
+                    },
+                    initialState =
+                        BoardsFeatureState(
+                            selectedBoardId = "board-hn",
+                            selectedReaderBoardId = "board-hn",
+                            selectedReaderExternalId = story.externalId,
+                            readerState =
+                                BoardReaderUiState(
+                                    boardId = "board-hn",
+                                    externalId = story.externalId,
+                                    initialItem = story,
+                                    isLoading = false,
+                                ),
+                        ),
+                )
+
+            feature.execute(MainAction.ToggleBoardItemStar("board-hn", story.externalId, story))
+            requireNotNull(followUpJob).join()
+
+            val reader = requireNotNull(feature.state.value.readerState)
+            val finalItem = requireNotNull(reader.initialItem)
+            assertFalse(sawPromotingDuringBanner)
+            assertTrue(sawStarredDuringBanner)
+            assertFalse(reader.isPromoting)
+            assertTrue(finalItem.isStarred)
+            assertTrue(finalItem.isInQueue)
+            assertEquals(2, statusMessages.size)
+            assertEquals("Starred", statusMessages[0])
+            assertTrue(statusMessages[1].startsWith("Added to "))
         }
 
     private suspend fun waitForStoryFlag(
         vm: MainViewModel,
         externalId: String,
         predicate: (BoardItemView) -> Boolean,
-    ): BoardsUiState =
-        vm.boardsState.first { state ->
-            val item =
-                state.boardItemsByBoardId["board-hn"]?.firstOrNull { it.externalId == externalId }
-            item != null && predicate(item)
-        }
+    ): BoardsUiState {
+        val state =
+            vm.boardsState.first { state ->
+                val item =
+                    state.boardItemsByBoardId["board-hn"]?.firstOrNull {
+                        it.externalId == externalId
+                    }
+                item != null && predicate(item)
+            }
+        vm.boardsFeature.awaitActivePromotionsForTest()
+        return state
+    }
 
     private suspend fun createSeededBoardViewModel(
         prefsName: String,

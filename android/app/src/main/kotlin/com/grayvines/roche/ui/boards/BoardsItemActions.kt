@@ -14,6 +14,7 @@ internal class BoardItemPromoteEnv(
     val catalog: CatalogStore,
     val resolveCurrentItem: (String, String, BoardItemView?) -> BoardItemView?,
     val patchTrackedBoardItem: (String, String, (BoardItemView) -> BoardItemView) -> Unit,
+    val finishPromotionGuard: (((BoardItemView) -> BoardItemView)?) -> Unit,
     val onShowStatusMessage: (String) -> Unit,
     val onOpenRankSession: suspend (String, String) -> Boolean,
 )
@@ -27,12 +28,11 @@ internal suspend fun performToggleBoardItemStar(
     if (item?.isStarred == true && linkedId != null) {
         runSuspendCatching { env.catalog.removeCollectionEntry(STARRED_COLLECTION_ID, linkedId) }
             .onSuccess {
-                env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                    it.copy(isStarred = false)
-                }
+                env.finishPromotionGuard { it.copy(isStarred = false) }
                 env.onShowStatusMessage("Removed star")
             }
             .onFailure { err ->
+                env.finishPromotionGuard(null)
                 env.onShowStatusMessage("Could not remove star (${err.message ?: "error"})")
             }
         return
@@ -46,12 +46,11 @@ internal suspend fun performToggleBoardItemStar(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                it.copy(linkedEntryId = res.entryId, isStarred = true)
-            }
+            env.finishPromotionGuard { it.copy(linkedEntryId = res.entryId, isStarred = true) }
             env.onShowStatusMessage("Starred")
         }
         .onFailure { err ->
+            env.finishPromotionGuard(null)
             env.onShowStatusMessage("Could not star story (${err.message ?: "error"})")
         }
 }
@@ -65,12 +64,11 @@ internal suspend fun performToggleBoardItemQueue(
     if (item?.isInQueue == true && linkedId != null) {
         runSuspendCatching { removeBoardEntryFromWants(env.catalog, linkedId) }
             .onSuccess {
-                env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                    it.copy(isInQueue = false)
-                }
+                env.finishPromotionGuard { it.copy(isInQueue = false) }
                 env.onShowStatusMessage("Removed from Queue")
             }
             .onFailure { err ->
+                env.finishPromotionGuard(null)
                 env.onShowStatusMessage("Could not remove from Queue (${err.message ?: "error"})")
             }
         return
@@ -84,12 +82,11 @@ internal suspend fun performToggleBoardItemQueue(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                it.copy(linkedEntryId = res.entryId, isInQueue = true)
-            }
+            env.finishPromotionGuard { it.copy(linkedEntryId = res.entryId, isInQueue = true) }
             env.onShowStatusMessage("Added to ${res.queueTitle ?: "Queue"}")
         }
         .onFailure { err ->
+            env.finishPromotionGuard(null)
             env.onShowStatusMessage("Could not queue story (${err.message ?: "error"})")
         }
 }
@@ -108,7 +105,9 @@ internal suspend fun performFinishBoardItem(
                     true,
                     env.onOpenRankSession,
                     env.onShowStatusMessage,
-                )
+                ) {
+                    env.finishPromotionGuard(null)
+                }
             }
         }
         return
@@ -122,22 +121,29 @@ internal suspend fun performFinishBoardItem(
             extractedHtml = action.extractedHtml,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId) {
+            val patch: (BoardItemView) -> BoardItemView = {
                 it.copy(linkedEntryId = res.entryId, isFinished = true, isInQueue = false)
             }
             if (action.rankImmediately) {
+                env.patchTrackedBoardItem(action.boardId, action.externalId, patch)
                 openBoardRankSessionForEntry(
                     env.catalog,
                     res.entryId,
                     false,
                     env.onOpenRankSession,
                     env.onShowStatusMessage,
-                )
-            } else if (!action.silent) {
-                env.onShowStatusMessage("Marked finished · Saved to Diary")
+                ) {
+                    env.finishPromotionGuard(null)
+                }
+            } else {
+                env.finishPromotionGuard(patch)
+                if (!action.silent) {
+                    env.onShowStatusMessage("Marked finished · Saved to Diary")
+                }
             }
         }
         .onFailure { err ->
+            env.finishPromotionGuard(null)
             if (!action.silent) {
                 env.onShowStatusMessage("Could not finish story (${err.message ?: "error"})")
             }
@@ -151,12 +157,11 @@ internal suspend fun performUnfinishBoardItem(
     env.boardRepository
         .unfinishBoardItem(action.boardId, action.externalId, action.entryId)
         .onSuccess {
-            env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                it.copy(isFinished = false)
-            }
+            env.finishPromotionGuard { it.copy(isFinished = false) }
             env.onShowStatusMessage("Undid Finished")
         }
         .onFailure { err ->
+            env.finishPromotionGuard(null)
             env.onShowStatusMessage("Could not undo finish (${err.message ?: "error"})")
         }
 }
@@ -176,12 +181,11 @@ internal suspend fun performPromoteBoardItemToList(
             listId = action.listId,
         )
         .onSuccess { res ->
-            env.patchTrackedBoardItem(action.boardId, action.externalId) {
-                it.copy(linkedEntryId = res.entryId)
-            }
+            env.finishPromotionGuard { it.copy(linkedEntryId = res.entryId) }
             env.onShowStatusMessage("Added to \"${action.listTitle.take(SNACKBAR_TITLE_LIMIT)}\"")
         }
         .onFailure { err ->
+            env.finishPromotionGuard(null)
             env.onShowStatusMessage("Could not add to list (${err.message ?: "error"})")
         }
 }

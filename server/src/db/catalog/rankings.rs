@@ -1623,9 +1623,15 @@ fn build_non_song_recent_consumed_query(
     limit_i64: i64,
 ) -> QueryBuilder<Sqlite> {
     let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    // SQLite without STAT4 lacks per-kind histograms, and startup `PRAGMA optimize` on an empty
+    // catalog seeds `sqlite_stat1` with 100% `collection` rows (12 12 1 1). On multi-kind
+    // `e.kind IN (...)` queries, SQLite can therefore prefer `SCAN e` or
+    // `SCAN e USING INDEX sqlite_autoindex_entries_1` (scanning all 30k+ songs). Pinning
+    // `INDEXED BY idx_entries_kind_lower_title_id` alongside unary `GROUP BY +e.id` guarantees
+    // `SEARCH e USING ... idx_entries_kind_lower_title_id (kind=?)` both before and after ANALYZE.
     qb.push(
         "SELECT e.id
-         FROM entries e
+         FROM entries e INDEXED BY idx_entries_kind_lower_title_id
          CROSS JOIN consumption_log cl ON cl.entry_id = e.id
          WHERE e.kind IN (",
     );
@@ -1637,7 +1643,7 @@ fn build_non_song_recent_consumed_query(
     }
     qb.push(
         ") AND e.merged_into_id IS NULL AND cl.status = 'consumed'
-         GROUP BY e.id
+         GROUP BY +e.id
          ORDER BY MAX(COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl.ts), cl.ts)) DESC
          LIMIT ",
     )

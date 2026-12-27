@@ -267,7 +267,7 @@ class FeatureModelsAndShellStateTest {
         val undoTraceJob =
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 viewModel.starredState.collect { st ->
-                    postUndoStates.add(st to (viewModel.shellState.value.undoEvent == null))
+                    postUndoStates.add(st to (viewModel.currentTransientState().undoEvent == null))
                     if (isRestored(st)) {
                         restoredDeferred.complete(st)
                     }
@@ -276,7 +276,7 @@ class FeatureModelsAndShellStateTest {
         viewModel.dispatch(MainAction.UndoLastArchive)
         restoredDeferred.await()
         undoTraceJob.cancel()
-        assertNull(viewModel.shellState.value.undoEvent)
+        assertNull(viewModel.shellState.first { it.undoEvent == null }.undoEvent)
         assertTrue(postUndoStates.any { (st, _) -> isRestored(st) })
         assertTrue(postUndoStates.all { (st, undoCleared) -> !isRestored(st) || undoCleared })
         starredJob.cancel()
