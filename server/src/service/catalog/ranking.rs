@@ -3,11 +3,16 @@ use std::collections::{HashMap, HashSet};
 use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogService, ep_cache::EpScoreCache};
+use super::{
+    CatalogService,
+    ep_cache::{EpScoreCache, ScopeOrderingsSnapshot},
+};
 pub use crate::db::WantQueueSort;
 use crate::{
     db::{
-        CatalogEntry, CollectionBandQuery, CollectionSummary, ComparedMemberStub, EntryDetailView,
+        CatalogEntry, CollectionBandQuery, CollectionPageMeta, CollectionSearchFilter,
+        CollectionSummary, ComparedMemberStub, EntryDetailView, ManualWantQueueBatch, SearchTerm,
+        search_sql::MatchedCollectionIds,
     },
     domain::{CollectionRole, EntryKind, ListStatusFilter},
     ranking::{
@@ -186,9 +191,7 @@ impl CatalogService<'_> {
             cmp_entry_title_id_ascii,
         );
 
-        let max_abs =
-            scores.values().map(|s| s.mean.abs()).filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
-        let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
+        let scale = score_scale(&scores);
 
         let rows: Vec<RankedEntryRow> = sorted_members
             .into_iter()
@@ -196,7 +199,7 @@ impl CatalogService<'_> {
             .map(|(idx, entry)| {
                 let score = scores.get(&entry.id).copied().unwrap_or_default();
                 let tier = tiers_by_id.get(&entry.id).copied();
-                let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
+                let bar_pct = compute_bar_pct(score.mean, scale);
                 let added_at = inputs.added_at_by_id.get(&entry.id).copied();
                 RankedEntryRow {
                     rank: idx + 1,
@@ -222,7 +225,6 @@ impl CatalogService<'_> {
     /// hydrating thousands of uncompared rows outside the current page and solving EP ONLY for
     /// connected components touching this collection. Out-of-range page numbers clamp cleanly to
     /// `1..=total_pages`.
-    #[allow(clippy::too_many_lines)]
     pub async fn get_ranked_collection_page(
         &self,
         slug_or_id: &str,
@@ -240,21 +242,75 @@ impl CatalogService<'_> {
             .load_collection_page_meta(slug_or_id, want, &scope_snap.compared_ids, &[])
             .await?;
 
+        let (scores, bands) =
+            self.compute_page_score_context(&scope_snap, &mut meta, is_priority).await?;
+        let status = self
+            .resolve_page_status_and_facets(
+                &mut meta,
+                &scores,
+                &scope_snap,
+                filter.status,
+                is_priority,
+            )
+            .await?;
+        let matcher = self
+            .prepare_page_search_matcher(&scores.compared_ids, filter, status.status_narrows_pool)
+            .await?;
+        let ctx = PageBandContext {
+            collection: &meta.collection,
+            scores: &scores,
+            status: &status,
+            matcher: &matcher,
+        };
+        let band_plan = self.plan_page_bands(&ctx, meta.all_total_count, bands).await?;
+
+        let total_matching = band_plan.total_matching();
+        let total_pages = total_matching.max(1).div_ceil(safe_page_size);
+        let page_num = requested_page.clamp(1, total_pages);
+        let start_idx = page_num.saturating_sub(1).saturating_mul(safe_page_size);
+        let end_idx = start_idx.saturating_add(safe_page_size).min(total_matching);
+
+        let page_rows = if start_idx < end_idx {
+            self.hydrate_page_rows(&ctx, band_plan, start_idx..end_idx).await?
+        } else {
+            Vec::new()
+        };
+
+        Ok(RankedCollectionPage {
+            view: RankedCollectionView {
+                collection: meta.collection,
+                is_priority_scope: is_priority,
+                comparison_count: scores.relevant_comparison_count,
+                rows: page_rows,
+            },
+            status_filter: status.effective_status,
+            default_status_filter: status.default_status,
+            total_matching,
+            full_total: meta.total_count,
+            all_total: meta.all_total_count,
+            full_tier_counts: status.full_tier_counts,
+            kind_counts: status.display_kind_counts,
+            page_num,
+            total_pages,
+        })
+    }
+
+    async fn compute_page_score_context(
+        &self,
+        scope_snap: &ScopeOrderingsSnapshot,
+        meta: &mut CollectionPageMeta,
+        is_priority: bool,
+    ) -> Result<(PageScoreContext, ZeroSplitBands<ComparedMemberStub>), AppError> {
         let full_total = meta.total_count;
-        let compared_ids_in_col: Vec<String> =
-            meta.compared_members.iter().map(|m| m.id.clone()).collect();
+        let compared_members = std::mem::take(&mut meta.compared_members);
+        let compared_ids: Vec<String> = compared_members.iter().map(|m| m.id.clone()).collect();
         let relevant_comparison_count =
-            count_relevant_comparisons(&compared_ids_in_col, &scope_snap.orderings);
+            count_relevant_comparisons(&compared_ids, &scope_snap.orderings);
         meta.collection.comparison_count = relevant_comparison_count;
 
-        let scope_scores = self.infer_scores_for_targets(&scope_snap, &compared_ids_in_col).await?;
-
-        let compared_scores: HashMap<String, Score> = meta
-            .compared_members
-            .iter()
-            .map(|m| (m.id.clone(), scope_scores.get(&m.id).copied().unwrap_or_default()))
-            .collect();
-        let uncompared_count = full_total.saturating_sub(meta.compared_members.len());
+        let scope_scores = self.infer_scores_for_targets(scope_snap, &compared_ids).await?;
+        let compared_scores = compared_scores_for(compared_ids.iter().cloned(), &scope_scores);
+        let uncompared_count = full_total.saturating_sub(compared_members.len());
 
         let (compared_tiers, uncompared_tier) = if !is_priority && relevant_comparison_count > 0 {
             let q = rescale_to_quantiles_with_uncompared(
@@ -281,35 +337,53 @@ impl CatalogService<'_> {
             full_tier_counts[idx] += uncompared_count;
         }
 
-        let max_abs = compared_scores
-            .values()
-            .map(|s| s.mean.abs())
-            .filter(|v| v.is_finite())
-            .fold(0.0_f64, f64::max);
-        let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
-
-        // Partition compared members into exact `sort_by_score_with_ties` bands around 0.0.
+        let scale = score_scale(&compared_scores);
         let bands = split_compared_bands_around_zero_by(
-            meta.compared_members,
+            compared_members,
             &compared_scores,
             uncompared_count > 0,
             |e| e.id.as_str(),
             |e| e.title.as_str(),
         );
-        let full_zero_band_total = full_total.saturating_sub(bands.above.len() + bands.below.len());
+        let above_band_len = bands.above.len();
+        let full_zero_band_total = full_total.saturating_sub(above_band_len + bands.below.len());
 
+        let ctx = PageScoreContext {
+            full_total,
+            compared_ids,
+            relevant_comparison_count,
+            compared_scores,
+            compared_tiers,
+            uncompared_tier,
+            uncompared_count,
+            full_tier_counts,
+            scale,
+            above_band_len,
+            full_zero_band_total,
+        };
+        Ok((ctx, bands))
+    }
+
+    async fn resolve_page_status_and_facets<'a>(
+        &self,
+        meta: &mut CollectionPageMeta,
+        scores: &PageScoreContext,
+        scope_snap: &'a ScopeOrderingsSnapshot,
+        requested_status: Option<ListStatusFilter>,
+        is_priority: bool,
+    ) -> Result<PageStatusContext<'a>, AppError> {
         let default_status = meta.default_status_filter;
         let effective_status = if is_priority {
             ListStatusFilter::All
         } else {
-            filter.status.unwrap_or(default_status)
+            requested_status.unwrap_or(default_status)
         };
         let is_expanding_to_all = default_status == ListStatusFilter::Engaged
             && effective_status == ListStatusFilter::All;
         let status_narrows_pool = effective_status != default_status && !is_expanding_to_all;
         let pool_status_for_zero =
             if is_expanding_to_all { default_status } else { effective_status };
-        let engaged_ids: &[String] = if pool_status_for_zero == ListStatusFilter::Engaged
+        let engaged_ids: &'a [String] = if pool_status_for_zero == ListStatusFilter::Engaged
             || default_status == ListStatusFilter::Engaged
         {
             &scope_snap.compared_ids
@@ -317,57 +391,58 @@ impl CatalogService<'_> {
             &[]
         };
 
-        let allowed_compared: Option<HashSet<String>> = if status_narrows_pool {
+        let allowed_compared = if status_narrows_pool {
             Some(
                 self.repo
-                    .filter_entry_ids_by_status(&compared_ids_in_col, effective_status, engaged_ids)
+                    .filter_entry_ids_by_status(&scores.compared_ids, effective_status, engaged_ids)
                     .await?,
             )
         } else {
             None
         };
-        let stub_matches_status =
-            |id: &str| allowed_compared.as_ref().is_none_or(|allowed| allowed.contains(id));
 
         // Scope tier counts to `effective_status` when the user narrows the ranking pool
         // (e.g. `Finished` or `Started`) so tier filter pills don't advertise counts from other
         // statuses.
-        if status_narrows_pool && !is_priority && !compared_scores.is_empty() {
-            let mut narrowed_tiers = [0usize; 5];
-            for (id, &t) in &compared_tiers {
-                if stub_matches_status(id)
-                    && let Some(idx) = tier_index(t)
-                {
-                    narrowed_tiers[idx] += 1;
+        let full_tier_counts =
+            if status_narrows_pool && !is_priority && !scores.compared_scores.is_empty() {
+                let mut narrowed_tiers = [0usize; 5];
+                for (id, &t) in &scores.compared_tiers {
+                    if allowed_compared.as_ref().is_none_or(|allowed| allowed.contains(id))
+                        && let Some(idx) = tier_index(t)
+                    {
+                        narrowed_tiers[idx] += 1;
+                    }
                 }
-            }
-            if let Some(t) = uncompared_tier
-                && let Some(idx) = tier_index(t)
-                && uncompared_count > 0
-            {
-                let all_compared_set: HashSet<String> =
-                    compared_ids_in_col.iter().cloned().collect();
-                let uncompared_matching = self
-                    .repo
-                    .count_collection_band_filtered(
-                        &meta.collection.id,
-                        false,
-                        &CollectionBandQuery::ZeroBand {
-                            status: effective_status,
-                            engaged_compared_ids: engaged_ids,
-                            kind_filter: None,
-                            search: None,
-                            exclude_ids: &all_compared_set,
-                        },
-                    )
-                    .await?;
-                narrowed_tiers[idx] += uncompared_matching;
-            }
-            full_tier_counts = narrowed_tiers;
-        }
+                if let Some(t) = scores.uncompared_tier
+                    && let Some(idx) = tier_index(t)
+                    && scores.uncompared_count > 0
+                {
+                    let all_compared_set: HashSet<String> =
+                        scores.compared_ids.iter().cloned().collect();
+                    let uncompared_matching = self
+                        .repo
+                        .count_collection_band_filtered(
+                            &meta.collection.id,
+                            false,
+                            &CollectionBandQuery::ZeroBand {
+                                status: effective_status,
+                                engaged_compared_ids: engaged_ids,
+                                kind_filter: None,
+                                search: None,
+                                exclude_ids: &all_compared_set,
+                            },
+                        )
+                        .await?;
+                    narrowed_tiers[idx] += uncompared_matching;
+                }
+                narrowed_tiers
+            } else {
+                scores.full_tier_counts
+            };
 
         let display_kind_counts = if is_expanding_to_all {
-            meta.all_kind_counts
+            std::mem::take(&mut meta.all_kind_counts)
         } else if status_narrows_pool {
             self.repo
                 .load_collection_kind_counts_for_status(
@@ -378,9 +453,28 @@ impl CatalogService<'_> {
                 )
                 .await?
         } else {
-            meta.kind_counts
+            std::mem::take(&mut meta.kind_counts)
         };
 
+        Ok(PageStatusContext {
+            default_status,
+            effective_status,
+            is_expanding_to_all,
+            status_narrows_pool,
+            pool_status_for_zero,
+            engaged_ids,
+            allowed_compared,
+            full_tier_counts,
+            display_kind_counts,
+        })
+    }
+
+    async fn prepare_page_search_matcher(
+        &self,
+        compared_ids: &[String],
+        filter: &RankedCollectionFilter<'_>,
+        status_narrows_pool: bool,
+    ) -> Result<PageSearchMatcher, AppError> {
         let target_tier = filter
             .tier
             .map(|t| t.to_ascii_uppercase())
@@ -389,58 +483,59 @@ impl CatalogService<'_> {
         let search_terms = raw_query.map(crate::db::ItemFilter::tokenize_search_terms);
         let matched_feeds = match search_terms.as_deref() {
             Some(terms) if !terms.is_empty() => self.repo.find_matching_feed_ids(terms).await?,
-            _ => crate::db::search_sql::MatchedCollectionIds::default(),
+            _ => MatchedCollectionIds::default(),
         };
-        let compared_feed_memberships: HashMap<String, HashSet<String>> =
-            if !matched_feeds.any_term.is_empty() && !compared_ids_in_col.is_empty() {
-                self.repo
-                    .entry_collection_memberships_in(&compared_ids_in_col, &matched_feeds.any_term)
-                    .await?
-            } else {
-                HashMap::new()
-            };
-        let per_term_feed_sets: Vec<HashSet<&str>> = matched_feeds
-            .per_term
-            .iter()
-            .map(|ids| ids.iter().map(String::as_str).collect())
-            .collect();
-        let sql_search = search_terms.as_deref().map(|terms| crate::db::CollectionSearchFilter {
-            terms,
-            matched_feeds: &matched_feeds,
-        });
+        let compared_feed_memberships = if !matched_feeds.any_term.is_empty()
+            && !compared_ids.is_empty()
+        {
+            self.repo.entry_collection_memberships_in(compared_ids, &matched_feeds.any_term).await?
+        } else {
+            HashMap::new()
+        };
         let is_unfiltered = target_tier.is_none()
             && filter.kind.is_none()
             && raw_query.is_none()
             && !status_narrows_pool;
 
-        let make_row =
-            |rank: usize, entry: CatalogEntry, added_at: Option<UtcDateTime>| -> RankedEntryRow {
-                let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
-                let tier = compared_tiers.get(&entry.id).copied().or(uncompared_tier);
-                let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-                RankedEntryRow { rank, entry, score, tier, bar_pct, added_at, is_unranked: false }
-            };
+        Ok(PageSearchMatcher {
+            target_tier,
+            kind: filter.kind,
+            search_terms,
+            matched_feeds,
+            compared_feed_memberships,
+            is_unfiltered,
+        })
+    }
 
+    async fn plan_page_bands(
+        &self,
+        ctx: &PageBandContext<'_>,
+        all_total_count: usize,
+        bands: ZeroSplitBands<ComparedMemberStub>,
+    ) -> Result<PageBandPlan, AppError> {
+        let per_term_feed_sets = ctx.matcher.per_term_feed_sets();
         let stub_matches_filters = |stub: &ComparedMemberStub| -> bool {
-            stub_matches_status(&stub.id)
+            ctx.status.stub_matches_status(&stub.id)
                 && stub_matches_kind_and_query(
                     stub,
-                    filter.kind,
-                    search_terms.as_deref(),
-                    compared_feed_memberships.get(&stub.id),
+                    ctx.matcher.kind,
+                    ctx.matcher.search_terms.as_deref(),
+                    ctx.matcher.compared_feed_memberships.get(&stub.id),
                     &per_term_feed_sets,
                 )
-                && (target_tier.is_none() || target_tier == compared_tiers.get(&stub.id).copied())
+                && (ctx.matcher.target_tier.is_none()
+                    || ctx.matcher.target_tier == ctx.scores.compared_tiers.get(&stub.id).copied())
         };
 
         let mut above_filtered: Vec<(usize, String)> = Vec::new();
         for (idx, stub) in bands.above.iter().enumerate() {
             if stub_matches_filters(stub) {
-                let rank = if is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
+                let rank =
+                    if ctx.matcher.is_unfiltered { idx + 1 } else { above_filtered.len() + 1 };
                 above_filtered.push((rank, stub.id.clone()));
             }
         }
-        let mut below_candidates: Vec<(usize, String)> = bands
+        let below_candidates: Vec<(usize, String)> = bands
             .below
             .iter()
             .enumerate()
@@ -448,10 +543,6 @@ impl CatalogService<'_> {
             .map(|(idx, stub)| (idx, stub.id.clone()))
             .collect();
 
-        let uncompared_matches_tier =
-            target_tier.is_none() || (target_tier == uncompared_tier && target_tier.is_some());
-
-        // Determine zero-band matching count & SQL exclusion set directly in SQL (no Rust subtraction).
         let mut exclude_ids: HashSet<String> =
             HashSet::with_capacity(bands.above.len() + bands.below.len());
         for e in &bands.above {
@@ -461,262 +552,290 @@ impl CatalogService<'_> {
             exclude_ids.insert(e.id.clone());
         }
 
-        let (zero_total_matching, near_zero_only_rows) = if uncompared_count == 0 {
-            (0, Some(Vec::new()))
-        } else if uncompared_matches_tier {
-            if let Some(t) = target_tier {
-                for e in &bands.zero_compared {
-                    let row_tier = compared_tiers.get(&e.id).copied().or(uncompared_tier);
+        let zero_band = self
+            .plan_zero_band(
+                ctx,
+                bands.zero_compared,
+                &mut exclude_ids,
+                above_filtered.len(),
+                &per_term_feed_sets,
+            )
+            .await?;
+
+        // 4th band: unengaged & uncompared entries when viewing `status=all` on an engaged-default
+        // list.
+        let unengaged_total_matching =
+            if ctx.status.is_expanding_to_all && ctx.matcher.target_tier.is_none() {
+                if ctx.matcher.kind.is_none() && ctx.matcher.search_terms.is_none() {
+                    all_total_count.saturating_sub(ctx.scores.full_total)
+                } else {
+                    let unengaged_query = CollectionBandQuery::Unengaged {
+                        engaged_compared_ids: ctx.status.engaged_ids,
+                        kind_filter: ctx.matcher.kind,
+                        search: ctx.matcher.sql_search(),
+                    };
+                    self.repo
+                        .count_collection_band_filtered(&ctx.collection.id, false, &unengaged_query)
+                        .await?
+                }
+            } else {
+                0
+            };
+
+        Ok(PageBandPlan {
+            above_filtered,
+            below_candidates,
+            exclude_ids,
+            zero_band,
+            unengaged_total_matching,
+        })
+    }
+
+    async fn plan_zero_band(
+        &self,
+        ctx: &PageBandContext<'_>,
+        zero_compared: Vec<ComparedMemberStub>,
+        exclude_ids: &mut HashSet<String>,
+        above_filtered_len: usize,
+        per_term_feed_sets: &[HashSet<&str>],
+    ) -> Result<ZeroBandPlan, AppError> {
+        if ctx.scores.uncompared_count == 0 {
+            return Ok(ZeroBandPlan::NearZeroOnly(Vec::new()));
+        }
+        let uncompared_matches_tier = ctx.matcher.target_tier.is_none()
+            || ctx.matcher.target_tier == ctx.scores.uncompared_tier;
+        if uncompared_matches_tier {
+            if let Some(t) = ctx.matcher.target_tier {
+                for e in &zero_compared {
+                    let row_tier = ctx
+                        .scores
+                        .compared_tiers
+                        .get(&e.id)
+                        .copied()
+                        .or(ctx.scores.uncompared_tier);
                     if row_tier != Some(t) {
                         exclude_ids.insert(e.id.clone());
                     }
                 }
             }
-            let z_total = if filter.kind.is_none() && raw_query.is_none() && !status_narrows_pool {
-                full_total.saturating_sub(exclude_ids.len())
+            let z_total = if ctx.matcher.kind.is_none()
+                && ctx.matcher.search_terms.is_none()
+                && !ctx.status.status_narrows_pool
+            {
+                ctx.scores.full_total.saturating_sub(exclude_ids.len())
             } else {
                 self.repo
                     .count_collection_band_filtered(
-                        &meta.collection.id,
+                        &ctx.collection.id,
                         false,
                         &CollectionBandQuery::ZeroBand {
-                            status: pool_status_for_zero,
-                            engaged_compared_ids: engaged_ids,
-                            kind_filter: filter.kind,
-                            search: sql_search,
-                            exclude_ids: &exclude_ids,
+                            status: ctx.status.pool_status_for_zero,
+                            engaged_compared_ids: ctx.status.engaged_ids,
+                            kind_filter: ctx.matcher.kind,
+                            search: ctx.matcher.sql_search(),
+                            exclude_ids,
                         },
                     )
                     .await?
             };
-            (z_total, None)
-        } else {
-            // Uncompared zero-band entries are excluded by tier filter; sort matching near-zero
-            // compared entries BEFORE assigning filtered ordinal ranks.
-            let mut matched_stubs: Vec<ComparedMemberStub> = bands
-                .zero_compared
-                .into_iter()
-                .filter(|e| {
-                    let row_tier = compared_tiers.get(&e.id).copied().or(uncompared_tier);
-                    row_tier == target_tier
-                        && stub_matches_status(&e.id)
-                        && stub_matches_kind_and_query(
-                            e,
-                            filter.kind,
-                            search_terms.as_deref(),
-                            compared_feed_memberships.get(&e.id),
-                            &per_term_feed_sets,
-                        )
-                })
-                .collect();
-            matched_stubs.sort_by(cmp_stub_title_id_ascii);
-            let above_len_now = above_filtered.len();
-            let matched_near_zero: Vec<(usize, String)> = matched_stubs
-                .into_iter()
-                .enumerate()
-                .map(|(i, e)| (above_len_now + i + 1, e.id))
-                .collect();
-            let z_total = matched_near_zero.len();
-            (z_total, Some(matched_near_zero))
-        };
+            return Ok(ZeroBandPlan::Sql { total: z_total });
+        }
 
-        // 4th band: unengaged & uncompared entries when viewing `status=all` on an engaged-default list.
-        let unengaged_query = CollectionBandQuery::Unengaged {
-            engaged_compared_ids: engaged_ids,
-            kind_filter: filter.kind,
-            search: sql_search,
-        };
-        let unengaged_total_matching = if is_expanding_to_all && target_tier.is_none() {
-            if filter.kind.is_none() && raw_query.is_none() {
-                meta.all_total_count.saturating_sub(full_total)
-            } else {
-                self.repo
-                    .count_collection_band_filtered(&meta.collection.id, false, &unengaged_query)
-                    .await?
-            }
-        } else {
-            0
-        };
+        // Uncompared zero-band entries are excluded by tier filter; sort matching near-zero
+        // compared entries BEFORE assigning filtered ordinal ranks.
+        let mut matched_stubs: Vec<ComparedMemberStub> = zero_compared
+            .into_iter()
+            .filter(|e| {
+                let row_tier =
+                    ctx.scores.compared_tiers.get(&e.id).copied().or(ctx.scores.uncompared_tier);
+                row_tier == ctx.matcher.target_tier
+                    && ctx.status.stub_matches_status(&e.id)
+                    && stub_matches_kind_and_query(
+                        e,
+                        ctx.matcher.kind,
+                        ctx.matcher.search_terms.as_deref(),
+                        ctx.matcher.compared_feed_memberships.get(&e.id),
+                        per_term_feed_sets,
+                    )
+            })
+            .collect();
+        matched_stubs.sort_by(cmp_stub_title_id_ascii);
+        let matched_near_zero: Vec<(usize, String)> = matched_stubs
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (above_filtered_len + i + 1, e.id))
+            .collect();
+        Ok(ZeroBandPlan::NearZeroOnly(matched_near_zero))
+    }
 
-        let total_matching = above_filtered.len()
-            + zero_total_matching
-            + below_candidates.len()
-            + unengaged_total_matching;
-        let total_pages = total_matching.max(1).div_ceil(safe_page_size);
-        let page_num = requested_page.clamp(1, total_pages);
-        let start_idx = page_num.saturating_sub(1).saturating_mul(safe_page_size);
-        let end_idx = start_idx.saturating_add(safe_page_size).min(total_matching);
+    async fn slice_page_bands(
+        &self,
+        ctx: &PageBandContext<'_>,
+        mut plan: PageBandPlan,
+        window: std::ops::Range<usize>,
+    ) -> Result<PageBandSlices, AppError> {
+        let above_len = plan.above_filtered.len();
+        let above = band_window_overlap(&window, 0, above_len)
+            .map_or_else(Vec::new, |(off, lim)| {
+                plan.above_filtered.drain(off..(off + lim)).collect()
+            });
 
-        let mut page_rows: Vec<RankedEntryRow> =
-            Vec::with_capacity(end_idx.saturating_sub(start_idx));
-
-        if start_idx < end_idx {
-            let above_len = above_filtered.len();
-            let above_slice: Vec<(usize, String)> = if start_idx < above_len {
-                let take_end = end_idx.min(above_len);
-                above_filtered.drain(start_idx..take_end).collect()
-            } else {
-                Vec::new()
-            };
-
-            let zero_start_global = above_len;
-            let zero_end_global = above_len + zero_total_matching;
-            let mut near_zero_slice: Vec<(usize, String)> = Vec::new();
-            let mut zero_sql_slice: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> = Vec::new();
-            if end_idx > zero_start_global && start_idx < zero_end_global {
-                let z_offset = start_idx.saturating_sub(zero_start_global);
-                let z_limit = end_idx.min(zero_end_global) - start_idx.max(zero_start_global);
-                if let Some(mut near_only) = near_zero_only_rows {
+        let zero_start_global = above_len;
+        let zero_total = plan.zero_band.total();
+        let mut near_zero: Vec<(usize, String)> = Vec::new();
+        let mut zero_sql: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> = Vec::new();
+        if let Some((z_offset, z_limit)) =
+            band_window_overlap(&window, zero_start_global, zero_total)
+        {
+            match plan.zero_band {
+                ZeroBandPlan::NearZeroOnly(mut near_only) => {
                     let take_end = (z_offset + z_limit).min(near_only.len());
                     if z_offset < take_end {
-                        near_zero_slice.extend(near_only.drain(z_offset..take_end));
+                        near_zero.extend(near_only.drain(z_offset..take_end));
                     }
-                } else if z_limit > 0 {
+                }
+                ZeroBandPlan::Sql { .. } => {
                     let zero_entries = self
                         .repo
                         .load_collection_band_slice_with_added_at(
-                            &meta.collection.id,
+                            &ctx.collection.id,
                             false,
                             &CollectionBandQuery::ZeroBand {
-                                status: pool_status_for_zero,
-                                engaged_compared_ids: engaged_ids,
-                                kind_filter: filter.kind,
-                                search: sql_search,
-                                exclude_ids: &exclude_ids,
+                                status: ctx.status.pool_status_for_zero,
+                                engaged_compared_ids: ctx.status.engaged_ids,
+                                kind_filter: ctx.matcher.kind,
+                                search: ctx.matcher.sql_search(),
+                                exclude_ids: &plan.exclude_ids,
                             },
                             z_limit,
                             z_offset,
                         )
                         .await?;
                     for (i, (entry, added_at)) in zero_entries.into_iter().enumerate() {
-                        let rank = if is_unfiltered {
-                            bands.above.len() + z_offset + i + 1
+                        let rank = if ctx.matcher.is_unfiltered {
+                            ctx.scores.above_band_len + z_offset + i + 1
                         } else {
                             zero_start_global + z_offset + i + 1
                         };
-                        zero_sql_slice.push((rank, entry, added_at));
+                        zero_sql.push((rank, entry, added_at));
                     }
                 }
-            }
-
-            let below_start_global = zero_end_global;
-            let below_end_global = below_start_global + below_candidates.len();
-            let mut below_slice: Vec<(usize, String)> = Vec::new();
-            if end_idx > below_start_global && start_idx < below_end_global {
-                let b_offset = start_idx.saturating_sub(below_start_global);
-                let b_limit = end_idx.min(below_end_global) - start_idx.max(below_start_global);
-                let take_end = (b_offset + b_limit).min(below_candidates.len());
-                if b_offset < take_end {
-                    for (i, (global_idx, id)) in
-                        below_candidates.drain(b_offset..take_end).enumerate()
-                    {
-                        let rank = if is_unfiltered {
-                            bands.above.len() + full_zero_band_total + global_idx + 1
-                        } else {
-                            below_start_global + b_offset + i + 1
-                        };
-                        below_slice.push((rank, id));
-                    }
-                }
-            }
-
-            let mut unengaged_sql_slice: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> =
-                Vec::new();
-            if unengaged_total_matching > 0 && end_idx > below_end_global {
-                let u_offset = start_idx.saturating_sub(below_end_global);
-                let u_limit = end_idx - start_idx.max(below_end_global);
-                if u_limit > 0 {
-                    let unengaged_entries = self
-                        .repo
-                        .load_collection_band_slice_with_added_at(
-                            &meta.collection.id,
-                            false,
-                            &unengaged_query,
-                            u_limit,
-                            u_offset,
-                        )
-                        .await?;
-                    for (i, (entry, added_at)) in unengaged_entries.into_iter().enumerate() {
-                        let rank = below_end_global + u_offset + i + 1;
-                        unengaged_sql_slice.push((rank, entry, added_at));
-                    }
-                }
-            }
-
-            // Hydrate full `CatalogEntry` + `added_at` ONLY for compared members on this page.
-            let needed_compared_ids: Vec<String> = above_slice
-                .iter()
-                .chain(near_zero_slice.iter())
-                .chain(below_slice.iter())
-                .map(|(_, id)| id.clone())
-                .collect();
-            let manual_col_id =
-                (!meta.collection.is_dynamic()).then_some(meta.collection.id.as_str());
-            let (mut hydrated_entries, added_at_by_id) = if needed_compared_ids.is_empty() {
-                (HashMap::new(), HashMap::new())
-            } else {
-                self.repo
-                    .load_entries_with_added_at_by_ids(manual_col_id, &needed_compared_ids)
-                    .await?
-            };
-
-            for (rank, id) in above_slice {
-                if let Some(entry) = hydrated_entries.remove(&id) {
-                    let added_at = added_at_by_id.get(&entry.id).copied();
-                    page_rows.push(make_row(rank, entry, added_at));
-                }
-            }
-            for (rank, id) in near_zero_slice {
-                if let Some(entry) = hydrated_entries.remove(&id) {
-                    let added_at = added_at_by_id.get(&entry.id).copied();
-                    page_rows.push(make_row(rank, entry, added_at));
-                }
-            }
-            for (rank, entry, added_at) in zero_sql_slice {
-                page_rows.push(make_row(rank, entry, added_at));
-            }
-            for (rank, id) in below_slice {
-                if let Some(entry) = hydrated_entries.remove(&id) {
-                    let added_at = added_at_by_id.get(&entry.id).copied();
-                    page_rows.push(make_row(rank, entry, added_at));
-                }
-            }
-            for (rank, entry, added_at) in unengaged_sql_slice {
-                page_rows.push(RankedEntryRow {
-                    rank,
-                    entry,
-                    score: Score::default(),
-                    tier: None,
-                    bar_pct: 50.0,
-                    added_at,
-                    is_unranked: true,
-                });
             }
         }
 
-        Ok(RankedCollectionPage {
-            view: RankedCollectionView {
-                collection: meta.collection,
-                is_priority_scope: is_priority,
-                comparison_count: relevant_comparison_count,
-                rows: page_rows,
-            },
-            status_filter: effective_status,
-            default_status_filter: default_status,
-            total_matching,
-            full_total,
-            all_total: meta.all_total_count,
-            full_tier_counts,
-            kind_counts: display_kind_counts,
-            page_num,
-            total_pages,
-        })
+        let below_start_global = zero_start_global + zero_total;
+        let below_len = plan.below_candidates.len();
+        let mut below: Vec<(usize, String)> = Vec::new();
+        if let Some((b_offset, b_limit)) =
+            band_window_overlap(&window, below_start_global, below_len)
+        {
+            let take_end = (b_offset + b_limit).min(below_len);
+            if b_offset < take_end {
+                for (i, (global_idx, id)) in
+                    plan.below_candidates.drain(b_offset..take_end).enumerate()
+                {
+                    let rank = if ctx.matcher.is_unfiltered {
+                        ctx.scores.above_band_len + ctx.scores.full_zero_band_total + global_idx + 1
+                    } else {
+                        below_start_global + b_offset + i + 1
+                    };
+                    below.push((rank, id));
+                }
+            }
+        }
+
+        let below_end_global = below_start_global + below_len;
+        let mut unengaged_sql: Vec<(usize, CatalogEntry, Option<UtcDateTime>)> = Vec::new();
+        if let Some((u_offset, u_limit)) =
+            band_window_overlap(&window, below_end_global, plan.unengaged_total_matching)
+        {
+            let unengaged_query = CollectionBandQuery::Unengaged {
+                engaged_compared_ids: ctx.status.engaged_ids,
+                kind_filter: ctx.matcher.kind,
+                search: ctx.matcher.sql_search(),
+            };
+            let unengaged_entries = self
+                .repo
+                .load_collection_band_slice_with_added_at(
+                    &ctx.collection.id,
+                    false,
+                    &unengaged_query,
+                    u_limit,
+                    u_offset,
+                )
+                .await?;
+            for (i, (entry, added_at)) in unengaged_entries.into_iter().enumerate() {
+                let rank = below_end_global + u_offset + i + 1;
+                unengaged_sql.push((rank, entry, added_at));
+            }
+        }
+
+        Ok(PageBandSlices { above, near_zero, zero_sql, below, unengaged_sql })
+    }
+
+    async fn hydrate_page_rows(
+        &self,
+        ctx: &PageBandContext<'_>,
+        plan: PageBandPlan,
+        window: std::ops::Range<usize>,
+    ) -> Result<Vec<RankedEntryRow>, AppError> {
+        let mut page_rows = Vec::with_capacity(window.end.saturating_sub(window.start));
+        let slices = self.slice_page_bands(ctx, plan, window).await?;
+
+        // Hydrate full `CatalogEntry` + `added_at` ONLY for compared members on this page.
+        let needed_compared_ids: Vec<String> = slices
+            .above
+            .iter()
+            .chain(slices.near_zero.iter())
+            .chain(slices.below.iter())
+            .map(|(_, id)| id.clone())
+            .collect();
+        let manual_col_id = (!ctx.collection.is_dynamic()).then_some(ctx.collection.id.as_str());
+        let (mut hydrated_entries, added_at_by_id) = if needed_compared_ids.is_empty() {
+            (HashMap::new(), HashMap::new())
+        } else {
+            self.repo.load_entries_with_added_at_by_ids(manual_col_id, &needed_compared_ids).await?
+        };
+
+        for (rank, id) in slices.above {
+            if let Some(entry) = hydrated_entries.remove(&id) {
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                page_rows.push(ctx.scores.make_row(rank, entry, added_at));
+            }
+        }
+        for (rank, id) in slices.near_zero {
+            if let Some(entry) = hydrated_entries.remove(&id) {
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                page_rows.push(ctx.scores.make_row(rank, entry, added_at));
+            }
+        }
+        for (rank, entry, added_at) in slices.zero_sql {
+            page_rows.push(ctx.scores.make_row(rank, entry, added_at));
+        }
+        for (rank, id) in slices.below {
+            if let Some(entry) = hydrated_entries.remove(&id) {
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                page_rows.push(ctx.scores.make_row(rank, entry, added_at));
+            }
+        }
+        for (rank, entry, added_at) in slices.unengaged_sql {
+            page_rows.push(RankedEntryRow {
+                rank,
+                entry,
+                score: Score::default(),
+                tier: None,
+                bar_pct: 50.0,
+                added_at,
+                is_unranked: true,
+            });
+        }
+
+        Ok(page_rows)
     }
 
     /// Loads page 1 of all non-empty Want queues in a single batched DB transaction (eliminating
     /// N+1 per-queue queries), ordering rows by `sort` while still computing/caching EP priority
     /// scores and preserving exact total item counts.
-    #[allow(clippy::too_many_lines)]
     pub async fn load_want_queues_overview(
         &self,
         want_cols: &[CollectionSummary],
@@ -746,130 +865,91 @@ impl CatalogService<'_> {
             if col.role != CollectionRole::Want {
                 continue;
             }
-
             let Some(batch) = batched.remove(&col.id) else {
                 continue;
             };
             if batch.total_count == 0 {
                 continue;
             }
-            let scope_snap = self
-                .build_or_reuse_scope_snapshot(
-                    Some(&col.id),
-                    batch.revision,
-                    generation,
-                    batch.orderings,
-                )
-                .await?;
-            let compared_ids: Vec<String> =
-                batch.compared_members.iter().map(|m| m.id.clone()).collect();
-            let relevant_comparison_count =
-                count_relevant_comparisons(&compared_ids, &scope_snap.orderings);
-            let scope_scores = self.infer_scores_for_targets(&scope_snap, &compared_ids).await?;
-            let compared_scores: HashMap<String, Score> = batch
-                .compared_members
-                .iter()
-                .map(|m| (m.id.clone(), scope_scores.get(&m.id).copied().unwrap_or_default()))
-                .collect();
-            let uncompared_count = batch.total_count.saturating_sub(batch.compared_members.len());
-
-            let max_abs = compared_scores
-                .values()
-                .map(|s| s.mean.abs())
-                .filter(|v| v.is_finite())
-                .fold(0.0_f64, f64::max);
-            let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
-            let added_at_by_id = batch.added_at_by_id;
-
-            let ordered_entries: Vec<CatalogEntry> = match sort {
-                WantQueueSort::Priority => {
-                    let bands = split_compared_bands_around_zero(
-                        batch.compared_members,
-                        &compared_scores,
-                        uncompared_count > 0,
-                    );
-                    let mut zero_entries = bands.zero_compared;
-                    zero_entries.extend(batch.uncompared_slice);
-                    zero_entries.sort_by(cmp_entry_title_id_ascii);
-                    bands
-                        .above
-                        .into_iter()
-                        .chain(zero_entries)
-                        .chain(bands.below)
-                        .take(safe_page_size)
-                        .collect()
-                }
-                WantQueueSort::AddedDesc => {
-                    let mut combined = batch.compared_members;
-                    combined.extend(batch.uncompared_slice);
-                    combined.sort_by(|a, b| {
-                        cmp_added_desc(
-                            a,
-                            added_at_by_id.get(&a.id).copied(),
-                            b,
-                            added_at_by_id.get(&b.id).copied(),
-                        )
-                    });
-                    combined.truncate(safe_page_size);
-                    combined
-                }
-                WantQueueSort::PublishedDesc => {
-                    let mut combined = batch.compared_members;
-                    combined.extend(batch.uncompared_slice);
-                    combined.sort_by(|a, b| {
-                        cmp_published_desc(
-                            a,
-                            added_at_by_id.get(&a.id).copied(),
-                            b,
-                            added_at_by_id.get(&b.id).copied(),
-                        )
-                    });
-                    combined.truncate(safe_page_size);
-                    combined
-                }
-                WantQueueSort::TitleAsc => {
-                    let mut combined = batch.compared_members;
-                    combined.extend(batch.uncompared_slice);
-                    combined.sort_by(cmp_entry_title_id_ascii);
-                    combined.truncate(safe_page_size);
-                    combined
-                }
-            };
-
-            let rows: Vec<RankedEntryRow> = ordered_entries
-                .into_iter()
-                .enumerate()
-                .map(|(idx, entry)| {
-                    let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
-                    let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
-                    let added_at = added_at_by_id.get(&entry.id).copied();
-                    RankedEntryRow {
-                        rank: idx + 1,
-                        entry,
-                        score,
-                        tier: None,
-                        bar_pct,
-                        added_at,
-                        is_unranked: false,
-                    }
-                })
-                .collect();
-
-            if !rows.is_empty() {
-                let mut collection = col.clone();
-                collection.member_count = batch.total_count;
-                collection.comparison_count = relevant_comparison_count;
-                total_items = total_items.saturating_add(batch.total_count);
-                queues.push(RankedCollectionView {
-                    collection,
-                    is_priority_scope: true,
-                    comparison_count: relevant_comparison_count,
-                    rows,
-                });
+            let batch_total = batch.total_count;
+            if let Some(view) =
+                self.build_want_queue_view(col, batch, generation, safe_page_size, sort).await?
+            {
+                total_items = total_items.saturating_add(batch_total);
+                queues.push(view);
             }
         }
 
         Ok((queues, total_items))
+    }
+
+    async fn build_want_queue_view(
+        &self,
+        col: &CollectionSummary,
+        batch: ManualWantQueueBatch,
+        generation: u64,
+        safe_page_size: usize,
+        sort: WantQueueSort,
+    ) -> Result<Option<RankedCollectionView>, AppError> {
+        let scope_snap = self
+            .build_or_reuse_scope_snapshot(
+                Some(&col.id),
+                batch.revision,
+                generation,
+                batch.orderings,
+            )
+            .await?;
+        let compared_ids: Vec<String> =
+            batch.compared_members.iter().map(|m| m.id.clone()).collect();
+        let relevant_comparison_count =
+            count_relevant_comparisons(&compared_ids, &scope_snap.orderings);
+        let scope_scores = self.infer_scores_for_targets(&scope_snap, &compared_ids).await?;
+        let compared_scores = compared_scores_for(compared_ids, &scope_scores);
+        let uncompared_count = batch.total_count.saturating_sub(batch.compared_members.len());
+        let scale = score_scale(&compared_scores);
+        let added_at_by_id = batch.added_at_by_id;
+
+        let ordered_entries = order_want_queue_entries(
+            sort,
+            batch.compared_members,
+            batch.uncompared_slice,
+            &compared_scores,
+            uncompared_count,
+            &added_at_by_id,
+            safe_page_size,
+        );
+
+        let rows: Vec<RankedEntryRow> = ordered_entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let score = compared_scores.get(&entry.id).copied().unwrap_or_default();
+                let bar_pct = compute_bar_pct(score.mean, scale);
+                let added_at = added_at_by_id.get(&entry.id).copied();
+                RankedEntryRow {
+                    rank: idx + 1,
+                    entry,
+                    score,
+                    tier: None,
+                    bar_pct,
+                    added_at,
+                    is_unranked: false,
+                }
+            })
+            .collect();
+
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut collection = col.clone();
+        collection.member_count = batch.total_count;
+        collection.comparison_count = relevant_comparison_count;
+        Ok(Some(RankedCollectionView {
+            collection,
+            is_priority_scope: true,
+            comparison_count: relevant_comparison_count,
+            rows,
+        }))
     }
 
     /// Computes quality tier letters (`S`..`D`) for a heterogeneous set of entries across their
@@ -924,13 +1004,7 @@ impl CatalogService<'_> {
             else {
                 continue;
             };
-            let compared_scores: HashMap<String, Score> = compared_ids
-                .into_iter()
-                .map(|id| {
-                    let s = scope_scores.get(&id).copied().unwrap_or_default();
-                    (id, s)
-                })
-                .collect();
+            let compared_scores = compared_scores_for(compared_ids, &scope_scores);
             let uncompared_count = meta.total_count.saturating_sub(compared_scores.len());
             let q = rescale_to_quantiles_with_uncompared(
                 &compared_scores,
@@ -957,7 +1031,6 @@ impl CatalogService<'_> {
     /// Computes an entry's rank, list total, and optional S-D tier across its default kind list
     /// and all parent global lists using a **single** global EP inference pass without hydrating
     /// uncompared list members.
-    #[allow(clippy::too_many_lines)]
     pub async fn load_entry_ranked_appearances(
         &self,
         detail: &EntryDetailView,
@@ -981,119 +1054,353 @@ impl CatalogService<'_> {
 
         let mut seen_col_ids: HashSet<String> = HashSet::new();
         let mut out = Vec::new();
-
         for key in candidate_keys {
-            // Only show genuine global Lists (`List` / `System`), never `Want`, `Tag`, or `Feed`.
-            let Ok(meta) = self
-                .repo
-                .load_collection_page_meta(
-                    &key,
-                    false,
-                    &scope.compared_ids,
-                    std::slice::from_ref(&detail.entry.id),
-                )
+            if let Some(appearance) = self
+                .compute_entry_appearance_in_collection(detail, &key, &scope, &mut seen_col_ids)
                 .await
-            else {
-                continue;
-            };
-            if !matches!(meta.collection.role, CollectionRole::List | CollectionRole::System)
-                || !meta.present_in_full_ids.contains(&detail.entry.id)
-                || !seen_col_ids.insert(meta.collection.id.clone())
             {
-                continue;
+                out.push(appearance);
             }
-
-            let total = meta.total_count;
-            let in_ranking_pool = meta.present_member_ids.contains(&detail.entry.id);
-            if !in_ranking_pool {
-                out.push(EntryListAppearance {
-                    slug: meta.collection.slug.unwrap_or(meta.collection.id),
-                    title: meta.collection.title,
-                    rank: None,
-                    total,
-                    tier: None,
-                });
-                continue;
-            }
-
-            let engaged_ids: &[String] = if meta.default_status_filter == ListStatusFilter::Engaged
-            {
-                &scope.compared_ids
-            } else {
-                &[]
-            };
-            let compared_ids: Vec<String> =
-                meta.compared_members.iter().map(|m| m.id.clone()).collect();
-            let has_relevant_comp = count_relevant_comparisons(&compared_ids, &scope.orderings) > 0;
-            let Ok(global_scores) = self.infer_scores_for_targets(&scope, &compared_ids).await
-            else {
-                continue;
-            };
-
-            let compared_scores: HashMap<String, Score> = meta
-                .compared_members
-                .iter()
-                .map(|m| (m.id.clone(), global_scores.get(&m.id).copied().unwrap_or_default()))
-                .collect();
-            let uncompared_count = total.saturating_sub(meta.compared_members.len());
-            let tier = if has_relevant_comp {
-                let q = rescale_to_quantiles_with_uncompared(
-                    &compared_scores,
-                    uncompared_count,
-                    N_QUANTILES,
-                );
-                q.compared.get(&detail.entry.id).copied().or(q.uncompared).map(tier_label)
-            } else {
-                None
-            };
-
-            let bands = split_compared_bands_around_zero_by(
-                meta.compared_members,
-                &compared_scores,
-                uncompared_count > 0,
-                |e| e.id.as_str(),
-                |e| e.title.as_str(),
-            );
-            let zero_band_total = total.saturating_sub(bands.above.len() + bands.below.len());
-
-            let rank = if let Some(idx) = bands.above.iter().position(|e| e.id == detail.entry.id) {
-                idx + 1
-            } else if let Some(idx) = bands.below.iter().position(|e| e.id == detail.entry.id) {
-                bands.above.len() + zero_band_total + idx + 1
-            } else {
-                let all_before = self
-                    .repo
-                    .count_collection_entries_alpha_before(
-                        &key,
-                        false,
-                        meta.default_status_filter,
-                        engaged_ids,
-                        &detail.entry.title,
-                        &detail.entry.id,
-                    )
-                    .await
-                    .unwrap_or(0);
-                let non_zero_before = bands
-                    .above
-                    .iter()
-                    .chain(bands.below.iter())
-                    .filter(|e| {
-                        cmp_title_id_ascii(&e.title, &e.id, &detail.entry.title, &detail.entry.id)
-                            .is_lt()
-                    })
-                    .count();
-                bands.above.len() + all_before.saturating_sub(non_zero_before) + 1
-            };
-
-            out.push(EntryListAppearance {
-                slug: meta.collection.slug.unwrap_or(meta.collection.id),
-                title: meta.collection.title,
-                rank: Some(rank.clamp(1, total.max(1))),
-                total,
-                tier,
-            });
         }
         out
+    }
+
+    async fn compute_entry_appearance_in_collection(
+        &self,
+        detail: &EntryDetailView,
+        key: &str,
+        scope: &ScopeOrderingsSnapshot,
+        seen_col_ids: &mut HashSet<String>,
+    ) -> Option<EntryListAppearance> {
+        // Only show genuine global Lists (`List` / `System`), never `Want`, `Tag`, or `Feed`.
+        let meta = self
+            .repo
+            .load_collection_page_meta(
+                key,
+                false,
+                &scope.compared_ids,
+                std::slice::from_ref(&detail.entry.id),
+            )
+            .await
+            .ok()?;
+        if !matches!(meta.collection.role, CollectionRole::List | CollectionRole::System)
+            || !meta.present_in_full_ids.contains(&detail.entry.id)
+            || !seen_col_ids.insert(meta.collection.id.clone())
+        {
+            return None;
+        }
+
+        let total = meta.total_count;
+        if !meta.present_member_ids.contains(&detail.entry.id) {
+            return Some(EntryListAppearance {
+                slug: meta.collection.slug.unwrap_or(meta.collection.id),
+                title: meta.collection.title,
+                rank: None,
+                total,
+                tier: None,
+            });
+        }
+
+        let engaged_ids: &[String] = if meta.default_status_filter == ListStatusFilter::Engaged {
+            &scope.compared_ids
+        } else {
+            &[]
+        };
+        let compared_ids: Vec<String> =
+            meta.compared_members.iter().map(|m| m.id.clone()).collect();
+        let has_relevant_comp = count_relevant_comparisons(&compared_ids, &scope.orderings) > 0;
+        let global_scores = self.infer_scores_for_targets(scope, &compared_ids).await.ok()?;
+        let compared_scores = compared_scores_for(compared_ids, &global_scores);
+        let uncompared_count = total.saturating_sub(meta.compared_members.len());
+        let tier = if has_relevant_comp {
+            let q = rescale_to_quantiles_with_uncompared(
+                &compared_scores,
+                uncompared_count,
+                N_QUANTILES,
+            );
+            q.compared.get(&detail.entry.id).copied().or(q.uncompared).map(tier_label)
+        } else {
+            None
+        };
+
+        let bands = split_compared_bands_around_zero_by(
+            meta.compared_members,
+            &compared_scores,
+            uncompared_count > 0,
+            |e| e.id.as_str(),
+            |e| e.title.as_str(),
+        );
+        let rank = self
+            .resolve_entry_rank_in_bands(
+                detail,
+                key,
+                &bands,
+                total,
+                meta.default_status_filter,
+                engaged_ids,
+            )
+            .await;
+
+        Some(EntryListAppearance {
+            slug: meta.collection.slug.unwrap_or(meta.collection.id),
+            title: meta.collection.title,
+            rank: Some(rank.clamp(1, total.max(1))),
+            total,
+            tier,
+        })
+    }
+
+    async fn resolve_entry_rank_in_bands(
+        &self,
+        detail: &EntryDetailView,
+        key: &str,
+        bands: &ZeroSplitBands<ComparedMemberStub>,
+        total: usize,
+        default_status_filter: ListStatusFilter,
+        engaged_ids: &[String],
+    ) -> usize {
+        let zero_band_total = total.saturating_sub(bands.above.len() + bands.below.len());
+        if let Some(idx) = bands.above.iter().position(|e| e.id == detail.entry.id) {
+            return idx + 1;
+        }
+        if let Some(idx) = bands.below.iter().position(|e| e.id == detail.entry.id) {
+            return bands.above.len() + zero_band_total + idx + 1;
+        }
+        let all_before = self
+            .repo
+            .count_collection_entries_alpha_before(
+                key,
+                false,
+                default_status_filter,
+                engaged_ids,
+                &detail.entry.title,
+                &detail.entry.id,
+            )
+            .await
+            .unwrap_or(0);
+        let non_zero_before = bands
+            .above
+            .iter()
+            .chain(bands.below.iter())
+            .filter(|e| {
+                cmp_title_id_ascii(&e.title, &e.id, &detail.entry.title, &detail.entry.id).is_lt()
+            })
+            .count();
+        bands.above.len() + all_before.saturating_sub(non_zero_before) + 1
+    }
+}
+
+struct PageScoreContext {
+    full_total: usize,
+    compared_ids: Vec<String>,
+    relevant_comparison_count: usize,
+    compared_scores: HashMap<String, Score>,
+    compared_tiers: HashMap<String, char>,
+    uncompared_tier: Option<char>,
+    uncompared_count: usize,
+    full_tier_counts: [usize; 5],
+    scale: f64,
+    above_band_len: usize,
+    full_zero_band_total: usize,
+}
+
+impl PageScoreContext {
+    fn make_row(
+        &self,
+        rank: usize,
+        entry: CatalogEntry,
+        added_at: Option<UtcDateTime>,
+    ) -> RankedEntryRow {
+        let score = self.compared_scores.get(&entry.id).copied().unwrap_or_default();
+        let tier = self.compared_tiers.get(&entry.id).copied().or(self.uncompared_tier);
+        let bar_pct = compute_bar_pct(score.mean, self.scale);
+        RankedEntryRow { rank, entry, score, tier, bar_pct, added_at, is_unranked: false }
+    }
+}
+
+struct PageStatusContext<'a> {
+    default_status: ListStatusFilter,
+    effective_status: ListStatusFilter,
+    is_expanding_to_all: bool,
+    status_narrows_pool: bool,
+    pool_status_for_zero: ListStatusFilter,
+    engaged_ids: &'a [String],
+    allowed_compared: Option<HashSet<String>>,
+    full_tier_counts: [usize; 5],
+    display_kind_counts: Vec<(EntryKind, usize)>,
+}
+
+impl PageStatusContext<'_> {
+    fn stub_matches_status(&self, id: &str) -> bool {
+        self.allowed_compared.as_ref().is_none_or(|allowed| allowed.contains(id))
+    }
+}
+
+struct PageSearchMatcher {
+    target_tier: Option<char>,
+    kind: Option<EntryKind>,
+    search_terms: Option<Vec<SearchTerm>>,
+    matched_feeds: MatchedCollectionIds,
+    compared_feed_memberships: HashMap<String, HashSet<String>>,
+    is_unfiltered: bool,
+}
+
+impl PageSearchMatcher {
+    fn per_term_feed_sets(&self) -> Vec<HashSet<&str>> {
+        self.matched_feeds
+            .per_term
+            .iter()
+            .map(|ids| ids.iter().map(String::as_str).collect())
+            .collect()
+    }
+
+    fn sql_search(&self) -> Option<CollectionSearchFilter<'_>> {
+        self.search_terms
+            .as_deref()
+            .map(|terms| CollectionSearchFilter { terms, matched_feeds: &self.matched_feeds })
+    }
+}
+
+enum ZeroBandPlan {
+    Sql { total: usize },
+    NearZeroOnly(Vec<(usize, String)>),
+}
+
+impl ZeroBandPlan {
+    const fn total(&self) -> usize {
+        match self {
+            Self::Sql { total } => *total,
+            Self::NearZeroOnly(rows) => rows.len(),
+        }
+    }
+}
+
+struct PageBandPlan {
+    above_filtered: Vec<(usize, String)>,
+    below_candidates: Vec<(usize, String)>,
+    exclude_ids: HashSet<String>,
+    zero_band: ZeroBandPlan,
+    unengaged_total_matching: usize,
+}
+
+impl PageBandPlan {
+    const fn total_matching(&self) -> usize {
+        self.above_filtered.len()
+            + self.zero_band.total()
+            + self.below_candidates.len()
+            + self.unengaged_total_matching
+    }
+}
+
+struct PageBandContext<'a> {
+    collection: &'a CollectionSummary,
+    scores: &'a PageScoreContext,
+    status: &'a PageStatusContext<'a>,
+    matcher: &'a PageSearchMatcher,
+}
+
+struct PageBandSlices {
+    above: Vec<(usize, String)>,
+    near_zero: Vec<(usize, String)>,
+    zero_sql: Vec<(usize, CatalogEntry, Option<UtcDateTime>)>,
+    below: Vec<(usize, String)>,
+    unengaged_sql: Vec<(usize, CatalogEntry, Option<UtcDateTime>)>,
+}
+
+const fn band_window_overlap(
+    window: &std::ops::Range<usize>,
+    band_start: usize,
+    band_len: usize,
+) -> Option<(usize, usize)> {
+    let band_end = band_start.saturating_add(band_len);
+    if band_len == 0 || window.end <= band_start || window.start >= band_end {
+        return None;
+    }
+    let offset = window.start.saturating_sub(band_start);
+    let overlap_start = if window.start > band_start { window.start } else { band_start };
+    let overlap_end = if window.end < band_end { window.end } else { band_end };
+    let limit = overlap_end.saturating_sub(overlap_start);
+    if limit == 0 { None } else { Some((offset, limit)) }
+}
+
+fn score_scale(scores: &HashMap<String, Score>) -> f64 {
+    let max_abs =
+        scores.values().map(|s| s.mean.abs()).filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
+    if max_abs > 0.0 { max_abs } else { 1.0 }
+}
+
+fn compute_bar_pct(mean: f64, scale: f64) -> f64 {
+    ((mean / scale + 1.0) * 50.0).clamp(2.0, 100.0)
+}
+
+fn compared_scores_for(
+    ids: impl IntoIterator<Item = String>,
+    scope_scores: &HashMap<String, Score>,
+) -> HashMap<String, Score> {
+    ids.into_iter()
+        .map(|id| {
+            let score = scope_scores.get(&id).copied().unwrap_or_default();
+            (id, score)
+        })
+        .collect()
+}
+
+fn order_want_queue_entries(
+    sort: WantQueueSort,
+    compared_members: Vec<CatalogEntry>,
+    uncompared_slice: Vec<CatalogEntry>,
+    compared_scores: &HashMap<String, Score>,
+    uncompared_count: usize,
+    added_at_by_id: &HashMap<String, UtcDateTime>,
+    limit: usize,
+) -> Vec<CatalogEntry> {
+    match sort {
+        WantQueueSort::Priority => {
+            let bands = split_compared_bands_around_zero(
+                compared_members,
+                compared_scores,
+                uncompared_count > 0,
+            );
+            let mut zero_entries = bands.zero_compared;
+            zero_entries.extend(uncompared_slice);
+            zero_entries.sort_by(cmp_entry_title_id_ascii);
+            bands.above.into_iter().chain(zero_entries).chain(bands.below).take(limit).collect()
+        }
+        WantQueueSort::AddedDesc => {
+            let mut combined = compared_members;
+            combined.extend(uncompared_slice);
+            combined.sort_by(|a, b| {
+                cmp_added_desc(
+                    a,
+                    added_at_by_id.get(&a.id).copied(),
+                    b,
+                    added_at_by_id.get(&b.id).copied(),
+                )
+            });
+            combined.truncate(limit);
+            combined
+        }
+        WantQueueSort::PublishedDesc => {
+            let mut combined = compared_members;
+            combined.extend(uncompared_slice);
+            combined.sort_by(|a, b| {
+                cmp_published_desc(
+                    a,
+                    added_at_by_id.get(&a.id).copied(),
+                    b,
+                    added_at_by_id.get(&b.id).copied(),
+                )
+            });
+            combined.truncate(limit);
+            combined
+        }
+        WantQueueSort::TitleAsc => {
+            let mut combined = compared_members;
+            combined.extend(uncompared_slice);
+            combined.sort_by(cmp_entry_title_id_ascii);
+            combined.truncate(limit);
+            combined
+        }
     }
 }
 
