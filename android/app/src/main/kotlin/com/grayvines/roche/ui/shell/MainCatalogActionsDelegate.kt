@@ -13,7 +13,9 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.shouldAutoEnrichCatalogEntry
+import com.grayvines.roche.ui.catalog.shouldAutoEnrichForRanking
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
+import com.grayvines.roche.ui.ranking.RankSessionMetadataEnricher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,8 +27,8 @@ internal class MainCatalogActionsDelegate(
     private val host: MainViewModel,
     private val rankSessionFeature: RankSessionFeatureModel,
     private val catalogActionMutex: Mutex = Mutex(),
+    private val autoEnrichAttemptedIds: LinkedHashSet<String> = LinkedHashSet(),
 ) {
-    private val autoEnrichAttemptedIds = LinkedHashSet<String>()
 
     internal suspend fun execute(action: MainAction.CatalogMutation) {
         if (action is MainAction.RefreshCatalogEntryMetadata) {
@@ -736,12 +738,14 @@ internal suspend fun refreshCatalogMetadataWithHost(
                 },
         )
     }
+    var completedNormally = false
     try {
         val result =
             host.repository.feeds.enrichCatalogEntryDetailed(
                 entryId = cleanId,
                 forceRefresh = forceRefresh,
             )
+        completedNormally = true
         val shouldReleaseAutoAttempt =
             !forceRefresh && (result.isFailure || result.getOrNull()?.shouldRetryAutoEnrich == true)
         if (shouldReleaseAutoAttempt) {
@@ -751,6 +755,9 @@ internal suspend fun refreshCatalogMetadataWithHost(
             reportManualRefreshOutcome(host, result.map { it.enriched })
         }
     } finally {
+        if (!forceRefresh && !completedNormally) {
+            releaseAutoEnrichAttempt(attemptedIds, cleanId)
+        }
         host.updateTransient {
             it.copy(
                 enrichingCatalogEntryIds = it.enrichingCatalogEntryIds - cleanId,
@@ -767,16 +774,15 @@ private suspend fun claimAutoEnrichAttemptWithHost(
 ): Boolean {
     if (synchronized(attemptedIds) { cleanId in attemptedIds }) return false
     val currentSettings = host.settingsRepository.settings.first()
-    val hasBearerToken = currentSettings.bearerToken.isNotBlank()
     val canReachServer =
-        hasBearerToken && host.repository.sync.canAttemptServerAutoRequest(currentSettings)
-    val local = if (canReachServer) host.repository.catalog.loadCatalogEntry(cleanId) else null
-    val eligible =
-        local != null && shouldAutoEnrichCatalogEntry(local, hasBearerToken = hasBearerToken)
+        currentSettings.bearerToken.isNotBlank() &&
+            host.repository.sync.canAttemptServerAutoRequest(currentSettings)
+    val local = host.repository.catalog.loadCatalogEntry(cleanId) ?: return false
+    val eligible = shouldAutoEnrichCatalogEntry(local, hasBearerToken = canReachServer)
     return eligible && recordAutoEnrichAttempt(attemptedIds, cleanId)
 }
 
-private fun releaseAutoEnrichAttempt(
+internal fun releaseAutoEnrichAttempt(
     attemptedIds: LinkedHashSet<String>,
     cleanId: String,
 ) {
@@ -787,7 +793,7 @@ private fun releaseAutoEnrichAttempt(
     }
 }
 
-private fun recordAutoEnrichAttempt(
+internal fun recordAutoEnrichAttempt(
     attemptedIds: LinkedHashSet<String>,
     cleanId: String,
 ): Boolean =
@@ -800,6 +806,72 @@ private fun recordAutoEnrichAttempt(
                 attemptedIds.remove(oldest)
             }
             true
+        }
+    }
+
+internal fun createRankSessionMetadataEnricher(
+    host: MainViewModel,
+    attemptedIds: LinkedHashSet<String>,
+): RankSessionMetadataEnricher =
+    object : RankSessionMetadataEnricher {
+        override suspend fun claimNeedyEntryIds(entryIds: List<String>): List<String> {
+            val cleanIds = entryIds.map(String::trim).filter(String::isNotEmpty).distinct()
+            if (cleanIds.isEmpty()) return emptyList()
+            val currentSettings = host.settingsRepository.settings.first()
+            val canReachServer =
+                currentSettings.bearerToken.isNotBlank() &&
+                    host.repository.sync.canAttemptServerAutoRequest(currentSettings)
+            val activeEnriching = host.currentTransientState().enrichingCatalogEntryIds
+            val claimed = ArrayList<String>(cleanIds.size)
+            for (cleanId in cleanIds) {
+                val alreadyActive =
+                    cleanId in activeEnriching ||
+                        synchronized(attemptedIds) { cleanId in attemptedIds }
+                val local =
+                    if (!alreadyActive) host.repository.catalog.loadCatalogEntry(cleanId) else null
+                if (
+                    local != null &&
+                        shouldAutoEnrichForRanking(local, hasBearerToken = canReachServer) &&
+                        recordAutoEnrichAttempt(attemptedIds, cleanId)
+                ) {
+                    claimed.add(cleanId)
+                }
+            }
+            return claimed
+        }
+
+        override suspend fun enrichClaimedEntries(entryIds: List<String>) {
+            if (entryIds.isEmpty()) return
+            val idSet = entryIds.toSet()
+            host.updateTransient {
+                it.copy(enrichingCatalogEntryIds = it.enrichingCatalogEntryIds + idSet)
+            }
+            var completedNormally = false
+            try {
+                val result = host.repository.feeds.enrichCatalogEntriesBatch(entryIds)
+                completedNormally = true
+                if (result.isFailure) {
+                    for (id in entryIds) {
+                        releaseAutoEnrichAttempt(attemptedIds, id)
+                    }
+                } else {
+                    val outcomes = result.getOrDefault(emptyMap())
+                    for (id in entryIds) {
+                        if (outcomes[id]?.shouldRetryAutoEnrich == true) {
+                            releaseAutoEnrichAttempt(attemptedIds, id)
+                        }
+                    }
+                }
+            } finally {
+                if (!completedNormally) {
+                    for (id in entryIds) {
+                        releaseAutoEnrichAttempt(attemptedIds, id)
+                    }
+                }
+                host.updateTransient {
+                    it.copy(enrichingCatalogEntryIds = it.enrichingCatalogEntryIds - idSet)
+                }
+            }
         }
     }
 

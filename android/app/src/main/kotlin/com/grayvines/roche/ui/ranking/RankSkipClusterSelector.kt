@@ -16,12 +16,10 @@ internal data class RankSkipClusterSelection(
 
 internal object RankSkipClusterSelector {
     private const val MAX_GENERAL_SKIP_RETRIES = 4
-    private const val MAX_SKIPPED_CLUSTER_HISTORY = 16
 
     private enum class CandidateQuality {
         FRESH,
         UNVISITED,
-        REPEAT,
     }
 
     private data class CandidateMatch(
@@ -69,7 +67,7 @@ internal object RankSkipClusterSelector {
                 currentSet = currentSet,
                 currentOpponents = currentOpponents,
                 combinedSkipped = session.skippedOpponents + currentOpponents,
-                visitedClusters = session.skippedClusters + listOf(currentSet),
+                visitedClusters = (session.skippedClusters + listOf(currentSet)).distinct(),
                 nextExcluded = nextExcluded,
                 focusedSkipConfig = session.toFocusedRankConfig(bypassSettlement = true),
             )
@@ -111,6 +109,9 @@ internal object RankSkipClusterSelector {
             allAccountedFor && nextExcluded.isNotEmpty() -> {
                 "No other items available — restore excluded items to swap"
             }
+            !allAccountedFor && session.skippedClusters.isNotEmpty() -> {
+                "No other unskipped combinations left in this session"
+            }
             else -> {
                 "No other combinations to compare right now"
             }
@@ -130,34 +131,60 @@ internal object RankSkipClusterSelector {
                     ctx.currentOpponents + baseExcluded to ctx.currentOpponents,
                 )
                 .distinctBy { it.first }
-        var bestFallback: CandidateMatch? = null
 
-        val confusablePass =
+        var best =
             pickFullSwapPass(
                 catalog = catalog,
                 ctx = ctx,
                 attempts = tiers,
                 minConfusability = EpRankingEngine.MIN_CONFUSABILITY,
                 desiredK = desiredK,
-                initialBest = bestFallback,
+                initialBest = null,
             )
-        if (confusablePass?.isIdeal == true) return confusablePass
-        bestFallback = bestFallback.preferBetter(confusablePass)
+        if (best?.isIdeal != true) {
+            best =
+                best.preferBetter(
+                    pickFullSwapPass(
+                        catalog = catalog,
+                        ctx = ctx,
+                        attempts = tiers,
+                        minConfusability = 0.0,
+                        desiredK = desiredK,
+                        initialBest = best,
+                    )
+                )
+        }
+        if (best?.isIdeal != true) {
+            best = best.preferBetter(pickPartialSwap(catalog, ctx, baseExcluded, desiredK, best))
+        }
+        if (best?.isIdeal != true) {
+            best = best.preferBetter(pickDeterministicFallback(ctx, baseExcluded, desiredK))
+        }
+        return best
+    }
 
-        val relaxedPass =
-            pickFullSwapPass(
-                catalog = catalog,
-                ctx = ctx,
-                attempts = tiers,
-                minConfusability = 0.0,
-                desiredK = desiredK,
-                initialBest = bestFallback,
-            )
-        if (relaxedPass?.isIdeal == true) return relaxedPass
-        bestFallback = bestFallback.preferBetter(relaxedPass)
-
-        val partialPass = pickPartialSwap(catalog, ctx, baseExcluded, desiredK, bestFallback)
-        return bestFallback.preferBetter(partialPass)
+    private fun pickDeterministicFallback(
+        ctx: SearchContext,
+        baseExcluded: Set<String>,
+        desiredK: Int,
+    ): CandidateMatch? {
+        val selected =
+            RankUnblockedClusterFallback.findUnblocked(
+                UnblockedClusterRequest(
+                    snapshot = ctx.snapshot,
+                    desiredK = desiredK,
+                    baseExcluded = baseExcluded,
+                    softAvoidIds = ctx.combinedSkipped,
+                    skippedClusters = ctx.visitedClusters,
+                    judgedClusters = ctx.session.judgedClusters,
+                    allowJudgedFallback = true,
+                    requireMinConfusability = false,
+                )
+            ) ?: return null
+        val ids = selected.orderedIds.toHashSet()
+        val chosenOpponents = ids - setOfNotNull(ctx.snapshot.resolvedFocusId)
+        val nextSkipped = (ctx.combinedSkipped - chosenOpponents).ifEmpty { ctx.currentOpponents }
+        return classifyCandidate(ctx, selected, ids, nextSkipped, desiredK)
     }
 
     private fun computeDesiredK(ctx: SearchContext, baseExcluded: Set<String>): Int {
@@ -286,7 +313,7 @@ internal object RankSkipClusterSelector {
                     ids.any { it !in ctx.currentSet }
             if (hasNewItem) {
                 val match = classifyCandidate(ctx, selected, ids, setOf(dropId), desiredK)
-                if (match.isIdeal) return match
+                if (match?.isIdeal == true) return match
                 best = best.preferBetter(match)
             }
         }
@@ -299,15 +326,10 @@ internal object RankSkipClusterSelector {
         ids: Set<String>,
         nextSkippedOpponents: Set<String>,
         desiredK: Int,
-    ): CandidateMatch {
-        val wasVisited = ctx.visitedClusters.any { it == ids }
-        val wasJudged = ctx.session.judgedClusters.any { prev -> prev.containsAll(ids) }
-        val quality =
-            when {
-                !wasVisited && !wasJudged -> CandidateQuality.FRESH
-                !wasVisited -> CandidateQuality.UNVISITED
-                else -> CandidateQuality.REPEAT
-            }
+    ): CandidateMatch? {
+        if (isClusterSkipped(ids, ctx.visitedClusters)) return null
+        val wasJudged = isClusterJudged(ids, ctx.session.judgedClusters)
+        val quality = if (wasJudged) CandidateQuality.UNVISITED else CandidateQuality.FRESH
         return CandidateMatch(
             quality = quality,
             isFullWidth = ids.size >= desiredK,
@@ -334,16 +356,10 @@ internal object RankSkipClusterSelector {
         cluster: List<RankClusterCandidate>,
     ): RankSkipClusterSelection {
         val chosenIds = cluster.mapTo(HashSet()) { it.entryId }
-        val nextSkippedClusters =
-            if (match.quality == CandidateQuality.REPEAT) {
-                listOf(ctx.currentSet)
-            } else {
-                ctx.visitedClusters.takeLast(MAX_SKIPPED_CLUSTER_HISTORY)
-            }
         return RankSkipClusterSelection(
             cluster = cluster,
             skippedOpponents = match.skippedOpponents,
-            skippedClusters = nextSkippedClusters,
+            skippedClusters = ctx.visitedClusters,
             excludedOpponents = ctx.nextExcluded - chosenIds,
         )
     }

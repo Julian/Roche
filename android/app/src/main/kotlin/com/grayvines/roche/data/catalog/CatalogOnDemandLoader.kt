@@ -19,6 +19,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
+import com.grayvines.roche.model.hasValidArtworkUrl
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import java.util.Locale
@@ -794,14 +795,59 @@ internal suspend fun hydrateRankCandidates(
 ): List<RankClusterCandidate> {
     if (winningIds.isEmpty()) return emptyList()
     val raw = dao.getEntriesByIds(winningIds.distinct()).filter { it.mergedIntoId.isNullOrBlank() }
-    val domainById = hydrateDomainEntriesFromDao(dao, raw).associateBy { it.id }
+    val domainEntries = hydrateDomainEntriesFromDao(dao, raw)
+    val parentArtworkByChildId = resolveParentArtworkForChildEntries(dao, domainEntries)
+    val domainById = domainEntries.associateBy { it.id }
     val priorityById = priorityIds.withIndex().associate { (idx, id) -> id to idx }
     return winningIds.mapIndexedNotNull { idx, id ->
         domainById[id]?.let { entry ->
+            val effectiveEntry =
+                parentArtworkByChildId[id]?.let { fallbackThumb ->
+                    entry.copy(thumbnailUrl = fallbackThumb)
+                } ?: entry
             val score = scores[id] ?: EpRankingEngine.Score()
-            entry.toRankCandidate(score = score, selectionPriority = priorityById[id] ?: idx)
+            effectiveEntry.toRankCandidate(
+                score = score,
+                selectionPriority = priorityById[id] ?: idx,
+            )
         }
     }
+}
+
+private suspend fun resolveParentArtworkForChildEntries(
+    dao: RocheDao,
+    entries: List<CatalogEntryItem>,
+): Map<String, String> {
+    val needyChildIds =
+        entries
+            .filter { entry ->
+                (entry.kind == EntryKind.SONG || entry.kind == EntryKind.PODCAST_EPISODE) &&
+                    !hasValidArtworkUrl(entry.thumbnailUrl)
+            }
+            .map { it.id }
+    if (needyChildIds.isEmpty()) return emptyMap()
+    val memberships = dao.getMembershipsByEntryIds(needyChildIds)
+    val parentIds = memberships.map { it.collectionId }.distinct()
+    if (parentIds.isEmpty()) return emptyMap()
+    val parentsById =
+        dao.getEntriesByIds(parentIds)
+            .filter { parent ->
+                parent.mergedIntoId.isNullOrBlank() &&
+                    (parent.kind == EntryKind.ALBUM.wireValue ||
+                        parent.kind == EntryKind.PODCAST.wireValue) &&
+                    hasValidArtworkUrl(parent.thumbnailUrl)
+            }
+            .associateBy { it.id }
+    if (parentsById.isEmpty()) return emptyMap()
+    val resolved = HashMap<String, String>(needyChildIds.size)
+    for (membership in memberships) {
+        if (membership.entryId in resolved) continue
+        val parentThumb = parentsById[membership.collectionId]?.thumbnailUrl?.trim()
+        if (!parentThumb.isNullOrEmpty()) {
+            resolved[membership.entryId] = parentThumb
+        }
+    }
+    return resolved
 }
 
 internal suspend fun selectNextRankClusterFromDao(
@@ -981,6 +1027,7 @@ private suspend fun resolveSmallListSettlement(
         url = match.entry.url,
         comparedCount = comparedCount,
         isCompared = isCompared,
+        kind = match.entry.kind,
     )
 }
 

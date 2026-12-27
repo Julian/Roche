@@ -602,6 +602,35 @@ pub fn is_non_thumbnail_url(raw_url: &str) -> bool {
     is_emoji_image_url(raw_url) || is_tracking_image_url(raw_url)
 }
 
+/// Returns `true` when `raw` is a safe, public `https://` artwork URL that is not an icon,
+/// vector graphic, favicon proxy, emoji, or tracking pixel.
+#[must_use]
+pub fn is_usable_media_art_url(raw: &str) -> bool {
+    let Some(clean) = crate::url_guard::sanitize_public_http_href(raw) else {
+        return false;
+    };
+    if !clean.to_ascii_lowercase().starts_with("https://") || is_non_thumbnail_url(clean) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(clean) else {
+        return false;
+    };
+    let lower_host =
+        parsed.host_str().map_or_default(|h| h.trim_end_matches('.').to_ascii_lowercase());
+    let lower_path = crate::url_guard::decode_percent_utf8(parsed.path()).to_ascii_lowercase();
+    let is_favicon_proxy = lower_host == "icons.duckduckgo.com"
+        || lower_host.ends_with(".icons.duckduckgo.com")
+        || ((lower_host == "google.com" || lower_host.ends_with(".google.com"))
+            && lower_path.starts_with("/s2/favicons"))
+        || ((lower_host == "gstatic.com" || lower_host.ends_with(".gstatic.com"))
+            && lower_path.contains("/faviconv2"));
+    !is_favicon_proxy
+        && !lower_path.contains("favicon")
+        && !lower_path.contains("apple-touch-icon")
+        && !lower_path.contains("safari-pinned-tab")
+        && !lower_path.contains("mstile-")
+}
+
 /// Resolves and validates a candidate thumbnail image URL against an optional `base_url`.
 ///
 /// Rejects SSRF targets, non-HTTP(S) schemes, embedded credentials, non-canonical IPv4 literals,

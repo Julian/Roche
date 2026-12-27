@@ -1268,32 +1268,7 @@ impl CatalogRepo<'_> {
 
     #[must_use]
     pub(crate) fn is_usable_media_art_url(raw: &str) -> bool {
-        let Some(clean) = roche_core::url_guard::sanitize_public_http_href(raw) else {
-            return false;
-        };
-        if !clean.to_ascii_lowercase().starts_with("https://")
-            || roche_core::media_urls::is_non_thumbnail_url(clean)
-        {
-            return false;
-        }
-        let Ok(parsed) = url::Url::parse(clean) else {
-            return false;
-        };
-        let lower_host =
-            parsed.host_str().map_or_default(|h| h.trim_end_matches('.').to_ascii_lowercase());
-        let lower_path =
-            roche_core::url_guard::decode_percent_utf8(parsed.path()).to_ascii_lowercase();
-        let is_favicon_proxy = lower_host == "icons.duckduckgo.com"
-            || lower_host.ends_with(".icons.duckduckgo.com")
-            || ((lower_host == "google.com" || lower_host.ends_with(".google.com"))
-                && lower_path.starts_with("/s2/favicons"))
-            || ((lower_host == "gstatic.com" || lower_host.ends_with(".gstatic.com"))
-                && lower_path.contains("/faviconv2"));
-        !is_favicon_proxy
-            && !lower_path.contains("favicon")
-            && !lower_path.contains("apple-touch-icon")
-            && !lower_path.contains("safari-pinned-tab")
-            && !lower_path.contains("mstile-")
+        roche_core::media_urls::is_usable_media_art_url(raw)
     }
 
     /// Atomically persists media art enrichment (`thumbnail_url`, `summary`, external identifiers
@@ -1350,6 +1325,34 @@ impl CatalogRepo<'_> {
             id,
             thumbnail_url,
             None,
+            identifiers,
+            None,
+            policy,
+        )
+        .await
+    }
+
+    /// Persists artist portrait, bio summary, and external identifiers (`wikipedia`, `spotify`)
+    /// using [`MediaArtWritePolicy::FillMissingOnly`] (or [`MediaArtWritePolicy::ForceRefresh`]
+    /// on explicit refresh), repairing unusable thumbnails and advancing `edited_hlc` only when
+    /// filling blank fields on already user-edited entries.
+    pub async fn apply_artist_enrichment(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        summary: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        force_refresh: bool,
+    ) -> DbResult<bool> {
+        let policy = if force_refresh {
+            MediaArtWritePolicy::ForceRefresh
+        } else {
+            MediaArtWritePolicy::FillMissingOnly
+        };
+        self.apply_media_art_enrichment_with_policy(
+            id,
+            thumbnail_url,
+            summary,
             identifiers,
             None,
             policy,
@@ -2242,6 +2245,39 @@ impl CatalogRepo<'_> {
         .await?;
         let hydrated = Self::hydrate_entries_in_tx(&mut *conn, raw_rows).await?;
         Ok(hydrated.into_iter().map(|e| (e.id.clone(), e)).collect())
+    }
+
+    /// Loads usable parent `Album` / `Podcast` artwork URLs for child entries (`Song` /
+    /// `PodcastEpisode`) via `collection_entries` so child items inherit cover art when they have
+    /// no usable thumbnail of their own.
+    pub async fn load_parent_artwork_for_entries(
+        &self,
+        entry_ids: &[String],
+    ) -> DbResult<HashMap<String, String>> {
+        if entry_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.pool.acquire().await?;
+        let rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+            &mut conn,
+            entry_ids,
+            "SELECT ce.entry_id, p.thumbnail_url \
+             FROM collection_entries ce \
+             JOIN entries p ON p.id = ce.collection_id AND p.merged_into_id IS NULL \
+             WHERE ce.entry_id IN (",
+            ") AND p.kind IN ('album', 'podcast') \
+               AND p.thumbnail_url IS NOT NULL \
+               AND TRIM(p.thumbnail_url) != '' \
+             ORDER BY p.updated_at DESC",
+        )
+        .await?;
+        let mut out = HashMap::new();
+        for (entry_id, thumb) in rows {
+            if !out.contains_key(&entry_id) && Self::is_usable_media_art_url(&thumb) {
+                out.insert(entry_id, thumb);
+            }
+        }
+        Ok(out)
     }
 
     async fn has_conflicting_streaming_id_in_tx(

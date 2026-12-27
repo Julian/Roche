@@ -27,6 +27,10 @@ const MAX_COVERED_CLUSTER_RETRIES: usize = 4;
 const MAX_FOCUSED_COVERED_RETRIES: usize = 12;
 const MAX_PARTIAL_SWAP_PROBES: usize = 16;
 const RECENT_UNCOMPARED_LIMIT: usize = 64;
+const MIN_CONFUSABILITY_Z_THRESHOLD: f64 = 1.036_433_389_493_789_8;
+const MAX_FALLBACK_PAIR_SEEDS: usize = 64;
+const MAX_FALLBACK_COMBO_POOL: usize = 20;
+const MAX_FALLBACK_COMBO_CHECKS: usize = 512;
 
 #[derive(Debug, Clone, Default)]
 pub struct ClusterSelectFilter {
@@ -69,6 +73,7 @@ pub struct RankSessionRequest<'a> {
 
 /// Prepared state for one interactive ranking round without hydrating unselected collection entries.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RankSessionSelection {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
@@ -80,8 +85,11 @@ pub struct RankSessionSelection {
     pub focus_compared_rank: Option<usize>,
     pub focus_compared_tier: Option<char>,
     pub focus_missing: bool,
+    pub focus_neighbors: Vec<RankedEntryRow>,
     pub cluster: PrioritizedCluster,
     pub skip_notice: Option<String>,
+    pub skip_exhausted: bool,
+    pub settled_reason: Option<String>,
 }
 
 struct FocusRankContext<'a> {
@@ -134,6 +142,7 @@ struct ClusterPickRequest<'a> {
 struct ClusterPickResult<T> {
     cluster: Option<T>,
     used_skip_fallback: bool,
+    exhausted_covered: bool,
 }
 
 struct RankSessionClusterContext<'a> {
@@ -177,7 +186,6 @@ struct FocusedProbeConfig<'a> {
     focus_id: &'a str,
     base_excluded: &'a HashSet<String>,
     is_skip: bool,
-    extending_refinement: bool,
     desired_k: usize,
 }
 
@@ -192,6 +200,7 @@ struct FocusedPartialSwapContext<'a> {
 impl CatalogService<'_> {
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
     /// collection members and without solving unrelated global EP components.
+    #[allow(clippy::too_many_lines)]
     pub async fn prepare_rank_session<F, T>(
         &self,
         req: &RankSessionRequest<'_>,
@@ -262,33 +271,71 @@ impl CatalogService<'_> {
             })
             .await?;
 
-        let (cluster, skip_notice) = if should_skip_session_cluster(
-            req,
-            focus_state.missing,
-            focus_state.row.is_some(),
-            effective_max_rounds,
-            total_rows,
-        ) {
-            (PrioritizedCluster::default(), None)
+        let (cluster, skip_notice, skip_exhausted, exhausted_covered) =
+            if should_skip_session_cluster(
+                req,
+                focus_state.missing,
+                focus_state.row.is_some(),
+                effective_max_rounds,
+                total_rows,
+            ) {
+                (PrioritizedCluster::default(), None, false, false)
+            } else {
+                let focus_seed =
+                    (!req.random && focus_state.row.is_some()).then_some(focus_clean).flatten();
+                self.select_rank_session_cluster(
+                    &RankSessionClusterContext {
+                        req,
+                        collection: &inputs.collection,
+                        effective_k,
+                        effective_max_rounds,
+                        is_priority_scope: is_priority,
+                        member_ids: &inputs.member_ids,
+                        compared_scores: &compared_scores,
+                        orderings: &scope.orderings,
+                        focus_seed,
+                    },
+                    token_of,
+                    is_covered,
+                )
+                .await?
+            };
+
+        let settled = cluster.entries.len() < MIN_K;
+        let settled_reason = settled.then(|| {
+            if req.done {
+                "done".to_owned()
+            } else if total_rows < MIN_K {
+                "insufficient_items".to_owned()
+            } else if !req.random
+                && focus_state.row.is_some()
+                && req.skip_count == 0
+                && req.round >= effective_max_rounds
+            {
+                "round_cap".to_owned()
+            } else if exhausted_covered {
+                "all_pairs_covered".to_owned()
+            } else {
+                "calibrated".to_owned()
+            }
+        });
+
+        let focus_neighbors = if settled && focus_state.is_compared {
+            if let Some(ref fr) = focus_state.row {
+                self.load_focus_neighbors(
+                    &fr.entry.id,
+                    &compared_member_ids,
+                    &compared_scores,
+                    total_rows,
+                    is_priority,
+                    relevant_comparison_count,
+                )
+                .await?
+            } else {
+                Vec::new()
+            }
         } else {
-            let focus_seed =
-                (!req.random && focus_state.row.is_some()).then_some(focus_clean).flatten();
-            self.select_rank_session_cluster(
-                &RankSessionClusterContext {
-                    req,
-                    collection: &inputs.collection,
-                    effective_k,
-                    effective_max_rounds,
-                    is_priority_scope: is_priority,
-                    member_ids: &inputs.member_ids,
-                    compared_scores: &compared_scores,
-                    orderings: &scope.orderings,
-                    focus_seed,
-                },
-                token_of,
-                is_covered,
-            )
-            .await?
+            Vec::new()
         };
 
         Ok(RankSessionSelection {
@@ -302,8 +349,11 @@ impl CatalogService<'_> {
             focus_compared_rank: focus_state.compared_rank,
             focus_compared_tier: focus_state.compared_tier,
             focus_missing: focus_state.missing,
+            focus_neighbors,
             cluster,
             skip_notice,
+            skip_exhausted,
+            settled_reason,
         })
     }
 
@@ -388,7 +438,7 @@ impl CatalogService<'_> {
         ctx: &RankSessionClusterContext<'_>,
         token_of: T,
         is_covered: F,
-    ) -> Result<(PrioritizedCluster, Option<String>), AppError>
+    ) -> Result<(PrioritizedCluster, Option<String>, bool, bool), AppError>
     where
         F: Fn(&[String]) -> bool + Send + Sync,
         T: for<'s> Fn(&'s str) -> &'s str + Sync,
@@ -468,7 +518,80 @@ impl CatalogService<'_> {
                     excluded_ids.len(),
                 )
             });
-        Ok((cluster, skip_notice))
+        Ok((cluster, skip_notice, pick_res.used_skip_fallback, pick_res.exhausted_covered))
+    }
+
+    async fn load_focus_neighbors(
+        &self,
+        focus_id: &str,
+        compared_member_ids: &[String],
+        compared_scores: &HashMap<String, Score>,
+        total_rows: usize,
+        is_priority: bool,
+        relevant_comparison_count: usize,
+    ) -> Result<Vec<RankedEntryRow>, AppError> {
+        if compared_member_ids.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let mut titles_by_id = self.repo.load_entry_titles_by_ids(compared_member_ids).await?;
+        let mut sorted_ids: Vec<(String, String)> = Vec::with_capacity(compared_member_ids.len());
+        let mut full_scores: HashMap<String, Score> =
+            HashMap::with_capacity(compared_member_ids.len());
+        for id in compared_member_ids {
+            if let Some(title) = titles_by_id.remove(id) {
+                let sc = compared_scores.get(id).copied().unwrap_or_default();
+                full_scores.insert(id.clone(), sc);
+                sorted_ids.push((id.clone(), title));
+            }
+        }
+        sort_by_score_with_ties(
+            &mut sorted_ids,
+            &full_scores,
+            |(id, _)| id.as_str(),
+            |(id_a, title_a), (id_b, title_b)| cmp_title_id_ascii(title_a, id_a, title_b, id_b),
+        );
+        let Some(focus_idx) = sorted_ids.iter().position(|(id, _)| id == focus_id) else {
+            return Ok(Vec::new());
+        };
+        let window_start = focus_idx.saturating_sub(2);
+        let window_end = (focus_idx + 3).min(sorted_ids.len());
+        let neighbor_ids: Vec<String> =
+            sorted_ids[window_start..window_end].iter().map(|(id, _)| id.clone()).collect();
+        let mut loaded = self.repo.load_entries_by_ids(&neighbor_ids).await?;
+
+        let uncompared_count = total_rows.saturating_sub(sorted_ids.len());
+        let quantiles = (!is_priority && relevant_comparison_count > 0).then(|| {
+            rescale_to_quantiles_with_uncompared(&full_scores, uncompared_count, N_QUANTILES)
+        });
+        let max_abs = full_scores
+            .values()
+            .map(|s| s.mean.abs())
+            .filter(|v| v.is_finite())
+            .fold(0.0_f64, f64::max);
+        let scale = if max_abs > 0.0 { max_abs } else { 1.0 };
+
+        let mut rows = Vec::with_capacity(neighbor_ids.len());
+        for (offset, (id, _)) in sorted_ids[window_start..window_end].iter().enumerate() {
+            let Some(entry) = loaded.remove(id) else {
+                continue;
+            };
+            let score = full_scores.get(id).copied().unwrap_or_default();
+            let tier = quantiles
+                .as_ref()
+                .and_then(|q| q.compared.get(id).copied().or(q.uncompared))
+                .map(tier_label);
+            let bar_pct = ((score.mean / scale + 1.0) * 50.0).clamp(2.0, 100.0);
+            rows.push(RankedEntryRow {
+                rank: window_start + offset + 1,
+                entry,
+                score,
+                tier,
+                bar_pct,
+                added_at: None,
+                is_unranked: false,
+            });
+        }
+        Ok(rows)
     }
 
     async fn compute_focus_ranked_row(
@@ -1097,7 +1220,7 @@ fn build_skip_notice(
     } else if all_accounted_for && has_excluded {
         "No other items available — restore excluded items to swap".to_owned()
     } else {
-        "No other combinations to compare right now".to_owned()
+        "No other unskipped combinations left in this session".to_owned()
     }
 }
 
@@ -1294,12 +1417,12 @@ where
 enum FocusedAttemptOutcome<T> {
     Accepted(T),
     Settled(FocusedSettlementReason),
-    Exhausted(Option<SelectedCluster>),
+    Exhausted { fallback: Option<SelectedCluster>, had_covered: bool },
 }
 
 enum UnfocusedAttemptOutcome<T> {
     Accepted(T),
-    Exhausted(Option<SelectedCluster>),
+    Exhausted { fallback: Option<SelectedCluster>, had_covered: bool },
 }
 
 fn build_focused_cluster_req(
@@ -1378,20 +1501,30 @@ async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
     acceptor: &mut A,
 ) -> Result<ClusterPickResult<A::Output>, AppError> {
     let mut best_fallback: Option<SelectedCluster> = None;
+    let mut any_covered = false;
     if !req.excluded_ids.is_empty() {
         match pick_uncovered_focused_async(req, focused, req.excluded_ids, max_k, acceptor).await? {
             FocusedAttemptOutcome::Accepted(out) => {
-                return Ok(ClusterPickResult { cluster: Some(out), used_skip_fallback: false });
+                return Ok(ClusterPickResult {
+                    cluster: Some(out),
+                    used_skip_fallback: false,
+                    exhausted_covered: false,
+                });
             }
             FocusedAttemptOutcome::Settled(reason)
                 if reason != FocusedSettlementReason::InsufficientItems
                     && !focused.bypass_settlement =>
             {
-                return Ok(ClusterPickResult { cluster: None, used_skip_fallback: false });
+                return Ok(ClusterPickResult {
+                    cluster: None,
+                    used_skip_fallback: false,
+                    exhausted_covered: false,
+                });
             }
-            FocusedAttemptOutcome::Exhausted(fb) => {
+            FocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
+                any_covered |= had_covered;
                 if best_fallback.is_none() {
-                    best_fallback = fb;
+                    best_fallback = fallback;
                 }
             }
             FocusedAttemptOutcome::Settled(_) => {}
@@ -1400,19 +1533,28 @@ async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
 
     let empty = HashSet::new();
     match pick_uncovered_focused_async(req, focused, &empty, max_k, acceptor).await? {
-        FocusedAttemptOutcome::Accepted(out) => {
-            Ok(ClusterPickResult { cluster: Some(out), used_skip_fallback: false })
-        }
-        FocusedAttemptOutcome::Settled(_) => {
-            Ok(ClusterPickResult { cluster: None, used_skip_fallback: false })
-        }
-        FocusedAttemptOutcome::Exhausted(fb) => {
+        FocusedAttemptOutcome::Accepted(out) => Ok(ClusterPickResult {
+            cluster: Some(out),
+            used_skip_fallback: false,
+            exhausted_covered: false,
+        }),
+        FocusedAttemptOutcome::Settled(_) => Ok(ClusterPickResult {
+            cluster: None,
+            used_skip_fallback: false,
+            exhausted_covered: any_covered,
+        }),
+        FocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
+            any_covered |= had_covered;
             let allow_covered_fallback =
                 req.is_skip || focused.session_round < focused.min_rounds_before_settle;
             if !allow_covered_fallback {
-                return Ok(ClusterPickResult { cluster: None, used_skip_fallback: false });
+                return Ok(ClusterPickResult {
+                    cluster: None,
+                    used_skip_fallback: false,
+                    exhausted_covered: any_covered,
+                });
             }
-            let fallback_sel = best_fallback.or(fb).unwrap_or_else(|| {
+            let fallback_sel = best_fallback.or(fallback).unwrap_or_else(|| {
                 let mut fallback_req = build_focused_cluster_req(req, focused, &empty, max_k);
                 fallback_req.min_confusability = 0.0;
                 if let Some(ctx) = fallback_req.focused.as_mut() {
@@ -1424,7 +1566,11 @@ async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
                 select_rank_cluster(&fallback_req, &mut rng)
             });
             let cluster = acceptor.accept_fallback(fallback_sel).await?;
-            Ok(ClusterPickResult { used_skip_fallback: req.is_skip && cluster.is_some(), cluster })
+            Ok(ClusterPickResult {
+                used_skip_fallback: req.is_skip && cluster.is_some(),
+                cluster,
+                exhausted_covered: any_covered,
+            })
         }
     }
 }
@@ -1435,27 +1581,40 @@ async fn pick_unfocused_with_fallback_async<A: ClusterAcceptor>(
     acceptor: &mut A,
 ) -> Result<ClusterPickResult<A::Output>, AppError> {
     let mut best_fallback: Option<SelectedCluster> = None;
+    let mut any_covered = false;
     if !req.excluded_ids.is_empty() {
         match pick_uncovered_unfocused_async(req, req.excluded_ids, max_k, acceptor).await? {
             UnfocusedAttemptOutcome::Accepted(out) => {
-                return Ok(ClusterPickResult { cluster: Some(out), used_skip_fallback: false });
+                return Ok(ClusterPickResult {
+                    cluster: Some(out),
+                    used_skip_fallback: false,
+                    exhausted_covered: false,
+                });
             }
-            UnfocusedAttemptOutcome::Exhausted(fb) => {
-                best_fallback = fb;
+            UnfocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
+                any_covered |= had_covered;
+                best_fallback = fallback;
             }
         }
     }
 
     let empty = HashSet::new();
     match pick_uncovered_unfocused_async(req, &empty, max_k, acceptor).await? {
-        UnfocusedAttemptOutcome::Accepted(out) => {
-            Ok(ClusterPickResult { cluster: Some(out), used_skip_fallback: false })
-        }
-        UnfocusedAttemptOutcome::Exhausted(fb) => {
+        UnfocusedAttemptOutcome::Accepted(out) => Ok(ClusterPickResult {
+            cluster: Some(out),
+            used_skip_fallback: false,
+            exhausted_covered: false,
+        }),
+        UnfocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
+            any_covered |= had_covered;
             if !req.is_skip {
-                return Ok(ClusterPickResult { cluster: None, used_skip_fallback: false });
+                return Ok(ClusterPickResult {
+                    cluster: None,
+                    used_skip_fallback: false,
+                    exhausted_covered: any_covered,
+                });
             }
-            let fallback_sel = best_fallback.or(fb).unwrap_or_else(|| {
+            let fallback_sel = best_fallback.or(fallback).unwrap_or_else(|| {
                 let mut fallback_req = build_unfocused_cluster_req(req, &empty, max_k);
                 fallback_req.force_random_seed = true;
                 fallback_req.unrestricted_random_seed = true;
@@ -1464,7 +1623,11 @@ async fn pick_unfocused_with_fallback_async<A: ClusterAcceptor>(
                 select_rank_cluster(&fallback_req, &mut rng)
             });
             let cluster = acceptor.accept_fallback(fallback_sel).await?;
-            Ok(ClusterPickResult { used_skip_fallback: cluster.is_some(), cluster })
+            Ok(ClusterPickResult {
+                used_skip_fallback: cluster.is_some(),
+                cluster,
+                exhausted_covered: any_covered,
+            })
         }
     }
 }
@@ -1516,7 +1679,6 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         focus_id: focused.focus_id,
         base_excluded,
         is_skip: req.is_skip,
-        extending_refinement,
         desired_k,
     };
 
@@ -1537,8 +1699,7 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         if let Some(ctx) = relaxed_req.focused.as_mut() {
             ctx.bypass_settlement = true;
         }
-        let relaxed_cfg =
-            FocusedProbeConfig { is_skip: true, extending_refinement: true, ..probe_cfg };
+        let relaxed_cfg = FocusedProbeConfig { is_skip: true, ..probe_cfg };
         if let Some(FocusedAttemptOutcome::Accepted(out)) =
             probe_focused_full_swap_pass_async(&mut relaxed_req, relaxed_cfg, &mut state, acceptor)
                 .await?
@@ -1559,7 +1720,32 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         }
     }
 
-    Ok(FocusedAttemptOutcome::Exhausted(state.best_covered))
+    // Deterministic unblocked fallback runs on Skip, Keep Refining, or any covered collision
+    // (respecting `MIN_CONFUSABILITY` when not skipping or extending refinement).
+    if req.is_skip || extending_refinement || !state.covered_ids.is_empty() {
+        let require_min_conf = !req.is_skip && !extending_refinement;
+        if let Some(out) = pick_unblocked_focused_fallback_async(
+            req,
+            focused,
+            base_excluded,
+            desired_k,
+            require_min_conf,
+            acceptor,
+        )
+        .await?
+        {
+            return Ok(FocusedAttemptOutcome::Accepted(out));
+        }
+    }
+
+    if let Some(short) = state.short_uncovered.take() {
+        return Ok(FocusedAttemptOutcome::Accepted(short));
+    }
+
+    Ok(FocusedAttemptOutcome::Exhausted {
+        had_covered: !state.covered_ids.is_empty(),
+        fallback: state.best_covered,
+    })
 }
 
 async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
@@ -1608,6 +1794,15 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
     acceptor: &mut A,
 ) -> Result<Option<FocusedAttemptOutcome<A::Output>>, AppError> {
     let mut retry_excluded: HashSet<String> = cfg.base_excluded.clone();
+    if cfg.desired_k == MIN_K
+        && let Some(ref fctx) = cluster_req.focused
+    {
+        for id in &fctx.session_faced_ids {
+            if id.as_str() != cfg.focus_id {
+                retry_excluded.insert(id.clone());
+            }
+        }
+    }
     for _ in 0..MAX_FOCUSED_COVERED_RETRIES {
         let mut added_any = false;
         for id in &pass_covered_ids {
@@ -1626,12 +1821,8 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
             select_rank_cluster(cluster_req, &mut rng)
         };
         if cand.ordered_ids.len() < MIN_K {
-            if !cfg.is_skip && !cfg.extending_refinement {
-                return Ok(Some(cand.settlement_reason.map_or_else(
-                    || FocusedAttemptOutcome::Exhausted(state.best_covered.take()),
-                    FocusedAttemptOutcome::Settled,
-                )));
-            }
+            // Do not settle immediately on covered-opponent bulk exclusion: let deterministic
+            // fallback inspect remaining unblocked confusable pairs/tuples first.
             break;
         }
         let cand_len = cand.ordered_ids.len();
@@ -1663,7 +1854,6 @@ async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
     state: &mut ProbeState<A::Output>,
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
-    let mut short_uncovered = state.short_uncovered.take();
     let mut seen_drops: HashSet<&str> = HashSet::new();
     let mut drop_ids: Vec<&str> = Vec::new();
     for id in ctx.focused.session_faced_ids.iter().chain(state.covered_ids.iter()) {
@@ -1700,12 +1890,12 @@ async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
             if cand_len >= ctx.desired_k {
                 return Ok(Some(out));
             }
-            if short_uncovered.is_none() {
-                short_uncovered = Some(out);
+            if state.short_uncovered.is_none() {
+                state.short_uncovered = Some(out);
             }
         }
     }
-    Ok(short_uncovered)
+    Ok(None)
 }
 
 async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
@@ -1772,8 +1962,7 @@ async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
             base_excluded,
             max_k,
             desired_k,
-            &state.covered_ids,
-            state.short_uncovered,
+            &mut state,
             acceptor,
         )
         .await?
@@ -1781,7 +1970,27 @@ async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
         return Ok(UnfocusedAttemptOutcome::Accepted(out));
     }
 
-    Ok(UnfocusedAttemptOutcome::Exhausted(state.best_covered))
+    if (req.is_skip || !state.covered_ids.is_empty())
+        && let Some(out) = pick_unblocked_unfocused_fallback_async(
+            req,
+            base_excluded,
+            desired_k,
+            &state.covered_ids,
+            acceptor,
+        )
+        .await?
+    {
+        return Ok(UnfocusedAttemptOutcome::Accepted(out));
+    }
+
+    if let Some(short) = state.short_uncovered.take() {
+        return Ok(UnfocusedAttemptOutcome::Accepted(short));
+    }
+
+    Ok(UnfocusedAttemptOutcome::Exhausted {
+        had_covered: !state.covered_ids.is_empty(),
+        fallback: state.best_covered,
+    })
 }
 
 async fn evaluate_unfocused_candidate<A: ClusterAcceptor>(
@@ -1817,12 +2026,11 @@ async fn pick_unfocused_partial_swap_async<A: ClusterAcceptor>(
     base_excluded: &HashSet<String>,
     max_k: usize,
     desired_k: usize,
-    covered_ids: &[String],
-    mut short_uncovered: Option<A::Output>,
+    state: &mut ProbeState<A::Output>,
     acceptor: &mut A,
 ) -> Result<Option<A::Output>, AppError> {
     let mut seen_drops: HashSet<&str> = HashSet::new();
-    for drop_id in covered_ids.iter().take(MAX_PARTIAL_SWAP_PROBES) {
+    for drop_id in state.covered_ids.iter().take(MAX_PARTIAL_SWAP_PROBES) {
         if base_excluded.contains(drop_id.as_str()) || !seen_drops.insert(drop_id.as_str()) {
             continue;
         }
@@ -1843,10 +2051,517 @@ async fn pick_unfocused_partial_swap_async<A: ClusterAcceptor>(
             if cand_len >= desired_k {
                 return Ok(Some(out));
             }
-            if short_uncovered.is_none() {
-                short_uncovered = Some(out);
+            if state.short_uncovered.is_none() {
+                state.short_uncovered = Some(out);
             }
         }
     }
-    Ok(short_uncovered)
+    Ok(None)
+}
+
+fn score_standardized_gap(a: Score, b: Score) -> f64 {
+    if !a.mean.is_finite()
+        || !b.mean.is_finite()
+        || !a.variance.is_finite()
+        || !b.variance.is_finite()
+    {
+        return f64::INFINITY;
+    }
+    let var_a = a.variance.max(0.0);
+    let var_b = b.variance.max(0.0);
+    let denom = (var_a + var_b).sqrt();
+    if denom <= 0.0 {
+        if (a.mean - b.mean).abs() <= f64::EPSILON { 0.0 } else { f64::INFINITY }
+    } else {
+        (a.mean - b.mean).abs() / denom
+    }
+}
+
+fn build_selected_from_priority(
+    priority_ids: Vec<String>,
+    scores: &HashMap<String, Score>,
+) -> SelectedCluster {
+    let mut ordered_ids = priority_ids.clone();
+    ordered_ids.sort_by(|a, b| {
+        let ma = scores.get(a).copied().unwrap_or_default().mean;
+        let mb = scores.get(b).copied().unwrap_or_default().mean;
+        mb.total_cmp(&ma).then_with(|| a.cmp(b))
+    });
+    SelectedCluster { ordered_ids, priority_ids, settlement_reason: None }
+}
+
+fn advance_combo_indices(indices: &mut [usize], n: usize) -> bool {
+    let k = indices.len();
+    let mut pos = k;
+    while pos > 0 {
+        pos -= 1;
+        if indices[pos] < n - k + pos {
+            indices[pos] += 1;
+            for i in (pos + 1)..k {
+                indices[i] = indices[i - 1] + 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+struct MeanNeighborIndex<'a> {
+    eligible: Vec<&'a str>,
+    mean_sorted: Vec<(usize, f64, f64)>,
+    mean_pos: Vec<Option<usize>>,
+    max_var: f64,
+}
+
+impl<'a> MeanNeighborIndex<'a> {
+    fn build(eligible: Vec<&'a str>, scores: &HashMap<String, Score>) -> Self {
+        let mut mean_sorted: Vec<(usize, f64, f64)> = eligible
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &id)| {
+                let s = scores.get(id).copied().unwrap_or_default();
+                (s.mean.is_finite() && s.variance.is_finite()).then_some((
+                    idx,
+                    s.mean,
+                    s.variance.max(0.0),
+                ))
+            })
+            .collect();
+        mean_sorted
+            .sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| eligible[a.0].cmp(eligible[b.0])));
+        let mut mean_pos = vec![None; eligible.len()];
+        let mut max_var = 0.0_f64;
+        for (pos, &(idx, _, var)) in mean_sorted.iter().enumerate() {
+            mean_pos[idx] = Some(pos);
+            if var > max_var {
+                max_var = var;
+            }
+        }
+        Self { eligible, mean_sorted, mean_pos, max_var }
+    }
+
+    /// Collects nearest peers around `seed_idx` via radial expansion in mean-sorted order,
+    /// using the exact radial lower bound `|mean - seed_mean| / sqrt(seed_var + max_var)` so
+    /// both well-separated seeds and large tied/uncompared collections terminate in `O(max_peers)`.
+    fn nearest_peers(
+        &self,
+        seed_idx: usize,
+        scores: &HashMap<String, Score>,
+        avoid_set: &HashSet<&str>,
+        require_min_conf: bool,
+        max_peers: usize,
+    ) -> Vec<(usize, bool, f64)> {
+        let Some(center) = self.mean_pos[seed_idx] else {
+            return Vec::new();
+        };
+        let seed_id = self.eligible[seed_idx];
+        let seed_score = scores.get(seed_id).copied().unwrap_or_default();
+        let denom_floor = (seed_score.variance.max(0.0) + self.max_var).sqrt();
+        let max_mean_diff = if require_min_conf {
+            MIN_CONFUSABILITY_Z_THRESHOLD.mul_add(denom_floor, 1e-9)
+        } else {
+            f64::INFINITY
+        };
+
+        let mut peers: Vec<(usize, bool, f64)> = Vec::new();
+        let mut non_avoided_gaps: Vec<f64> = Vec::with_capacity(max_peers);
+        let mut left = center;
+        let mut right = center + 1;
+        let scan_cap = if require_min_conf { usize::MAX } else { max_peers.saturating_mul(4) };
+        let mut scanned = 0usize;
+
+        while (left > 0 || right < self.mean_sorted.len()) && scanned < scan_cap {
+            let (take_left, next_diff) = match (left > 0, right < self.mean_sorted.len()) {
+                (true, true) => {
+                    let dl = (seed_score.mean - self.mean_sorted[left - 1].1).abs();
+                    let dr = (self.mean_sorted[right].1 - seed_score.mean).abs();
+                    if dl <= dr { (true, dl) } else { (false, dr) }
+                }
+                (true, false) => (true, (seed_score.mean - self.mean_sorted[left - 1].1).abs()),
+                (false, true) => (false, (self.mean_sorted[right].1 - seed_score.mean).abs()),
+                (false, false) => break,
+            };
+            if non_avoided_gaps.len() >= max_peers
+                && is_radial_lb_pruned(&non_avoided_gaps, next_diff, denom_floor)
+            {
+                break;
+            }
+            let (cand_idx, cand_mean, _) = if take_left {
+                left -= 1;
+                self.mean_sorted[left]
+            } else {
+                let item = self.mean_sorted[right];
+                right += 1;
+                item
+            };
+            if (cand_mean - seed_score.mean).abs() > max_mean_diff {
+                if take_left {
+                    left = 0;
+                } else {
+                    right = self.mean_sorted.len();
+                }
+                continue;
+            }
+            scanned += 1;
+            let cand_id = self.eligible[cand_idx];
+            if cand_id == seed_id {
+                continue;
+            }
+            let gap = score_standardized_gap(
+                seed_score,
+                scores.get(cand_id).copied().unwrap_or_default(),
+            );
+            if require_min_conf && gap > MIN_CONFUSABILITY_Z_THRESHOLD {
+                continue;
+            }
+            let avoided = avoid_set.contains(cand_id);
+            peers.push((cand_idx, avoided, gap));
+            if !avoided && max_peers > 0 {
+                insert_bounded_sorted_gap(&mut non_avoided_gaps, gap, max_peers);
+            }
+            if !require_min_conf && peers.len() >= max_peers {
+                break;
+            }
+        }
+
+        peers.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| self.eligible[a.0].cmp(self.eligible[b.0]))
+        });
+        peers.truncate(max_peers);
+        peers
+    }
+}
+
+fn is_radial_lb_pruned(non_avoided_gaps: &[f64], next_diff: f64, denom_floor: f64) -> bool {
+    let kth_gap = non_avoided_gaps.last().copied().unwrap_or(f64::INFINITY);
+    if kth_gap <= 0.0 {
+        return true;
+    }
+    let radial_lb = if denom_floor > 0.0 {
+        next_diff / denom_floor
+    } else if next_diff == 0.0 {
+        0.0
+    } else {
+        f64::INFINITY
+    };
+    radial_lb > kth_gap
+}
+
+fn insert_bounded_sorted_gap(gaps: &mut Vec<f64>, gap: f64, max_peers: usize) {
+    let pos = gaps.partition_point(|&g| g.total_cmp(&gap).is_le());
+    if gaps.len() < max_peers {
+        gaps.insert(pos, gap);
+    } else if pos < max_peers {
+        gaps.pop();
+        gaps.insert(pos, gap);
+    }
+}
+
+async fn pick_unblocked_focused_fallback_async<A: ClusterAcceptor>(
+    req: &ClusterPickRequest<'_>,
+    focused: &FocusedPickParams<'_>,
+    base_excluded: &HashSet<String>,
+    desired_k: usize,
+    require_min_conf: bool,
+    acceptor: &mut A,
+) -> Result<Option<A::Output>, AppError> {
+    if desired_k < MIN_K {
+        return Ok(None);
+    }
+    let focus_score = req.scores.get(focused.focus_id).copied().unwrap_or_default();
+    let faced_set: HashSet<&str> = focused.session_faced_ids.iter().map(String::as_str).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut opponents: Vec<&str> = req
+        .all_member_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|&id| id != focused.focus_id && !base_excluded.contains(id) && seen.insert(id))
+        .filter(|&id| {
+            !require_min_conf
+                || score_standardized_gap(
+                    focus_score,
+                    req.scores.get(id).copied().unwrap_or_default(),
+                ) <= MIN_CONFUSABILITY_Z_THRESHOLD
+        })
+        .collect();
+    opponents.sort_by(|a, b| {
+        let fa = faced_set.contains(a);
+        let fb = faced_set.contains(b);
+        let ga =
+            score_standardized_gap(focus_score, req.scores.get(*a).copied().unwrap_or_default());
+        let gb =
+            score_standardized_gap(focus_score, req.scores.get(*b).copied().unwrap_or_default());
+        fa.cmp(&fb).then_with(|| ga.total_cmp(&gb)).then_with(|| a.cmp(b))
+    });
+    if opponents.is_empty() {
+        return Ok(None);
+    }
+
+    let needed = (desired_k - 1).min(opponents.len());
+    if needed > 1 {
+        let pool_len = opponents.len().min(MAX_FALLBACK_COMBO_POOL);
+        let mut indices: Vec<usize> = (0..needed).collect();
+        for _ in 0..MAX_FALLBACK_COMBO_CHECKS {
+            let mut priority_ids = Vec::with_capacity(needed + 1);
+            priority_ids.push(focused.focus_id.to_owned());
+            for &idx in &indices {
+                priority_ids.push(opponents[idx].to_owned());
+            }
+            let cand = build_selected_from_priority(priority_ids, req.scores);
+            if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+                return Ok(Some(out));
+            }
+            if !advance_combo_indices(&mut indices, pool_len) {
+                break;
+            }
+        }
+        if !require_min_conf {
+            return Ok(None);
+        }
+    }
+
+    for opp in opponents {
+        let cand = build_selected_from_priority(
+            vec![focused.focus_id.to_owned(), opp.to_owned()],
+            req.scores,
+        );
+        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+            return Ok(Some(out));
+        }
+    }
+    Ok(None)
+}
+
+async fn pick_unblocked_unfocused_fallback_async<A: ClusterAcceptor>(
+    req: &ClusterPickRequest<'_>,
+    base_excluded: &HashSet<String>,
+    desired_k: usize,
+    covered_ids: &[String],
+    acceptor: &mut A,
+) -> Result<Option<A::Output>, AppError> {
+    if desired_k < MIN_K {
+        return Ok(None);
+    }
+    let avoid_set: HashSet<&str> = covered_ids.iter().map(String::as_str).collect();
+    let seed_pool_set: Option<HashSet<&str>> =
+        req.seed_pool.map(|pool| pool.iter().map(String::as_str).collect());
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut eligible: Vec<&str> = req
+        .all_member_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !base_excluded.contains(*id) && seen.insert(*id))
+        .collect();
+    if eligible.len() < desired_k {
+        return Ok(None);
+    }
+    eligible.sort_by(|a, b| {
+        let sp_a = seed_pool_set.as_ref().is_some_and(|s| !s.contains(a));
+        let sp_b = seed_pool_set.as_ref().is_some_and(|s| !s.contains(b));
+        let aa = avoid_set.contains(a);
+        let ab = avoid_set.contains(b);
+        let va = req.scores.get(*a).copied().unwrap_or_default().variance;
+        let vb = req.scores.get(*b).copied().unwrap_or_default().variance;
+        sp_a.cmp(&sp_b)
+            .then_with(|| aa.cmp(&ab))
+            .then_with(|| vb.total_cmp(&va))
+            .then_with(|| a.cmp(b))
+    });
+
+    let require_min_conf = !req.is_skip && !req.force_random_seed;
+    let index = MeanNeighborIndex::build(eligible, req.scores);
+
+    if desired_k == MIN_K {
+        return pick_unblocked_unfocused_pair_async(
+            &index,
+            req.scores,
+            &avoid_set,
+            seed_pool_set.as_ref(),
+            require_min_conf,
+            acceptor,
+        )
+        .await;
+    }
+
+    if let Some(out) = pick_unblocked_unfocused_tuple_async(
+        &index,
+        req.scores,
+        &avoid_set,
+        seed_pool_set.as_ref(),
+        desired_k,
+        require_min_conf,
+        acceptor,
+    )
+    .await?
+    {
+        return Ok(Some(out));
+    }
+
+    if require_min_conf {
+        // Fall back to a single remaining confusable pair instead of dropping confusability.
+        return pick_unblocked_unfocused_pair_async(
+            &index,
+            req.scores,
+            &avoid_set,
+            seed_pool_set.as_ref(),
+            true,
+            acceptor,
+        )
+        .await;
+    }
+
+    let pool_len = index.eligible.len().min(MAX_FALLBACK_COMBO_POOL);
+    let mut indices: Vec<usize> = (0..desired_k).collect();
+    for _ in 0..MAX_FALLBACK_COMBO_CHECKS {
+        let priority_ids: Vec<String> =
+            indices.iter().map(|&i| index.eligible[i].to_owned()).collect();
+        let cand = build_selected_from_priority(priority_ids, req.scores);
+        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+            return Ok(Some(out));
+        }
+        if !advance_combo_indices(&mut indices, pool_len) {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+async fn pick_unblocked_unfocused_tuple_async<A: ClusterAcceptor>(
+    index: &MeanNeighborIndex<'_>,
+    scores: &HashMap<String, Score>,
+    avoid_set: &HashSet<&str>,
+    seed_pool_set: Option<&HashSet<&str>>,
+    desired_k: usize,
+    require_min_conf: bool,
+    acceptor: &mut A,
+) -> Result<Option<A::Output>, AppError> {
+    let needed = desired_k - 1;
+    let seed_limit = if require_min_conf {
+        index.eligible.len()
+    } else {
+        index.eligible.len().min(MAX_FALLBACK_PAIR_SEEDS)
+    };
+    let mut checks = 0usize;
+
+    for seed_idx in 0..seed_limit {
+        let seed = index.eligible[seed_idx];
+        if seed_pool_set.is_some_and(|pool| !pool.contains(seed)) {
+            continue;
+        }
+        let peers = index.nearest_peers(
+            seed_idx,
+            scores,
+            avoid_set,
+            require_min_conf,
+            MAX_FALLBACK_COMBO_POOL,
+        );
+        if peers.len() < needed {
+            continue;
+        }
+        let mut indices: Vec<usize> = (0..needed).collect();
+        while checks < MAX_FALLBACK_COMBO_CHECKS {
+            checks += 1;
+            let mut priority_ids = Vec::with_capacity(desired_k);
+            priority_ids.push(seed.to_owned());
+            for &pi in &indices {
+                priority_ids.push(index.eligible[peers[pi].0].to_owned());
+            }
+            let cand = build_selected_from_priority(priority_ids, scores);
+            if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+                return Ok(Some(out));
+            }
+            if !advance_combo_indices(&mut indices, peers.len()) {
+                break;
+            }
+        }
+        if checks >= MAX_FALLBACK_COMBO_CHECKS {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+async fn pick_unblocked_unfocused_pair_async<A: ClusterAcceptor>(
+    index: &MeanNeighborIndex<'_>,
+    scores: &HashMap<String, Score>,
+    avoid_set: &HashSet<&str>,
+    seed_pool_set: Option<&HashSet<&str>>,
+    require_min_conf: bool,
+    acceptor: &mut A,
+) -> Result<Option<A::Output>, AppError> {
+    let seed_limit = if require_min_conf {
+        index.eligible.len()
+    } else {
+        index.eligible.len().min(MAX_FALLBACK_PAIR_SEEDS)
+    };
+    let mut candidates: Vec<(u8, f64, usize, usize)> = Vec::new();
+    let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
+
+    for seed_idx in 0..seed_limit {
+        let seed = index.eligible[seed_idx];
+        if seed_pool_set.is_some_and(|pool| !pool.contains(seed)) {
+            continue;
+        }
+        let seed_avoid = u8::from(avoid_set.contains(seed));
+        let peers = index.nearest_peers(
+            seed_idx,
+            scores,
+            avoid_set,
+            require_min_conf,
+            MAX_FALLBACK_COMBO_POOL,
+        );
+        for (peer_idx, peer_avoid, gap) in peers {
+            let key = if seed_idx < peer_idx { (seed_idx, peer_idx) } else { (peer_idx, seed_idx) };
+            if seen_pairs.insert(key) {
+                candidates.push((seed_avoid + u8::from(peer_avoid), gap, seed_idx, peer_idx));
+            }
+        }
+        if candidates.len() >= MAX_FALLBACK_COMBO_CHECKS * 2 {
+            break;
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| index.eligible[a.2].cmp(index.eligible[b.2]))
+            .then_with(|| index.eligible[a.3].cmp(index.eligible[b.3]))
+    });
+
+    for (_, _, a_idx, b_idx) in candidates.into_iter().take(MAX_FALLBACK_COMBO_CHECKS) {
+        let cand = build_selected_from_priority(
+            vec![index.eligible[a_idx].to_owned(), index.eligible[b_idx].to_owned()],
+            scores,
+        );
+        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+            return Ok(Some(out));
+        }
+    }
+
+    if !require_min_conf {
+        // Complete fallback sweep when radial neighborhoods were all blocked on Skip/random.
+        let pool_len = index.eligible.len().min(MAX_FALLBACK_PAIR_SEEDS);
+        let mut checks = 0usize;
+        for i in 0..pool_len {
+            if seed_pool_set.is_some_and(|pool| !pool.contains(index.eligible[i])) {
+                continue;
+            }
+            for j in (i + 1)..pool_len {
+                if checks >= MAX_FALLBACK_COMBO_CHECKS {
+                    return Ok(None);
+                }
+                checks += 1;
+                let cand = build_selected_from_priority(
+                    vec![index.eligible[i].to_owned(), index.eligible[j].to_owned()],
+                    scores,
+                );
+                if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+                    return Ok(Some(out));
+                }
+            }
+        }
+    }
+    Ok(None)
 }

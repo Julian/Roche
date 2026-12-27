@@ -1,29 +1,36 @@
 package com.grayvines.roche.ui.ranking
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -38,47 +45,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.grayvines.roche.core.formatInlineMathAnnotated
-import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
-import com.grayvines.roche.data.catalog.ProvisionalFocusRank
+import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.ranking.RankClusterCandidate
-import com.grayvines.roche.ui.components.HeaderActionButton
-import com.grayvines.roche.ui.components.RocheButtonStyle
-import com.grayvines.roche.ui.components.RocheModalBottomSheet
-import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.dashedRoundBorder
-import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RocheCornerRadius
-import com.grayvines.roche.ui.theme.RocheShapes
-import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import com.grayvines.roche.ui.components.RocheVerticalRevealVisibility
+import com.grayvines.roche.ui.components.rememberLastNonNull
 import kotlinx.coroutines.flow.StateFlow
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun RankSessionOverlayHost(
     sessionFlow: StateFlow<ActiveRankSessionUiState?>,
@@ -86,50 +73,160 @@ internal fun RankSessionOverlayHost(
     onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
     val activeSession by sessionFlow.collectAsStateWithLifecycle()
-    val currentSession = activeSession
-    if (currentSession != null) {
-        FocusedRankBottomSheet(
-            session = currentSession,
-            onAction = onAction,
+    val retainedSession = rememberLastNonNull(activeSession)
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = activeSession != null,
+        enter =
+            fadeIn(animationSpec = motion.defaultEffectsSpec()) +
+                slideInVertically(
+                    animationSpec = motion.defaultSpatialSpec(),
+                    initialOffsetY = { it / 16 },
+                ),
+        exit =
+            fadeOut(animationSpec = motion.fastEffectsSpec()) +
+                slideOutVertically(
+                    animationSpec = motion.fastSpatialSpec(),
+                    targetOffsetY = { it / 20 },
+                ),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val currentSession = activeSession ?: retainedSession
+        if (currentSession != null) {
+            FocusedRankScreen(
+                session = currentSession,
+                onAction = onAction,
+                onPlayMusicDraw = onPlayMusicDraw,
+                isInteractive = activeSession != null,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun FocusedRankScreen(
+    session: ActiveRankSessionUiState,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
+    isInteractive: Boolean = true,
+) {
+    val guardedAction: (RankSessionAction) -> Unit = { action ->
+        if (isInteractive) onAction(action)
+    }
+    BackHandler(enabled = isInteractive) { handleRankScreenBack(session, guardedAction) }
+    RankStudioBackdrop(
+        isPriorityScope = session.scopeCollectionId != null,
+        modifier = Modifier.fillMaxSize().rankStudioOverlayIsolation(),
+    ) {
+        RankStudioPhaseContent(
+            session = session,
+            isInteractive = isInteractive,
+            onAction = guardedAction,
             onPlayMusicDraw = onPlayMusicDraw,
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun handleRankScreenBack(
+    session: ActiveRankSessionUiState,
+    onAction: (RankSessionAction) -> Unit,
+) {
+    if (session.settlement != null) {
+        onAction(RankSessionAction.Close)
+    } else {
+        dispatchDonePlacingAction(session, onAction)
+    }
+}
+
+private fun Modifier.rankStudioOverlayIsolation(): Modifier = semantics {
+    isTraversalGroup = true
+}
+    .pointerInput(Unit) {}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RankStudioPhaseContent(
+    session: ActiveRankSessionUiState,
+    isInteractive: Boolean,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit,
+) {
+    val motion = MaterialTheme.motionScheme
+    val retainedActive = rememberLastNonNull(session.takeIf { it.settlement == null })
+    val retainedSettlement = rememberLastNonNull(session.settlement)
+    AnimatedContent(
+        targetState = session.settlement != null,
+        transitionSpec = {
+            fadeIn(animationSpec = motion.defaultEffectsSpec()) togetherWith
+                fadeOut(animationSpec = motion.fastEffectsSpec())
+        },
+        label = "rank_studio_phase",
+    ) { isSettled ->
+        if (isSettled) {
+            RankSettledPhaseSlot(
+                session = session,
+                retainedSettlement = retainedSettlement,
+                isInteractive = isInteractive,
+                onAction = onAction,
+            )
+        } else {
+            RankActivePhaseSlot(
+                session = session,
+                retainedActive = retainedActive,
+                isInteractive = isInteractive,
+                onAction = onAction,
+                onPlayMusicDraw = onPlayMusicDraw,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankSettledPhaseSlot(
+    session: ActiveRankSessionUiState,
+    retainedSettlement: RankSettlementSummary?,
+    isInteractive: Boolean,
+    onAction: (RankSessionAction) -> Unit,
+) {
+    val settlement = session.settlement ?: retainedSettlement ?: return
+    val enabled = isInteractive && session.settlement != null
+    RankSettlementSheetBody(
+        session = session,
+        settlement = settlement,
+        onAction = { action -> if (enabled) onAction(action) },
+    )
+}
+
+@Composable
+private fun RankActivePhaseSlot(
+    session: ActiveRankSessionUiState,
+    retainedActive: ActiveRankSessionUiState?,
+    isInteractive: Boolean,
+    onAction: (RankSessionAction) -> Unit,
+    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit,
+) {
+    val boardSession = if (session.settlement == null) session else retainedActive ?: session
+    val enabled = isInteractive && session.settlement == null
+    ActiveClusterRankBody(
+        session = boardSession,
+        onAction = { action -> if (enabled) onAction(action) },
+        onPlayMusicDraw = { snap -> if (enabled) onPlayMusicDraw(snap) },
+        applySystemBarInsets = true,
+    )
+}
+
 @Composable
 internal fun FocusedRankBottomSheet(
     session: ActiveRankSessionUiState,
     onAction: (RankSessionAction) -> Unit,
     onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
-    val sheetState =
-        rememberBottomSheetState(
-            initialValue = SheetValue.Hidden,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        )
-    val settlement = session.settlement
-
-    RocheModalBottomSheet(
-        onDismissRequest = { onAction(RankSessionAction.Close) },
-        sheetState = sheetState,
-        sheetGesturesEnabled = settlement != null,
-        dragHandle = settlement?.let { { BottomSheetDefaults.DragHandle() } },
-    ) {
-        if (settlement != null) {
-            RankSettlementSheetBody(
-                session = session,
-                settlement = settlement,
-                onAction = onAction,
-            )
-        } else {
-            ActiveClusterRankBody(
-                session = session,
-                onAction = onAction,
-                onPlayMusicDraw = onPlayMusicDraw,
-            )
-        }
-    }
+    FocusedRankScreen(
+        session = session,
+        onAction = onAction,
+        onPlayMusicDraw = onPlayMusicDraw,
+    )
 }
 
 private fun rankBoardStateSaver(
@@ -181,6 +278,7 @@ internal fun ActiveClusterRankBody(
     session: ActiveRankSessionUiState,
     onAction: (RankSessionAction) -> Unit,
     onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
+    applySystemBarInsets: Boolean = false,
 ) {
     val (clusterKey, boardState) = rememberRankBoardState(session)
     var board by boardState
@@ -192,18 +290,27 @@ internal fun ActiveClusterRankBody(
         applyBoardChangeWithSizeSync(session, board, next, { b -> board = b }, onAction)
     }
     val dragController = rememberRankDragController(board = board, onCommitBoard = commitBoard)
+    val isDragging = dragController.activeDrag != null
     LaunchedEffect(session.roundIndex, session.skipCount, clusterKey) {
         dragController.resetForBoard(board)
         scrollState.scrollTo(0)
+    }
+    // Defer metadata refreshes until any active drag finishes so card heights never shift mid-drag.
+    LaunchedEffect(session.cluster, isDragging) {
+        if (!isDragging) {
+            board = board.refreshCandidates(session.cluster)
+        }
     }
     LaunchedEffect(board) { dragController.pruneStaleBounds(board) }
 
     ActiveClusterRankScaffold(
         session = session,
+        clusterKey = clusterKey,
         board = board,
         scrollState = scrollState,
         dragController = dragController,
         visibleNotice = session.inlineNotice,
+        applySystemBarInsets = applySystemBarInsets,
         onDismissNotice = { onAction(RankSessionAction.DismissInlineNotice) },
         onBoardChange = { next ->
             dragController.clearActiveDrag()
@@ -256,10 +363,12 @@ private fun rememberRankBoardState(
 @Composable
 private fun ActiveClusterRankScaffold(
     session: ActiveRankSessionUiState,
+    clusterKey: List<String>,
     board: RankBoardState,
     scrollState: ScrollState,
     dragController: RankBoardDragController,
     visibleNotice: String?,
+    applySystemBarInsets: Boolean,
     onDismissNotice: () -> Unit,
     onBoardChange: (RankBoardState) -> Unit,
     onSelectClusterSize: (Int) -> Unit,
@@ -267,17 +376,23 @@ private fun ActiveClusterRankScaffold(
     onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit,
     onAction: (RankSessionAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("focused_rank_sheet")) {
+    val retainedNotice = rememberLastNonNull(visibleNotice)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().testTag("focused_rank_sheet")) {
         val isWide = maxWidth >= RANK_WIDE_BREAKPOINT
-        val hPad = if (isWide) 20.dp else 16.dp
-        Column(modifier = Modifier.fillMaxWidth()) {
-            ClusterRankHeader(session, session.provisionalRank, hPad) {
-                dispatchDonePlacingAction(session, onAction)
-            }
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
+        val compactHeight = maxHeight < COMPACT_VIEWPORT_HEIGHT
+        val hPad = if (isWide) 24.dp else 16.dp
+        Column(modifier = Modifier.fillMaxSize()) {
+            RankStudioHeader(
+                session = session,
+                provisionalRank = session.provisionalRank,
+                horizontalPad = hPad,
+                compactHeader = compactHeight,
+                applyStatusBarInset = applySystemBarInsets,
+                onDonePlacing = { dispatchDonePlacingAction(session, onAction) },
+            )
             ClusterRankBoardScrollArea(
                 session = session,
+                clusterKey = clusterKey,
                 board = board,
                 scrollState = scrollState,
                 dragController = dragController,
@@ -288,22 +403,30 @@ private fun ActiveClusterRankScaffold(
                 onPlayCandidate = { candidate ->
                     candidate.musicLaunchSnapshot?.let(onPlayMusicDraw)
                 },
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            if (visibleNotice != null) {
-                key(session.inlineNoticeSequence) {
-                    RankInlineNoticeBanner(
-                        message = visibleNotice,
-                        horizontalPad = hPad,
-                        onDismiss = onDismissNotice,
-                    )
+            RocheVerticalRevealVisibility(
+                visible = visibleNotice != null,
+                edge = Alignment.Bottom,
+            ) {
+                val message = visibleNotice ?: retainedNotice
+                if (message != null) {
+                    key(session.inlineNoticeSequence) {
+                        RankInlineNoticeBanner(
+                            message = message,
+                            horizontalPad = hPad,
+                            onDismiss = onDismissNotice,
+                        )
+                    }
                 }
             }
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
-            ClusterRankFooter(
+            RankStudioBottomDock(
                 board = board,
                 canUndo = session.history.isNotEmpty(),
+                isSubmitting = session.isSubmitting,
+                expectedRoundIndex = session.roundIndex,
                 horizontalPad = hPad,
+                applyNavBarInset = applySystemBarInsets,
                 onToggleTieAll = onToggleTieAll,
                 onAction = onAction,
             )
@@ -311,49 +434,40 @@ private fun ActiveClusterRankScaffold(
     }
 }
 
-@Composable
-private fun RankInlineNoticeBanner(
-    message: String,
-    horizontalPad: Dp,
-    onDismiss: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(colors.accentEcru.copy(alpha = 0.10f))
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "Dismiss notice",
-                    onClick = onDismiss,
-                )
-                .semantics { liveRegion = LiveRegionMode.Polite }
-                .padding(horizontal = horizontalPad, vertical = 9.dp)
-                .testTag("rank_inline_notice"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = message,
-            color = colors.textPrimary,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "OK",
-            color = colors.accentBlue,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
+private fun resolveCardDensity(boardSize: Int, stageHeight: Dp): RankCardDensity =
+    when {
+        boardSize == EpRankingEngine.MIN_K && stageHeight >= HERO_DUEL_MIN_STAGE_HEIGHT ->
+            RankCardDensity.HERO_DUEL
+        boardSize == SHOWCASE_CARD_COUNT && stageHeight >= SHOWCASE_MIN_STAGE_HEIGHT ->
+            RankCardDensity.SHOWCASE
+        else -> RankCardDensity.STACK
     }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun rememberBoardEntranceProgress(
+    roundIndex: Int,
+    skipCount: Int,
+    clusterKey: List<String>,
+): () -> Float {
+    val transitionKey = Triple(roundIndex, skipCount, clusterKey)
+    val boardEntrance = remember { Animatable(1f) }
+    val motion = MaterialTheme.motionScheme
+    LaunchedEffect(transitionKey) {
+        if (roundIndex > 0 || skipCount > 0) {
+            boardEntrance.snapTo(0f)
+            boardEntrance.animateTo(1f, animationSpec = motion.fastSpatialSpec())
+        } else {
+            boardEntrance.snapTo(1f)
+        }
+    }
+    return { boardEntrance.value }
 }
 
 @Composable
 private fun ClusterRankBoardScrollArea(
     session: ActiveRankSessionUiState,
+    clusterKey: List<String>,
     board: RankBoardState,
     scrollState: ScrollState,
     dragController: RankBoardDragController,
@@ -372,50 +486,155 @@ private fun ClusterRankBoardScrollArea(
                 scrollState.maxValue == 0 || scrollState.maxValue == Int.MAX_VALUE
             }
         }
+    val entranceProgressProvider =
+        rememberBoardEntranceProgress(session.roundIndex, session.skipCount, clusterKey)
     RankBoardEdgeAutoScroller(
         scrollState = scrollState,
         viewportBoundsInRoot = { viewportBoundsInRoot },
         dragController = dragController,
     )
+    BoxWithConstraints(
+        modifier =
+            modifier.onGloballyPositioned { coords ->
+                val top = coords.positionInRoot().y
+                viewportBoundsInRoot = top to top + coords.size.height
+            }
+    ) {
+        val stageHeight = maxHeight
+        val cardDensity = resolveCardDensity(board.size, stageHeight)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier =
+                Modifier.fillMaxSize()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                    )
+                    .verticalScroll(scrollState, enabled = dragController.activeDrag == null),
+        ) {
+            ClusterRankStageContent(
+                session = session,
+                board = board,
+                maxSelectableK = maxSelectableK,
+                stageHeight = stageHeight,
+                cardDensity = cardDensity,
+                isWide = isWide,
+                horizontalPad = horizontalPad,
+                allowDirectCardDrag = allowDirectCardDrag,
+                entranceProgressProvider = entranceProgressProvider,
+                dragController = dragController,
+                onBoardChange = onBoardChange,
+                onSelectClusterSize = onSelectClusterSize,
+                onPlayCandidate = onPlayCandidate,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClusterRankStageContent(
+    session: ActiveRankSessionUiState,
+    board: RankBoardState,
+    maxSelectableK: Int,
+    stageHeight: Dp,
+    cardDensity: RankCardDensity,
+    isWide: Boolean,
+    horizontalPad: Dp,
+    allowDirectCardDrag: Boolean,
+    entranceProgressProvider: () -> Float,
+    dragController: RankBoardDragController,
+    onBoardChange: (RankBoardState) -> Unit,
+    onSelectClusterSize: (Int) -> Unit,
+    onPlayCandidate: (RankClusterCandidate) -> Unit,
+) {
+    val topCenterBoost =
+        when (cardDensity) {
+            RankCardDensity.HERO_DUEL -> if (stageHeight >= SPACIOUS_STAGE_HEIGHT) 28.dp else 10.dp
+            RankCardDensity.SHOWCASE -> if (stageHeight >= SPACIOUS_STAGE_HEIGHT) 16.dp else 4.dp
+            RankCardDensity.STACK -> 0.dp
+        }
+    val slideOffsetPx = with(LocalDensity.current) { BOARD_ENTRANCE_SLIDE_DP.toPx() }
     Column(
         modifier =
-            modifier
+            Modifier.widthIn(max = RANK_STUDIO_MAX_CONTENT_WIDTH)
                 .fillMaxWidth()
-                .onGloballyPositioned { coords ->
-                    val top = coords.positionInRoot().y
-                    viewportBoundsInRoot = top to top + coords.size.height
-                }
-                .verticalScroll(scrollState, enabled = dragController.activeDrag == null)
-                .padding(horizontal = horizontalPad, vertical = 14.dp),
+                .heightIn(min = stageHeight)
+                .padding(horizontal = horizontalPad, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ClusterRankHint(canExclude = board.size > EpRankingEngine.MIN_K)
+        ClusterRankStageControls(
+            session = session,
+            board = board,
+            maxSelectableK = maxSelectableK,
+            isHeroDuel = cardDensity == RankCardDensity.HERO_DUEL,
+            allowDirectCardDrag = allowDirectCardDrag,
+            onSelectClusterSize = onSelectClusterSize,
+        )
+        if (topCenterBoost > 0.dp) {
+            Spacer(modifier = Modifier.height(topCenterBoost))
+        }
+        Box(
+            modifier =
+                Modifier.fillMaxWidth().graphicsLayer {
+                    val progress = entranceProgressProvider().coerceIn(0f, 1f)
+                    alpha = ENTRANCE_MIN_ALPHA + (1f - ENTRANCE_MIN_ALPHA) * progress
+                    translationY = (1f - progress) * slideOffsetPx
+                }
+        ) {
+            DraggableRankBoard(
+                board = board,
+                focusEntryId = session.focusEntryId,
+                isWide = isWide,
+                allowDirectCardDrag = allowDirectCardDrag,
+                dragController = dragController,
+                onBoardChange = onBoardChange,
+                density = cardDensity,
+                enrichingEntryIds = session.enrichingEntryIds,
+                onPlayCandidate = onPlayCandidate,
+            )
+        }
+        RocheVerticalRevealVisibility(visible = board.excluded.isNotEmpty()) {
+            if (board.excluded.isNotEmpty()) {
+                ExcludedCandidatesTray(
+                    excluded = board.excluded,
+                    manualExcludedIds = board.manuallyExcludedIds,
+                    onRestore = { id -> onBoardChange(board.restore(id)) },
+                    onRestoreAll = { onBoardChange(board.restoreAll()) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClusterRankStageControls(
+    session: ActiveRankSessionUiState,
+    board: RankBoardState,
+    maxSelectableK: Int,
+    isHeroDuel: Boolean,
+    allowDirectCardDrag: Boolean,
+    onSelectClusterSize: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         if (maxSelectableK > EpRankingEngine.MIN_K) {
             ClusterSizeSelectorRow(
                 activeSize =
-                    session.targetClusterSize.coerceIn(EpRankingEngine.MIN_K, maxSelectableK),
+                    session.targetClusterSize.coerceIn(
+                        EpRankingEngine.MIN_K,
+                        maxSelectableK,
+                    ),
                 maxSelectableK = maxSelectableK,
                 board = board,
                 onSelectSize = onSelectClusterSize,
             )
         }
-        DraggableRankBoard(
-            board = board,
-            focusEntryId = session.focusEntryId,
-            isWide = isWide,
+        ClusterRankHint(
+            canExclude = board.size > EpRankingEngine.MIN_K,
+            isHeroDuel = isHeroDuel,
             allowDirectCardDrag = allowDirectCardDrag,
-            dragController = dragController,
-            onBoardChange = onBoardChange,
-            onPlayCandidate = onPlayCandidate,
         )
-        if (board.excluded.isNotEmpty()) {
-            ExcludedCandidatesTray(
-                excluded = board.excluded,
-                manualExcludedIds = board.manuallyExcludedIds,
-                onRestore = { id -> onBoardChange(board.restore(id)) },
-                onRestoreAll = { onBoardChange(board.restoreAll()) },
-            )
-        }
     }
 }
 
@@ -516,11 +735,15 @@ private fun applyClusterSizeSelection(
     onAction: (RankSessionAction) -> Unit,
 ) {
     val maxSelectableK = session.maxSelectableClusterSize()
-    val needsReload =
+    val needsGrowReload =
         targetK > board.totalCandidateCount &&
             targetK > session.loadedMaxK &&
             targetK <= maxSelectableK
-    if (needsReload) {
+    val resizeExposesSkipped =
+        !needsGrowReload &&
+            targetK != board.size &&
+            wouldResizeExposeSkippedCluster(board, targetK, session)
+    if (needsGrowReload || resizeExposesSkipped) {
         onAction(
             RankSessionAction.SetClusterSize(
                 clusterSize = targetK,
@@ -534,534 +757,26 @@ private fun applyClusterSizeSelection(
     }
 }
 
-internal fun clusterSizeCountNote(
-    comparingCount: Int,
-    totalLoadedCount: Int,
-    activeSize: Int,
-    manualExcludedCount: Int,
-): String {
-    val denominator =
-        maxOf(comparingCount + manualExcludedCount, minOf(activeSize, totalLoadedCount))
-    return when {
-        comparingCount >= totalLoadedCount -> "$comparingCount items"
-        manualExcludedCount > 0 -> "$comparingCount of $denominator ($manualExcludedCount excluded)"
-        else -> "$comparingCount of $totalLoadedCount shown"
-    }
-}
-
-@Composable
-private fun ClusterSizeSelectorRow(
-    activeSize: Int,
-    maxSelectableK: Int,
+private fun wouldResizeExposeSkippedCluster(
     board: RankBoardState,
-    onSelectSize: (Int) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val countNote =
-        clusterSizeCountNote(
-            comparingCount = board.size,
-            totalLoadedCount = board.totalCandidateCount,
-            activeSize = activeSize,
-            manualExcludedCount = board.manuallyExcludedIds.size,
-        )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().testTag("rank_size_selector"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "COMPARE",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                letterSpacing = 0.7.sp,
-                modifier = Modifier.padding(end = 4.dp),
-            )
-            for (k in EpRankingEngine.MIN_K..maxSelectableK) {
-                ClusterSizeOptionPill(
-                    sizeOption = k,
-                    isActive = k == activeSize,
-                    onClick = { onSelectSize(k) },
-                )
-            }
-        }
-        Text(
-            text = countNote,
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun ClusterSizeOptionPill(
-    sizeOption: Int,
-    isActive: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
-    val bg = if (isActive) colors.accentBlue.copy(alpha = 0.16f) else colors.background
-    val borderColor = if (isActive) colors.accentBlue else colors.border
-    val fg = if (isActive) colors.accentBlue else colors.textSecondary
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    selected = isActive
-                    contentDescription = "Compare $sizeOption items"
-                }
-                .testTag("rank_size_$sizeOption"),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.size(width = 34.dp, height = 28.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(1.dp, borderColor, shape),
-        ) {
-            Text(
-                text = sizeOption.toString(),
-                color = fg,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-    }
-}
-
-@Composable
-private fun ExcludedCandidatesTray(
-    excluded: List<RankClusterCandidate>,
-    manualExcludedIds: Set<String>,
-    onRestore: (String) -> Unit,
-    onRestoreAll: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Card
-    val manualCount = excluded.count { it.entryId in manualExcludedIds }
-    val headingText =
-        when {
-            manualCount == 0 -> "SET ASIDE AT THIS SIZE (${excluded.size})"
-            manualCount == excluded.size -> "EXCLUDED FROM COMPARISON (${excluded.size})"
-            else -> "LEFT OUT OF COMPARISON (${excluded.size})"
-        }
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(shape)
-                .background(colors.background)
-                .dashedRoundBorder(colors.border, RocheCornerRadius.Card)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("rank_excluded_tray"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        ExcludedTrayHeader(
-            headingText = headingText,
-            showRestoreAll = excluded.size > 1,
-            onRestoreAll = onRestoreAll,
-        )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            for (candidate in excluded) {
-                ExcludedCandidateChip(
-                    candidate = candidate,
-                    isManualExcluded = candidate.entryId in manualExcludedIds,
-                    onClick = { onRestore(candidate.entryId) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExcludedTrayHeader(
-    headingText: String,
-    showRestoreAll: Boolean,
-    onRestoreAll: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = headingText,
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            letterSpacing = 0.7.sp,
-        )
-        if (showRestoreAll) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    Modifier.minimumInteractiveComponentSize()
-                        .clip(RocheShapes.Small)
-                        .clickable(onClick = onRestoreAll)
-                        .semantics { role = Role.Button }
-                        .testTag("rank_restore_all_btn"),
-            ) {
-                Text(
-                    text = "Restore all",
-                    color = colors.accentBlue,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExcludedCandidateChip(
-    candidate: RankClusterCandidate,
-    isManualExcluded: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val chipShape = RocheShapes.Control
-    val borderMod =
-        if (isManualExcluded) {
-            Modifier.dashedRoundBorder(
-                colors.accentEcru.copy(alpha = 0.65f),
-                RocheCornerRadius.Control,
-            )
-        } else {
-            Modifier.border(1.dp, colors.border, chipShape)
-        }
-    val deArrow = rememberDeArrowUi(candidate.url, candidate.title, null)
-    val cleanTitle =
-        remember(deArrow.displayTitle) { stripInlineMathDelimiters(deArrow.displayTitle) }
-    val formattedTitle =
-        remember(deArrow.displayTitle) { formatInlineMathAnnotated(deArrow.displayTitle) }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.minimumInteractiveComponentSize()
-                .clip(chipShape)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Restore $cleanTitle"
-                }
-                .testTag("rank_restore_${candidate.entryId}"),
-    ) {
-        Row(
-            modifier =
-                Modifier.clip(chipShape)
-                    .background(colors.surface)
-                    .then(borderMod)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "+",
-                color = colors.accentBlue,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-            Text(
-                text = formattedTitle,
-                color = colors.textPrimary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-    }
-}
-
-internal fun rankHeaderActionLabel(session: ActiveRankSessionUiState): String =
-    if (session.focusEntryId != null && session.roundIndex > 0) "Stop Placing" else "Done"
-
-internal fun rankRoundKickerLabel(session: ActiveRankSessionUiState): String =
-    "Round ${session.roundIndex + 1}"
-
-internal fun provisionalRankSummaryText(provisional: ProvisionalFocusRank): String =
-    if (provisional.comparedCount < provisional.totalCount) {
-        "~#${provisional.rank} of ${provisional.comparedCount} ranked"
-    } else {
-        "~#${provisional.rank} of ${provisional.totalCount}"
-    }
-
-internal fun provisionalRankAccessibilityText(provisional: ProvisionalFocusRank): String {
-    val scopePart =
-        if (provisional.comparedCount < provisional.totalCount) {
-            "${provisional.comparedCount} ranked"
-        } else {
-            "${provisional.totalCount}"
-        }
-    val tierPart = provisional.tier?.let { ", Tier $it" }.orEmpty()
-    return "Provisional rank about ${provisional.rank} of $scopePart$tierPart"
-}
-
-@Composable
-private fun ClusterRankHeader(
+    targetK: Int,
     session: ActiveRankSessionUiState,
-    provisionalRank: ProvisionalFocusRank?,
-    horizontalPad: Dp,
-    onDonePlacing: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val heading =
-        if (session.scopeCollectionId != null) {
-            "Order next up to later"
-        } else {
-            "Order best to worst"
-        }
-    val doneLabel = rankHeaderActionLabel(session)
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .padding(start = horizontalPad, end = horizontalPad, top = 16.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ClusterRankKickerRow(session = session)
-            Text(
-                text = heading,
-                color = colors.textPrimary,
-                fontFamily = currentHeadlineFontFamily(),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Normal,
-            )
-            if (provisionalRank != null) {
-                ProvisionalRankBadgeRow(provisional = provisionalRank)
-            }
-        }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.minimumInteractiveComponentSize()
-                    .clip(RocheShapes.Control)
-                    .clickable(onClick = onDonePlacing)
-                    .semantics { role = Role.Button }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("rank_done_placing_btn"),
-        ) {
-            Text(
-                text = doneLabel,
-                color =
-                    if (session.focusEntryId != null && session.roundIndex > 0) {
-                        colors.accentBlue
-                    } else {
-                        colors.textSecondary
-                    },
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProvisionalRankBadgeRow(provisional: ProvisionalFocusRank) {
-    val colors = LocalRocheColors.current
-    val accessibilityLabel = remember(provisional) { provisionalRankAccessibilityText(provisional) }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier =
-            Modifier.semantics(mergeDescendants = true) { contentDescription = accessibilityLabel }
-                .testTag("rank_provisional_badge"),
-    ) {
-        Text(
-            text = provisionalRankSummaryText(provisional),
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
-        )
-        if (provisional.tier != null) {
-            TierBadgePill(tier = provisional.tier)
-        }
-    }
-}
-
-@Composable
-private fun ClusterRankKickerRow(session: ActiveRankSessionUiState) {
-    val colors = LocalRocheColors.current
-    val cleanTitle =
-        remember(session.collectionTitle) { stripInlineMathDelimiters(session.collectionTitle) }
-    val kicker =
-        if (session.scopeCollectionId != null) {
-            "PRIORITIZE · ${cleanTitle.uppercase()}"
-        } else {
-            cleanTitle.uppercase()
-        }
-    val roundLabel = rankRoundKickerLabel(session)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = kicker,
-            color = colors.accentVerdigris,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
-            letterSpacing = 0.8.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Box(
-            modifier =
-                Modifier.clip(RocheShapes.Pill)
-                    .background(colors.background.copy(alpha = 0.6f))
-                    .border(1.dp, colors.border.copy(alpha = 0.65f), RocheShapes.Pill)
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = roundLabel,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ClusterRankHint(canExclude: Boolean) {
-    val colors = LocalRocheColors.current
-    val hintText =
-        if (canExclude) {
-            "Drag cards to reorder — drop onto another card to tie, or tap × to exclude."
-        } else {
-            "Drag cards to reorder — drop onto another card to tie."
-        }
-    Text(
-        text = hintText,
-        color = colors.textMuted,
-        fontSize = 12.5.sp,
-    )
-}
-
-@Composable
-private fun ClusterRankFooter(
-    board: RankBoardState,
-    canUndo: Boolean,
-    horizontalPad: Dp,
-    onToggleTieAll: () -> Unit,
-    onAction: (RankSessionAction) -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .padding(start = horizontalPad, end = horizontalPad, top = 12.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RankTieAllButton(active = board.isAllTied, onClick = onToggleTieAll)
-            if (canUndo) {
-                HeaderActionButton(
-                    label = "Undo",
-                    horizontalPadding = 10.dp,
-                    onClick = { onAction(RankSessionAction.UndoLastRound) },
-                    modifier = Modifier.testTag("rank_undo_btn"),
-                )
-            }
-            HeaderActionButton(
-                label = "Skip",
-                horizontalPadding = 10.dp,
-                onClick = {
-                    onAction(
-                        RankSessionAction.SkipCluster(
-                            activeEntryIds = board.rows().map { it.candidate.entryId },
-                            manualExcludedIds = board.manuallyExcludedIds,
-                        )
-                    )
-                },
-                modifier = Modifier.testTag("rank_skip_btn"),
-            )
-        }
-        HeaderActionButton(
-            label = "Submit",
-            style = RocheButtonStyle.PRIMARY,
-            horizontalPadding = 14.dp,
-            onClick = {
-                onAction(
-                    RankSessionAction.SubmitCluster(
-                        ordering = board.toOrderingGroups(),
-                        excludedEntryIds = board.manuallyExcludedIds,
-                    )
-                )
-            },
-            modifier = Modifier.testTag("rank_submit_btn"),
-        )
-    }
-}
-
-@Composable
-private fun RankTieAllButton(active: Boolean, onClick: () -> Unit) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
-    val bg = if (active) colors.accentEcru.copy(alpha = 0.16f) else Color.Transparent
-    val border = if (active) colors.accentEcru.copy(alpha = 0.65f) else colors.border
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.minimumInteractiveComponentSize()
-                .clip(shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .semantics {
-                    selected = active
-                    contentDescription = if (active) "Untie all items" else "Tie all items"
-                    stateDescription = if (active) "Active" else "Off"
-                }
-                .testTag("rank_tie_all_btn"),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.heightIn(min = 36.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(1.dp, border, shape)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            Text(
-                text = "= Tie",
-                color = if (active) colors.accentEcru else colors.textSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-    }
+): Boolean {
+    if (session.skippedClusters.isEmpty()) return false
+    val resized = board.resizeTo(targetK, session.focusEntryId)
+    val activeIds = resized.rows().map { it.candidate.entryId }
+    return isClusterSkipped(activeIds, session.skippedClusters)
 }
 
 private const val MIN_SAVED_BOARD_SLOTS = 3
+private const val SHOWCASE_CARD_COUNT = 3
+private const val ENTRANCE_MIN_ALPHA = 0.25f
+private val BOARD_ENTRANCE_SLIDE_DP = 10.dp
 private val RANK_WIDE_BREAKPOINT = 600.dp
+private val COMPACT_VIEWPORT_HEIGHT = 520.dp
+private val HERO_DUEL_MIN_STAGE_HEIGHT = 380.dp
+private val SHOWCASE_MIN_STAGE_HEIGHT = 420.dp
+private val SPACIOUS_STAGE_HEIGHT = 560.dp
 private const val AUTO_SCROLL_EDGE_DP = 52f
 private const val AUTO_SCROLL_MAX_DP_PER_SEC = 360f
 private const val MAX_AUTO_SCROLL_DT_SEC = 0.05f

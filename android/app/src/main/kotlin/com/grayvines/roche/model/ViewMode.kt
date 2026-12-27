@@ -5,6 +5,7 @@ import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 
@@ -99,8 +100,6 @@ private const val LEGACY_GALLERY_WIRE = "gallery"
 private const val DEFAULT_DIARY_SCOPE_SUFFIX = "default"
 private val FAVICON_PATH_MARKERS =
     listOf("favicon", "apple-touch-icon", "safari-pinned-tab", "mstile-")
-private val FAVICON_SERVICE_HOSTS =
-    listOf("icons.duckduckgo.com", "google.com/s2/favicons", ".gstatic.com/faviconv2")
 
 internal fun listViewModeScopeKey(collectionId: String, kind: EntryKind? = null): String {
     val cleanId = collectionId.trim()
@@ -591,16 +590,24 @@ internal fun resolveFeedsDefaultViewConfig(feedType: FeedType?): ViewModeConfig 
     }
 
 internal fun isLikelySmallFaviconUrl(url: String): Boolean {
-    val lower = url.trim().lowercase(Locale.ROOT)
-    val rawPath = lower.substringBefore('#').substringBefore('?')
+    if (isNonThumbnailUrl(url)) return true
+    val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+    val lowerHost = parsed.host?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
+    val rawPath = parsed.rawPath.orEmpty().lowercase(Locale.ROOT)
     val decodedPath = runCatching {
         URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8")
     }
         .getOrDefault(rawPath)
         .lowercase(Locale.ROOT)
-    return isNonThumbnailUrl(url) ||
-        FAVICON_PATH_MARKERS.any { marker -> marker in rawPath || marker in decodedPath } ||
-        FAVICON_SERVICE_HOSTS.any { host -> host in lower }
+    val isFaviconProxy =
+        lowerHost == "icons.duckduckgo.com" ||
+            lowerHost.endsWith(".icons.duckduckgo.com") ||
+            (lowerHost == "google.com" || lowerHost.endsWith(".google.com")) &&
+                decodedPath.startsWith("/s2/favicons") ||
+            (lowerHost == "gstatic.com" || lowerHost.endsWith(".gstatic.com")) &&
+                "/faviconv2" in decodedPath
+    return isFaviconProxy ||
+        FAVICON_PATH_MARKERS.any { marker -> marker in rawPath || marker in decodedPath }
 }
 
 internal fun resolveFeedFullCoverUrl(feed: FeedItem): String? {

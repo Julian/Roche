@@ -337,7 +337,7 @@ export type DiaryPagePayload = { entries: Array<ConsumptionLogView>, total_for_f
 
 export type QueuesPayload = { in_progress: Array<InProgressRow>, queues: Array<RankedCollectionView>, total_items: number, artist_links: { [key in string]: string }, reader_item_ids: Array<string>, subscribed_feed_ids: Array<string>, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, entry_durations: { [key in string]: number }, entry_feed_titles: { [key in string]: string }, };
 
-export type RankSessionPayload = { collection: CollectionSummary, want: boolean, is_priority_scope: boolean, comparison_count: number, total_rows: number, compared_rows: number, round: number, skip: number, max_rounds: number, focus_id: string | null, focus_row: RankedEntryRow | null, focus_is_compared: boolean, focus_compared_rank: number | null, focus_compared_tier: TierLetter | null, cluster: Array<CatalogEntry>, priority_ids: Array<string>, artist_links: { [key in string]: string }, open_urls: { [key in string]: string }, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, covered: string, excluded: string, skip_covered: string, skip_notice: string | null, settled: boolean, focus_missing: boolean, };
+export type RankSessionPayload = { collection: CollectionSummary, want: boolean, is_priority_scope: boolean, comparison_count: number, total_rows: number, compared_rows: number, round: number, skip: number, max_rounds: number, focus_id: string | null, focus_row: RankedEntryRow | null, focus_is_compared: boolean, focus_compared_rank: number | null, focus_compared_tier: TierLetter | null, focus_neighbors: Array<RankedEntryRow>, cluster: Array<CatalogEntry>, priority_ids: Array<string>, artist_links: { [key in string]: string }, open_urls: { [key in string]: string }, title_html: { [key in string]: string }, title_plain: { [key in string]: string }, covered: string, skipped: string, excluded: string, skip_covered: string, skip_skipped: string, skip_notice: string | null, skip_exhausted: boolean, settled: boolean, settled_reason: string | null, focus_missing: boolean, pending_enrich_ids: Array<string>, };
 
 export type RankSubmitRequest = { ordering: Array<Array<string>>, want?: boolean, covered?: string | null, excluded?: string | null, round_excluded?: Array<string>, k?: number | null, };
 
@@ -359,7 +359,7 @@ export type EntryDetailRichQuery = { merge_preview?: string | null, };
 
 export type DiaryPageQuery = { year?: number | null, status?: string | null, kind?: string | null, page?: number | null, };
 
-export type RankSessionApiQuery = { want?: boolean, focus?: string | null, round?: number | null, skip?: number | null, max_rounds?: number | null, min_rounds?: number | null, done?: boolean, random?: number | null, covered?: string | null, excluded?: string | null, add_covered?: string | null, round_excluded?: string | null, active_ids?: string | null, k?: number | null, };
+export type RankSessionApiQuery = { want?: boolean, focus?: string | null, round?: number | null, skip?: number | null, max_rounds?: number | null, min_rounds?: number | null, done?: boolean, random?: number | null, covered?: string | null, skipped?: string | null, excluded?: string | null, add_covered?: string | null, add_skipped?: string | null, round_excluded?: string | null, active_ids?: string | null, k?: number | null, };
 
 export type TvDevice = { id: string, name: string, created_at: string, updated_at: string, };
 

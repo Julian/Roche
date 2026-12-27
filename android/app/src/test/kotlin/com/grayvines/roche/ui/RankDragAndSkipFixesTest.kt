@@ -243,11 +243,13 @@ class RankDragAndSkipFixesTest {
         }
         assertEquals(6, seenSubsets.toSet().size)
 
-        // Skip #6 wraps cleanly without repeating Skip #5's board.
+        // Skip #6 refuses to re-show any already-skipped subset and shows an inline notice.
         viewModel.dispatchRank(RankSessionAction.SkipCluster())
-        val wrapped = requireNotNull(viewModel.rankSessionState.first { it?.skipCount == 6 })
-        val wrappedIds = wrapped.cluster.map { it.entryId }.toSet()
-        assertNotEquals(seenSubsets.last(), wrappedIds)
+        val exhausted =
+            requireNotNull(viewModel.rankSessionState.first { it?.inlineNotice != null })
+        assertEquals(5, exhausted.skipCount)
+        assertEquals(seenSubsets.last(), exhausted.cluster.map { it.entryId }.toSet())
+        assertTrue(exhausted.inlineNotice!!.contains("unskipped", ignoreCase = true))
         uiJob.cancel()
     }
 

@@ -718,6 +718,7 @@ internal class BandedRankingEngine(
             url = entry.url,
             comparedCount = comparedCount,
             isCompared = isCompared,
+            kind = entry.kind,
         )
     }
 

@@ -390,6 +390,19 @@ internal constructor(
             hydrateRankCandidates(dao, winningIds, priorityIds, scores)
         }
 
+    internal suspend fun refreshRankCandidates(
+        candidates: List<RankClusterCandidate>
+    ): List<RankClusterCandidate> {
+        if (candidates.isEmpty()) return candidates
+        val winningIds = candidates.map { it.entryId }
+        val priorityIds = candidates.sortedBy { it.selectionPriority }.map { it.entryId }
+        val scores = candidates.associate {
+            it.entryId to EpRankingEngine.Score(mean = it.mean, variance = it.variance)
+        }
+        val refreshed = hydrateRankCandidates(winningIds, priorityIds, scores)
+        return refreshed.ifEmpty { candidates }
+    }
+
     suspend fun selectNextRankClusterWithReason(
         collectionIdOrSlug: String,
         focusEntryId: String? = null,

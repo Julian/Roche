@@ -440,6 +440,25 @@ internal constructor(
         forceRefresh: Boolean = false,
     ): Result<Boolean> = enrichCatalogEntryDetailed(entryId, forceRefresh).map { it.enriched }
 
+    internal suspend fun enrichCatalogEntriesBatch(
+        entryIds: List<String>
+    ): Result<Map<String, CatalogEnrichOutcome>> =
+        withContext(dispatchers.default) {
+            runSuspendCatching {
+                enrichCatalogEntriesBatchCore(
+                    dao = dao,
+                    settings = settings,
+                    syncManager = syncManager,
+                    serverApi = serverApi,
+                    publicWebFetcher = publicWebFetcher,
+                    mutationNotifier = mutationNotifier,
+                    writeLock = database.writeLock,
+                    cacheDir = cacheDir,
+                    entryIds = entryIds,
+                )
+            }
+        }
+
     suspend fun addUrlToWantToRead(
         inputUrl: String,
         titleOverride: String? = null,

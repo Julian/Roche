@@ -7,6 +7,7 @@ import {
   MAX_FOCUSED_CUSTOM_ROUNDS,
   MAX_K_DEFAULT,
   MIN_K,
+  type EntryKind,
   type TierLetter,
 } from '../api/types';
 
@@ -439,4 +440,52 @@ export function manualExcludedIds(state: RankBucketState): string[] {
     if (reason === 'manual') out.push(id);
   }
   return out;
+}
+
+function shortClusterToken(id: string): string {
+  return Array.from(id).slice(0, 8).join('');
+}
+
+export function isClusterInSkippedParam(ids: string[], skippedParam: string): boolean {
+  if (ids.length === 0 || !skippedParam.trim()) return false;
+  const uniqueTokens = new Set(ids.map(shortClusterToken).filter(Boolean));
+  if (uniqueTokens.size === 0) return false;
+  for (const part of skippedParam.split('|')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const set = new Set(trimmed.split('.').filter(Boolean));
+    if (set.size === uniqueTokens.size) {
+      let match = true;
+      for (const tok of uniqueTokens) {
+        if (!set.has(tok)) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+  }
+  return false;
+}
+
+const ENTRY_KIND_LABELS: Record<EntryKind, string> = {
+  article: 'Article',
+  paper: 'Paper',
+  book: 'Book',
+  movie: 'Movie',
+  tv: 'TV Show',
+  game: 'Game',
+  artist: 'Artist',
+  album: 'Album',
+  song: 'Song',
+  podcast: 'Podcast',
+  podcast_episode: 'Episode',
+  video: 'Video',
+  channel: 'Channel',
+  publication: 'Publication',
+  collection: 'List',
+};
+
+export function formatEntryKindLabel(kind: EntryKind): string {
+  return ENTRY_KIND_LABELS[kind] ?? kind;
 }

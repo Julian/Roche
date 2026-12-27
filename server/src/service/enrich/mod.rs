@@ -53,9 +53,11 @@ use crate::{
 
 const MAX_SUMMARY_CHARS: usize = 600;
 const MAX_ENRICH_ATTEMPT_CACHE: usize = 4_096;
-pub const MAX_CONCURRENT_ENRICH_TASKS: usize = 4;
+pub const MAX_CONCURRENT_ENRICH_TASKS: usize = 8;
 const ON_DEMAND_ENRICH_COOLDOWN: Duration = Duration::from_secs(60);
+const ON_DEMAND_PERMIT_WAIT: Duration = Duration::from_secs(2);
 const LAZY_PDF_REFLOW_COOLDOWN: Duration = Duration::from_secs(300);
+const RANKING_ENRICH_FAST_WAIT: Duration = Duration::from_millis(1_500);
 
 /// Bounded cooldown tracker for background and on-demand enrichment attempts.
 ///
@@ -165,6 +167,28 @@ impl ArtistEnricher {
         should_attempt.then_some(permit)
     }
 
+    /// Awaits a concurrency permit for up to `max_wait` and records `attempt_key` in the TTL
+    /// cache only after acquiring the permit. Avoids silently dropping burst on-demand requests
+    /// (such as a 5-card ranking cluster) when slots free up quickly.
+    pub async fn reserve_slot_bounded(
+        &self,
+        attempt_key: String,
+        now: Instant,
+        ttl: Duration,
+        max_wait: Duration,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if !ttl.is_zero() && self.attempt_cache.has_recent_attempt(&attempt_key, now, ttl) {
+            return None;
+        }
+        let permit = tokio::time::timeout(max_wait, Arc::clone(&self.semaphore).acquire_owned())
+            .await
+            .ok()?
+            .ok()?;
+        let should_attempt =
+            self.attempt_cache.should_attempt_and_mark(attempt_key, Instant::now(), ttl);
+        should_attempt.then_some(permit)
+    }
+
     #[cfg(test)]
     #[must_use]
     pub fn available_permits(&self) -> usize {
@@ -266,6 +290,183 @@ impl EnrichService<'_> {
         self.enrich_entry_with_options(id, true).await
     }
 
+    /// Returns `true` when an entry dealt into a ranking session lacks visual or identifying
+    /// metadata (artwork, artist summary, book/movie/tv/game cover, or paper/article metadata)
+    /// and is eligible for bounded on-demand enrichment.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn needs_ranking_enrichment(&self, entry: &CatalogEntry) -> bool {
+        let enricher = &self.service.artist_enricher;
+        let now = Instant::now();
+        let missing_thumb = !has_usable_artwork_url(entry.thumbnail_url.as_deref());
+        let missing_summary = entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
+        let is_user_edited =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&entry.metadata)).is_some();
+        match entry.kind {
+            EntryKind::Artist => {
+                let clean_title = entry.title.trim();
+                enricher.active_http_client().is_some()
+                    && !clean_title.is_empty()
+                    && !clean_title.eq_ignore_ascii_case("various artists")
+                    && (missing_thumb || missing_summary)
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|artist|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    )
+            }
+            EntryKind::Album => {
+                enricher.active_http_client().is_some()
+                    && album_entry_has_enrichment_source(entry)
+                    && missing_thumb
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|album|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    )
+            }
+            EntryKind::Movie | EntryKind::Tv | EntryKind::Game => {
+                enricher.active_http_client().is_some()
+                    && is_auto_media_art_eligible(entry)
+                    && missing_thumb
+                    && (!entry.title.trim().is_empty()
+                        || wikipedia::existing_wikipedia_slug(entry).is_some())
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|media_art|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    )
+            }
+            EntryKind::Book => {
+                let has_media_source = !entry.title.trim().is_empty()
+                    || entry
+                        .identifier("isbn")
+                        .is_some_and(|s| roche_core::document_meta::normalize_isbn(s).is_some())
+                    || wikipedia::existing_wikipedia_slug(entry).is_some();
+                let needs_art = enricher.active_http_client().is_some()
+                    && is_auto_media_art_eligible(entry)
+                    && has_media_source
+                    && missing_thumb
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|media_art|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    );
+                let title_placeholder = roche_core::document_meta::is_placeholder_entry_title(
+                    &entry.title,
+                    entry.url.as_deref(),
+                );
+                let needs_doc = enricher.active_doc_http_client().is_some()
+                    && is_auto_media_art_eligible(entry)
+                    && (entry.identifier("doi").is_some() || entry.identifier("arxiv").is_some())
+                    && (title_placeholder || missing_summary || entry.creators.is_empty())
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|document|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    );
+                needs_art || needs_doc
+            }
+            EntryKind::Paper => {
+                let title_placeholder = roche_core::document_meta::is_placeholder_entry_title(
+                    &entry.title,
+                    entry.url.as_deref(),
+                );
+                enricher.active_doc_http_client().is_some()
+                    && !is_user_edited
+                    && (entry.url.as_deref().map(str::trim).is_some_and(|u| !u.is_empty())
+                        || entry.identifier("doi").is_some()
+                        || entry.identifier("arxiv").is_some())
+                    && (title_placeholder || missing_summary || entry.creators.is_empty())
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|document|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    )
+            }
+            EntryKind::Article => {
+                let title_placeholder = roche_core::document_meta::is_placeholder_entry_title(
+                    &entry.title,
+                    entry.url.as_deref(),
+                );
+                enricher.active_doc_http_client().is_some()
+                    && !is_user_edited
+                    && entry.url.as_deref().and_then(sanitize_public_http_href).is_some()
+                    && (title_placeholder || (missing_thumb && missing_summary))
+                    && !enricher.has_recent_attempt(
+                        &format!("on-demand|document|{}", entry.id),
+                        now,
+                        ON_DEMAND_ENRICH_COOLDOWN,
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Concurrently enriches any ranking cluster (or focus) entries missing visual/identifying
+    /// metadata, waiting up to [`RANKING_ENRICH_FAST_WAIT`] for fast responses while letting
+    /// slower tasks finish persisting in the background (never cancelling in-flight DB writes).
+    ///
+    /// Returns the IDs of entries whose background enrichment is still in flight after the fast
+    /// wait so callers (e.g. the Web ranking UI) can progressively hydrate them without blocking.
+    pub async fn enrich_ranking_entries_bounded(
+        &self,
+        entries: &mut [CatalogEntry],
+        focus_entry: Option<&mut CatalogEntry>,
+    ) -> Vec<String> {
+        let mut needy_ids: Vec<String> = Vec::new();
+        for entry in entries.iter() {
+            if self.needs_ranking_enrichment(entry) && !needy_ids.contains(&entry.id) {
+                needy_ids.push(entry.id.clone());
+            }
+        }
+        if let Some(ref focus) = focus_entry
+            && self.needs_ranking_enrichment(focus)
+            && !needy_ids.contains(&focus.id)
+        {
+            needy_ids.push(focus.id.clone());
+        }
+        if needy_ids.is_empty() {
+            return Vec::new();
+        }
+
+        let completed =
+            Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::<String>::new()));
+        let mut handles = Vec::with_capacity(needy_ids.len());
+        for id in &needy_ids {
+            let service = self.service.clone();
+            let entry_id = id.clone();
+            let done_set = Arc::clone(&completed);
+            let handle = tokio::spawn(async move {
+                let _ = service.enrich().enrich_entry_now(&entry_id).await;
+                done_set.lock().await.insert(entry_id);
+            });
+            handles.push(handle);
+        }
+
+        let _ =
+            tokio::time::timeout(RANKING_ENRICH_FAST_WAIT, futures_util::future::join_all(handles))
+                .await;
+
+        let Ok(mut refreshed) = self.service.db().catalog().load_entries_by_ids(&needy_ids).await
+        else {
+            return Vec::new();
+        };
+        for entry in entries.iter_mut() {
+            if let Some(updated) = refreshed.get(&entry.id) {
+                *entry = updated.clone();
+            }
+        }
+        if let Some(focus) = focus_entry
+            && let Some(updated) = refreshed.remove(&focus.id)
+        {
+            *focus = updated;
+        }
+
+        let done_ids = completed.lock().await;
+        needy_ids.into_iter().filter(|id| !done_ids.contains(id)).collect()
+    }
+
     /// Lazily extracts reflowed HTML + `MathML` for a paper with a cached local PDF (preferring
     /// official arXiv HTML5 when an arXiv ID is present), persisting it if `entry_content` has no
     /// body HTML yet.
@@ -324,8 +525,14 @@ impl EnrichService<'_> {
                     let attempt_key = format!("on-demand|artist|{}", detail.entry.id);
                     let ttl =
                         if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-                    if let Some(_permit) =
-                        enricher.try_reserve_slot(attempt_key, Instant::now(), ttl)
+                    if let Some(_permit) = enricher
+                        .reserve_slot_bounded(
+                            attempt_key,
+                            Instant::now(),
+                            ttl,
+                            ON_DEMAND_PERMIT_WAIT,
+                        )
+                        .await
                     {
                         let artist_id = detail.entry.id.clone();
                         let timed = tokio::time::timeout(
@@ -355,8 +562,14 @@ impl EnrichService<'_> {
                     let attempt_key = format!("on-demand|album|{}", detail.entry.id);
                     let ttl =
                         if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-                    if let Some(_permit) =
-                        enricher.try_reserve_slot(attempt_key, Instant::now(), ttl)
+                    if let Some(_permit) = enricher
+                        .reserve_slot_bounded(
+                            attempt_key,
+                            Instant::now(),
+                            ttl,
+                            ON_DEMAND_PERMIT_WAIT,
+                        )
+                        .await
                     {
                         let _ = tokio::time::timeout(
                             Duration::from_secs(6),
@@ -372,7 +585,13 @@ impl EnrichService<'_> {
                 }
             }
             EntryKind::Paper | EntryKind::Article => {
-                self.run_document_enrichment(&mut detail, force_refresh).await;
+                let is_user_edited = roche_core::crdt::extract_entry_edited_hlc_from_value(Some(
+                    &detail.entry.metadata,
+                ))
+                .is_some();
+                if force_refresh || !is_user_edited {
+                    self.run_document_enrichment(&mut detail, force_refresh).await;
+                }
             }
             EntryKind::Book => {
                 self.run_book_enrichment(&mut detail, force_refresh).await;
@@ -429,7 +648,10 @@ impl EnrichService<'_> {
         let doc_client_opt = enricher.active_doc_http_client();
         let attempt_key = format!("on-demand|document|{}", detail.entry.id);
         let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-        let Some(_permit) = enricher.try_reserve_slot(attempt_key, Instant::now(), ttl) else {
+        let Some(_permit) = enricher
+            .reserve_slot_bounded(attempt_key, Instant::now(), ttl, ON_DEMAND_PERMIT_WAIT)
+            .await
+        else {
             return false;
         };
         let _ = tokio::time::timeout(
@@ -452,7 +674,10 @@ impl EnrichService<'_> {
         };
         let attempt_key = format!("on-demand|media_art|{}", detail.entry.id);
         let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-        if let Some(_permit) = enricher.try_reserve_slot(attempt_key, Instant::now(), ttl) {
+        if let Some(_permit) = enricher
+            .reserve_slot_bounded(attempt_key, Instant::now(), ttl, ON_DEMAND_PERMIT_WAIT)
+            .await
+        {
             let _ = tokio::time::timeout(
                 Duration::from_secs(10),
                 enrich_media_art_detail_with_fetcher(self.service, detail, client, force_refresh),
@@ -505,11 +730,44 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
             None
         }
     };
+    let entry_id = detail.entry.id.clone();
     let wiki_fut = async {
         if missing_wiki || missing_thumb || missing_summary || (force_refresh && missing_subtitle) {
-            wikipedia::resolve_wikipedia_artist_bundle(detail, fetcher).await
+            let (wiki_slug, wiki_summary) =
+                wikipedia::resolve_wikipedia_artist_bundle(detail, fetcher).await;
+            let wiki_thumb = wiki_summary
+                .as_ref()
+                .and_then(|s| s.thumbnail_url.as_deref())
+                .filter(|_| missing_thumb || force_refresh);
+            let wiki_extract = wiki_summary
+                .as_ref()
+                .and_then(|s| s.extract.as_deref())
+                .filter(|_| missing_summary);
+            let wiki_idents: Vec<EntryIdentifier> = wiki_slug
+                .as_ref()
+                .map(|slug| EntryIdentifier { scheme: "wikipedia".to_owned(), value: slug.clone() })
+                .into_iter()
+                .collect();
+            let persisted =
+                if wiki_thumb.is_some() || wiki_extract.is_some() || !wiki_idents.is_empty() {
+                    service
+                        .db()
+                        .catalog()
+                        .apply_artist_enrichment(
+                            &entry_id,
+                            wiki_thumb,
+                            wiki_extract,
+                            &wiki_idents,
+                            force_refresh,
+                        )
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+            (wiki_slug, wiki_summary, persisted)
         } else {
-            (None, None)
+            (None, None, false)
         }
     };
     let discog_fut = async {
@@ -520,24 +778,18 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
         }
     };
 
-    let (spotify_uri, (wiki_slug, wiki_summary), discog_opt) =
+    let (spotify_uri, (_wiki_slug, wiki_summary, wiki_persisted), discog_opt) =
         tokio::join!(spotify_fut, wiki_fut, discog_fut);
     let discog_fetched = discog_opt.is_some();
     let discog_bundle = discog_opt.unwrap_or_default();
     let discog = discog_bundle.albums;
 
-    let mut new_identifiers = Vec::new();
-    if let Some(slug) = wiki_slug {
-        new_identifiers.push(EntryIdentifier { scheme: "wikipedia".to_owned(), value: slug });
-    }
+    let mut spotify_identifiers = Vec::new();
     if let Some(uri) = spotify_uri {
-        new_identifiers.push(EntryIdentifier { scheme: "spotify".to_owned(), value: uri });
+        spotify_identifiers.push(EntryIdentifier { scheme: "spotify".to_owned(), value: uri });
     }
-    let new_thumb =
-        wiki_summary.as_ref().and_then(|s| s.thumbnail_url.clone()).filter(|_| missing_thumb);
     let new_subtitle =
         wiki_summary.as_ref().and_then(|s| s.description.clone()).filter(|_| missing_subtitle);
-    let new_extract = wiki_summary.and_then(|s| s.extract).filter(|_| missing_summary);
     let missing_genres =
         detail.entry.metadata.get("genres").and_then(Value::as_array).is_none_or(Vec::is_empty);
     let new_genre = discog_bundle.primary_genre.filter(|_| missing_genres);
@@ -563,38 +815,26 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
         meta_patch.insert("genres".to_owned(), Value::Array(vec![Value::String(genre)]));
     }
 
-    let entry_id = detail.entry.id.clone();
-    let mut updated_any = false;
-    if !new_identifiers.is_empty() || new_thumb.is_some() || new_extract.is_some() {
-        let input = UpsertEntryInput {
-            id: Some(entry_id.clone()),
-            kind: Some(EntryKind::Artist),
-            title: detail.entry.title.clone(),
-            summary: new_extract,
-            thumbnail_url: new_thumb,
-            identifiers: new_identifiers,
-            ..UpsertEntryInput::default()
-        };
-        if service.db().catalog().upsert_entry(&input).await.is_ok() {
-            updated_any = true;
-        }
-    }
-    if !meta_patch.is_empty()
+    let spotify_persisted = !spotify_identifiers.is_empty()
+        && service
+            .db()
+            .catalog()
+            .apply_artist_enrichment(&entry_id, None, None, &spotify_identifiers, force_refresh)
+            .await
+            .unwrap_or(false);
+    let meta_persisted = !meta_patch.is_empty()
         && service
             .db()
             .catalog()
             .replace_entry_metadata_keys(&entry_id, &meta_patch)
             .await
-            .unwrap_or(false)
-    {
-        updated_any = true;
-    }
+            .unwrap_or(false);
 
     let effective_discog =
         if discog.is_empty() { itunes::extract_artist_discography(&detail.entry) } else { discog };
-    if backfill_artist_child_album_artwork(service, detail, &effective_discog, fetcher).await {
-        updated_any = true;
-    }
+    let discog_updated =
+        backfill_artist_child_album_artwork(service, detail, &effective_discog, fetcher).await;
+    let updated_any = wiki_persisted || spotify_persisted || meta_persisted || discog_updated;
 
     if updated_any
         && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
@@ -2992,5 +3232,84 @@ mod tests {
         let skipped = db.catalog().get_entry_detail(&book.id).await.unwrap().unwrap();
         assert!(skipped.entry.thumbnail_url.is_none());
         assert!(skipped.entry.identifier("openlibrary").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_needs_ranking_enrichment_detects_missing_artist_and_album_artwork() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let disabled = RocheService::new(db.clone(), NoopFetcher, Config::default());
+        let online = test_online_enrich_service(db.clone());
+
+        let bare_artist = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Artist),
+                title: "Miles Davis".to_owned(),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(!disabled.enrich().needs_ranking_enrichment(&bare_artist));
+        assert!(online.enrich().needs_ranking_enrichment(&bare_artist));
+
+        let complete_artist = CatalogEntry {
+            thumbnail_url: Some("https://upload.wikimedia.org/miles.jpg".to_owned()),
+            summary: Some("American jazz trumpeter.".to_owned()),
+            ..bare_artist.clone()
+        };
+        assert!(!online.enrich().needs_ranking_enrichment(&complete_artist));
+
+        let bare_album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Kind of Blue".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(online.enrich().needs_ranking_enrichment(&bare_album));
+
+        let complete_album = CatalogEntry {
+            thumbnail_url: Some("https://is1-ssl.mzstatic.com/kob.jpg".to_owned()),
+            release_year: None,
+            ..bare_album
+        };
+        assert!(
+            !online.enrich().needs_ranking_enrichment(&complete_album),
+            "album with usable artwork and no release_year must not loop enrichment"
+        );
+
+        let bare_paper = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Paper),
+                title: "https://arxiv.org/abs/2301.00001".to_owned(),
+                url: Some("https://arxiv.org/abs/2301.00001".to_owned()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(online.enrich().needs_ranking_enrichment(&bare_paper));
+
+        let bare_article = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Article),
+                title: "https://example.com/essay".to_owned(),
+                url: Some("https://example.com/essay".to_owned()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(online.enrich().needs_ranking_enrichment(&bare_article));
+
+        let summarized_article = CatalogEntry {
+            title: "A Real Essay Title".to_owned(),
+            summary: Some("A real summary.".to_owned()),
+            ..bare_article
+        };
+        assert!(!online.enrich().needs_ranking_enrichment(&summarized_article));
     }
 }

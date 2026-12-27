@@ -315,6 +315,8 @@ internal fun CatalogEntryItem.toRankCandidate(
         musicLaunchSnapshot =
             takeIf { kind == EntryKind.ALBUM || kind == EntryKind.SONG }?.toMusicLaunchSnapshot(),
         url = url,
+        kind = kind,
+        summary = summary?.trim()?.takeIf { it.isNotEmpty() },
     )
 
 internal fun RankedCatalogEntry.toRankCandidate(selectionPriority: Int = 0): RankClusterCandidate =

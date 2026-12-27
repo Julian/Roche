@@ -66,6 +66,7 @@ internal constructor(
         path: String,
         token: String,
         body: String? = null,
+        readTimeoutMs: Long? = null,
     ): String {
         val base = serverUrl.trimEnd('/')
         val response =
@@ -77,6 +78,7 @@ internal constructor(
                         url = "$base$path",
                         headers = authHeaders(token),
                         body = body,
+                        readTimeoutMs = readTimeoutMs,
                     ),
             )
         ensureSuccess(response)
@@ -456,6 +458,7 @@ internal constructor(
             method = METHOD_POST,
             path = "/api/v1/catalog/entries/${encodePathSegment(entryId)}/enrich",
             token = token,
+            readTimeoutMs = ENRICH_READ_TIMEOUT_MS,
         )
     }
 
@@ -469,6 +472,7 @@ internal constructor(
             method = METHOD_POST,
             path = "/api/v1/catalog/entries/${encodePathSegment(entryId)}/refresh-metadata",
             token = token,
+            readTimeoutMs = ENRICH_READ_TIMEOUT_MS,
         )
     }
 

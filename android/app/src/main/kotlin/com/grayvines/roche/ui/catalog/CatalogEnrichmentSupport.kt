@@ -25,6 +25,7 @@ import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.parseMetadataJsonObject
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
@@ -163,8 +164,86 @@ internal fun shouldAutoEnrichCatalogEntry(
     entry: CatalogEntryItem,
     hasBearerToken: Boolean,
 ): Boolean {
-    if (!hasBearerToken || entry.kind !in AUTO_ENRICH_SUPPORTED_KINDS) return false
+    if (entry.kind !in AUTO_ENRICH_SUPPORTED_KINDS) return false
+    if (!hasBearerToken && entry.kind != EntryKind.PAPER) return false
     return entryNeedsAutoEnrichment(entry)
+}
+
+/**
+ * Returns `true` when an entry dealt into a ranking session lacks visual or identifying metadata
+ * (artwork, artist summary, book/movie/tv/game cover, or paper/article metadata) that can be
+ * fetched on demand.
+ */
+internal fun shouldAutoEnrichForRanking(
+    entry: CatalogEntryItem,
+    hasBearerToken: Boolean,
+): Boolean {
+    val missingArtwork = !hasValidArtworkUrl(entry.thumbnailUrl)
+    val missingSummary = entry.summary.isNullOrBlank()
+    return when (entry.kind) {
+        EntryKind.ARTIST ->
+            artistNeedsRankingEnrichment(entry, hasBearerToken, missingArtwork, missingSummary)
+        EntryKind.ALBUM -> albumNeedsRankingEnrichment(entry, hasBearerToken, missingArtwork)
+        EntryKind.BOOK ->
+            bookNeedsRankingEnrichment(entry, hasBearerToken, missingArtwork, missingSummary)
+        EntryKind.MOVIE,
+        EntryKind.TV,
+        EntryKind.GAME -> hasBearerToken && mediaArtNeedsAutoEnrichment(entry, missingArtwork)
+        EntryKind.PAPER -> paperNeedsRankingEnrichment(entry, missingSummary)
+        EntryKind.ARTICLE -> articleNeedsRankingEnrichment(entry, missingArtwork, missingSummary)
+        else -> false
+    }
+}
+
+private fun artistNeedsRankingEnrichment(
+    entry: CatalogEntryItem,
+    hasBearerToken: Boolean,
+    missingArtwork: Boolean,
+    missingSummary: Boolean,
+): Boolean =
+    hasBearerToken && hasArtistEnrichmentSource(entry) && (missingArtwork || missingSummary)
+
+private fun albumNeedsRankingEnrichment(
+    entry: CatalogEntryItem,
+    hasBearerToken: Boolean,
+    missingArtwork: Boolean,
+): Boolean = hasBearerToken && hasAlbumEnrichmentSource(entry) && missingArtwork
+
+private fun bookNeedsRankingEnrichment(
+    entry: CatalogEntryItem,
+    hasBearerToken: Boolean,
+    missingArtwork: Boolean,
+    missingSummary: Boolean,
+): Boolean {
+    if (isEntryUserEdited(entry.metadataJson) || hasMediaArtAttemptStamp(entry.metadataJson)) {
+        return false
+    }
+    val needsMediaArt = hasBearerToken && hasMediaArtEnrichmentSource(entry) && missingArtwork
+    val titlePlaceholder = isPlaceholderEntryTitle(entry.title, entry.url)
+    val needsAcademicDoc =
+        hasDoiOrArxivIdentifier(entry) &&
+            (titlePlaceholder || missingSummary || entry.creators.isEmpty())
+    return needsMediaArt || needsAcademicDoc
+}
+
+private fun paperNeedsRankingEnrichment(
+    entry: CatalogEntryItem,
+    missingSummary: Boolean,
+): Boolean {
+    if (isEntryUserEdited(entry.metadataJson) || !hasDocumentEnrichmentSource(entry)) return false
+    val titlePlaceholder = isPlaceholderEntryTitle(entry.title, entry.url)
+    return titlePlaceholder || missingSummary || entry.creators.isEmpty()
+}
+
+private fun articleNeedsRankingEnrichment(
+    entry: CatalogEntryItem,
+    missingArtwork: Boolean,
+    missingSummary: Boolean,
+): Boolean {
+    if (isEntryUserEdited(entry.metadataJson)) return false
+    val publicUrl = entry.url?.let(::sanitizePublicHttpUrl) ?: return false
+    val titlePlaceholder = isPlaceholderEntryTitle(entry.title, publicUrl)
+    return titlePlaceholder || missingArtwork && missingSummary
 }
 
 private fun entryNeedsAutoEnrichment(entry: CatalogEntryItem): Boolean {

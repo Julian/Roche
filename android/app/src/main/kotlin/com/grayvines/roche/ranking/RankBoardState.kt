@@ -1,6 +1,7 @@
 package com.grayvines.roche.ranking
 
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.model.EntryKind
 import uniffi.roche_core.RankDropZone as CoreRankDropZone
 import uniffi.roche_core_ffi.rankBoardDropOnto
 import uniffi.roche_core_ffi.rankBoardMoveDown
@@ -19,6 +20,8 @@ data class RankClusterCandidate(
     val selectionPriority: Int = 0,
     val musicLaunchSnapshot: CollectionDrawSnapshot? = null,
     val url: String? = null,
+    val kind: EntryKind = EntryKind.ARTICLE,
+    val summary: String? = null,
 )
 
 internal data class RankBoardState(
@@ -113,6 +116,37 @@ internal data class RankBoardState(
             clampedTarget > size -> growFromTrimmed(clampedTarget)
             else -> this
         }
+    }
+
+    /**
+     * Replaces candidate metadata (artwork, title, subtitle, summary, kind) in-place while
+     * preserving the user's current bucket ordering, ties, and exclusions.
+     */
+    fun refreshCandidates(updated: List<RankClusterCandidate>): RankBoardState {
+        if (updated.isEmpty()) return this
+        val byId = updated.associateBy { it.entryId }
+        var changed = false
+        val nextBuckets = buckets.map { bucket ->
+            bucket.map { cur ->
+                val fresh = byId[cur.entryId]
+                if (fresh != null && fresh != cur) {
+                    changed = true
+                    fresh.copy(selectionPriority = cur.selectionPriority)
+                } else {
+                    cur
+                }
+            }
+        }
+        val nextExcluded = excluded.map { cur ->
+            val fresh = byId[cur.entryId]
+            if (fresh != null && fresh != cur) {
+                changed = true
+                fresh.copy(selectionPriority = cur.selectionPriority)
+            } else {
+                cur
+            }
+        }
+        return if (changed) copy(buckets = nextBuckets, excluded = nextExcluded) else this
     }
 
     private fun shrinkTo(targetK: Int, focusEntryId: String?): RankBoardState {

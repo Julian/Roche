@@ -155,7 +155,7 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
     let mut quit_early = false;
     let mut judged_clusters: Vec<HashSet<String>> = Vec::new();
     let mut skipped_opponents: HashSet<String> = HashSet::new();
-    let mut last_skipped_cluster: Option<HashSet<String>> = None;
+    let mut skipped_clusters: Vec<HashSet<String>> = Vec::new();
     let max_k = args.max_k.clamp(2, 9);
     let is_focused = !focus_ids.is_empty();
     let (focused_round_cap, max_loop_iters) =
@@ -183,10 +183,9 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
             .select_next_uncovered_cluster(&args.target, effective_want, &filter, |cand| {
                 !cand.is_empty()
                     && (judged_clusters.iter().any(|s| cand.iter().all(|c| s.contains(&c.id)))
-                        || (skip_requested
-                            && last_skipped_cluster
-                                .as_ref()
-                                .is_some_and(|s| cand.iter().all(|c| s.contains(&c.id)))))
+                        || skipped_clusters.iter().any(|s| {
+                            s.len() == cand.len() && cand.iter().all(|c| s.contains(&c.id))
+                        }))
             })
             .await?;
         if summary.role == CollectionRole::Want {
@@ -211,7 +210,6 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
                 catalog.append_comparison(scope_id, &ordering, None).await?;
                 judged_clusters.push(cluster_ids);
                 skipped_opponents.clear();
-                last_skipped_cluster = None;
                 appended += 1;
             }
             ClusterRankOutcome::Skip => {
@@ -220,7 +218,9 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
                         skipped_opponents.insert(id.clone());
                     }
                 }
-                last_skipped_cluster = Some(cluster_ids);
+                if !skipped_clusters.iter().any(|s| s == &cluster_ids) {
+                    skipped_clusters.push(cluster_ids);
+                }
                 force_random_next = true;
             }
             ClusterRankOutcome::Quit => {

@@ -19,6 +19,7 @@ data class RankRoundUndoStep(
 )
 
 data class ActiveRankSessionUiState(
+    val sessionId: Long = 0L,
     val collectionIdOrSlug: String,
     val collectionTitle: String,
     val scopeCollectionId: String? = null,
@@ -40,6 +41,8 @@ data class ActiveRankSessionUiState(
     val provisionalRank: ProvisionalFocusRank? = null,
     val inlineNotice: String? = null,
     val inlineNoticeSequence: Long = 0L,
+    val enrichingEntryIds: Set<String> = emptySet(),
+    val isSubmitting: Boolean = false,
 )
 
 internal fun ActiveRankSessionUiState.maxSelectableClusterSize(): Int =
@@ -91,6 +94,7 @@ sealed interface RankSessionAction {
     data class SubmitCluster(
         val ordering: List<List<String>>,
         val excludedEntryIds: Set<String> = emptySet(),
+        val expectedRoundIndex: Int? = null,
     ) : RankSessionAction
 
     data class SetClusterSize(
@@ -116,7 +120,7 @@ internal suspend fun RankSessionFeatureModel.executeRankAction(action: RankSessi
         is RankSessionAction.StartSession ->
             startSession(action.collectionIdOrSlug, action.focusEntryId)
         is RankSessionAction.SubmitCluster ->
-            submitCluster(action.ordering, action.excludedEntryIds)
+            submitCluster(action.ordering, action.excludedEntryIds, action.expectedRoundIndex)
         is RankSessionAction.SetClusterSize ->
             setClusterSize(action.clusterSize, action.reloadCluster, action.manualExcludedIds)
         is RankSessionAction.SkipCluster ->

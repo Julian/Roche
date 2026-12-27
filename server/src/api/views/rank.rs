@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ViewHydrationInput, links::web_primary_open_url, sanitize_catalog_creators,
-    sanitize_collection_plain_fields,
+    sanitize_collection_plain_fields, sanitize_opt_plain,
 };
 use crate::{
     api::{
@@ -22,14 +22,16 @@ use crate::{
             RequestSecurityContext, append_set_cookie, build_cookie, extract_named_cookie,
         },
     },
-    db::{CatalogEntry, CollectionSummary, ComparisonRecord},
+    db::{CatalogEntry, CatalogRepo, CollectionSummary, ComparisonRecord},
+    domain::EntryKind,
     ranking::{MAX_FOCUSED_CUSTOM_ROUNDS, MAX_K_DEFAULT, MIN_K, focused_safety_round_cap},
     service::{RankSessionRequest, RankedEntryRow, RocheService},
 };
 
 const RANK_K_COOKIE_NAME: &str = "roche_rank_k";
 const PREF_COOKIE_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
-const MAX_COVERED_CLUSTERS: usize = 12;
+const MAX_COVERED_CLUSTERS: usize = 64;
+const MAX_SKIPPED_CLUSTERS: usize = 128;
 const MAX_COVERED_TOKENS_PER_CLUSTER: usize = MAX_K_DEFAULT * 2;
 const MAX_EXCLUDED_TOKENS: usize = 24;
 
@@ -84,10 +86,16 @@ pub(in crate::api) struct RankSessionApiQuery {
     covered: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
+    skipped: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     excluded: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     add_covered: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    add_skipped: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     round_excluded: Option<String>,
@@ -118,6 +126,7 @@ pub(in crate::api) struct RankSessionPayload {
     focus_compared_rank: Option<usize>,
     #[cfg_attr(test, ts(type = "TierLetter | null"))]
     focus_compared_tier: Option<char>,
+    focus_neighbors: Vec<RankedEntryRow>,
     cluster: Vec<CatalogEntry>,
     priority_ids: Vec<String>,
     artist_links: HashMap<String, String>,
@@ -125,11 +134,16 @@ pub(in crate::api) struct RankSessionPayload {
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
     covered: String,
+    skipped: String,
     excluded: String,
     skip_covered: String,
+    skip_skipped: String,
     skip_notice: Option<String>,
+    skip_exhausted: bool,
     settled: bool,
+    settled_reason: Option<String>,
     focus_missing: bool,
+    pending_enrich_ids: Vec<String>,
 }
 
 fn short_cluster_token_slice(id: &str) -> &str {
@@ -150,11 +164,14 @@ fn cluster_signature_from_ids(ids: &[&str]) -> String {
     tokens.join(".")
 }
 
-fn parse_covered_signatures(raw: Option<&str>) -> Vec<HashSet<String>> {
+fn parse_cluster_signatures(raw: Option<&str>, max_clusters: usize) -> Vec<HashSet<String>> {
     raw.map(str::trim).filter(|s| !s.is_empty()).map_or_default(|s| {
-        s.split('|')
-            .filter(|part| !part.is_empty())
-            .take(MAX_COVERED_CLUSTERS)
+        let mut parts: Vec<&str> = s.split('|').filter(|part| !part.is_empty()).collect();
+        if parts.len() > max_clusters {
+            parts.drain(0..(parts.len() - max_clusters));
+        }
+        parts
+            .into_iter()
             .map(|part| {
                 part.split('.')
                     .filter(|tok| !tok.is_empty())
@@ -167,7 +184,7 @@ fn parse_covered_signatures(raw: Option<&str>) -> Vec<HashSet<String>> {
     })
 }
 
-fn append_covered_signature(existing: Option<&str>, sig: &str) -> String {
+fn append_cluster_signature(existing: Option<&str>, sig: &str, max_clusters: usize) -> String {
     let mut list: Vec<&str> = existing
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -175,8 +192,8 @@ fn append_covered_signature(existing: Option<&str>, sig: &str) -> String {
     if !sig.is_empty() && !list.contains(&sig) {
         list.push(sig);
     }
-    if list.len() > MAX_COVERED_CLUSTERS {
-        list.drain(0..(list.len() - MAX_COVERED_CLUSTERS));
+    if list.len() > max_clusters {
+        list.drain(0..(list.len() - max_clusters));
     }
     list.join("|")
 }
@@ -224,18 +241,40 @@ fn is_cluster_ids_covered(cluster_ids: &[String], covered: &[HashSet<String>]) -
         .any(|prev| cluster_ids.iter().all(|id| prev.contains(short_cluster_token_slice(id))))
 }
 
+fn is_cluster_ids_skipped(cluster_ids: &[String], skipped: &[HashSet<String>]) -> bool {
+    if cluster_ids.is_empty() || skipped.is_empty() {
+        return false;
+    }
+    let unique_tokens: HashSet<&str> =
+        cluster_ids.iter().map(|id| short_cluster_token_slice(id)).collect();
+    skipped.iter().any(|prev| {
+        prev.len() == unique_tokens.len() && unique_tokens.iter().all(|tok| prev.contains(*tok))
+    })
+}
+
 fn parse_csv_ids(raw: Option<&str>) -> Vec<&str> {
     raw.map_or_default(|s| s.split(',').map(str::trim).filter(|id| !id.is_empty()).collect())
 }
 
-fn resolve_rank_session_tokens(q: &RankSessionApiQuery) -> (String, String) {
+fn resolve_rank_session_tokens(q: &RankSessionApiQuery) -> (String, String, String) {
     let add_covered_ids = parse_csv_ids(q.add_covered.as_deref());
     let effective_covered = if add_covered_ids.is_empty() {
-        append_covered_signature(q.covered.as_deref(), "")
+        append_cluster_signature(q.covered.as_deref(), "", MAX_COVERED_CLUSTERS)
     } else {
-        append_covered_signature(
+        append_cluster_signature(
             q.covered.as_deref(),
             &cluster_signature_from_ids(&add_covered_ids),
+            MAX_COVERED_CLUSTERS,
+        )
+    };
+    let add_skipped_ids = parse_csv_ids(q.add_skipped.as_deref());
+    let effective_skipped = if add_skipped_ids.is_empty() {
+        append_cluster_signature(q.skipped.as_deref(), "", MAX_SKIPPED_CLUSTERS)
+    } else {
+        append_cluster_signature(
+            q.skipped.as_deref(),
+            &cluster_signature_from_ids(&add_skipped_ids),
+            MAX_SKIPPED_CLUSTERS,
         )
     };
     let round_excluded_ids = parse_csv_ids(q.round_excluded.as_deref());
@@ -246,16 +285,17 @@ fn resolve_rank_session_tokens(q: &RankSessionApiQuery) -> (String, String) {
     } else {
         merge_excluded_tokens(q.excluded.as_deref(), &round_excluded_ids, &active_tokens)
     };
-    (effective_covered, effective_excluded)
+    (effective_covered, effective_skipped, effective_excluded)
 }
 
 fn collect_focused_skip_tokens(
     focus_id: &str,
     covered_sets: &[HashSet<String>],
+    skipped_sets: &[HashSet<String>],
 ) -> HashSet<String> {
     let focus_tok = short_cluster_token_slice(focus_id);
     let mut tokens = HashSet::new();
-    for set in covered_sets {
+    for set in skipped_sets.iter().chain(covered_sets.iter()) {
         if set.contains(focus_tok) {
             for tok in set {
                 if tok.as_str() != focus_tok {
@@ -267,6 +307,7 @@ fn collect_focused_skip_tokens(
     tokens
 }
 
+#[allow(clippy::too_many_lines)]
 pub(in crate::api) async fn rank_session_get(
     State(service): State<Arc<RocheService>>,
     headers: HeaderMap,
@@ -285,16 +326,19 @@ pub(in crate::api) async fn rank_session_get(
 
     let is_random = q.random == Some(1);
     let focus_clean = q.focus.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let (effective_covered, effective_excluded) = resolve_rank_session_tokens(&q);
-    let covered_sets = parse_covered_signatures(Some(&effective_covered));
+    let (effective_covered, effective_skipped, effective_excluded) =
+        resolve_rank_session_tokens(&q);
+    let covered_sets = parse_cluster_signatures(Some(&effective_covered), MAX_COVERED_CLUSTERS);
+    let skipped_sets = parse_cluster_signatures(Some(&effective_skipped), MAX_SKIPPED_CLUSTERS);
     let excluded_tokens = parse_excluded_tokens(Some(&effective_excluded));
-    let skip_faced_tokens: Option<HashSet<String>> = if skip_count > 0
-        && !is_random
+    let skip_faced_tokens: Option<HashSet<String>> = if !is_random
+        && skip_count > 0
         && let Some(fid) = focus_clean
     {
         let canonical_skip_focus =
             service.db().catalog().follow_merged_id(fid).await?.unwrap_or_else(|| fid.to_owned());
-        let tokens = collect_focused_skip_tokens(&canonical_skip_focus, &covered_sets);
+        let tokens =
+            collect_focused_skip_tokens(&canonical_skip_focus, &covered_sets, &skipped_sets);
         (!tokens.is_empty()).then_some(tokens)
     } else {
         None
@@ -318,15 +362,29 @@ pub(in crate::api) async fn rank_session_get(
                 session_faced_tokens: skip_faced_tokens.as_ref(),
             },
             short_cluster_token_slice,
-            |cand_ids| is_cluster_ids_covered(cand_ids, &covered_sets),
+            |cand_ids| {
+                is_cluster_ids_covered(cand_ids, &covered_sets)
+                    || is_cluster_ids_skipped(cand_ids, &skipped_sets)
+            },
         )
         .await?;
+
+    let pending_enrich_ids = service
+        .enrich()
+        .enrich_ranking_entries_bounded(
+            &mut session.cluster.entries,
+            session.focus_row.as_mut().map(|r| &mut r.entry),
+        )
+        .await;
 
     let effective_want = q.want || session.is_priority_scope;
     let settled = session.cluster.entries.len() < 2;
     let dealt_ids: Vec<&str> = session.cluster.entries.iter().map(|e| e.id.as_str()).collect();
+    let dealt_sig = cluster_signature_from_ids(&dealt_ids);
     let skip_covered =
-        append_covered_signature(Some(&effective_covered), &cluster_signature_from_ids(&dealt_ids));
+        append_cluster_signature(Some(&effective_covered), &dealt_sig, MAX_COVERED_CLUSTERS);
+    let skip_skipped =
+        append_cluster_signature(Some(&effective_skipped), &dealt_sig, MAX_SKIPPED_CLUSTERS);
     let (meta, open_urls) = hydrate_and_sanitize_rank_session(&service, &mut session).await;
     let resolved_focus_id = if is_random {
         None
@@ -353,6 +411,7 @@ pub(in crate::api) async fn rank_session_get(
         focus_is_compared: session.focus_is_compared,
         focus_compared_rank: session.focus_compared_rank,
         focus_compared_tier: session.focus_compared_tier,
+        focus_neighbors: session.focus_neighbors,
         cluster: session.cluster.entries,
         priority_ids: session.cluster.priority_ids,
         artist_links: meta.artist_links,
@@ -360,18 +419,77 @@ pub(in crate::api) async fn rank_session_get(
         title_html: meta.title_html,
         title_plain: meta.title_plain,
         covered: effective_covered,
+        skipped: effective_skipped,
         excluded: effective_excluded,
         skip_covered,
+        skip_skipped,
         skip_notice: session.skip_notice,
+        skip_exhausted: session.skip_exhausted,
         settled,
+        settled_reason: session.settled_reason,
         focus_missing: session.focus_missing,
+        pending_enrich_ids,
     }))
+}
+
+async fn apply_parent_artwork_fallbacks(
+    service: &RocheService,
+    session: &mut crate::service::RankSessionSelection,
+) {
+    let mut needy_child_ids: Vec<String> = Vec::new();
+    for entry in &session.cluster.entries {
+        if matches!(entry.kind, EntryKind::Song | EntryKind::PodcastEpisode)
+            && !entry.thumbnail_url.as_deref().is_some_and(CatalogRepo::is_usable_media_art_url)
+        {
+            needy_child_ids.push(entry.id.clone());
+        }
+    }
+    if let Some(ref fr) = session.focus_row
+        && matches!(fr.entry.kind, EntryKind::Song | EntryKind::PodcastEpisode)
+        && !fr.entry.thumbnail_url.as_deref().is_some_and(CatalogRepo::is_usable_media_art_url)
+        && !needy_child_ids.contains(&fr.entry.id)
+    {
+        needy_child_ids.push(fr.entry.id.clone());
+    }
+    for nb in &session.focus_neighbors {
+        if matches!(nb.entry.kind, EntryKind::Song | EntryKind::PodcastEpisode)
+            && !nb.entry.thumbnail_url.as_deref().is_some_and(CatalogRepo::is_usable_media_art_url)
+            && !needy_child_ids.contains(&nb.entry.id)
+        {
+            needy_child_ids.push(nb.entry.id.clone());
+        }
+    }
+    if needy_child_ids.is_empty() {
+        return;
+    }
+    let Ok(parent_thumbs) =
+        service.db().catalog().load_parent_artwork_for_entries(&needy_child_ids).await
+    else {
+        return;
+    };
+    for entry in &mut session.cluster.entries {
+        if let Some(url) = parent_thumbs.get(&entry.id) {
+            entry.thumbnail_url = Some(url.clone());
+        }
+    }
+    if let Some(ref mut fr) = session.focus_row
+        && let Some(url) = parent_thumbs.get(&fr.entry.id)
+    {
+        fr.entry.thumbnail_url = Some(url.clone());
+    }
+    for nb in &mut session.focus_neighbors {
+        if let Some(url) = parent_thumbs.get(&nb.entry.id) {
+            nb.entry.thumbnail_url = Some(url.clone());
+        }
+    }
 }
 
 async fn hydrate_and_sanitize_rank_session(
     service: &RocheService,
     session: &mut crate::service::RankSessionSelection,
 ) -> (super::HydratedViewMeta, HashMap<String, String>) {
+    apply_parent_artwork_fallbacks(service, session).await;
+
     let mut hydration = ViewHydrationInput::default();
     let mut open_urls = HashMap::new();
     for entry in &session.cluster.entries {
@@ -381,16 +499,25 @@ async fn hydrate_and_sanitize_rank_session(
         }
     }
     if let Some(ref fr) = session.focus_row {
-        hydration.push_title(&fr.entry.id, &fr.entry.title);
+        hydration.push_entry(&fr.entry, false);
+    }
+    for nb in &session.focus_neighbors {
+        hydration.push_entry(&nb.entry, false);
     }
     let meta = hydration.hydrate(service).await;
 
     sanitize_collection_plain_fields(&mut session.collection);
     for entry in &mut session.cluster.entries {
         sanitize_catalog_creators(entry);
+        sanitize_opt_plain(&mut entry.summary);
     }
     if let Some(ref mut fr) = session.focus_row {
         sanitize_catalog_creators(&mut fr.entry);
+        sanitize_opt_plain(&mut fr.entry.summary);
+    }
+    for nb in &mut session.focus_neighbors {
+        sanitize_catalog_creators(&mut nb.entry);
+        sanitize_opt_plain(&mut nb.entry.summary);
     }
     (meta, open_urls)
 }
@@ -451,7 +578,8 @@ pub(in crate::api) async fn rank_session_submit(
     let submitted_ids: Vec<&str> =
         req.ordering.iter().flat_map(|g| g.iter().map(String::as_str)).collect();
     let submitted_sig = cluster_signature_from_ids(&submitted_ids);
-    let next_covered = append_covered_signature(req.covered.as_deref(), &submitted_sig);
+    let next_covered =
+        append_cluster_signature(req.covered.as_deref(), &submitted_sig, MAX_COVERED_CLUSTERS);
     let submitted_tokens: HashSet<String> =
         submitted_ids.iter().map(|id| short_cluster_token(id)).collect();
     let newly_excluded_refs: Vec<&str> =
@@ -488,6 +616,8 @@ pub(in crate::api) async fn comparison_undo_post(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -602,6 +732,232 @@ mod tests {
         }
         assert_eq!(json["title_plain"][&ids[0]], "Order a ≪ b ≫ c and α ≤ β");
         assert_eq!(json["title_plain"][&ids[1]], "Fraction 1/2 in ℝ");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn rank_session_get_avoids_skipped_pairs_across_skips_and_submits() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "rank-skip-pair-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyRankFetcher);
+
+        let col = db
+            .catalog()
+            .create_manual_collection(
+                "Pair Skip List",
+                Some("pair-skip-list"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .expect("create collection");
+
+        for idx in 0..6usize {
+            let entry = db
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    id: Some(format!("pskip{idx:03}-full-uuid")),
+                    kind: Some(EntryKind::Book),
+                    title: format!("Book {idx}"),
+                    parent_collection_id: Some(col.id.clone()),
+                    ..UpsertEntryInput::default()
+                })
+                .await
+                .expect("upsert entry");
+            db.catalog()
+                .log_consumption(&entry.id, ConsumptionStatus::Consumed, None, None)
+                .await
+                .expect("log consumed");
+        }
+
+        let mut skipped = String::new();
+        let mut skipped_pairs: Vec<HashSet<String>> = Vec::new();
+        for skip in 0..4usize {
+            let uri = if skipped.is_empty() {
+                "/api/v1/catalog/rank/pair-skip-list/session?k=2".to_owned()
+            } else {
+                format!(
+                    "/api/v1/catalog/rank/pair-skip-list/session?k=2&skip={skip}&skipped={skipped}"
+                )
+            };
+            let req = Request::builder()
+                .method("GET")
+                .uri(&uri)
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .expect("build skip req");
+            let resp = app.clone().oneshot(req).await.expect("oneshot");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.expect("read body");
+            let json: Value = serde_json::from_slice(&bytes).expect("parse json");
+            assert_eq!(json["skip_exhausted"], false);
+            let pair: HashSet<String> = json["cluster"]
+                .as_array()
+                .expect("cluster")
+                .iter()
+                .map(|e| e["id"].as_str().expect("id").to_owned())
+                .collect();
+            assert_eq!(pair.len(), 2);
+            assert!(
+                !skipped_pairs.contains(&pair),
+                "skipped pair {pair:?} reappeared at skip={skip}"
+            );
+            skipped_pairs.push(pair);
+            skipped = json["skip_skipped"].as_str().expect("skip_skipped").to_owned();
+        }
+
+        // Now actually submit the current (5th) unskipped pair via POST /submit, and verify the
+        // next round avoids all skipped pairs AND the submitted pair.
+        let fifth_req = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/v1/catalog/rank/pair-skip-list/session?k=2&skip=4&skipped={skipped}"
+            ))
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("build fifth req");
+        let fifth_resp = app.clone().oneshot(fifth_req).await.expect("oneshot fifth");
+        assert_eq!(fifth_resp.status(), StatusCode::OK);
+        let fifth_json: Value = serde_json::from_slice(
+            &to_bytes(fifth_resp.into_body(), usize::MAX).await.expect("read fifth"),
+        )
+        .expect("parse fifth");
+        let fifth_ids: Vec<String> = fifth_json["cluster"]
+            .as_array()
+            .expect("fifth cluster")
+            .iter()
+            .map(|e| e["id"].as_str().expect("id").to_owned())
+            .collect();
+        let fifth_set: HashSet<String> = fifth_ids.iter().cloned().collect();
+        assert!(!skipped_pairs.contains(&fifth_set));
+
+        let submit_body = serde_json::json!({
+            "ordering": [[fifth_ids[0]], [fifth_ids[1]]],
+            "covered": "",
+            "k": 2
+        });
+        let submit_req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/catalog/rank/pair-skip-list/submit")
+            .header(header::AUTHORIZATION, &auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(submit_body.to_string()))
+            .expect("build submit req");
+        let submit_resp = app.clone().oneshot(submit_req).await.expect("oneshot submit");
+        assert_eq!(submit_resp.status(), StatusCode::CREATED);
+        let submit_json: Value = serde_json::from_slice(
+            &to_bytes(submit_resp.into_body(), usize::MAX).await.expect("read submit"),
+        )
+        .expect("parse submit");
+        let next_covered = submit_json["next_covered"].as_str().expect("next_covered");
+
+        let next_req = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/v1/catalog/rank/pair-skip-list/session?k=2&round=1&covered={next_covered}&skipped={skipped}"
+            ))
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("build next round req");
+        let next_resp = app.oneshot(next_req).await.expect("oneshot next");
+        assert_eq!(next_resp.status(), StatusCode::OK);
+        let next_bytes = to_bytes(next_resp.into_body(), usize::MAX).await.expect("read next body");
+        let next_json: Value = serde_json::from_slice(&next_bytes).expect("parse next json");
+        assert_eq!(next_json["settled"], false);
+        let next_pair: HashSet<String> = next_json["cluster"]
+            .as_array()
+            .expect("next cluster")
+            .iter()
+            .map(|e| e["id"].as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(next_pair.len(), 2);
+        assert!(
+            !skipped_pairs.contains(&next_pair) && next_pair != fifth_set,
+            "next round re-showed a skipped or submitted pair: {next_pair:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rank_session_skipped_uses_exact_set_and_inherits_song_album_artwork() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token =
+            create_device_token(db.auth(), "rank-exact-art-test", 32).await.expect("create token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyRankFetcher);
+
+        let col = db
+            .catalog()
+            .create_manual_collection(
+                "Songs List",
+                Some("songs-list"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .expect("create collection");
+        let album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "In Rainbows".to_owned(),
+                creators: vec!["Radiohead".to_owned()],
+                thumbnail_url: Some("https://is1-ssl.mzstatic.com/in-rainbows.jpg".to_owned()),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .expect("upsert album");
+
+        let mut song_ids = Vec::new();
+        for idx in 0..5usize {
+            let song = db
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    id: Some(format!("song{idx:04}-full-uuid")),
+                    kind: Some(EntryKind::Song),
+                    title: format!("Track {idx}"),
+                    creators: vec!["Radiohead".to_owned()],
+                    parent_collection_id: Some(album.id.clone()),
+                    ..UpsertEntryInput::default()
+                })
+                .await
+                .expect("upsert song");
+            db.catalog().add_collection_entry(&col.id, &song.id, None).await.expect("add");
+            db.catalog()
+                .log_consumption(&song.id, ConsumptionStatus::Consumed, None, None)
+                .await
+                .expect("log consumed");
+            song_ids.push(song.id);
+        }
+
+        // Skip all 5 items as a single k=5 signature, then request k=2: exact-set matching
+        // must allow sub-pairs rather than blocking all 10 pairs, and songs inherit album art.
+        let five_sig = song_ids.iter().map(|s| &s[..8]).collect::<Vec<_>>().join(".");
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/catalog/rank/songs-list/session?k=2&skipped={five_sig}"))
+            .header(header::AUTHORIZATION, &auth)
+            .body(Body::empty())
+            .expect("build req");
+        let resp = app.oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.expect("read body"),
+        )
+        .expect("parse json");
+        assert_eq!(json["settled"], false);
+        let cluster = json["cluster"].as_array().expect("cluster");
+        assert_eq!(cluster.len(), 2);
+        for entry in cluster {
+            assert_eq!(
+                entry["thumbnail_url"].as_str(),
+                Some("https://is1-ssl.mzstatic.com/in-rainbows.jpg"),
+                "song without own thumbnail should inherit parent album cover art"
+            );
+        }
     }
 
     #[tokio::test]

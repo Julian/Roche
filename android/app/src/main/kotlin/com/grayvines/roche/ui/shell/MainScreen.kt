@@ -17,6 +17,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.IntOffset
@@ -155,6 +157,7 @@ fun MainScreen(
             slices = slices,
             stateEnv = stateEnv,
             callbacks = callbacks,
+            onRankAction = onRankAction,
             modifier = modifier,
         )
         MainOverlaySheetsHost(
@@ -162,11 +165,6 @@ fun MainScreen(
             castStateProvider = stateEnv.castStateProvider,
             smartTubeStateProvider = stateEnv.smartTubeStateProvider,
             callbacks = callbacks,
-        )
-        RankSessionOverlayHost(
-            sessionFlow = slices.rankSessionState,
-            onAction = onRankAction,
-            onPlayMusicDraw = callbacks.onPlayMusicDraw,
         )
     }
 }
@@ -176,6 +174,7 @@ private fun MainScreenBody(
     slices: MainScreenSlices,
     stateEnv: MainScreenStateEnv,
     callbacks: MainScreenCallbacksEnv,
+    onRankAction: (RankSessionAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
@@ -202,6 +201,51 @@ private fun MainScreenBody(
             modifier.fillMaxSize().background(colors.background).semantics {
                 testTagsAsResourceId = true
             }
+    ) {
+        MainDestinationLayer(
+            behindRankOverlay = shellState.hasActiveRankSession,
+            shellState = shellState,
+            slices = slices,
+            stateEnv = stateEnv,
+            callbacks = callbacks,
+            activeBackStack = activeBackStack,
+            scrollStates = scrollStates,
+            chromeFlags = chromeFlags,
+            activeTabForBar = activeTabForBar,
+            chromeBottomPxState = chromeBottomPxState,
+            onSelectTab = onSelectTab,
+        )
+        RankSessionOverlayHost(
+            sessionFlow = slices.rankSessionState,
+            onAction = onRankAction,
+            onPlayMusicDraw = callbacks.onPlayMusicDraw,
+        )
+    }
+}
+
+@Composable
+private fun MainDestinationLayer(
+    behindRankOverlay: Boolean,
+    shellState: ShellUiState,
+    slices: MainScreenSlices,
+    stateEnv: MainScreenStateEnv,
+    callbacks: MainScreenCallbacksEnv,
+    activeBackStack: List<RocheNavKey>,
+    scrollStates: MainScrollStateHolder,
+    chromeFlags: MainChromeFlags,
+    activeTabForBar: AppTab,
+    chromeBottomPxState: androidx.compose.runtime.MutableIntState,
+    onSelectTab: (AppTab) -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier.fillMaxSize()
+                .semantics {
+                    if (behindRankOverlay) {
+                        hideFromAccessibility()
+                    }
+                }
+                .focusProperties { canFocus = !behindRankOverlay }
     ) {
         MainDestinationScaffold(
             shellState = shellState,

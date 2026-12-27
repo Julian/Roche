@@ -5407,11 +5407,61 @@
         "published_at": "1997-05-21T00:00:00Z",
         "release_year": 1998,
         "summary": "A much richer album description for OK Computer.",
-        "thumbnail_url": "https://example.com/cover.jpg",
+        "thumbnail_url": "https://example.com/other.jpg",
         "edited_hlc": null,
         "hlc": "001777629600000-0000-peer-b",
         "metadata_incoming_wins": true,
         "content_incoming_wins": true
+      }
+    },
+    {
+      "name": "unedited_usable_artwork_replaces_unusable_favicon_even_with_older_hlc",
+      "now": "2026-05-01T12:00:00Z",
+      "local_dirty": true,
+      "existing": {
+        "kind": "album",
+        "title": "Kind of Blue",
+        "creators": [
+          "Miles Davis"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 1959,
+        "summary": null,
+        "thumbnail_url": "https://example.com/favicon.ico",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b"
+      },
+      "incoming": {
+        "kind": "album",
+        "title": "Kind of Blue",
+        "creators": [
+          "Miles Davis"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 1959,
+        "summary": null,
+        "thumbnail_url": "https://is1-ssl.mzstatic.com/kob.jpg",
+        "edited_hlc": null,
+        "hlc": "001777626000000-0000-peer-a"
+      },
+      "expected": {
+        "authority": "unedited",
+        "kind": "album",
+        "title": "Kind of Blue",
+        "creators": [
+          "Miles Davis"
+        ],
+        "url": null,
+        "published_at": null,
+        "release_year": 1959,
+        "summary": null,
+        "thumbnail_url": "https://is1-ssl.mzstatic.com/kob.jpg",
+        "edited_hlc": null,
+        "hlc": "001777629600000-0000-peer-b",
+        "metadata_incoming_wins": false,
+        "content_incoming_wins": false
       }
     },
     {

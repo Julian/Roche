@@ -333,6 +333,7 @@ data class RankSettlementSummary(
     val url: String? = null,
     val comparedCount: Int = totalCount,
     val isCompared: Boolean = true,
+    val kind: EntryKind = EntryKind.ARTICLE,
 )
 
 data class CollectionDrawStepResult(

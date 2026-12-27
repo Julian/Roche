@@ -11,12 +11,24 @@ import com.grayvines.roche.data.catalog.RankSettlementSummary
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal interface RankSessionMetadataEnricher {
+    suspend fun claimNeedyEntryIds(entryIds: List<String>): List<String>
+
+    suspend fun enrichClaimedEntries(entryIds: List<String>)
+}
 
 internal class RankSessionFeatureModel(
     private val scope: CoroutineScope,
@@ -25,9 +37,14 @@ internal class RankSessionFeatureModel(
     private val onShowStatusMessage: (String) -> Unit,
     private val onSessionOpened: () -> Unit = {},
     private val runSerialized: suspend (suspend () -> Unit) -> Unit = { block -> block() },
+    private val metadataEnricher: RankSessionMetadataEnricher? = null,
+    private val entriesStampFlow: Flow<Long>? = null,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val _session = MutableStateFlow<ActiveRankSessionUiState?>(null)
     val session: StateFlow<ActiveRankSessionUiState?> = _session.asStateFlow()
+    private var nextSessionId: Long = 1L
+    private val sessionJobs = ArrayList<Job>()
 
     fun dispatch(action: RankSessionAction) {
         when (action) {
@@ -38,11 +55,40 @@ internal class RankSessionFeatureModel(
     }
 
     fun closeSession() {
+        cancelSessionBackgroundJobs()
         _session.value = null
     }
 
     fun dismissInlineNotice() {
         _session.update { it?.copy(inlineNotice = null) }
+    }
+
+    private fun cancelSessionBackgroundJobs() {
+        for (job in sessionJobs) {
+            job.cancel()
+        }
+        sessionJobs.clear()
+    }
+
+    private fun trackSessionJob(job: Job) {
+        sessionJobs.removeAll { it.isCompleted }
+        sessionJobs.add(job)
+    }
+
+    private fun startEntriesRefreshObserver(sessionId: Long) {
+        val stampFlow = entriesStampFlow ?: return
+        val job = scope.launch {
+            stampFlow.drop(1).collect {
+                val live = _session.value
+                if (live != null && live.sessionId == sessionId) {
+                    val ids = collectSessionCandidateIds(live).toSet()
+                    if (ids.isNotEmpty()) {
+                        refreshActiveSessionMetadata(sessionId, ids)
+                    }
+                }
+            }
+        }
+        trackSessionJob(job)
     }
 
     suspend fun startSession(collectionIdOrSlug: String, focusEntryId: String?) {
@@ -66,6 +112,7 @@ internal class RankSessionFeatureModel(
             )
         val nextSession =
             buildInitialRankSession(
+                sessionId = nextSessionId++,
                 collectionIdOrSlug = collectionIdOrSlug,
                 focusEntryId = canonicalFocusId,
                 rankMeta = rankMeta,
@@ -74,13 +121,17 @@ internal class RankSessionFeatureModel(
                 cluster = cluster,
             )
         if (nextSession != null) {
+            cancelSessionBackgroundJobs()
             _session.value = nextSession
             onSessionOpened()
+            startEntriesRefreshObserver(nextSession.sessionId)
+            scheduleMetadataEnrichment(nextSession)
         }
         return nextSession != null
     }
 
     private suspend fun buildInitialRankSession(
+        sessionId: Long,
         collectionIdOrSlug: String,
         focusEntryId: String?,
         rankMeta: CollectionRankMeta?,
@@ -99,6 +150,7 @@ internal class RankSessionFeatureModel(
                 )
             }
             return ActiveRankSessionUiState(
+                sessionId = sessionId,
                 collectionIdOrSlug = collectionIdOrSlug,
                 collectionTitle = title,
                 scopeCollectionId = scopeId,
@@ -107,7 +159,7 @@ internal class RankSessionFeatureModel(
                 roundCap = initialRoundCap,
                 minRoundsBeforeSettle = 0,
                 targetClusterSize = preferredK,
-                loadedMaxK = preferredK,
+                loadedMaxK = cluster.size,
                 collectionMemberCount = memberCount,
                 cluster = cluster,
                 settlement = null,
@@ -120,6 +172,7 @@ internal class RankSessionFeatureModel(
                 ?.takeIf { it.totalCount >= MIN_RANKABLE_COLLECTION_COUNT }
         return settlement?.let {
             ActiveRankSessionUiState(
+                sessionId = sessionId,
                 collectionIdOrSlug = collectionIdOrSlug,
                 collectionTitle = title,
                 scopeCollectionId = scopeId,
@@ -128,7 +181,7 @@ internal class RankSessionFeatureModel(
                 roundCap = initialRoundCap,
                 minRoundsBeforeSettle = 0,
                 targetClusterSize = preferredK,
-                loadedMaxK = preferredK,
+                loadedMaxK = 0,
                 collectionMemberCount = it.totalCount.coerceAtLeast(memberCount),
                 cluster = emptyList(),
                 settlement = it,
@@ -164,29 +217,9 @@ internal class RankSessionFeatureModel(
         runSuspendCatching { settingsRepository.update { it.copy(rankClusterSize = clampedK) } }
         val session = captured ?: return
         if (!reloadCluster) return
-        val initialReload =
-            selectDeduplicatedNextCluster(
-                catalog = catalog,
-                session = session,
-                nextRound = session.roundIndex,
-                forceRandomNext = false,
-                extraExcluded = session.skippedOpponents,
-                bypassSettlement = true,
-            )
         val reloaded =
-            if (initialReload.size >= clampedK || session.skippedOpponents.isEmpty()) {
-                initialReload
-            } else {
-                val fallbackReload =
-                    selectDeduplicatedNextCluster(
-                        catalog = catalog,
-                        session = session,
-                        nextRound = session.roundIndex,
-                        forceRandomNext = false,
-                        extraExcluded = emptySet(),
-                        bypassSettlement = true,
-                    )
-                if (fallbackReload.size > initialReload.size) fallbackReload else initialReload
+            withContext(computeDispatcher) {
+                reloadClusterForResizedK(catalog, session, clampedK)
             }
         updateLiveRankSession(session) { cur ->
             cur.copy(
@@ -195,53 +228,60 @@ internal class RankSessionFeatureModel(
                 loadedMaxK = if (reloaded.isNotEmpty()) reloaded.size else cur.loadedMaxK,
                 cluster = reloaded.ifEmpty { cur.cluster },
                 skippedOpponents = emptySet(),
-                skippedClusters = emptyList(),
                 inlineNotice = null,
                 settlement = null,
             )
         }
+        _session.value?.let(::scheduleMetadataEnrichment)
     }
 
     suspend fun submitCluster(
         ordering: List<List<String>>,
         excludedEntryIds: Set<String> = emptySet(),
+        expectedRoundIndex: Int? = null,
     ) {
         val session = _session.value ?: return
-        val compId = runSuspendCatching {
-            catalog.recordComparison(
-                ordering = ordering,
-                scopeCollectionId = session.scopeCollectionId,
-            )
-        }
-            .getOrElse { err ->
-                onShowStatusMessage("Invalid ordering (${err.message ?: "error"})")
-                return
+        if (expectedRoundIndex != null && expectedRoundIndex != session.roundIndex) return
+        updateLiveRankSession(session) { it.copy(isSubmitting = true, inlineNotice = null) }
+        try {
+            val compId = runSuspendCatching {
+                catalog.recordComparison(
+                    ordering = ordering,
+                    scopeCollectionId = session.scopeCollectionId,
+                )
             }
-        val judgedSet = ordering.flatten().toSet()
-        val nextExcluded = session.excludedOpponents + excludedEntryIds - judgedSet
-        val undoStep =
-            RankRoundUndoStep(
-                comparisonId = compId,
-                previousRoundIndex = session.roundIndex,
-                previousCluster = session.cluster,
-                previousJudgedClusters = session.judgedClusters,
-                previousExcludedOpponents = session.excludedOpponents,
-                previousTargetClusterSize = session.targetClusterSize,
-                previousLoadedMaxK = session.loadedMaxK,
-                previousRoundCap = session.roundCap,
-                previousMinRoundsBeforeSettle = session.minRoundsBeforeSettle,
+                .getOrElse { err ->
+                    showSessionInlineNotice(session, "Invalid ordering (${err.message ?: "error"})")
+                    return
+                }
+            val judgedSet = ordering.flatten().toSet()
+            val nextExcluded = session.excludedOpponents + excludedEntryIds - judgedSet
+            val undoStep =
+                RankRoundUndoStep(
+                    comparisonId = compId,
+                    previousRoundIndex = session.roundIndex,
+                    previousCluster = session.cluster,
+                    previousJudgedClusters = session.judgedClusters,
+                    previousExcludedOpponents = session.excludedOpponents,
+                    previousTargetClusterSize = session.targetClusterSize,
+                    previousLoadedMaxK = session.loadedMaxK,
+                    previousRoundCap = session.roundCap,
+                    previousMinRoundsBeforeSettle = session.minRoundsBeforeSettle,
+                )
+            advanceRankSession(
+                session =
+                    session.copy(
+                        judgedClusters = session.judgedClusters + listOf(judgedSet),
+                        skippedOpponents = emptySet(),
+                        excludedOpponents = nextExcluded,
+                        history = session.history + undoStep,
+                        isSubmitting = false,
+                    ),
+                forceRandomNext = false,
             )
-        advanceRankSession(
-            session =
-                session.copy(
-                    judgedClusters = session.judgedClusters + listOf(judgedSet),
-                    skippedOpponents = emptySet(),
-                    skippedClusters = emptyList(),
-                    excludedOpponents = nextExcluded,
-                    history = session.history + undoStep,
-                ),
-            forceRandomNext = false,
-        )
+        } finally {
+            updateLiveRankSession(session) { it.copy(isSubmitting = false) }
+        }
     }
 
     suspend fun skipCluster(
@@ -250,12 +290,14 @@ internal class RankSessionFeatureModel(
     ) {
         val session = _session.value ?: return
         val chosen =
-            RankSkipClusterSelector.selectAlternate(
-                catalog = catalog,
-                session = session,
-                activeEntryIds = activeEntryIds,
-                manualExcludedIds = manualExcludedIds,
-            )
+            withContext(computeDispatcher) {
+                RankSkipClusterSelector.selectAlternate(
+                    catalog = catalog,
+                    session = session,
+                    activeEntryIds = activeEntryIds,
+                    manualExcludedIds = manualExcludedIds,
+                )
+            }
         if (chosen == null) {
             val notice =
                 RankSkipClusterSelector.buildNoAlternateNotice(
@@ -263,17 +305,12 @@ internal class RankSessionFeatureModel(
                     activeEntryIds = activeEntryIds,
                     manualExcludedIds = manualExcludedIds,
                 )
-            updateLiveRankSession(session) { cur ->
-                cur.copy(
-                    inlineNotice = notice,
-                    inlineNoticeSequence = cur.inlineNoticeSequence + 1L,
-                )
-            }
+            showSessionInlineNotice(session, notice)
             return
         }
         updateLiveRankSession(session) { cur ->
             cur.copy(
-                loadedMaxK = cur.targetClusterSize,
+                loadedMaxK = chosen.cluster.size,
                 cluster = chosen.cluster,
                 skippedOpponents = chosen.skippedOpponents,
                 skippedClusters = chosen.skippedClusters,
@@ -283,6 +320,7 @@ internal class RankSessionFeatureModel(
                 settlement = null,
             )
         }
+        _session.value?.let(::scheduleMetadataEnrichment)
     }
 
     suspend fun undoLastRound() {
@@ -290,7 +328,7 @@ internal class RankSessionFeatureModel(
         val lastStep = session.history.lastOrNull() ?: return
         runSuspendCatching { catalog.deleteComparison(lastStep.comparisonId) }
             .onFailure { err ->
-                onShowStatusMessage("Could not undo round (${err.message ?: "error"})")
+                showSessionInlineNotice(session, "Could not undo round (${err.message ?: "error"})")
                 return
             }
         val restoredK =
@@ -307,6 +345,7 @@ internal class RankSessionFeatureModel(
             session.focusEntryId?.let {
                 catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
             }
+        val refreshedPreviousCluster = catalog.refreshRankCandidates(lastStep.previousCluster)
         updateLiveRankSession(session) { cur ->
             cur.copy(
                 roundIndex = lastStep.previousRoundIndex,
@@ -315,10 +354,9 @@ internal class RankSessionFeatureModel(
                 minRoundsBeforeSettle = lastStep.previousMinRoundsBeforeSettle,
                 targetClusterSize = restoredK,
                 loadedMaxK = lastStep.previousLoadedMaxK,
-                cluster = lastStep.previousCluster,
+                cluster = refreshedPreviousCluster,
                 judgedClusters = lastStep.previousJudgedClusters,
                 skippedOpponents = emptySet(),
-                skippedClusters = emptyList(),
                 excludedOpponents = lastStep.previousExcludedOpponents,
                 history = cur.history.dropLast(1),
                 inlineNotice = null,
@@ -326,6 +364,7 @@ internal class RankSessionFeatureModel(
                 provisionalRank = provisionalRank,
             )
         }
+        _session.value?.let(::scheduleMetadataEnrichment)
     }
 
     suspend fun finishEarly() {
@@ -338,13 +377,14 @@ internal class RankSessionFeatureModel(
             updateLiveRankSession(session) { cur ->
                 cur.copy(
                     cluster = emptyList(),
-                    skippedClusters = emptyList(),
                     inlineNotice = null,
                     settlement = settlement,
                     provisionalRank = settlement.toProvisionalFocusRankOrNull(),
                 )
             }
+            _session.value?.let(::scheduleMetadataEnrichment)
         } else {
+            cancelSessionBackgroundJobs()
             _session.value = null
         }
     }
@@ -353,7 +393,7 @@ internal class RankSessionFeatureModel(
         val session = _session.value ?: return
         val maxRounds = EpRankingEngine.MAX_FOCUSED_CUSTOM_ROUNDS
         if (session.roundIndex >= maxRounds) {
-            onShowStatusMessage("Maximum refinement rounds reached")
+            showSessionInlineNotice(session, "Maximum refinement rounds reached")
             return
         }
         val extendedCap =
@@ -371,17 +411,20 @@ internal class RankSessionFeatureModel(
                 judgedClusters = emptyList(),
             )
         val nextCluster =
-            selectClusterWithFallback(
-                catalog = catalog,
-                session = refinedSession,
-                roundIndex = session.roundIndex,
-                forceRandomNext = false,
-                bypassSettlement = true,
-            )
+            withContext(computeDispatcher) {
+                selectClusterWithFallback(
+                    catalog = catalog,
+                    session = refinedSession,
+                    roundIndex = session.roundIndex,
+                    forceRandomNext = false,
+                    bypassSettlement = true,
+                )
+            }
         if (nextCluster.isEmpty()) {
-            onShowStatusMessage("No more entries available to compare")
+            showSessionInlineNotice(session, "No more entries available to compare")
             return
         }
+        val chosenIds = nextCluster.mapTo(HashSet(nextCluster.size)) { it.entryId }
         val provisionalRank =
             session.focusEntryId?.let {
                 catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
@@ -390,16 +433,17 @@ internal class RankSessionFeatureModel(
             cur.copy(
                 roundCap = extendedCap,
                 minRoundsBeforeSettle = nextMinRounds,
-                loadedMaxK = cur.targetClusterSize,
+                loadedMaxK = nextCluster.size,
                 cluster = nextCluster,
                 judgedClusters = emptyList(),
                 skippedOpponents = emptySet(),
-                skippedClusters = emptyList(),
+                excludedOpponents = cur.excludedOpponents - chosenIds,
                 inlineNotice = null,
                 settlement = null,
                 provisionalRank = provisionalRank,
             )
         }
+        _session.value?.let(::scheduleMetadataEnrichment)
     }
 
     private suspend fun advanceRankSession(
@@ -408,27 +452,34 @@ internal class RankSessionFeatureModel(
     ) {
         val nextRound = session.roundIndex + 1
         val nextCluster =
-            selectDeduplicatedNextCluster(
-                catalog = catalog,
-                session = session,
-                nextRound = nextRound,
-                forceRandomNext = forceRandomNext,
-            )
+            withContext(computeDispatcher) {
+                selectDeduplicatedNextCluster(
+                    catalog = catalog,
+                    session = session,
+                    nextRound = nextRound,
+                    forceRandomNext = forceRandomNext,
+                )
+            }
         if (nextCluster.isNotEmpty()) {
+            val chosenIds = nextCluster.mapTo(HashSet(nextCluster.size)) { it.entryId }
             val provisionalRank =
                 session.focusEntryId?.let {
                     catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
                 }
-            updateLiveRankSession(session) {
+            updateLiveRankSession(session) { cur ->
                 session.copy(
                     roundIndex = nextRound,
-                    loadedMaxK = session.targetClusterSize,
+                    loadedMaxK = nextCluster.size,
                     cluster = nextCluster,
+                    excludedOpponents = session.excludedOpponents - chosenIds,
                     inlineNotice = null,
                     settlement = null,
                     provisionalRank = provisionalRank,
+                    enrichingEntryIds = cur.enrichingEntryIds,
+                    isSubmitting = false,
                 )
             }
+            _session.value?.let(::scheduleMetadataEnrichment)
             return
         }
         val settlement =
@@ -436,19 +487,79 @@ internal class RankSessionFeatureModel(
                 catalog.resolveEntrySettlement(it, session.collectionIdOrSlug)
             }
         if (settlement != null) {
-            updateLiveRankSession(session) {
+            updateLiveRankSession(session) { cur ->
                 session.copy(
                     roundIndex = nextRound,
+                    loadedMaxK = 0,
                     cluster = emptyList(),
-                    skippedClusters = emptyList(),
                     inlineNotice = null,
                     settlement = settlement,
                     provisionalRank = settlement.toProvisionalFocusRankOrNull(),
+                    enrichingEntryIds = cur.enrichingEntryIds,
+                    isSubmitting = false,
                 )
             }
+            _session.value?.let(::scheduleMetadataEnrichment)
         } else {
+            cancelSessionBackgroundJobs()
             _session.value = null
             onShowStatusMessage("Rankings settled for ${session.collectionTitle}")
+        }
+    }
+
+    private fun scheduleMetadataEnrichment(session: ActiveRankSessionUiState) {
+        val enricher = metadataEnricher ?: return
+        val candidateIds = collectSessionCandidateIds(session)
+        if (candidateIds.isEmpty()) return
+        val expectedSessionId = session.sessionId
+        val job = scope.launch {
+            val needyIds = runSuspendCatching {
+                enricher.claimNeedyEntryIds(candidateIds)
+            }
+                .getOrDefault(emptyList())
+            if (needyIds.isNotEmpty()) {
+                val needySet = needyIds.toSet()
+                _session.update { cur ->
+                    if (cur?.sessionId == expectedSessionId) {
+                        cur.copy(enrichingEntryIds = cur.enrichingEntryIds + needySet)
+                    } else {
+                        cur
+                    }
+                }
+                try {
+                    runSuspendCatching { enricher.enrichClaimedEntries(needyIds) }
+                    refreshActiveSessionMetadata(expectedSessionId, needySet)
+                } finally {
+                    _session.update { cur ->
+                        if (cur?.sessionId == expectedSessionId) {
+                            cur.copy(enrichingEntryIds = cur.enrichingEntryIds - needySet)
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+        }
+        trackSessionJob(job)
+    }
+
+    private suspend fun refreshActiveSessionMetadata(
+        expectedSessionId: Long,
+        enrichedIds: Set<String>,
+    ) {
+        val cur = _session.value?.takeIf { it.sessionId == expectedSessionId } ?: return
+        val reloaded = loadRefreshedSessionMetadata(catalog, cur, enrichedIds)
+        _session.update { live ->
+            applyRefreshedSessionMetadata(live, expectedSessionId, cur, reloaded)
+        }
+    }
+
+    private fun showSessionInlineNotice(expected: ActiveRankSessionUiState, message: String) {
+        updateLiveRankSession(expected) { cur ->
+            cur.copy(
+                inlineNotice = message,
+                inlineNoticeSequence = cur.inlineNoticeSequence + 1L,
+            )
         }
     }
 
@@ -457,11 +568,7 @@ internal class RankSessionFeatureModel(
         transform: (ActiveRankSessionUiState) -> ActiveRankSessionUiState,
     ) {
         _session.update { cur ->
-            if (
-                cur != null &&
-                    cur.collectionIdOrSlug == expected.collectionIdOrSlug &&
-                    cur.roundIndex == expected.roundIndex
-            ) {
+            if (cur != null && isMatchingLiveSession(cur, expected)) {
                 transform(cur)
             } else {
                 cur
@@ -618,7 +725,11 @@ private fun findUncoveredClusterPass(
         )
     if (
         primary.orderedIds.size < EpRankingEngine.MIN_K ||
-            !isAlreadyCoveredIds(primary.orderedIds, session.judgedClusters)
+            !isClusterBlocked(
+                primary.orderedIds,
+                session.judgedClusters,
+                session.skippedClusters,
+            )
     ) {
         return primary
     }
@@ -639,6 +750,7 @@ private fun findUncoveredClusterPass(
             snapshot = snapshot,
             session = session,
             nextRound = nextRound,
+            initialColliding = primary,
             forceRandomNext = forceRandomNext,
             baseExcluded = baseExcluded,
         )
@@ -688,48 +800,104 @@ private fun retryFocusedUncoveredCluster(
     return executeFocusedRetryLoop(ctx, baseExcluded)
 }
 
+private data class FocusedRetryProbeOutcome(
+    val cluster: EpRankingEngine.SelectedCluster?,
+    val settlementReason: EpRankingEngine.FocusedSettlementReason?,
+)
+
 private fun executeFocusedRetryLoop(
     ctx: FocusedRetryContext,
     baseExcluded: Set<String>,
 ): EpRankingEngine.SelectedCluster {
+    val retryExcluded = seedFocusedRetryExclusions(ctx, baseExcluded)
+    val probe = runFocusedRetryProbes(ctx, retryExcluded)
     val fallbackCluster =
-        if (ctx.useCoveredFallback) {
+        if (
+            ctx.useCoveredFallback &&
+                !isClusterSkipped(ctx.initialColliding.orderedIds, ctx.session.skippedClusters)
+        ) {
             ctx.initialColliding
         } else {
-            EpRankingEngine.SelectedCluster(emptyList(), emptyList())
+            EpRankingEngine.SelectedCluster(
+                orderedIds = emptyList(),
+                priorityIds = emptyList(),
+                settlementReason = probe.settlementReason,
+            )
         }
+    return probe.cluster ?: findFocusedDeterministicFallback(ctx, baseExcluded) ?: fallbackCluster
+}
+
+private fun seedFocusedRetryExclusions(
+    ctx: FocusedRetryContext,
+    baseExcluded: Set<String>,
+): LinkedHashSet<String> {
     val retryExcluded = LinkedHashSet<String>(baseExcluded)
+    if (ctx.session.targetClusterSize == EpRankingEngine.MIN_K) {
+        retryExcluded.addAll(
+            collectBlockedPairOpponentsForFocus(
+                focusId = ctx.focusId,
+                judgedClusters = ctx.session.judgedClusters,
+                skippedClusters = ctx.session.skippedClusters,
+            )
+        )
+    }
+    return retryExcluded
+}
+
+private fun runFocusedRetryProbes(
+    ctx: FocusedRetryContext,
+    retryExcluded: MutableSet<String>,
+): FocusedRetryProbeOutcome {
     var coveredIds = ctx.initialColliding.orderedIds
     var relaxed = false
     var resolved: EpRankingEngine.SelectedCluster? = null
+    var lastSettlementReason: EpRankingEngine.FocusedSettlementReason? = null
+    var stop = false
     var attempt = 0
 
-    while (resolved == null && attempt < MAX_FOCUSED_COVERED_RETRIES) {
+    while (resolved == null && !stop && attempt < MAX_FOCUSED_COVERED_RETRIES) {
         attempt += 1
         val added = collectCollidingOpponents(coveredIds, ctx.focusId, retryExcluded)
-        if (!added) {
-            resolved = fallbackCluster
+        if (!added && attempt > 1) {
+            stop = true
         } else {
             val (cand, nextRelaxed) =
                 probeFocusedWithRelaxation(ctx, retryExcluded, alreadyRelaxed = relaxed)
             relaxed = nextRelaxed
-            resolved = classifyFocusedRetryCandidate(ctx, cand)
-            if (resolved == null) coveredIds = cand.orderedIds
+            if (cand.orderedIds.size < EpRankingEngine.MIN_K) {
+                lastSettlementReason = cand.settlementReason
+                stop = true
+            } else if (
+                !isClusterBlocked(
+                    cand.orderedIds,
+                    ctx.session.judgedClusters,
+                    ctx.session.skippedClusters,
+                )
+            ) {
+                resolved = cand
+            } else {
+                coveredIds = cand.orderedIds
+            }
         }
     }
-    return resolved ?: fallbackCluster
+    return FocusedRetryProbeOutcome(resolved, lastSettlementReason)
 }
 
-private fun classifyFocusedRetryCandidate(
+private fun findFocusedDeterministicFallback(
     ctx: FocusedRetryContext,
-    cand: EpRankingEngine.SelectedCluster,
+    baseExcluded: Set<String>,
 ): EpRankingEngine.SelectedCluster? =
-    when {
-        cand.orderedIds.size < EpRankingEngine.MIN_K ->
-            if (ctx.useCoveredFallback) ctx.initialColliding else cand
-        !isAlreadyCoveredIds(cand.orderedIds, ctx.session.judgedClusters) -> cand
-        else -> null
-    }
+    RankUnblockedClusterFallback.findUnblocked(
+        UnblockedClusterRequest(
+            snapshot = ctx.snapshot,
+            desiredK = ctx.session.targetClusterSize,
+            baseExcluded = baseExcluded,
+            skippedClusters = ctx.session.skippedClusters,
+            judgedClusters = ctx.session.judgedClusters,
+            allowJudgedFallback = ctx.useCoveredFallback,
+            requireMinConfusability = !ctx.extendingRefinement,
+        )
+    )
 
 private fun probeFocusedWithRelaxation(
     ctx: FocusedRetryContext,
@@ -790,9 +958,40 @@ private fun retryGeneralUncoveredCluster(
     snapshot: RankCandidatePoolSnapshot,
     session: ActiveRankSessionUiState,
     nextRound: Int,
+    initialColliding: EpRankingEngine.SelectedCluster,
     forceRandomNext: Boolean,
     baseExcluded: Set<String>,
 ): EpRankingEngine.SelectedCluster {
+    val collidingIds = initialColliding.orderedIds.toSet()
+    val epMatch =
+        probeGeneralEpRetries(
+            catalog = catalog,
+            snapshot = snapshot,
+            session = session,
+            nextRound = nextRound,
+            collidingIds = collidingIds,
+            forceRandomNext = forceRandomNext,
+            baseExcluded = baseExcluded,
+        )
+    if (epMatch != null) return epMatch
+    return findGeneralDeterministicFallback(
+        snapshot = snapshot,
+        session = session,
+        collidingIds = collidingIds,
+        forceRandomNext = forceRandomNext,
+        baseExcluded = baseExcluded,
+    ) ?: EpRankingEngine.SelectedCluster(emptyList(), emptyList())
+}
+
+private fun probeGeneralEpRetries(
+    catalog: CatalogStore,
+    snapshot: RankCandidatePoolSnapshot,
+    session: ActiveRankSessionUiState,
+    nextRound: Int,
+    collidingIds: Set<String>,
+    forceRandomNext: Boolean,
+    baseExcluded: Set<String>,
+): EpRankingEngine.SelectedCluster? {
     val minConfs =
         if (forceRandomNext) {
             listOf(EpRankingEngine.MIN_CONFUSABILITY, 0.0)
@@ -800,7 +999,8 @@ private fun retryGeneralUncoveredCluster(
             listOf(EpRankingEngine.MIN_CONFUSABILITY)
         }
     for (minConf in minConfs) {
-        repeat(MAX_NON_FOCUSED_COVERED_RETRIES) { attempt ->
+        for (attempt in 0 until MAX_NON_FOCUSED_COVERED_RETRIES) {
+            val excludedForAttempt = if (attempt == 0) baseExcluded + collidingIds else baseExcluded
             val cand =
                 catalog.selectClusterIdsFromSnapshot(
                     snapshot = snapshot,
@@ -810,20 +1010,59 @@ private fun retryGeneralUncoveredCluster(
                             roundIndex = nextRound + attempt,
                             forceRandomNext = true,
                             maxK = session.targetClusterSize,
-                            excludedOpponentIds = baseExcluded,
+                            excludedOpponentIds = excludedForAttempt,
                             minConfusability = minConf,
                             unrestrictedRandomSeed = true,
                         ),
                 )
             if (
                 cand.orderedIds.size >= EpRankingEngine.MIN_K &&
-                    !isAlreadyCoveredIds(cand.orderedIds, session.judgedClusters)
+                    !isClusterBlocked(
+                        cand.orderedIds,
+                        session.judgedClusters,
+                        session.skippedClusters,
+                    )
             ) {
                 return cand
             }
         }
     }
-    return EpRankingEngine.SelectedCluster(emptyList(), emptyList())
+    return null
+}
+
+private fun findGeneralDeterministicFallback(
+    snapshot: RankCandidatePoolSnapshot,
+    session: ActiveRankSessionUiState,
+    collidingIds: Set<String>,
+    forceRandomNext: Boolean,
+    baseExcluded: Set<String>,
+): EpRankingEngine.SelectedCluster? {
+    val strict =
+        RankUnblockedClusterFallback.findUnblocked(
+            UnblockedClusterRequest(
+                snapshot = snapshot,
+                desiredK = session.targetClusterSize,
+                baseExcluded = baseExcluded,
+                softAvoidIds = collidingIds,
+                skippedClusters = session.skippedClusters,
+                judgedClusters = session.judgedClusters,
+                allowJudgedFallback = false,
+                requireMinConfusability = true,
+            )
+        )
+    if (strict != null || !forceRandomNext) return strict
+    return RankUnblockedClusterFallback.findUnblocked(
+        UnblockedClusterRequest(
+            snapshot = snapshot,
+            desiredK = session.targetClusterSize,
+            baseExcluded = baseExcluded,
+            softAvoidIds = collidingIds,
+            skippedClusters = session.skippedClusters,
+            judgedClusters = session.judgedClusters,
+            allowJudgedFallback = false,
+            requireMinConfusability = false,
+        )
+    )
 }
 
 internal suspend fun selectClusterWithFallback(
@@ -840,38 +1079,15 @@ internal suspend fun selectClusterWithFallback(
             excludedSamplePadding = session.excludedOpponents.size,
         ) ?: return emptyList()
     val focusedConfig = session.toFocusedRankConfig(bypassSettlement = bypassSettlement)
-    val primary =
-        catalog.selectClusterIdsFromSnapshot(
-            snapshot = snapshot,
-            query =
-                RankClusterQuery(
-                    focusEntryId = snapshot.resolvedFocusId,
-                    roundIndex = roundIndex,
-                    forceRandomNext = forceRandomNext,
-                    maxK = session.targetClusterSize,
-                    excludedOpponentIds = session.excludedOpponents,
-                    focused = focusedConfig,
-                ),
-        )
     val chosen =
-        if (
-            primary.orderedIds.size >= EpRankingEngine.MIN_K || session.excludedOpponents.isEmpty()
-        ) {
-            primary
-        } else {
-            catalog.selectClusterIdsFromSnapshot(
-                snapshot = snapshot,
-                query =
-                    RankClusterQuery(
-                        focusEntryId = snapshot.resolvedFocusId,
-                        roundIndex = roundIndex,
-                        forceRandomNext = forceRandomNext,
-                        maxK = session.targetClusterSize,
-                        excludedOpponentIds = emptySet(),
-                        focused = focusedConfig,
-                    ),
-            )
-        }
+        selectUsableClusterForFallback(
+            catalog = catalog,
+            snapshot = snapshot,
+            session = session,
+            roundIndex = roundIndex,
+            forceRandomNext = forceRandomNext,
+            focusedConfig = focusedConfig,
+        )
     if (chosen.orderedIds.size < EpRankingEngine.MIN_K) return emptyList()
     return catalog.hydrateRankCandidates(
         winningIds = chosen.orderedIds,
@@ -880,7 +1096,205 @@ internal suspend fun selectClusterWithFallback(
     )
 }
 
-private fun isAlreadyCoveredIds(
-    ids: List<String>,
-    judgedClusters: List<Set<String>>,
-): Boolean = ids.isNotEmpty() && judgedClusters.any { prev -> prev.containsAll(ids) }
+private fun selectUsableClusterForFallback(
+    catalog: CatalogStore,
+    snapshot: RankCandidatePoolSnapshot,
+    session: ActiveRankSessionUiState,
+    roundIndex: Int,
+    forceRandomNext: Boolean,
+    focusedConfig: FocusedRankSessionConfig,
+): EpRankingEngine.SelectedCluster {
+    val exclusionTiers =
+        if (session.excludedOpponents.isNotEmpty()) {
+            listOf(session.excludedOpponents, emptySet())
+        } else {
+            listOf(emptySet())
+        }
+    var chosen: EpRankingEngine.SelectedCluster? = null
+    for (excluded in exclusionTiers) {
+        if (chosen != null) continue
+        val cand =
+            catalog.selectClusterIdsFromSnapshot(
+                snapshot = snapshot,
+                query =
+                    RankClusterQuery(
+                        focusEntryId = snapshot.resolvedFocusId,
+                        roundIndex = roundIndex,
+                        forceRandomNext = forceRandomNext,
+                        maxK = session.targetClusterSize,
+                        excludedOpponentIds = excluded,
+                        focused = focusedConfig,
+                    ),
+            )
+        chosen =
+            if (
+                cand.orderedIds.size >= EpRankingEngine.MIN_K &&
+                    !isClusterSkipped(cand.orderedIds, session.skippedClusters)
+            ) {
+                cand
+            } else {
+                RankUnblockedClusterFallback.findUnblocked(
+                    UnblockedClusterRequest(
+                        snapshot = snapshot,
+                        desiredK = session.targetClusterSize,
+                        baseExcluded = excluded,
+                        skippedClusters = session.skippedClusters,
+                        judgedClusters = session.judgedClusters,
+                        allowJudgedFallback = true,
+                        requireMinConfusability = false,
+                    )
+                )
+            }
+    }
+    return chosen ?: EpRankingEngine.SelectedCluster(emptyList(), emptyList())
+}
+
+internal data class RefreshedSessionMetadata(
+    val cluster: List<RankClusterCandidate>,
+    val settlement: RankSettlementSummary?,
+)
+
+internal fun isMatchingLiveSession(
+    live: ActiveRankSessionUiState,
+    expected: ActiveRankSessionUiState,
+): Boolean =
+    live.sessionId == expected.sessionId &&
+        live.collectionIdOrSlug == expected.collectionIdOrSlug &&
+        live.roundIndex == expected.roundIndex
+
+internal suspend fun reloadClusterForResizedK(
+    catalog: CatalogStore,
+    session: ActiveRankSessionUiState,
+    clampedK: Int,
+): List<RankClusterCandidate> {
+    val initialReload =
+        selectDeduplicatedNextCluster(
+            catalog = catalog,
+            session = session,
+            nextRound = session.roundIndex,
+            forceRandomNext = false,
+            extraExcluded = session.skippedOpponents,
+            bypassSettlement = true,
+        )
+    val withoutSoftSkips =
+        if (initialReload.size >= clampedK || session.skippedOpponents.isEmpty()) {
+            initialReload
+        } else {
+            val retry =
+                selectDeduplicatedNextCluster(
+                    catalog = catalog,
+                    session = session,
+                    nextRound = session.roundIndex,
+                    forceRandomNext = false,
+                    extraExcluded = emptySet(),
+                    bypassSettlement = true,
+                )
+            if (retry.size > initialReload.size) retry else initialReload
+        }
+    return if (withoutSoftSkips.size >= clampedK) {
+        withoutSoftSkips
+    } else {
+        val relaxed =
+            selectDeduplicatedNextCluster(
+                catalog = catalog,
+                session = session,
+                nextRound = session.roundIndex,
+                forceRandomNext = true,
+                extraExcluded = emptySet(),
+                bypassSettlement = true,
+            )
+        if (relaxed.size > withoutSoftSkips.size) relaxed else withoutSoftSkips
+    }
+}
+
+internal suspend fun loadRefreshedSessionMetadata(
+    catalog: CatalogStore,
+    cur: ActiveRankSessionUiState,
+    enrichedIds: Set<String>,
+): RefreshedSessionMetadata {
+    val refreshedCluster =
+        if (cur.cluster.any { it.entryId in enrichedIds }) {
+            runSuspendCatching { catalog.refreshRankCandidates(cur.cluster) }
+                .getOrDefault(cur.cluster)
+        } else {
+            cur.cluster
+        }
+    val curSettlement = cur.settlement
+    val settlementTouched =
+        curSettlement != null &&
+            (curSettlement.entryId in enrichedIds ||
+                curSettlement.neighbors.any { it.entry.id in enrichedIds })
+    val refreshedSettlement =
+        if (settlementTouched) {
+            val reloaded = runSuspendCatching {
+                catalog.resolveEntrySettlement(
+                    entryId = curSettlement.entryId,
+                    preferredCollectionIdOrSlug = cur.collectionIdOrSlug,
+                )
+            }
+                .getOrNull()
+            reloaded ?: curSettlement
+        } else {
+            curSettlement
+        }
+    return RefreshedSessionMetadata(cluster = refreshedCluster, settlement = refreshedSettlement)
+}
+
+internal fun applyRefreshedSessionMetadata(
+    live: ActiveRankSessionUiState?,
+    expectedSessionId: Long,
+    snapshotSession: ActiveRankSessionUiState,
+    reloaded: RefreshedSessionMetadata,
+): ActiveRankSessionUiState? {
+    if (live == null || live.sessionId != expectedSessionId) return live
+    val updatedCluster = mergeRefreshedCandidates(live.cluster, reloaded.cluster)
+    val sameRound =
+        live.collectionIdOrSlug == snapshotSession.collectionIdOrSlug &&
+            live.roundIndex == snapshotSession.roundIndex
+    val sameSettlement =
+        sameRound &&
+            live.settlement?.entryId == reloaded.settlement?.entryId &&
+            reloaded.settlement != null
+    return live.copy(
+        cluster = updatedCluster,
+        settlement = if (sameSettlement) reloaded.settlement else live.settlement,
+    )
+}
+
+internal fun collectSessionCandidateIds(session: ActiveRankSessionUiState): List<String> =
+    buildList {
+        for (candidate in session.cluster) {
+            add(candidate.entryId)
+        }
+        session.settlement?.let { settlement ->
+            add(settlement.entryId)
+            for (neighbor in settlement.neighbors) {
+                add(neighbor.entry.id)
+            }
+        }
+    }
+    .distinct()
+
+private fun mergeRefreshedCandidates(
+    current: List<RankClusterCandidate>,
+    refreshed: List<RankClusterCandidate>,
+): List<RankClusterCandidate> {
+    if (current.isEmpty() || refreshed.isEmpty()) return current
+    val byId = refreshed.associateBy { it.entryId }
+    return current.map { cur ->
+        val updated = byId[cur.entryId]
+        if (updated == null) {
+            cur
+        } else {
+            cur.copy(
+                title = updated.title,
+                subtitle = updated.subtitle,
+                thumbnailUrl = updated.thumbnailUrl,
+                musicLaunchSnapshot = updated.musicLaunchSnapshot,
+                url = updated.url,
+                kind = updated.kind,
+                summary = updated.summary,
+            )
+        }
+    }
+}

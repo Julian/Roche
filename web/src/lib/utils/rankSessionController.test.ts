@@ -56,13 +56,18 @@ function makeSessionPayload(overrides: Partial<RankSessionPayload> = {}): RankSe
     want: false,
     is_priority_scope: false,
     settled: false,
+    settled_reason: null,
     round: 0,
     max_rounds: 10,
     skip: 0,
     covered: '',
-    skip_covered: 'e1,e2,e3,e4',
+    skipped: '',
+    skip_covered: 'e1.e2.e3.e4',
+    skip_skipped: 'e1.e2.e3.e4',
+    skip_exhausted: false,
     excluded: '',
     skip_notice: null,
+    pending_enrich_ids: [],
     cluster: entries,
     priority_ids: ['e1', 'e2', 'e3', 'e4'],
     focus_id: null,
@@ -71,6 +76,7 @@ function makeSessionPayload(overrides: Partial<RankSessionPayload> = {}): RankSe
     focus_is_compared: false,
     focus_compared_rank: null,
     focus_compared_tier: null,
+    focus_neighbors: [],
     total_rows: 4,
     compared_rows: 0,
     comparison_count: 0,
@@ -450,5 +456,142 @@ describe('RankSessionController', () => {
       '_blank',
       'noopener,noreferrer',
     );
+  });
+
+  it('preserves skipped pairs across submits, blocks skip_exhausted board flip, and reloads on 2->3->2 shrink collision', async () => {
+    const initial = makeSessionPayload({
+      cluster: [makeEntry('e1', 'A'), makeEntry('e2', 'B'), makeEntry('e3', 'C')],
+      priority_ids: ['e1', 'e2', 'e3'],
+      total_rows: 4,
+      skipped: 'e1.e2',
+      skip_skipped: 'e1.e2|e1.e2.e3',
+    });
+    const sessionSpy = vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(initial);
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+      const parsed = new URL(url, 'https://roche.example');
+      setRouterLocation(parsed.pathname, parsed.search);
+    });
+    vi.spyOn(router, 'replaceSearch').mockImplementation((params) => {
+      const q = params.toString();
+      router.search = q ? `?${q}` : '';
+    });
+
+    setRouterLocation('/rank/design-classics', '?k=3&skipped=e1.e2');
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    // Shrinking 3 -> 2 would expose [e1, e2] which is in skipped=e1.e2 -> must reload instead!
+    ctrl.handleSelectSize(2);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+    expect(navSpy.mock.calls[0]![0]).toContain('k=2');
+    expect(navSpy.mock.calls[0]![0]).toContain('skipped=e1.e2');
+
+    // If server responds to Skip with skip_exhausted=true, current board must stay untouched.
+    sessionSpy.mockResolvedValueOnce(
+      makeSessionPayload({
+        cluster: [makeEntry('e1', 'A'), makeEntry('e2', 'B')],
+        priority_ids: ['e1', 'e2'],
+        total_rows: 4,
+        skip: 1,
+        skip_exhausted: true,
+        skip_notice: 'No other unskipped combinations left in this session',
+      }),
+    );
+    ctrl.handleSkip();
+    await ctrl.loadSession();
+    expect(ctrl.board.buckets).toEqual([['e1'], ['e2'], ['e3']]);
+    expect(toast.items.at(-1)?.message).toBe(
+      'No other unskipped combinations left in this session',
+    );
+  });
+
+  it('clears stale skip param on Skip->Undo and merges title_plain + sanitized creators on progressive enrich', async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = makeSessionPayload({
+        round: 1,
+        skip: 2,
+        cluster: [makeEntry('e1', 'https://arxiv.org/abs/2301.00001'), makeEntry('e2', 'Book B')],
+        priority_ids: ['e1', 'e2'],
+        title_plain: { e1: 'https://arxiv.org/abs/2301.00001', e2: 'Book B' },
+        title_html: { e1: 'https://arxiv.org/abs/2301.00001', e2: 'Book B' },
+        pending_enrich_ids: ['e1'],
+      });
+      vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(initial);
+      const detailSpy = vi
+        .spyOn(endpoints.catalog, 'entryDetail')
+        .mockResolvedValueOnce({
+          detail: {
+            entry: makeEntry('e1', 'https://arxiv.org/abs/2301.00001'),
+            identifiers: [],
+            logs: [],
+            collections: [],
+            ranks: [],
+            total_log_count: 0,
+          },
+          title_plain: 'https://arxiv.org/abs/2301.00001',
+          title_html: 'https://arxiv.org/abs/2301.00001',
+          creators_plain: ['Author'],
+          artist_links: {},
+          needs_enrich: false,
+        } as never)
+        .mockResolvedValueOnce({
+          detail: {
+            entry: {
+              ...makeEntry('e1', 'Attention Is All You Need'),
+              creators: ['<b>Ashish Vaswani</b>'],
+              thumbnail_url: 'https://cdn.example/paper.jpg',
+              summary: 'Transformer architecture.',
+            },
+            identifiers: [],
+            logs: [],
+            collections: [],
+            ranks: [],
+            total_log_count: 0,
+          },
+          title_plain: 'Attention Is All You Need',
+          title_html: 'Attention Is All You Need',
+          creators_plain: ['Ashish Vaswani'],
+          artist_links: { 'Ashish Vaswani': 'artist-1' },
+          needs_enrich: false,
+        } as never);
+      const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+        const parsed = new URL(url, 'https://roche.example');
+        setRouterLocation(parsed.pathname, parsed.search);
+      });
+      vi.spyOn(endpoints.catalog, 'undoComparison').mockResolvedValueOnce({} as never);
+
+      setRouterLocation('/rank/design-classics', '?round=1&skip=2&undo_comp=cmp-7');
+      const ctrl = new RankSessionController({
+        getSlug: () => 'design-classics',
+        afterUpdate: async () => {},
+      });
+      await ctrl.loadSession();
+
+      // Poll 1 (900ms): server task still in-flight (needs_enrich=false due to cooldown), must keep polling.
+      await vi.advanceTimersByTimeAsync(950);
+      expect(detailSpy).toHaveBeenCalledTimes(1);
+      expect(ctrl.enrichingIds.has('e1')).toBe(true);
+
+      // Poll 2 (+1800ms): enriched title, artwork, and creators arrive -> merges cleanly and clears pill.
+      await vi.advanceTimersByTimeAsync(1850);
+      expect(detailSpy).toHaveBeenCalledTimes(2);
+      expect(detailSpy).toHaveBeenLastCalledWith('e1', undefined, expect.any(AbortSignal));
+      expect(ctrl.data?.title_plain['e1']).toBe('Attention Is All You Need');
+      expect(ctrl.data?.cluster[0]?.creators).toEqual(['Ashish Vaswani']);
+      expect(ctrl.data?.artist_links['Ashish Vaswani']).toBe('artist-1');
+      expect(ctrl.enrichingIds.size).toBe(0);
+
+      await ctrl.handleUndoComparison();
+      expect(navSpy).toHaveBeenCalled();
+      const undoUrl = navSpy.mock.calls.at(-1)![0];
+      expect(undoUrl).not.toContain('skip=');
+      expect(undoUrl).toContain('round=0');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

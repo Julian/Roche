@@ -60,7 +60,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -177,6 +179,7 @@ internal constructor(
             initialState =
                 restoredNavState?.toInitialSearchState(restoredBackStack) ?: SearchFeatureState(),
         )
+    private val autoEnrichAttemptedIds = LinkedHashSet<String>()
     private val rankSessionFeature =
         RankSessionFeatureModel(
             scope = viewModelScope,
@@ -189,6 +192,11 @@ internal constructor(
                 }
             },
             runSerialized = { block -> catalogActionMutex.withLock { block() } },
+            metadataEnricher = createRankSessionMetadataEnricher(this, autoEnrichAttemptedIds),
+            entriesStampFlow =
+                repository.domainStreams.liveEntryExistenceStamp
+                    .map { it.first }
+                    .distinctUntilChanged(),
         )
     val rankSessionState: StateFlow<ActiveRankSessionUiState?> = rankSessionFeature.session
     internal val boardsFeature =
@@ -284,6 +292,7 @@ internal constructor(
             host = this,
             rankSessionFeature = rankSessionFeature,
             catalogActionMutex = catalogActionMutex,
+            autoEnrichAttemptedIds = autoEnrichAttemptedIds,
         )
 
     init {

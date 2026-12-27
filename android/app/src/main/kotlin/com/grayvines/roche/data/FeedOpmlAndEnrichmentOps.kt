@@ -18,12 +18,19 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.hasValidArtworkUrl
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_METHOD_NOT_ALLOWED = 405
+private const val MAX_BATCH_ENRICH_CONCURRENCY = 4
 
 internal data class CatalogEnrichOutcome(
     val enriched: Boolean,
@@ -33,6 +40,7 @@ internal data class CatalogEnrichOutcome(
 private enum class ServerEnrichAttempt {
     COMPLETED,
     SKIPPED_LOCAL_ONLY,
+    UNCONFIGURED_STANDALONE,
     UNREACHABLE_OR_BACKOFF,
 }
 
@@ -218,6 +226,247 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     return CatalogEnrichOutcome(enriched = enriched, shouldRetryAutoEnrich = shouldRetryAuto)
 }
 
+/**
+ * Enriches a small batch of catalog entries (such as a ranking cluster) concurrently against the
+ * server, running a single follow-up sync when any server enrichment succeeds, plus on-device
+ * document enrichment for applicable entries.
+ */
+internal suspend fun enrichCatalogEntriesBatchCore(
+    dao: RocheDao,
+    settings: SettingsRepository,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    publicWebFetcher: PublicWebFetcher,
+    mutationNotifier: LocalMutationNotifier,
+    writeLock: DbWriteLock,
+    cacheDir: File?,
+    entryIds: List<String>,
+): Map<String, CatalogEnrichOutcome> {
+    val cleanIds = entryIds.map(String::trim).filter(String::isNotEmpty).distinct()
+    if (cleanIds.isEmpty()) return emptyMap()
+
+    val currentSettings = settings.settings.first()
+    val localById = dao.getEntriesByIds(cleanIds).associateBy { it.id }
+    val serverConfigured =
+        currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()
+    val endpoint =
+        if (serverConfigured && syncManager.canAttemptServerAutoRequest(currentSettings)) {
+            syncManager.resolveAuthorizedServer(currentSettings)
+        } else {
+            null
+        }
+    val serverResults =
+        runBatchServerEnrichmentSteps(
+            cleanIds = cleanIds,
+            localById = localById,
+            serverConfigured = serverConfigured,
+            endpoint = endpoint,
+            syncManager = syncManager,
+            serverApi = serverApi,
+        )
+
+    val nodeId = syncManager.currentLocalPeerId()
+    val deviceEnrichedIds =
+        runBatchOnDeviceDocumentEnrichment(
+            cleanIds = cleanIds,
+            serverResults = serverResults,
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            cacheDir = cacheDir,
+            nodeId = nodeId,
+            writeLock = writeLock,
+        )
+    if (deviceEnrichedIds.isNotEmpty()) {
+        mutationNotifier.notifyLocalMutation()
+    }
+
+    return cleanIds.associateWith { id ->
+        val srv = serverResults[id]
+        val enriched = srv?.enriched == true || id in deviceEnrichedIds
+        val shouldRetry = !enriched && srv?.attempt == ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
+        CatalogEnrichOutcome(enriched = enriched, shouldRetryAutoEnrich = shouldRetry)
+    }
+}
+
+private suspend fun runBatchOnDeviceDocumentEnrichment(
+    cleanIds: List<String>,
+    serverResults: Map<String, ServerEnrichResult>,
+    dao: RocheDao,
+    publicWebFetcher: PublicWebFetcher,
+    cacheDir: File?,
+    nodeId: String,
+    writeLock: DbWriteLock,
+): Set<String> {
+    val deviceEnrichedIds = HashSet<String>()
+    val postSyncById = dao.getEntriesByIds(cleanIds).associateBy { it.id }
+    for (id in cleanIds) {
+        val srv = serverResults[id]
+        val entity = postSyncById[id]
+        val hasUsableThumb = entity != null && hasValidArtworkUrl(entity.thumbnailUrl)
+        val alreadyPopulatedAfterServer =
+            srv?.enriched == true &&
+                entity != null &&
+                if (entity.kind == EntryKind.ARTICLE.wireValue) {
+                    !entity.summary.isNullOrBlank() || hasUsableThumb
+                } else {
+                    !entity.summary.isNullOrBlank() &&
+                        !entity.creatorsJson.isBlank() &&
+                        entity.creatorsJson != "[]"
+                }
+        if (alreadyPopulatedAfterServer) continue
+        val deviceOk =
+            enrichDocumentEntryOnDevice(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                entryId = id,
+                cacheDir = cacheDir,
+                forceRefresh = false,
+                nodeId = nodeId,
+                writeLock = writeLock,
+            )
+        if (deviceOk) {
+            deviceEnrichedIds.add(id)
+        }
+    }
+    return deviceEnrichedIds
+}
+
+private suspend fun runBatchServerEnrichmentSteps(
+    cleanIds: List<String>,
+    localById: Map<String, com.grayvines.roche.data.local.EntryEntity>,
+    serverConfigured: Boolean,
+    endpoint: AuthorizedServerEndpoint?,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+): Map<String, ServerEnrichResult> {
+    val results = HashMap<String, ServerEnrichResult>(cleanIds.size)
+    val serverEligible = ArrayList<String>(cleanIds.size)
+    for (id in cleanIds) {
+        if (localById[id]?.url?.let(::isLocalPdfUrl) == true) {
+            results[id] =
+                ServerEnrichResult(
+                    enriched = false,
+                    attempt = ServerEnrichAttempt.SKIPPED_LOCAL_ONLY,
+                )
+        } else if (!serverConfigured) {
+            results[id] =
+                ServerEnrichResult(
+                    enriched = false,
+                    attempt = ServerEnrichAttempt.UNCONFIGURED_STANDALONE,
+                )
+        } else if (endpoint == null) {
+            results[id] =
+                ServerEnrichResult(
+                    enriched = false,
+                    attempt = ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF,
+                )
+        } else {
+            serverEligible.add(id)
+        }
+    }
+    if (endpoint == null || serverEligible.isEmpty()) return results
+
+    val firstPass = invokeServerEnrichmentBatchChunked(serverApi, endpoint, serverEligible)
+    val succeededIds = ArrayList<String>(firstPass.size)
+    val notFoundIds = ArrayList<String>()
+    for ((id, res) in firstPass) {
+        val err = res.exceptionOrNull()
+        when {
+            err == null -> succeededIds.add(id)
+            isHttpNotFound(err) -> notFoundIds.add(id)
+            else -> results[id] = handleServerEnrichmentFailure(syncManager, err)
+        }
+    }
+    if (notFoundIds.isNotEmpty()) {
+        retryBatchNotFoundEnrichments(
+            notFoundIds = notFoundIds,
+            syncManager = syncManager,
+            serverApi = serverApi,
+            endpoint = endpoint,
+            succeededIds = succeededIds,
+            results = results,
+        )
+    }
+    if (succeededIds.isNotEmpty()) {
+        applyBatchServerSyncOutcomes(syncManager, succeededIds, results)
+    }
+    return results
+}
+
+private suspend fun invokeServerEnrichmentBatchChunked(
+    serverApi: RocheServerApi,
+    endpoint: AuthorizedServerEndpoint,
+    ids: List<String>,
+): List<Pair<String, Result<Unit>>> {
+    val out = ArrayList<Pair<String, Result<Unit>>>(ids.size)
+    for (chunk in ids.chunked(MAX_BATCH_ENRICH_CONCURRENCY)) {
+        val chunkOutcomes = coroutineScope {
+            chunk
+                .map { id ->
+                    async {
+                        id to
+                            invokeServerEnrichment(
+                                serverApi = serverApi,
+                                endpoint = endpoint,
+                                cleanId = id,
+                                forceRefresh = false,
+                            )
+                    }
+                }
+                .awaitAll()
+        }
+        out.addAll(chunkOutcomes)
+    }
+    return out
+}
+
+private suspend fun retryBatchNotFoundEnrichments(
+    notFoundIds: List<String>,
+    syncManager: SyncManager,
+    serverApi: RocheServerApi,
+    endpoint: AuthorizedServerEndpoint,
+    succeededIds: MutableList<String>,
+    results: MutableMap<String, ServerEnrichResult>,
+) {
+    val pushed = syncManager.syncPeerStateOnly()
+    if (!pushed.isSuccess) {
+        val err = pushed.exceptionOrNull() ?: IOException("Sync failed before enrichment retry")
+        val failedResult = handleServerEnrichmentFailure(syncManager, err)
+        for (id in notFoundIds) {
+            results[id] = failedResult
+        }
+        return
+    }
+    val retried = invokeServerEnrichmentBatchChunked(serverApi, endpoint, notFoundIds)
+    for ((id, res) in retried) {
+        val err = res.exceptionOrNull()
+        if (err == null) {
+            succeededIds.add(id)
+        } else {
+            results[id] = handleServerEnrichmentFailure(syncManager, err)
+        }
+    }
+}
+
+private suspend fun applyBatchServerSyncOutcomes(
+    syncManager: SyncManager,
+    succeededIds: List<String>,
+    results: MutableMap<String, ServerEnrichResult>,
+) {
+    val syncResult = syncManager.syncPeerStateOnly()
+    val syncOk = syncResult.isSuccess
+    val attempt =
+        if (syncOk) {
+            ServerEnrichAttempt.COMPLETED
+        } else {
+            ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
+        }
+    val failure = syncResult.exceptionOrNull()
+    for (id in succeededIds) {
+        results[id] = ServerEnrichResult(enriched = syncOk, attempt = attempt, failure = failure)
+    }
+}
+
 private suspend fun runServerCatalogEnrichmentStep(
     currentSettings: Settings,
     isLocalOnlyPdf: Boolean,
@@ -235,31 +484,40 @@ private suspend fun runServerCatalogEnrichmentStep(
     if (forceRefresh) {
         syncManager.resetServerBackoff()
     }
+    val serverConfigured =
+        currentSettings.serverUrl.isNotBlank() && currentSettings.bearerToken.isNotBlank()
     val canCallServer = forceRefresh || syncManager.canAttemptServerAutoRequest(currentSettings)
-    val endpoint = if (canCallServer) syncManager.resolveAuthorizedServer(currentSettings) else null
-    val configuredButUnreachable =
-        forceRefresh &&
-            currentSettings.serverUrl.isNotBlank() &&
-            currentSettings.bearerToken.isNotBlank()
-    return if (endpoint != null) {
-        tryServerCatalogEnrichment(
-            syncManager = syncManager,
-            serverApi = serverApi,
-            endpoint = endpoint,
-            cleanId = cleanId,
-            forceRefresh = forceRefresh,
-        )
-    } else {
-        ServerEnrichResult(
-            enriched = false,
-            attempt = ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF,
-            failure =
-                if (configuredButUnreachable) {
-                    IOException("Server unreachable (VPN required)")
-                } else {
-                    null
-                },
-        )
+    val endpoint =
+        if (serverConfigured && canCallServer) {
+            syncManager.resolveAuthorizedServer(currentSettings)
+        } else {
+            null
+        }
+    return when {
+        !serverConfigured ->
+            ServerEnrichResult(
+                enriched = false,
+                attempt = ServerEnrichAttempt.UNCONFIGURED_STANDALONE,
+            )
+        endpoint != null ->
+            tryServerCatalogEnrichment(
+                syncManager = syncManager,
+                serverApi = serverApi,
+                endpoint = endpoint,
+                cleanId = cleanId,
+                forceRefresh = forceRefresh,
+            )
+        else ->
+            ServerEnrichResult(
+                enriched = false,
+                attempt = ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF,
+                failure =
+                    if (forceRefresh) {
+                        IOException("Server unreachable (VPN required)")
+                    } else {
+                        null
+                    },
+            )
     }
 }
 
@@ -279,7 +537,7 @@ private suspend fun tryServerCatalogEnrichment(
         )
         .fold(
             onSuccess = {
-                val syncResult = syncManager.syncWithServer()
+                val syncResult = syncManager.syncPeerStateOnly()
                 ServerEnrichResult(
                     enriched = syncResult.isSuccess,
                     attempt =
@@ -304,7 +562,7 @@ private suspend fun executeServerEnrichmentWithRecovery(
     var attempt = invokeServerEnrichment(serverApi, endpoint, cleanId, forceRefresh)
     val firstError = attempt.exceptionOrNull()
     if (firstError != null && isHttpNotFound(firstError)) {
-        val pushed = syncManager.syncWithServer()
+        val pushed = syncManager.syncPeerStateOnly()
         if (pushed.isSuccess) {
             attempt = invokeServerEnrichment(serverApi, endpoint, cleanId, forceRefresh)
         }
@@ -342,16 +600,17 @@ private suspend fun handleServerEnrichmentFailure(
     err: Throwable,
 ): ServerEnrichResult {
     val authFailed = isAuthFailure(err)
+    val isReadTimeout = err is SocketTimeoutException
     val unreachable = isServerUnreachableFailure(err)
     if (authFailed) {
         syncManager.recordServerAuthFailure(err)
-    } else if (unreachable) {
+    } else if (unreachable && !isReadTimeout) {
         syncManager.recordServerTransportFailure()
     }
     return ServerEnrichResult(
         enriched = false,
         attempt =
-            if (authFailed || unreachable) {
+            if (authFailed || unreachable || isReadTimeout) {
                 ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
             } else {
                 ServerEnrichAttempt.COMPLETED

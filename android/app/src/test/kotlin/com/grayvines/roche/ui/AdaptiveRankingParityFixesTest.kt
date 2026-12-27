@@ -307,7 +307,9 @@ class AdaptiveRankingParityFixesTest {
             assertNotNull(settledAtMax.settlement)
             fm.keepRefining()
             assertNotNull(fm.session.value?.settlement)
-            assertTrue(messages.any { it.contains("Maximum", ignoreCase = true) })
+            assertTrue(
+                fm.session.value?.inlineNotice?.contains("Maximum", ignoreCase = true) == true
+            )
         }
 
     @Test

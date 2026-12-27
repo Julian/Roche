@@ -441,7 +441,22 @@ fn resolve_unedited_entry_fields(
 
     let clean_ex_thumb = clean_opt_string(existing.thumbnail_url.as_deref());
     let clean_inc_thumb = clean_opt_string(incoming.thumbnail_url.as_deref());
-    let next_thumb = clean_ex_thumb.or(clean_inc_thumb);
+    let next_thumb = match (clean_ex_thumb, clean_inc_thumb) {
+        (Some(ex), Some(inc)) => {
+            let ex_usable = crate::media_urls::is_usable_media_art_url(&ex);
+            let inc_usable = crate::media_urls::is_usable_media_art_url(&inc);
+            match (ex_usable, inc_usable) {
+                (false, true) => Some(inc),
+                (true, false) => Some(ex),
+                _ => match compare_hlc(&incoming.hlc, &existing.hlc) {
+                    Ordering::Greater => Some(inc),
+                    Ordering::Less => Some(ex),
+                    Ordering::Equal => Some(if inc > ex { inc } else { ex }),
+                },
+            }
+        }
+        (ex, inc) => ex.or(inc),
+    };
 
     ResolvedBibliographicParts {
         kind: next_kind,
@@ -2089,6 +2104,50 @@ mod tests {
         assert_eq!(ab.title, ba.title);
         assert_eq!(ab.summary, ba.summary);
         assert_eq!(ab.edited_hlc, ba.edited_hlc);
+
+        // Unedited thumbnail repair: usable artwork strictly dominates unusable favicon/http URL
+        // regardless of HLC order, and newer usable artwork propagates via LWW (force_refresh).
+        let unedited_favicon = EntryBibliographicSnapshot {
+            kind: EntryKind::Album,
+            title: "Kind of Blue".to_owned(),
+            creators: vec!["Miles Davis".to_owned()],
+            url: None,
+            published_at: None,
+            release_year: Some(1959),
+            summary: None,
+            thumbnail_url: Some("https://example.com/favicon.ico".to_owned()),
+            edited_hlc: None,
+            hlc: "001780316000000-0000-peer-b".to_owned(),
+        };
+        let unedited_repaired = EntryBibliographicSnapshot {
+            thumbnail_url: Some("https://is1-ssl.mzstatic.com/kob.jpg".to_owned()),
+            hlc: "001780315200000-0000-peer-a".to_owned(),
+            ..unedited_favicon.clone()
+        };
+        let repaired_ab =
+            resolve_merged_entry_fields(&unedited_favicon, &unedited_repaired, now, true);
+        let repaired_ba =
+            resolve_merged_entry_fields(&unedited_repaired, &unedited_favicon, now, true);
+        assert_eq!(
+            repaired_ab.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/kob.jpg")
+        );
+        assert_eq!(repaired_ba.thumbnail_url, repaired_ab.thumbnail_url);
+
+        let unedited_refreshed = EntryBibliographicSnapshot {
+            thumbnail_url: Some("https://is1-ssl.mzstatic.com/kob-hires.jpg".to_owned()),
+            hlc: "001780317000000-0000-peer-c".to_owned(),
+            ..unedited_repaired.clone()
+        };
+        let refreshed_ab =
+            resolve_merged_entry_fields(&unedited_repaired, &unedited_refreshed, now, true);
+        let refreshed_ba =
+            resolve_merged_entry_fields(&unedited_refreshed, &unedited_repaired, now, true);
+        assert_eq!(
+            refreshed_ab.thumbnail_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/kob-hires.jpg")
+        );
+        assert_eq!(refreshed_ba.thumbnail_url, refreshed_ab.thumbnail_url);
     }
 
     #[test]

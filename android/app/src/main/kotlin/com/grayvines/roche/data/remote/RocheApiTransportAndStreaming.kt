@@ -298,6 +298,7 @@ internal const val MAX_REDIRECTS = 5
 internal const val STREAM_MAX_REDIRECTS = 5
 internal const val CONNECT_TIMEOUT_MS = 10_000L
 internal const val READ_TIMEOUT_MS = 15_000L
+internal const val ENRICH_READ_TIMEOUT_MS = 35_000L
 internal const val SYNC_READ_TIMEOUT_MS = 120_000L
 internal const val SYNC_WRITE_TIMEOUT_MS = 60_000L
 internal const val SYNC_CALL_TIMEOUT_MS = 180_000L

@@ -19,10 +19,12 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.ranking.ActiveClusterRankBody
 import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
 import com.grayvines.roche.ui.ranking.FocusedRankBottomSheet
+import com.grayvines.roche.ui.ranking.FocusedRankScreen
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.theme.RocheTheme
 import org.junit.Assert.assertEquals
@@ -215,6 +217,71 @@ class FocusedRankSheetTest {
         composeRule.onNodeWithText("Round 2 of 10").assertDoesNotExist()
         composeRule.onNodeWithText("Round 2 of 5").assertDoesNotExist()
         composeRule.onNodeWithText("~#4 of 20").assertIsDisplayed()
+    }
+
+    @Test
+    fun pairwiseHeroDuelShowsSwapButtonAndEnrichingIndicator() {
+        val submittedOrderings = mutableListOf<List<List<String>>>()
+        val pairSession =
+            ActiveRankSessionUiState(
+                collectionIdOrSlug = "artists",
+                collectionTitle = "Artists",
+                roundIndex = 0,
+                targetClusterSize = 2,
+                loadedMaxK = 2,
+                collectionMemberCount = 10,
+                cluster =
+                    listOf(
+                        RankClusterCandidate(
+                            entryId = "a",
+                            title = "Miles Davis",
+                            subtitle = "",
+                            thumbnailUrl = null,
+                            mean = 0.2,
+                            variance = 0.8,
+                            kind = EntryKind.ARTIST,
+                            summary = "American jazz trumpeter and bandleader.",
+                        ),
+                        RankClusterCandidate(
+                            entryId = "b",
+                            title = "John Coltrane",
+                            subtitle = "",
+                            thumbnailUrl = null,
+                            mean = 0.1,
+                            variance = 0.8,
+                            kind = EntryKind.ARTIST,
+                            summary = "American jazz saxophonist and composer.",
+                        ),
+                    ),
+                enrichingEntryIds = setOf("a"),
+            )
+
+        composeRule.setContent {
+            RocheTheme {
+                FocusedRankScreen(
+                    session = pairSession,
+                    onAction = { action ->
+                        if (action is RankSessionAction.SubmitCluster) {
+                            submittedOrderings.add(action.ordering)
+                        }
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("focused_rank_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("rank_enriching_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("rank_swap_pair_btn").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("rank_swap_pair_btn").performClick()
+        composeRule.waitForIdle()
+        submitAndAssertOrder(submittedOrderings, listOf(listOf("b"), listOf("a")))
+
+        // Tapping the second card in HERO_DUEL promotes it back to #1.
+        composeRule.onNodeWithText("Miles Davis").performClick()
+        composeRule.waitForIdle()
+        submitAndAssertOrder(submittedOrderings, listOf(listOf("a"), listOf("b")))
     }
 
     private fun assertLongPressOnTieDoesNotToggle(submittedOrderings: List<List<List<String>>>) {

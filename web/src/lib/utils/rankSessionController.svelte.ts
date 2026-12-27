@@ -27,6 +27,7 @@ import {
   focusedSafetyRoundCap,
   isAllTied,
   isCardTied,
+  isClusterInSkippedParam,
   jumpCardToSlot,
   manualExcludedIds,
   moveCardDown,
@@ -126,6 +127,8 @@ export class RankSessionController {
   preferredK = $state<number>(MAX_K_DEFAULT);
   submitting = $state(false);
   undoing = $state(false);
+  transitionIntent = $state<'idle' | 'submitting' | 'skipping' | 'resizing'>('idle');
+  enrichingIds = $state<Set<string>>(new Set());
 
   draggedId = $state<string | null>(null);
   dropTargetId = $state<string | null>(null);
@@ -140,8 +143,10 @@ export class RankSessionController {
 
   #pendingTransition: {
     addCovered?: string;
+    addSkipped?: string;
     roundExcluded?: string;
     activeIds?: string;
+    previousSearch?: string;
   } | null = null;
   #syncedCanonical: {
     navVersion: number;
@@ -150,6 +155,7 @@ export class RankSessionController {
     search: string;
   } | null = null;
   #abortActiveDrag: (() => void) | null = null;
+  #enrichPollController: AbortController | null = null;
 
   loading = $derived(this.#sessionFetch.loading);
   errorMsg = $derived(this.#sessionFetch.error);
@@ -164,6 +170,7 @@ export class RankSessionController {
   doneParam = $derived(router.route.query.get('done') === 'true');
   randomParam = $derived(router.route.query.get('random') ?? '');
   coveredParam = $derived(router.route.query.get('covered') ?? '');
+  skippedParam = $derived(router.route.query.get('skipped') ?? '');
   excludedParam = $derived(router.route.query.get('excluded') ?? '');
   kParam = $derived(router.route.query.get('k') ?? '');
   undoCompParam = $derived(router.route.query.get('undo_comp') ?? '');
@@ -203,6 +210,7 @@ export class RankSessionController {
   });
 
   activeCovered = $derived(this.data?.covered ?? this.coveredParam);
+  activeSkipped = $derived(this.data?.skipped ?? this.skippedParam);
   activeExcluded = $derived(this.data?.excluded ?? this.excludedParam);
 
   constructor(hooks: RankSessionControllerHooks) {
@@ -215,7 +223,16 @@ export class RankSessionController {
 
   destroy(): void {
     this.#abortDrag();
+    this.#abortEnrichPoll();
     this.#sessionFetch.destroy();
+  }
+
+  #abortEnrichPoll(): void {
+    this.#enrichPollController?.abort();
+    this.#enrichPollController = null;
+    if (this.enrichingIds.size > 0) {
+      this.enrichingIds = new Set();
+    }
   }
 
   #abortDrag(): void {
@@ -249,6 +266,7 @@ export class RankSessionController {
       done: this.doneParam ? true : undefined,
       random: this.randomParam || undefined,
       covered: this.activeCovered || undefined,
+      skipped: this.activeSkipped || undefined,
       excluded: this.activeExcluded || undefined,
       k: this.kParam || undefined,
       undo_comp: undefined,
@@ -278,6 +296,7 @@ export class RankSessionController {
     void this.doneParam;
     void this.randomParam;
     void this.coveredParam;
+    void this.skippedParam;
     void this.excludedParam;
     void this.kParam;
     if (
@@ -303,53 +322,232 @@ export class RankSessionController {
     const transition = this.#pendingTransition;
     this.#pendingTransition = null;
     const curSlug = this.slug;
-    await this.#sessionFetch.run(
-      (signal) =>
-        endpoints.catalog.rankSession(
-          curSlug,
-          {
-            want: this.wantParam ? true : undefined,
-            focus: this.focusParam || undefined,
-            round: this.roundParam || undefined,
-            skip: this.skipParam || undefined,
-            max_rounds: parseOptionalIntParam(this.maxRoundsParam),
-            min_rounds: parseOptionalIntParam(this.minRoundsParam),
-            done: this.doneParam ? true : undefined,
-            random: parseOptionalIntParam(this.randomParam),
-            covered: this.coveredParam || undefined,
-            excluded: this.excludedParam || undefined,
-            add_covered: transition?.addCovered,
-            round_excluded: transition?.roundExcluded,
-            active_ids: transition?.activeIds,
-            k: parseOptionalIntParam(this.kParam),
+    const prevData = this.data;
+    this.#abortEnrichPoll();
+    try {
+      await this.#sessionFetch.run(
+        (signal) =>
+          endpoints.catalog.rankSession(
+            curSlug,
+            {
+              want: this.wantParam ? true : undefined,
+              focus: this.focusParam || undefined,
+              round: this.roundParam || undefined,
+              skip: this.skipParam || undefined,
+              max_rounds: parseOptionalIntParam(this.maxRoundsParam),
+              min_rounds: parseOptionalIntParam(this.minRoundsParam),
+              done: this.doneParam ? true : undefined,
+              random: parseOptionalIntParam(this.randomParam),
+              covered: this.coveredParam || undefined,
+              skipped: this.skippedParam || undefined,
+              excluded: this.excludedParam || undefined,
+              add_covered: transition?.addCovered,
+              add_skipped: transition?.addSkipped,
+              round_excluded: transition?.roundExcluded,
+              active_ids: transition?.activeIds,
+              k: parseOptionalIntParam(this.kParam),
+            },
+            signal,
+          ),
+        {
+          onSuccess: (payload) => {
+            if (
+              payload.skip_exhausted &&
+              prevData &&
+              !prevData.settled &&
+              prevData.collection.id === payload.collection.id &&
+              prevData.round === payload.round
+            ) {
+              const notice =
+                payload.skip_notice ?? 'No other unskipped combinations left in this session';
+              if (transition?.previousSearch !== undefined) {
+                const prevParams = new URLSearchParams(transition.previousSearch);
+                this.#syncExactSearchParams(prevParams);
+              }
+              toast.show(notice);
+              this.rankAnnouncement = notice;
+              return;
+            }
+            this.data = payload;
+            const urlK = parseOptionalIntParam(this.kParam);
+            const cookieK = readRankKCookie();
+            const requestedK = urlK ?? cookieK ?? MAX_K_DEFAULT;
+            this.preferredK = Math.max(MIN_K, Math.min(MAX_K_DEFAULT, requestedK));
+            if (transition) {
+              this.#syncCanonicalSessionUrl(payload.covered, payload.skipped, payload.excluded);
+            }
+            this.board = createRankState(
+              payload.cluster.map((c) => c.id),
+              payload.priority_ids,
+              payload.focus_id,
+            );
+            if (payload.skip_notice) {
+              toast.show(payload.skip_notice);
+              this.rankAnnouncement = payload.skip_notice;
+            }
+            this.#abortDrag();
+            router.setTitle(
+              `${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`,
+            );
+            if (payload.pending_enrich_ids && payload.pending_enrich_ids.length > 0) {
+              this.#schedulePendingEnrichRefresh(payload.pending_enrich_ids);
+            }
           },
-          signal,
-        ),
-      {
-        onSuccess: (payload) => {
-          this.data = payload;
-          const urlK = parseOptionalIntParam(this.kParam);
-          const cookieK = readRankKCookie();
-          const requestedK = urlK ?? cookieK ?? MAX_K_DEFAULT;
-          this.preferredK = Math.max(MIN_K, Math.min(MAX_K_DEFAULT, requestedK));
-          if (transition) {
-            this.#syncCanonicalSessionUrl(payload.covered, payload.excluded);
-          }
-          this.board = createRankState(
-            payload.cluster.map((c) => c.id),
-            payload.priority_ids,
-            payload.focus_id,
-          );
-          if (payload.skip_notice) {
-            toast.show(payload.skip_notice);
-            this.rankAnnouncement = payload.skip_notice;
-          }
-          this.#abortDrag();
-          router.setTitle(`${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`);
         },
-      },
-    );
+      );
+    } finally {
+      this.transitionIntent = 'idle';
+    }
   }
+
+  #schedulePendingEnrichRefresh(pendingIds: string[]): void {
+    const cleanIds = Array.from(new Set(pendingIds.filter(Boolean)));
+    if (cleanIds.length === 0) return;
+    const ac = new AbortController();
+    this.#enrichPollController = ac;
+    this.enrichingIds = new Set(cleanIds);
+
+    const pollDelaysMs = [900, 1800, 3000];
+    void (async () => {
+      try {
+        let remaining = [...cleanIds];
+        for (const delayMs of pollDelaysMs) {
+          if (remaining.length === 0 || ac.signal.aborted || this.#sessionFetch.destroyed) break;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delayMs);
+            ac.signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          if (ac.signal.aborted || this.#sessionFetch.destroyed || !this.data) break;
+          const prevData = this.data;
+          const prevById = new Map<string, CatalogEntry>();
+          for (const e of prevData.cluster) prevById.set(e.id, e);
+          if (prevData.focus_row) prevById.set(prevData.focus_row.entry.id, prevData.focus_row.entry);
+          for (const nb of prevData.focus_neighbors ?? []) prevById.set(nb.entry.id, nb.entry);
+
+          const fetched = await Promise.all(
+            remaining.map(async (id) => {
+              try {
+                const rich = await endpoints.catalog.entryDetail(id, undefined, ac.signal);
+                return { id, rich };
+              } catch {
+                return null;
+              }
+            }),
+          );
+          if (ac.signal.aborted || this.#sessionFetch.destroyed || !this.data) break;
+
+          const entryUpdates = new Map<string, CatalogEntry>();
+          const nextTitlePlain = { ...this.data.title_plain };
+          const nextTitleHtml = { ...this.data.title_html };
+          const nextArtistLinks = { ...this.data.artist_links };
+          const stillPending: string[] = [];
+
+          for (const item of fetched) {
+            if (!item) continue;
+            const { id, rich } = item;
+            const sanitizedEntry: CatalogEntry = {
+              ...rich.detail.entry,
+              creators: rich.creators_plain,
+            };
+            entryUpdates.set(id, sanitizedEntry);
+            nextTitlePlain[id] = rich.title_plain;
+            nextTitleHtml[id] = rich.title_html;
+            if (rich.artist_links) {
+              Object.assign(nextArtistLinks, rich.artist_links);
+            }
+            const prev = prevById.get(id);
+            const changed =
+              !prev ||
+              sanitizedEntry.thumbnail_url !== prev.thumbnail_url ||
+              sanitizedEntry.summary !== prev.summary ||
+              sanitizedEntry.title !== prev.title ||
+              sanitizedEntry.creators.join('\0') !== prev.creators.join('\0') ||
+              rich.title_plain !== prevData.title_plain[id];
+            if (!changed) {
+              stillPending.push(id);
+            }
+          }
+
+          if (entryUpdates.size > 0) {
+            this.data = {
+              ...this.data,
+              cluster: this.data.cluster.map((entry) => entryUpdates.get(entry.id) ?? entry),
+              focus_row:
+                this.data.focus_row && entryUpdates.has(this.data.focus_row.entry.id)
+                  ? {
+                      ...this.data.focus_row,
+                      entry: entryUpdates.get(this.data.focus_row.entry.id)!,
+                    }
+                  : this.data.focus_row,
+              focus_neighbors: this.data.focus_neighbors?.map((nb) =>
+                entryUpdates.has(nb.entry.id)
+                  ? { ...nb, entry: entryUpdates.get(nb.entry.id)! }
+                  : nb,
+              ),
+              title_plain: nextTitlePlain,
+              title_html: nextTitleHtml,
+              artist_links: nextArtistLinks,
+            };
+          }
+          remaining = stillPending;
+          this.enrichingIds = new Set(remaining);
+        }
+      } finally {
+        if (this.#enrichPollController === ac) {
+          this.#enrichPollController = null;
+          this.enrichingIds = new Set();
+        }
+      }
+    })();
+  }
+
+  handleSwapPair = (): void => {
+    if (this.busy || this.activeCount !== MIN_K) return;
+    if (this.board.buckets.length === 2) {
+      const secondId = this.board.buckets[1]![0];
+      if (secondId) {
+        const nextBuckets = moveCardUp(this.board.buckets, secondId);
+        this.board = { ...this.board, buckets: nextBuckets, selectedId: secondId };
+        this.#announceCardPosition(secondId, nextBuckets);
+      }
+    }
+  };
+
+  handlePromoteInPair = async (cardId: string): Promise<void> => {
+    if (this.busy || this.activeCount !== MIN_K) return;
+    let moved = false;
+    if (this.board.buckets.length === 2 && this.board.buckets[1]?.[0] === cardId) {
+      const nextBuckets = moveCardUp(this.board.buckets, cardId);
+      this.board = { ...this.board, buckets: nextBuckets, selectedId: cardId };
+      this.#announceCardPosition(cardId, nextBuckets);
+      moved = true;
+    } else if (this.board.buckets.length === 1 && this.board.buckets[0]?.length === 2) {
+      const pair = this.board.buckets[0];
+      const nextBuckets =
+        pair[1] === cardId
+          ? moveCardUp(this.board.buckets, cardId)
+          : toggleTieWithAbove(this.board.buckets, pair[1]!);
+      this.board = { ...this.board, buckets: nextBuckets, selectedId: cardId };
+      this.#announceCardPosition(cardId, nextBuckets);
+      moved = true;
+    }
+    if (!moved) return;
+    await (this.#hooks.afterUpdate ?? tick)();
+    if (typeof document === 'undefined') return;
+    const swapBtn = document.querySelector<HTMLButtonElement>('.rank-swap-btn');
+    if (swapBtn && !swapBtn.disabled) {
+      swapBtn.focus();
+      return;
+    }
+    this.#focusCardControl(cardId, ['.js-card-tie', '.rank-card-title a']);
+  };
 
   handleMoveUp = async (cardId: string): Promise<void> => {
     if (this.busy) return;
@@ -402,7 +600,13 @@ export class RankSessionController {
     const targetId = nextFlat[Math.min(Math.max(0, idx), nextFlat.length - 1)];
     await (this.#hooks.afterUpdate ?? tick)();
     if (targetId) {
-      this.#focusCardControl(targetId, ['.js-card-exclude', '.js-card-up', '.js-card-down']);
+      this.#focusCardControl(targetId, [
+        '.js-card-exclude',
+        '.js-card-up',
+        '.js-card-down',
+        '.js-card-tie',
+        '.rank-card-title a',
+      ]);
     }
   };
 
@@ -459,32 +663,42 @@ export class RankSessionController {
     this.preferredK = clamped;
     writeRankKCookie(clamped);
     if (clamped <= this.loadedMaxK) {
-      this.board = resizeClusterInMemory(this.board, clamped);
-    } else {
-      const manualExcluded = manualExcludedIds(this.board);
-      const activeIds = flattenBuckets(this.board.buckets);
-      if (manualExcluded.length > 0 || activeIds.length > 0) {
-        this.#pendingTransition = {
-          roundExcluded: manualExcluded.length > 0 ? manualExcluded.join(',') : undefined,
-          activeIds: activeIds.length > 0 ? activeIds.join(',') : undefined,
-        };
+      const preview = resizeClusterInMemory(this.board, clamped);
+      const resizeExposesSkipped =
+        clamped !== this.activeCount &&
+        isClusterInSkippedParam(flattenBuckets(preview.buckets), this.activeSkipped);
+      if (!resizeExposesSkipped) {
+        this.board = preview;
+        return;
       }
-      const defaultCapForK = focusedSafetyRoundCap(clamped);
-      const existingMaxRounds = parseOptionalIntParam(this.maxRoundsParam);
-      let nextMaxRounds: number | undefined = existingMaxRounds;
-      if (this.data?.focus_id && this.data.round >= (existingMaxRounds ?? defaultCapForK)) {
-        nextMaxRounds = Math.min(
-          MAX_FOCUSED_CUSTOM_ROUNDS,
-          Math.max(this.data.round + 1, defaultCapForK),
-        );
-      }
-      this.#navigateAndLoad(
-        this.buildRankUrl({
-          k: clamped,
-          max_rounds: nextMaxRounds,
-        }),
+    }
+    const manualExcluded = manualExcludedIds(this.board);
+    const activeIds = flattenBuckets(this.board.buckets);
+    if (manualExcluded.length > 0 || activeIds.length > 0) {
+      this.#pendingTransition = {
+        roundExcluded: manualExcluded.length > 0 ? manualExcluded.join(',') : undefined,
+        activeIds: activeIds.length > 0 ? activeIds.join(',') : undefined,
+      };
+    }
+    const defaultCapForK = focusedSafetyRoundCap(clamped);
+    const existingMaxRounds = parseOptionalIntParam(this.maxRoundsParam);
+    let nextMaxRounds: number | undefined = existingMaxRounds;
+    if (this.data?.focus_id && this.data.round >= (existingMaxRounds ?? defaultCapForK)) {
+      nextMaxRounds = Math.min(
+        MAX_FOCUSED_CUSTOM_ROUNDS,
+        Math.max(this.data.round + 1, defaultCapForK),
       );
     }
+    this.transitionIntent = 'resizing';
+    this.#navigateAndLoad(
+      this.buildRankUrl({
+        k: clamped,
+        skip: undefined,
+        max_rounds: nextMaxRounds,
+        undo_comp: this.undoCompParam || undefined,
+        undo_excluded: this.undoExcludedParam !== null ? this.undoExcludedParam : undefined,
+      }),
+    );
   };
 
   handleSubmitComparison = async (e?: Event): Promise<void> => {
@@ -493,6 +707,7 @@ export class RankSessionController {
     const startNavVersion = router.navVersion;
     const dataSnap = this.data;
     this.submitting = true;
+    this.transitionIntent = 'submitting';
     try {
       const kToPersist = this.preferredK;
       const prevCovered = this.activeCovered;
@@ -517,6 +732,7 @@ export class RankSessionController {
           random: undefined,
           want: res.want ? true : undefined,
           covered: res.next_covered || undefined,
+          skipped: this.activeSkipped || undefined,
           excluded: res.next_excluded || undefined,
           k: kToPersist !== MAX_K_DEFAULT ? kToPersist : undefined,
           undo_comp: res.comparison.id,
@@ -524,6 +740,7 @@ export class RankSessionController {
         }),
       );
     } catch (err) {
+      this.transitionIntent = 'idle';
       toast.show(err instanceof ApiError ? err.message : 'Unable to save comparison.', {
         isError: true,
       });
@@ -545,7 +762,7 @@ export class RankSessionController {
             ? 'No other items available — lower Compare size or restore excluded items'
             : manualExcluded.length > 0
               ? 'No other items available — restore excluded items to swap'
-              : 'No other combinations to compare right now';
+              : 'No other unskipped combinations left in this session';
       toast.show(notice);
       this.rankAnnouncement = notice;
       return;
@@ -554,26 +771,35 @@ export class RankSessionController {
     writeRankKCookie(kToPersist);
     const kOverride = kToPersist !== MAX_K_DEFAULT ? kToPersist : undefined;
     const activeIds = flattenBuckets(this.board.buckets);
+    const previousSearch = router.search;
+    this.transitionIntent = 'skipping';
     if (this.board.excluded.size > 0 || this.activeExcluded) {
       this.#pendingTransition = {
-        addCovered: activeIds.join(','),
+        addSkipped: activeIds.join(','),
         roundExcluded: manualExcluded.length > 0 ? manualExcluded.join(',') : undefined,
         activeIds: activeIds.join(','),
+        previousSearch,
       };
       this.#navigateAndLoad(
         this.buildRankUrl({
           skip: this.data.skip + 1,
           k: kOverride,
+          undo_comp: this.undoCompParam || undefined,
+          undo_excluded: this.undoExcludedParam !== null ? this.undoExcludedParam : undefined,
         }),
       );
       return;
     }
+    this.#pendingTransition = { previousSearch };
     this.#navigateAndLoad(
       this.buildRankUrl({
         skip: this.data.skip + 1,
         k: kOverride,
-        covered: this.data.skip_covered || undefined,
+        covered: this.data.covered || undefined,
+        skipped: this.data.skip_skipped || undefined,
         excluded: this.data.excluded || undefined,
+        undo_comp: this.undoCompParam || undefined,
+        undo_excluded: this.undoExcludedParam !== null ? this.undoExcludedParam : undefined,
       }),
     );
   };
@@ -604,6 +830,7 @@ export class RankSessionController {
       this.#navigateAndLoad(
         this.buildRankUrl({
           round: Math.max(0, dataSnap.round - 1),
+          skip: undefined,
           covered: restoredCovered,
           excluded: restoredExcluded,
           done: undefined,
@@ -731,6 +958,9 @@ export class RankSessionController {
       if (this.effectivePreferredK < this.maxSelectableK) {
         this.handleSelectSize(this.effectivePreferredK + 1);
       }
+    } else if (e.key === 'w' && this.activeCount === MIN_K) {
+      e.preventDefault();
+      this.handleSwapPair();
     } else if (e.key === 's') {
       e.preventDefault();
       this.handleSkip();
@@ -774,18 +1004,27 @@ export class RankSessionController {
       : `${this.#cardTitle(cardId)} moved to rank ${rank}.`;
   }
 
-  #syncCanonicalSessionUrl(covered: string, excluded: string): void {
+  #syncCanonicalSessionUrl(covered: string, skipped: string, excluded: string): void {
     const params = new URLSearchParams(router.search);
     if (covered) {
       params.set('covered', covered);
     } else {
       params.delete('covered');
     }
+    if (skipped) {
+      params.set('skipped', skipped);
+    } else {
+      params.delete('skipped');
+    }
     if (excluded) {
       params.set('excluded', excluded);
     } else {
       params.delete('excluded');
     }
+    this.#syncExactSearchParams(params);
+  }
+
+  #syncExactSearchParams(params: URLSearchParams): void {
     const q = params.toString();
     const nextSearch = q ? `?${q}` : '';
     if (nextSearch !== router.search) {
@@ -803,13 +1042,15 @@ export class RankSessionController {
     const beforeNav = router.navVersion;
     this.#sessionFetch.loading = true;
     try {
-      router.navigate(url);
+      router.navigate(url, { preserveScroll: true });
     } catch (err) {
       this.#sessionFetch.loading = false;
+      this.transitionIntent = 'idle';
       throw err;
     }
     if (router.navVersion === beforeNav) {
       this.#sessionFetch.loading = false;
+      this.transitionIntent = 'idle';
     }
   }
 
