@@ -5,16 +5,14 @@
   import { entryKindLabel } from '../lib/utils/format';
   import {
     groupRowsByTier,
-    observeGridColumns,
     resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
   } from '../lib/utils/viewMode';
-  import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
-  import MathTitle from './MathTitle.svelte';
-  import TvCastMark from './TvCastMark.svelte';
+  import VisualGridList from './VisualGridList.svelte';
+  import VisualGridTile from './VisualGridTile.svelte';
 
   interface Props {
     rows: RankedEntryRow[];
@@ -60,7 +58,6 @@
     onRemove,
   }: Props = $props();
 
-  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
   let tierGroups = $derived(groupByTier ? groupRowsByTier(rows) : null);
 
   function buildGalleryAriaLabel(
@@ -86,18 +83,16 @@
 </script>
 
 {#snippet tileList(listRows: RankedEntryRow[], withViewAttr: boolean, observeCols: boolean)}
-  <ul
-    class={`visual-grid-list catalog-visual-grid ${layoutClass} is-aspect-${aspect}`}
-    class:has-custom-columns={columns !== null}
-    style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+  <VisualGridList
+    class="catalog-visual-grid"
+    {showLabels}
+    {aspect}
+    {columns}
+    {tileDensity}
+    {scopeKey}
+    onGridLayout={observeCols ? onGridLayout : undefined}
+    emitGridDataAttrs={withViewAttr}
     data-catalog-view={withViewAttr ? 'grid' : undefined}
-    data-grid-labels={withViewAttr ? (showLabels ? 'on' : 'off') : undefined}
-    data-grid-columns={withViewAttr && columns !== null ? columns : undefined}
-    data-tile-density={tileDensity}
-    use:observeGridColumns={{
-      onLayout: observeCols ? onGridLayout : undefined,
-      key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
-    }}
   >
     {#each listRows as row (row.entry.id)}
       {@const p = resolveCatalogEntryPresentation(row.entry, {
@@ -118,181 +113,135 @@
       {@const sleeveKicker = row.entry.release_year
         ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
         : entryKindLabel(row.entry.kind)}
+      {@const hasGalleryActions =
+        p.isPodcastFeed || p.hasReader || p.tvLink.canCast || showRemove}
 
-      {#if showLabels}
-        <li
-          class="catalog-tile visual-grid-tile is-grid"
-          class:is-circular-artist={framing.circular}
-          data-entry-id={row.entry.id}
-        >
+      {#snippet catalogGalleryActions()}
+        {#if p.isPodcastFeed || p.tvLink.canCast}
           <a
-            class="visual-grid-art-link"
-            href={p.href}
-            tabindex="-1"
-            aria-hidden="true"
-            onclick={p.tvLink.onclick}
+            class="art-overlay-btn"
+            href={p.entryHref}
+            aria-label={`Details for ${p.title}`}
           >
-            <ArtworkTileFrame
-              src={p.thumbnailUrl}
-              fallbackSrc={p.fallbackThumbnailUrl}
-              showLabels={true}
-              aspect={framing.aspect}
-              fit={framing.fit}
-              focalTop={framing.focalTop}
-              circular={framing.circular}
-              title={p.title}
-            />
+            Details
           </a>
+        {/if}
+        {#if p.hasReader}
+          <a
+            class="art-overlay-btn"
+            href={p.readerHref}
+            aria-label={`Read ${p.title}`}
+          >
+            Read →
+          </a>
+        {/if}
+        {#if showRemove}
+          <button
+            type="button"
+            class="art-overlay-btn"
+            aria-label={`Remove ${p.title} from list`}
+            title="Remove from list"
+            onclick={() => onRemove?.(row.entry.id, p.title)}
+          >
+            ×
+          </button>
+        {/if}
+      {/snippet}
 
-          <div class="visual-grid-caption catalog-caption">
-            <div class="catalog-title-row">
+      {#snippet catalogRemoveButton()}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost btn-danger-quiet catalog-remove-btn"
+          aria-label={`Remove ${p.title} from list`}
+          title="Remove from list"
+          onclick={() => onRemove?.(row.entry.id, p.title)}
+        >
+          ×
+        </button>
+      {/snippet}
+
+      <VisualGridTile
+        {showLabels}
+        classPrefix="catalog"
+        circular={framing.circular}
+        href={p.href}
+        onLinkClick={p.tvLink.onclick}
+        title={p.title}
+        titleHtml={p.titleHtml}
+        canCastTv={p.tvLink.canCast}
+        tvDeviceName={p.tvLink.deviceName}
+        galleryAriaLabel={!showLabels ? buildGalleryAriaLabel(row, p.title, p.tvLink.canCast) : undefined}
+        data-entry-id={row.entry.id}
+        artwork={{
+          src: p.thumbnailUrl,
+          fallbackSrc: p.fallbackThumbnailUrl,
+          aspect: framing.aspect,
+          fit: framing.fit,
+          focalTop: framing.focalTop,
+          kicker: sleeveKicker,
+          subtitle: creatorText,
+        }}
+        titleTrailing={showRemove ? catalogRemoveButton : undefined}
+        galleryActions={hasGalleryActions ? catalogGalleryActions : undefined}
+      >
+        {#snippet captionMeta()}
+          <div class="visual-grid-meta catalog-meta-row">
+            <span class="visual-grid-meta-text catalog-meta-text">
+              {#if row.entry.creators.length > 0}<CreatorLinks
+                  creators={row.entry.creators}
+                  {artistLinks}
+                />{/if}{#if row.entry.creators.length > 0 && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}{#if row.entry.creators.length === 0 && !row.entry.release_year}{entryKindLabel(row.entry.kind)}{/if}
+            </span>
+
+            {#if rankedMode && !row.is_unranked}
+              <span class="catalog-rank-pill">
+                <span class="catalog-rank-num">#{row.rank}</span>
+                {#if row.tier}
+                  <span class={`tier-pill tier-pill-compact tier-${row.tier}`}>{row.tier}</span>
+                {/if}
+              </span>
+            {/if}
+
+            {#if p.isPodcastFeed || p.tvLink.canCast}
               <a
-                class="visual-grid-title catalog-title-link"
-                href={p.href}
-                onclick={p.tvLink.onclick}
+                class="badge aux-badge-link"
+                href={p.entryHref}
+                aria-label={`Details for ${p.title}`}
               >
-                <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                    deviceName={p.tvLink.deviceName}
-                  />{/if}
+                Details
               </a>
-              {#if showRemove}
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet catalog-remove-btn"
-                  aria-label={`Remove ${p.title} from list`}
-                  title="Remove from list"
-                  onclick={() => onRemove?.(row.entry.id, p.title)}
-                >
-                  ×
-                </button>
-              {/if}
-            </div>
-
-            <div class="visual-grid-meta catalog-meta-row">
-              <span class="visual-grid-meta-text catalog-meta-text">
-                {#if row.entry.creators.length > 0}<CreatorLinks
-                    creators={row.entry.creators}
-                    {artistLinks}
-                  />{/if}{#if row.entry.creators.length > 0 && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}{#if row.entry.creators.length === 0 && !row.entry.release_year}{entryKindLabel(row.entry.kind)}{/if}
-              </span>
-
-              {#if rankedMode && !row.is_unranked}
-                <span class="catalog-rank-pill">
-                  <span class="catalog-rank-num">#{row.rank}</span>
-                  {#if row.tier}
-                    <span class={`tier-pill tier-pill-compact tier-${row.tier}`}>{row.tier}</span>
-                  {/if}
-                </span>
-              {/if}
-
-              {#if p.isPodcastFeed || p.tvLink.canCast}
-                <a
-                  class="badge aux-badge-link"
-                  href={p.entryHref}
-                  aria-label={`Details for ${p.title}`}
-                >
-                  Details
-                </a>
-              {/if}
-              {#if p.hasReader}
-                <a
-                  class="badge aux-badge-link"
-                  href={p.readerHref}
-                >
-                  Read →
-                </a>
-              {/if}
-            </div>
-          </div>
-        </li>
-      {:else}
-        <li class="catalog-tile is-gallery" data-entry-id={row.entry.id}>
-          <div class="visual-gallery-surface catalog-gallery-surface">
-            <ArtworkTileFrame
-              src={p.thumbnailUrl}
-              fallbackSrc={p.fallbackThumbnailUrl}
-              showLabels={false}
-              aspect={framing.aspect}
-              fit={framing.fit}
-              focalTop={framing.focalTop}
-              title={p.title}
-              titleHtml={p.titleHtml}
-              kicker={sleeveKicker}
-              subtitle={creatorText}
-            />
-
-            <a
-              class="visual-gallery-cover-link catalog-gallery-cover-link"
-              href={p.href}
-              aria-label={buildGalleryAriaLabel(row, p.title, p.tvLink.canCast)}
-              onclick={p.tvLink.onclick}
-            >
-              <span class="sr-only">{p.title}</span>
-            </a>
-
-            <div class="visual-gallery-scrim" aria-hidden="true">
-              <span class="visual-scrim-title">
-                <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                    variant="scrim"
-                  />{/if}
-              </span>
-              <span class="visual-scrim-meta">
-                {#if rankedMode && !row.is_unranked}
-                  <span class="visual-scrim-rank">#{row.rank}</span>
-                  {#if row.tier}
-                    <span class={`tier-pill tier-pill-compact on-dark-tier-${row.tier}`}>
-                      {row.tier}
-                    </span>
-                  {/if}
-                {/if}
-                {#if creatorText || row.entry.release_year}
-                  <span class="visual-scrim-sub">
-                    {#if creatorText}{creatorText}{/if}{#if creatorText && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}
-                  </span>
-                {:else}
-                  <span class="visual-scrim-sub">{entryKindLabel(row.entry.kind)}</span>
-                {/if}
-              </span>
-            </div>
-
-            {#if p.isPodcastFeed || p.hasReader || p.tvLink.canCast || showRemove}
-              <div class="visual-gallery-actions catalog-gallery-actions">
-                {#if p.isPodcastFeed || p.tvLink.canCast}
-                  <a
-                    class="art-overlay-btn"
-                    href={p.entryHref}
-                    aria-label={`Details for ${p.title}`}
-                  >
-                    Details
-                  </a>
-                {/if}
-                {#if p.hasReader}
-                  <a
-                    class="art-overlay-btn"
-                    href={p.readerHref}
-                    aria-label={`Read ${p.title}`}
-                  >
-                    Read →
-                  </a>
-                {/if}
-                {#if showRemove}
-                  <button
-                    type="button"
-                    class="art-overlay-btn"
-                    aria-label={`Remove ${p.title} from list`}
-                    title="Remove from list"
-                    onclick={() => onRemove?.(row.entry.id, p.title)}
-                  >
-                    ×
-                  </button>
-                {/if}
-              </div>
+            {/if}
+            {#if p.hasReader}
+              <a
+                class="badge aux-badge-link"
+                href={p.readerHref}
+              >
+                Read →
+              </a>
             {/if}
           </div>
-        </li>
-      {/if}
+        {/snippet}
+
+        {#snippet scrimMeta()}
+          {#if rankedMode && !row.is_unranked}
+            <span class="visual-scrim-rank">#{row.rank}</span>
+            {#if row.tier}
+              <span class={`tier-pill tier-pill-compact on-dark-tier-${row.tier}`}>
+                {row.tier}
+              </span>
+            {/if}
+          {/if}
+          {#if creatorText || row.entry.release_year}
+            <span class="visual-scrim-sub">
+              {#if creatorText}{creatorText}{/if}{#if creatorText && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}
+            </span>
+          {:else}
+            <span class="visual-scrim-sub">{entryKindLabel(row.entry.kind)}</span>
+          {/if}
+        {/snippet}
+      </VisualGridTile>
     {/each}
-  </ul>
+  </VisualGridList>
 {/snippet}
 
 {#if tierGroups}
@@ -328,28 +277,6 @@
 {/if}
 
 <style>
-  .catalog-tile {
-    min-width: 0;
-  }
-
-  .catalog-title-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.25rem;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  ul.catalog-visual-grid[data-tile-density="micro"] .catalog-title-row {
-    flex-wrap: wrap;
-    gap: 0.15rem;
-  }
-
-  .catalog-tile.is-circular-artist .catalog-title-row {
-    justify-content: center;
-  }
-
   .catalog-remove-btn {
     padding: 0 0.3rem;
     min-width: 24px;

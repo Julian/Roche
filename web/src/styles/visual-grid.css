@@ -284,6 +284,24 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
   justify-content: center;
 }
 
+.visual-grid-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+ul.visual-grid-list[data-tile-density="micro"] .visual-grid-title-row {
+  flex-wrap: wrap;
+  gap: 0.15rem;
+}
+
+.visual-grid-tile.is-circular-artist .visual-grid-title-row {
+  justify-content: center;
+}
+
 .visual-grid-art-link {
   display: block;
   text-decoration: none;
@@ -356,6 +374,11 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
   opacity: 1;
 }
 
+.visual-gallery-surface:focus-within .art-overlay-duration {
+  opacity: 0;
+  visibility: hidden;
+}
+
 @media (hover: hover) {
   .visual-gallery-surface:hover .visual-gallery-actions {
     opacity: 1;
@@ -364,6 +387,11 @@ ul.visual-grid-list.is-grid[data-tile-density="micro"] .visual-grid-tile .btn-sm
 
   .visual-gallery-surface:hover .visual-gallery-scrim {
     opacity: 1;
+  }
+
+  .visual-gallery-surface:hover .art-overlay-duration {
+    opacity: 0;
+    visibility: hidden;
   }
 
   .visual-gallery-surface:hover .art-img {

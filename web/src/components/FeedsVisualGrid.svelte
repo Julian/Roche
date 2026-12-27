@@ -6,13 +6,13 @@
   import {
     formatUnreadBadgeCount,
     hasFeedCoverArt,
-    observeGridColumns,
     type ObservedGridLayout,
     type WebTileDensity,
   } from '../lib/utils/viewMode';
-  import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
+  import VisualGridList from './VisualGridList.svelte';
+  import VisualGridTile from './VisualGridTile.svelte';
 
   interface Props {
     feeds: Feed[];
@@ -38,8 +38,6 @@
     onOpenEdit,
   }: Props = $props();
 
-  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
-
   function buildGalleryAriaLabel(
     feed: Feed,
     title: string,
@@ -61,18 +59,15 @@
   }
 </script>
 
-<ul
-  class={`visual-grid-list feeds-visual-grid ${layoutClass} is-aspect-square`}
-  class:has-custom-columns={columns !== null}
-  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+<VisualGridList
+  class="feeds-visual-grid"
+  {showLabels}
+  aspect="square"
+  {columns}
+  {tileDensity}
+  {scopeKey}
+  {onGridLayout}
   data-feeds-view="grid"
-  data-grid-labels={showLabels ? 'on' : 'off'}
-  data-grid-columns={columns ?? undefined}
-  data-tile-density={tileDensity}
-  use:observeGridColumns={{
-    onLayout: onGridLayout,
-    key: `${scopeKey ?? ''}:${showLabels}:${columns ?? 'auto'}`,
-  }}
 >
   {#each feeds as feed (feed.id)}
     {@const title = displayLabel(feed)}
@@ -85,176 +80,150 @@
     {@const hasError = feed.is_active && Boolean(feed.last_error)}
     {@const unreadPillText = formatUnreadBadgeCount(feed.unread_count)}
 
-    {#if showLabels}
-      <li class="feed-tile visual-grid-tile is-grid" class:is-paused={!feed.is_active} data-feed-id={feed.id}>
-        <a class="visual-grid-art-link" {href} tabindex="-1" aria-hidden="true">
-          <ArtworkTileFrame
-            src={feed.thumbnail_url}
-            forceFallback={!useCover}
-            showLabels={true}
-            aspect="square"
-            focalTop={feed.feed_type === 'youtube'}
-            {title}
-          >
-            {#snippet fallback()}
-              <div class="feed-emblem-plate is-grid-plate" aria-hidden="true">
-                <FeedFavicon {title} {candidates} size="xl" />
-                <span class="feed-emblem-domain">{host}</span>
-              </div>
-            {/snippet}
-            {#snippet overlay()}
-              {#if hasError || !feed.is_active}
-                <span
-                  class="feed-status-dot"
-                  class:is-error={hasError}
-                  class:is-paused-dot={!feed.is_active}
-                  aria-hidden="true"
-                ></span>
-              {/if}
-            {/snippet}
-          </ArtworkTileFrame>
-        </a>
+    {#snippet editButton(variant: 'grid' | 'gallery')}
+      <button
+        type="button"
+        class={variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost btn-icon'}
+        class:feed-tile-settings-btn={variant === 'grid'}
+        class:feed-gallery-settings-btn={variant === 'gallery'}
+        aria-label={`Edit ${title}`}
+        aria-haspopup="dialog"
+        title="Feed details & edit"
+        onclick={(e) => onOpenEdit(feed, e.currentTarget as HTMLElement)}
+      >
+        <Icons name="more_dots" size={14} />
+      </button>
+    {/snippet}
 
-        <div class="visual-grid-caption feed-tile-caption">
-          <div class="feed-tile-title-row">
-            <a class="visual-grid-title feed-tile-title" {href}>{title}</a>
-            <button
-              type="button"
-              class="btn btn-small btn-ghost btn-icon feed-tile-settings-btn"
-              aria-label={`Edit ${title}`}
-              aria-haspopup="dialog"
-              title="Feed details & edit"
-              onclick={(e) => onOpenEdit(feed, e.currentTarget as HTMLElement)}
-            >
-              <Icons name="more_dots" size={14} />
-            </button>
+    {#snippet feedStatusDot()}
+      <span
+        class="feed-status-dot"
+        class:is-error={hasError}
+        class:is-paused-dot={!feed.is_active}
+        aria-hidden="true"
+      ></span>
+    {/snippet}
+
+    <VisualGridTile
+      {showLabels}
+      classPrefix="feed"
+      titleClass="feed-tile-title"
+      class={!feed.is_active ? 'is-paused' : undefined}
+      {href}
+      {title}
+      galleryAriaLabel={!showLabels ? buildGalleryAriaLabel(feed, title, statsLabel) : undefined}
+      data-feed-id={feed.id}
+      artwork={{
+        src: feed.thumbnail_url,
+        forceFallback: !useCover,
+        aspect: 'square',
+        focalTop: feed.feed_type === 'youtube',
+      }}
+      artworkOverlay={showLabels && (hasError || !feed.is_active) ? feedStatusDot : undefined}
+    >
+      {#snippet artworkFallback()}
+        {#if showLabels}
+          <div class="feed-emblem-plate is-grid-plate" aria-hidden="true">
+            <FeedFavicon {title} {candidates} size="xl" />
+            <span class="feed-emblem-domain">{host}</span>
           </div>
-
-          <div class="feed-tile-meta">
-            {#if feed.unread_count > 0}
-              <span class="list-count-badge feed-tile-unread">{feed.unread_count} new</span>
-            {/if}
-            {#if !feed.is_active}
-              <span class="badge badge-dismissed">Paused</span>
-            {:else if hasError}
-              <span class="badge feed-tile-err-badge">Error</span>
-            {:else if feed.feed_type !== 'rss'}
-              <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
-            {/if}
-            {#if latestAge}
-              <span class="feed-tile-age">{latestAge}</span>
-            {:else if statsLabel}
-              <span class="feed-tile-age">{statsLabel}</span>
-            {/if}
-          </div>
-        </div>
-      </li>
-    {:else}
-      <li class="feed-tile is-gallery" class:is-paused={!feed.is_active} data-feed-id={feed.id}>
-        <div class="visual-gallery-surface feed-gallery-surface">
-          <ArtworkTileFrame
-            src={feed.thumbnail_url}
-            forceFallback={!useCover}
-            showLabels={false}
-            aspect="square"
-            focalTop={feed.feed_type === 'youtube'}
-            {title}
+        {:else}
+          <div
+            class="feed-emblem-plate is-gallery-plate"
+            class:has-top-overlay={!feed.is_active || Boolean(unreadPillText) || hasError}
+            aria-hidden="true"
           >
-            {#snippet fallback()}
-              <div
-                class="feed-emblem-plate is-gallery-plate"
-                class:has-top-overlay={!feed.is_active || Boolean(unreadPillText) || hasError}
-                aria-hidden="true"
-              >
-                <span class="feed-emblem-kicker">{feedTypeLabel(feed.feed_type)}</span>
-                <div class="feed-emblem-center">
-                  <FeedFavicon {title} {candidates} size="xl" />
-                  <span class="feed-emblem-title">{title}</span>
-                </div>
-                <span class="feed-emblem-domain">{host}</span>
-              </div>
-            {/snippet}
-          </ArtworkTileFrame>
-
-          <a
-            class="visual-gallery-cover-link feed-gallery-cover-link"
-            {href}
-            aria-label={buildGalleryAriaLabel(feed, title, statsLabel)}
-          >
-            <span class="sr-only">{title}</span>
-          </a>
-
-          {#if !feed.is_active || unreadPillText}
-            <div class="feed-gallery-top-right" aria-hidden="true">
-              {#if !feed.is_active}
-                <span class="art-overlay-pill feed-gallery-paused">Paused</span>
-              {/if}
-              {#if unreadPillText}
-                <span class="art-overlay-pill feed-gallery-unread">
-                  {unreadPillText}
-                </span>
-              {/if}
+            <span class="feed-emblem-kicker">{feedTypeLabel(feed.feed_type)}</span>
+            <div class="feed-emblem-center">
+              <FeedFavicon {title} {candidates} size="xl" />
+              <span class="feed-emblem-title">{title}</span>
             </div>
-          {/if}
-
-          {#if hasError}
-            <span
-              class="feed-status-dot feed-gallery-status-dot is-error"
-              title={`Error: ${feed.last_error}`}
-              aria-hidden="true"
-            ></span>
-          {/if}
-
-          <button
-            type="button"
-            class="art-overlay-btn feed-gallery-settings-btn"
-            aria-label={`Edit ${title}`}
-            aria-haspopup="dialog"
-            title="Feed details & edit"
-            onclick={(e) => onOpenEdit(feed, e.currentTarget as HTMLElement)}
-          >
-            <Icons name="more_dots" size={14} />
-          </button>
-
-          <div class="visual-gallery-scrim" aria-hidden="true">
-            <span class="visual-scrim-title">{title}</span>
-            <span class="visual-scrim-meta">
-              <span>{feedTypeLabel(feed.feed_type)}</span>
-              {#if !feed.is_active}
-                <span>· Paused</span>
-              {:else if hasError}
-                <span class="scrim-error-text">· Error</span>
-              {/if}
-              {#if statsLabel}
-                <span>· {statsLabel}</span>
-              {:else if latestAge}
-                <span>· {latestAge}</span>
-              {/if}
-            </span>
+            <span class="feed-emblem-domain">{host}</span>
           </div>
+        {/if}
+      {/snippet}
+
+      {#snippet titleTrailing()}
+        {@render editButton('grid')}
+      {/snippet}
+
+      {#snippet captionMeta()}
+        <div class="feed-tile-meta">
+          {#if feed.unread_count > 0}
+            <span class="list-count-badge feed-tile-unread">{feed.unread_count} new</span>
+          {/if}
+          {#if !feed.is_active}
+            <span class="badge badge-dismissed">Paused</span>
+          {:else if hasError}
+            <span class="badge feed-tile-err-badge">Error</span>
+          {:else if feed.feed_type !== 'rss'}
+            <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+          {/if}
+          {#if latestAge}
+            <span class="feed-tile-age">{latestAge}</span>
+          {:else if statsLabel}
+            <span class="feed-tile-age">{statsLabel}</span>
+          {/if}
         </div>
-      </li>
-    {/if}
+      {/snippet}
+
+      {#snippet galleryExtra()}
+        {#if !feed.is_active || unreadPillText}
+          <div class="feed-gallery-top-right" aria-hidden="true">
+            {#if !feed.is_active}
+              <span class="art-overlay-pill feed-gallery-paused">Paused</span>
+            {/if}
+            {#if unreadPillText}
+              <span class="art-overlay-pill feed-gallery-unread">
+                {unreadPillText}
+              </span>
+            {/if}
+          </div>
+        {/if}
+
+        {#if hasError}
+          <span
+            class="feed-status-dot feed-gallery-status-dot is-error"
+            title={`Error: ${feed.last_error}`}
+            aria-hidden="true"
+          ></span>
+        {/if}
+
+        {@render editButton('gallery')}
+      {/snippet}
+
+      {#snippet scrimMeta()}
+        <span>{feedTypeLabel(feed.feed_type)}</span>
+        {#if !feed.is_active}
+          <span>· Paused</span>
+        {:else if hasError}
+          <span class="scrim-error-text">· Error</span>
+        {/if}
+        {#if statsLabel}
+          <span>· {statsLabel}</span>
+        {:else if latestAge}
+          <span>· {latestAge}</span>
+        {/if}
+      {/snippet}
+    </VisualGridTile>
   {/each}
-</ul>
+</VisualGridList>
 
 <style>
   @media (min-width: 601px) {
-    ul.feeds-visual-grid.is-grid:not(.has-custom-columns) {
+    :global(
+      ul.visual-grid-list.feeds-visual-grid.is-grid:not(.has-custom-columns).is-aspect-square
+    ) {
       grid-template-columns: repeat(auto-fill, minmax(9.75rem, 1fr));
     }
   }
 
-  .feed-tile {
-    min-width: 0;
-  }
-
-  .feed-tile.is-paused :global(.art-frame) {
+  :global(.feed-tile.is-paused .art-frame) {
     border-style: dashed;
   }
 
-  .feed-tile.is-paused :global(.art-img),
-  .feed-tile.is-paused :global(.feed-favicon) {
+  :global(.feed-tile.is-paused .art-img),
+  :global(.feed-tile.is-paused .feed-favicon) {
     opacity: 0.58;
     filter: grayscale(0.45);
   }
@@ -332,16 +301,8 @@
   }
 
   /* Grid card caption */
-  .feed-tile-caption {
+  :global(.visual-grid-caption.feed-caption) {
     gap: 0.18rem;
-  }
-
-  .feed-tile-title-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.25rem;
-    min-width: 0;
   }
 
   .feed-tile-settings-btn {
@@ -439,22 +400,22 @@
     pointer-events: none;
   }
 
-  .feed-gallery-surface:focus-within .feed-gallery-settings-btn {
+  :global(.feed-gallery-surface:focus-within) .feed-gallery-settings-btn {
     opacity: 1;
     pointer-events: auto;
   }
 
-  .feed-gallery-surface:focus-within .feed-gallery-status-dot {
+  :global(.feed-gallery-surface:focus-within) .feed-gallery-status-dot {
     opacity: 0;
   }
 
   @media (hover: hover) {
-    .feed-gallery-surface:hover .feed-gallery-settings-btn {
+    :global(.feed-gallery-surface:hover) .feed-gallery-settings-btn {
       opacity: 1;
       pointer-events: auto;
     }
 
-    .feed-gallery-surface:hover .feed-gallery-status-dot {
+    :global(.feed-gallery-surface:hover) .feed-gallery-status-dot {
       opacity: 0;
     }
   }
@@ -493,44 +454,44 @@
     }
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-tile-title-row {
-    flex-wrap: wrap;
-    gap: 0.15rem;
-  }
-
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate {
+  :global(ul.feeds-visual-grid[data-tile-density='micro']) .feed-emblem-plate {
     padding: 0.25rem;
     justify-content: center;
     gap: 0.2rem;
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate.is-gallery-plate.has-top-overlay {
+  :global(ul.feeds-visual-grid[data-tile-density='micro'])
+    .feed-emblem-plate.is-gallery-plate.has-top-overlay {
     padding-top: 1.15rem;
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-kicker,
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-domain {
+  :global(ul.feeds-visual-grid[data-tile-density='micro']) .feed-emblem-kicker,
+  :global(ul.feeds-visual-grid[data-tile-density='micro']) .feed-emblem-domain {
     display: none;
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-title {
+  :global(ul.feeds-visual-grid[data-tile-density='micro']) .feed-emblem-title {
     font-size: 0.68rem;
     line-height: 1.15;
     -webkit-line-clamp: 1;
     line-clamp: 1;
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-emblem-plate :global(.feed-favicon) {
+  :global(ul.feeds-visual-grid[data-tile-density='micro'])
+    .feed-emblem-plate
+    :global(.feed-favicon) {
     width: 24px;
     height: 24px;
   }
 
-  ul.feeds-visual-grid[data-tile-density="micro"] .feed-gallery-surface:focus-within .feed-gallery-top-right {
+  :global(ul.feeds-visual-grid[data-tile-density='micro'] .feed-gallery-surface:focus-within)
+    .feed-gallery-top-right {
     opacity: 0;
   }
 
   @media (hover: hover) {
-    ul.feeds-visual-grid[data-tile-density="micro"] .feed-gallery-surface:hover .feed-gallery-top-right {
+    :global(ul.feeds-visual-grid[data-tile-density='micro'] .feed-gallery-surface:hover)
+      .feed-gallery-top-right {
       opacity: 0;
     }
   }

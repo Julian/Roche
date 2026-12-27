@@ -13,16 +13,14 @@
     statusBadgeClass,
   } from '../lib/utils/format';
   import {
-    observeGridColumns,
     resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
   } from '../lib/utils/viewMode';
-  import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
-  import MathTitle from './MathTitle.svelte';
-  import TvCastMark from './TvCastMark.svelte';
+  import VisualGridList from './VisualGridList.svelte';
+  import VisualGridTile from './VisualGridTile.svelte';
 
   interface DiaryMonthGroup {
     label: string;
@@ -66,8 +64,6 @@
     entryFeedTitles = {},
     returnTo,
   }: Props = $props();
-
-  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
   function onDarkStatusClass(status: ConsumptionStatus): string {
     switch (status) {
@@ -126,15 +122,15 @@
         <span class="tier-divider-rule" aria-hidden="true"></span>
       </h3>
 
-      <ul
-        class={`visual-grid-list diary-visual-grid ${layoutClass} is-aspect-${aspect}`}
-        class:has-custom-columns={columns !== null}
-        style={columns !== null ? `--grid-columns: ${columns}` : undefined}
-        data-tile-density={tileDensity}
-        use:observeGridColumns={{
-          onLayout: idx === 0 ? onGridLayout : undefined,
-          key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
-        }}
+      <VisualGridList
+        class="diary-visual-grid"
+        {showLabels}
+        {aspect}
+        {columns}
+        {tileDensity}
+        {scopeKey}
+        onGridLayout={idx === 0 ? onGridLayout : undefined}
+        emitGridDataAttrs={false}
       >
         {#each group.entries as log (log.id)}
           {@const tier = diaryTiers[log.entry.id]}
@@ -159,142 +155,95 @@
             .filter(Boolean)
             .join(' · ')}
 
-          {#if showLabels}
-            <li
-              class="diary-tile visual-grid-tile is-grid"
-              class:is-circular-artist={framing.circular}
-              data-log-id={log.id}
-              data-entry-id={log.entry.id}
-            >
-              <a
-                class="visual-grid-art-link"
-                href={p.href}
-                tabindex="-1"
-                aria-hidden="true"
-                onclick={p.tvLink.onclick}
-              >
-                <ArtworkTileFrame
-                  src={p.thumbnailUrl}
-                  fallbackSrc={p.fallbackThumbnailUrl}
-                  showLabels={true}
-                  aspect={framing.aspect}
-                  fit={framing.fit}
-                  focalTop={framing.focalTop}
-                  circular={framing.circular}
-                  title={p.title}
-                />
-              </a>
+          {#snippet diaryGalleryActions()}
+            <a class="art-overlay-btn" href={p.href} aria-label={`Details for ${p.title}`}>
+              Details
+            </a>
+          {/snippet}
 
-              <div class="visual-grid-caption diary-grid-caption">
-                <a
-                  class="visual-grid-title diary-grid-title"
-                  href={p.href}
-                  onclick={p.tvLink.onclick}
-                >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{/if}
-                </a>
-
-                <div class="visual-grid-meta diary-grid-meta">
-                  <span class="diary-grid-date">{dateLabel}</span>
-                  <span class="visual-grid-meta-text diary-grid-meta-text">
-                    {#if log.entry.creators.length > 0}<CreatorLinks
-                        creators={log.entry.creators}
-                        {artistLinks}
-                      />{#if p.feedTitle} · {p.feedTitle}{/if}{:else if p.feedTitle}{p.feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
+          <VisualGridTile
+            {showLabels}
+            classPrefix="diary"
+            circular={framing.circular}
+            href={p.href}
+            onLinkClick={p.tvLink.onclick}
+            title={p.title}
+            titleHtml={p.titleHtml}
+            canCastTv={p.tvLink.canCast}
+            tvDeviceName={p.tvLink.deviceName}
+            galleryAriaLabel={!showLabels
+              ? buildGalleryAriaLabel(
+                  log,
+                  p.title,
+                  dateLabel,
+                  tier,
+                  p.tvLink.canCast,
+                  p.feedTitle,
+                )
+              : undefined}
+            data-log-id={log.id}
+            data-entry-id={log.entry.id}
+            artwork={{
+              src: p.thumbnailUrl,
+              fallbackSrc: p.fallbackThumbnailUrl,
+              aspect: framing.aspect,
+              fit: framing.fit,
+              focalTop: framing.focalTop,
+              kicker: sleeveKicker,
+              subtitle: gallerySubtitle,
+            }}
+            galleryActions={p.tvLink.canCast ? diaryGalleryActions : undefined}
+          >
+            {#snippet captionMeta()}
+              <div class="visual-grid-meta diary-grid-meta">
+                <span class="diary-grid-date">{dateLabel}</span>
+                <span class="visual-grid-meta-text diary-grid-meta-text">
+                  {#if log.entry.creators.length > 0}<CreatorLinks
+                      creators={log.entry.creators}
+                      {artistLinks}
+                    />{#if p.feedTitle} · {p.feedTitle}{/if}{:else if p.feedTitle}{p.feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
+                </span>
+                {#if log.status !== 'consumed'}
+                  <span class={`badge ${statusBadgeClass(log.status)}`}>
+                    {consumptionStatusLabel(log.status)}
                   </span>
-                  {#if log.status !== 'consumed'}
-                    <span class={`badge ${statusBadgeClass(log.status)}`}>
-                      {consumptionStatusLabel(log.status)}
-                    </span>
-                  {:else if tier}
-                    <span class={`tier-pill tier-pill-compact tier-${tier}`}>
-                      <span class="sr-only">Tier </span>{tier}
-                    </span>
-                  {/if}
-                  {#if p.tvLink.canCast}
-                    <a
-                      class="badge aux-badge-link"
-                      href={p.href}
-                      aria-label={`Details for ${p.title}`}
-                    >
-                      Details
-                    </a>
-                  {/if}
-                </div>
-              </div>
-            </li>
-          {:else}
-            <li
-              class="diary-tile is-gallery"
-              data-log-id={log.id}
-              data-entry-id={log.entry.id}
-            >
-              <div class="visual-gallery-surface diary-gallery-surface">
-                <ArtworkTileFrame
-                  src={p.thumbnailUrl}
-                  fallbackSrc={p.fallbackThumbnailUrl}
-                  showLabels={false}
-                  aspect={framing.aspect}
-                  fit={framing.fit}
-                  focalTop={framing.focalTop}
-                  title={p.title}
-                  titleHtml={p.titleHtml}
-                  kicker={sleeveKicker}
-                  subtitle={gallerySubtitle}
-                />
-
-                <a
-                  class="visual-gallery-cover-link diary-gallery-cover-link"
-                  href={p.href}
-                  aria-label={buildGalleryAriaLabel(log, p.title, dateLabel, tier, p.tvLink.canCast, p.feedTitle)}
-                  onclick={p.tvLink.onclick}
-                >
-                  <span class="sr-only">{p.title}</span>
-                </a>
-
-                {#if p.tvLink.canCast}
-                  <div class="visual-gallery-actions diary-gallery-actions">
-                    <a
-                      class="art-overlay-btn"
-                      href={p.href}
-                      aria-label={`Details for ${p.title}`}
-                    >
-                      Details
-                    </a>
-                  </div>
+                {:else if tier}
+                  <span class={`tier-pill tier-pill-compact tier-${tier}`}>
+                    <span class="sr-only">Tier </span>{tier}
+                  </span>
                 {/if}
-
-                <div class="visual-gallery-scrim" aria-hidden="true">
-                  <span class="visual-scrim-title">
-                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                        variant="scrim"
-                      />{/if}
-                  </span>
-                  <span class="visual-scrim-meta">
-                    {#if dateLabel}
-                      <span class="diary-scrim-date">{dateLabel}</span>
-                    {/if}
-                    {#if log.status !== 'consumed'}
-                      <span class={`badge ${onDarkStatusClass(log.status)}`}>
-                        {consumptionStatusLabel(log.status)}
-                      </span>
-                    {:else if tier}
-                      <span class={`tier-pill tier-pill-compact on-dark-tier-${tier}`}>
-                        {tier}
-                      </span>
-                    {/if}
-                    <span class="visual-scrim-sub">
-                      {gallerySubtitle || entryKindLabel(log.entry.kind)}
-                    </span>
-                  </span>
-                </div>
+                {#if p.tvLink.canCast}
+                  <a
+                    class="badge aux-badge-link"
+                    href={p.href}
+                    aria-label={`Details for ${p.title}`}
+                  >
+                    Details
+                  </a>
+                {/if}
               </div>
-            </li>
-          {/if}
+            {/snippet}
+
+            {#snippet scrimMeta()}
+              {#if dateLabel}
+                <span class="diary-scrim-date">{dateLabel}</span>
+              {/if}
+              {#if log.status !== 'consumed'}
+                <span class={`badge ${onDarkStatusClass(log.status)}`}>
+                  {consumptionStatusLabel(log.status)}
+                </span>
+              {:else if tier}
+                <span class={`tier-pill tier-pill-compact on-dark-tier-${tier}`}>
+                  {tier}
+                </span>
+              {/if}
+              <span class="visual-scrim-sub">
+                {gallerySubtitle || entryKindLabel(log.entry.kind)}
+              </span>
+            {/snippet}
+          </VisualGridTile>
         {/each}
-      </ul>
+      </VisualGridList>
     </section>
   {/each}
 </div>
@@ -302,10 +251,6 @@
 <style>
   .diary-month-section:first-child > .diary-month-head {
     margin-top: 0.35rem;
-  }
-
-  .diary-tile {
-    min-width: 0;
   }
 
   .diary-grid-date {

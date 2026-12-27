@@ -7,17 +7,15 @@
   import type { FinishedRowTarget } from '../lib/utils/queueState';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import {
-    observeGridColumns,
     resolveEntryTileFraming,
     type ArtworkAspect,
     type ObservedGridLayout,
     type WebTileDensity,
   } from '../lib/utils/viewMode';
-  import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import CreatorLinks from './CreatorLinks.svelte';
-  import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
-  import TvCastMark from './TvCastMark.svelte';
+  import VisualGridList from './VisualGridList.svelte';
+  import VisualGridTile from './VisualGridTile.svelte';
 
   interface Props {
     rows: RankedEntryRow[];
@@ -71,8 +69,6 @@
     onRemove,
   }: Props = $props();
 
-  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
-
   function buildGalleryAriaLabel(opts: {
     plainTitle: string;
     creators: string[];
@@ -104,18 +100,15 @@
   }
 </script>
 
-<ul
-  class={`visual-grid-list want-visual-grid ${layoutClass} is-aspect-${aspect}`}
-  class:has-custom-columns={columns !== null}
-  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+<VisualGridList
+  class="want-visual-grid"
+  {showLabels}
+  {aspect}
+  {columns}
+  {tileDensity}
+  {scopeKey}
+  {onGridLayout}
   data-queue-view="grid"
-  data-grid-labels={showLabels ? 'on' : 'off'}
-  data-grid-columns={columns ?? undefined}
-  data-tile-density={tileDensity}
-  use:observeGridColumns={{
-    onLayout: onGridLayout,
-    key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
-  }}
 >
   {#each rows as row, idx (row.entry.id)}
     {@const isReader = readerItemIds.has(row.entry.id)}
@@ -156,237 +149,142 @@
     {@const detailsActionHref =
       meta.opensExternally || meta.canCastTv || meta.isPodcastFeed ? meta.detailsHref : null}
 
-    {#if showLabels}
-      <li
-        class="want-tile visual-grid-tile is-grid"
-        class:is-finished={Boolean(finishedTarget)}
-        class:is-circular-artist={framing.circular}
-        data-entry-id={row.entry.id}
-      >
-        <a
-          class="visual-grid-art-link"
-          href={meta.primaryHref}
-          target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
-          rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
-          tabindex="-1"
-          aria-hidden="true"
-          onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
-        >
-          <ArtworkTileFrame
-            src={dearrowState.thumbnailUrl}
-            fallbackSrc={dearrowState.fallbackThumbnailUrl}
-            showLabels={true}
-            aspect={framing.aspect}
-            fit={framing.fit}
-            focalTop={framing.focalTop}
-            circular={framing.circular}
-            title={meta.plainTitle}
-          >
-            {#snippet overlay()}
-              {#if meta.videoDuration}
-                <span class="art-overlay-pill art-overlay-duration want-duration-pill" aria-hidden="true">
-                  {meta.videoDuration}
-                </span>
-              {/if}
-              {#if meta.hasProgressBar}
-                <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
-                </div>
-              {/if}
-            {/snippet}
-          </ArtworkTileFrame>
-        </a>
+    {#snippet queueActions(layout: 'grid' | 'gallery')}
+      <QueueEntryActions
+        {layout}
+        entryId={row.entry.id}
+        plainTitle={meta.plainTitle}
+        castTitle={meta.tvCastTarget.title}
+        channel={row.entry.creators[0] ?? null}
+        {isReader}
+        ytVideoId={meta.ytVideoId}
+        canCastTv={meta.canCastTv}
+        finishAsWatched={meta.isVideo}
+        detailsHref={detailsActionHref}
+        {finishedTarget}
+        {busy}
+        onComplete={() => onComplete(row.entry.id, meta.plainTitle)}
+        onRemove={() => onRemove(row.entry.id, meta.plainTitle)}
+      />
+    {/snippet}
 
-        <div class="visual-grid-caption want-caption">
-          <a
-            class="visual-grid-title want-title-link"
-            href={meta.primaryHref}
-            target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
-            rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
-            onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
-          >
-            <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
-              />{:else if meta.opensExternally}<span
-                class="ext-link-mark"
-                aria-hidden="true">↗</span
-              ><span class="sr-only"> (opens in new tab)</span>{/if}
-          </a>
+    {#snippet wantTopOverlay()}
+      <div class="want-gallery-top-left" aria-hidden="true">
+        {#if showPriorityRank}
+          <span class="art-overlay-pill want-gallery-rank">#{rankNum}</span>
+        {/if}
+        {#if !finishedTarget && inProgressBadge}
+          <span class="art-overlay-pill want-gallery-progress">{inProgressBadge}</span>
+        {/if}
+      </div>
+    {/snippet}
 
-          <div class="visual-grid-meta want-meta-row">
-            {#if showPriorityRank}
-              <span class="want-rank-num">#{rankNum}</span>
-            {/if}
-            <span class="visual-grid-meta-text want-meta-text">
-              {#if row.entry.creators.length > 0}<CreatorLinks
-                  creators={row.entry.creators}
-                  {artistLinks}
-                />{/if}{#if row.entry.creators.length > 0 && metaDetail}{' · '}{/if}{#if metaDetail}{metaDetail}{:else if row.entry.creators.length === 0}{entryKindLabel(row.entry.kind)}{/if}
+    <VisualGridTile
+      {showLabels}
+      classPrefix="want"
+      class={finishedTarget ? 'is-finished' : undefined}
+      circular={framing.circular}
+      href={meta.primaryHref}
+      opensExternally={meta.opensExternally}
+      onLinkClick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
+      title={meta.plainTitle}
+      titleHtml={dearrowState.titleHtml}
+      canCastTv={meta.canCastTv}
+      galleryAriaLabel={!showLabels
+        ? buildGalleryAriaLabel({
+            plainTitle: meta.plainTitle,
+            creators: row.entry.creators,
+            rankNum,
+            year: row.entry.release_year,
+            videoDuration: meta.videoDuration,
+            inProgressBadge,
+            finishedTarget,
+            isVideo: meta.isVideo,
+            opensExternally: meta.opensExternally,
+            canCastTv: meta.canCastTv,
+          })
+        : undefined}
+      data-entry-id={row.entry.id}
+      artwork={{
+        src: dearrowState.thumbnailUrl,
+        fallbackSrc: dearrowState.fallbackThumbnailUrl,
+        aspect: framing.aspect,
+        fit: framing.fit,
+        focalTop: framing.focalTop,
+        hasTopOverlay: hasGalleryTopOverlay,
+        kicker: sleeveKicker,
+        subtitle: creatorText,
+      }}
+      duration={meta.videoDuration}
+      progressPct={meta.hasProgressBar ? meta.progressPct : null}
+      artworkOverlay={!showLabels && hasGalleryTopOverlay ? wantTopOverlay : undefined}
+    >
+      {#snippet captionMeta()}
+        <div class="visual-grid-meta want-meta-row">
+          {#if showPriorityRank}
+            <span class="want-rank-num">#{rankNum}</span>
+          {/if}
+          <span class="visual-grid-meta-text want-meta-text">
+            {#if row.entry.creators.length > 0}<CreatorLinks
+                creators={row.entry.creators}
+                {artistLinks}
+              />{/if}{#if row.entry.creators.length > 0 && metaDetail}{' · '}{/if}{#if metaDetail}{metaDetail}{:else if row.entry.creators.length === 0}{entryKindLabel(row.entry.kind)}{/if}
+          </span>
+          {#if finishedTarget}
+            <span class="badge badge-finished">
+              {meta.isVideo ? '✓ Watched' : '✓ Finished'}
             </span>
-            {#if finishedTarget}
-              <span class="badge badge-finished">
-                {meta.isVideo ? '✓ Watched' : '✓ Finished'}
-              </span>
-            {:else if inProgressBadge}
-              <span class="badge badge-started">{inProgressBadge}</span>
-            {/if}
-          </div>
-
-          <div class="want-card-actions">
-            <QueueEntryActions
-              layout="grid"
-              entryId={row.entry.id}
-              plainTitle={meta.plainTitle}
-              castTitle={meta.tvCastTarget.title}
-              channel={row.entry.creators[0] ?? null}
-              {isReader}
-              ytVideoId={meta.ytVideoId}
-              canCastTv={meta.canCastTv}
-              finishAsWatched={meta.isVideo}
-              detailsHref={detailsActionHref}
-              {finishedTarget}
-              {busy}
-              onComplete={() => onComplete(row.entry.id, meta.plainTitle)}
-              onRemove={() => onRemove(row.entry.id, meta.plainTitle)}
-            />
-          </div>
+          {:else if inProgressBadge}
+            <span class="badge badge-started">{inProgressBadge}</span>
+          {/if}
         </div>
-      </li>
-    {:else}
-      <li
-        class="want-tile is-gallery"
-        class:is-finished={Boolean(finishedTarget)}
-        data-entry-id={row.entry.id}
-      >
-        <div class="visual-gallery-surface want-gallery-surface">
-          <ArtworkTileFrame
-            src={dearrowState.thumbnailUrl}
-            fallbackSrc={dearrowState.fallbackThumbnailUrl}
-            showLabels={false}
-            aspect={framing.aspect}
-            fit={framing.fit}
-            focalTop={framing.focalTop}
-            hasTopOverlay={hasGalleryTopOverlay}
-            hasBottomOverlay={Boolean(meta.videoDuration)}
-            title={meta.plainTitle}
-            titleHtml={dearrowState.titleHtml}
-            kicker={sleeveKicker}
-            subtitle={creatorText}
-          >
-            {#snippet overlay()}
-              {#if hasGalleryTopOverlay}
-                <div class="want-gallery-top-left" aria-hidden="true">
-                  {#if showPriorityRank}
-                    <span class="art-overlay-pill want-gallery-rank">#{rankNum}</span>
-                  {/if}
-                  {#if !finishedTarget && inProgressBadge}
-                    <span class="art-overlay-pill want-gallery-progress">{inProgressBadge}</span>
-                  {/if}
-                </div>
-              {/if}
-              {#if meta.videoDuration}
-                <span class="art-overlay-pill art-overlay-duration want-gallery-duration" aria-hidden="true">
-                  {meta.videoDuration}
-                </span>
-              {/if}
-              {#if meta.hasProgressBar}
-                <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
-                </div>
-              {/if}
-            {/snippet}
-          </ArtworkTileFrame>
 
-          <a
-            class="visual-gallery-cover-link want-gallery-cover-link"
-            href={meta.primaryHref}
-            target={meta.opensExternally && !meta.canCastTv ? '_blank' : undefined}
-            rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
-            aria-label={buildGalleryAriaLabel({
-              plainTitle: meta.plainTitle,
-              creators: row.entry.creators,
-              rankNum,
-              year: row.entry.release_year,
-              videoDuration: meta.videoDuration,
-              inProgressBadge,
-              finishedTarget,
-              isVideo: meta.isVideo,
-              opensExternally: meta.opensExternally,
-              canCastTv: meta.canCastTv,
-            })}
-            onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
-          >
-            <span class="sr-only">{meta.plainTitle}</span>
-          </a>
-
-          <div class="visual-gallery-actions want-gallery-actions">
-            <QueueEntryActions
-              layout="gallery"
-              entryId={row.entry.id}
-              plainTitle={meta.plainTitle}
-              castTitle={meta.tvCastTarget.title}
-              channel={row.entry.creators[0] ?? null}
-              {isReader}
-              ytVideoId={meta.ytVideoId}
-              canCastTv={meta.canCastTv}
-              finishAsWatched={meta.isVideo}
-              detailsHref={detailsActionHref}
-              {finishedTarget}
-              {busy}
-              onComplete={() => onComplete(row.entry.id, meta.plainTitle)}
-              onRemove={() => onRemove(row.entry.id, meta.plainTitle)}
-            />
-          </div>
-
-          <div class="visual-gallery-scrim" aria-hidden="true">
-            <span class="visual-scrim-title">
-              <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
-                  variant="scrim"
-                />{/if}
-            </span>
-            <span class="visual-scrim-meta">
-              {#if showPriorityRank}
-                <span class="visual-scrim-rank">#{rankNum}</span>
-              {/if}
-              {#if finishedTarget}
-                <span class="badge on-dark-status-finished">
-                  {meta.isVideo ? '✓ Watched' : '✓ Finished'}
-                </span>
-              {:else if inProgressBadge}
-                <span class="badge on-dark-status-started">{inProgressBadge}</span>
-              {/if}
-              <span class="visual-scrim-sub">
-                {#if creatorText}{creatorText}{/if}{#if creatorText && (row.entry.release_year || meta.videoDuration)}{' · '}{/if}{#if meta.videoDuration}{meta.videoDuration}{:else if row.entry.release_year}{row.entry.release_year}{:else if !creatorText}{entryKindLabel(row.entry.kind)}{/if}
-              </span>
-            </span>
-          </div>
+        <div class="want-card-actions">
+          {@render queueActions('grid')}
         </div>
-      </li>
-    {/if}
+      {/snippet}
+
+      {#snippet galleryActions()}
+        {@render queueActions('gallery')}
+      {/snippet}
+
+      {#snippet scrimMeta()}
+        {#if showPriorityRank}
+          <span class="visual-scrim-rank">#{rankNum}</span>
+        {/if}
+        {#if finishedTarget}
+          <span class="badge on-dark-status-finished">
+            {meta.isVideo ? '✓ Watched' : '✓ Finished'}
+          </span>
+        {:else if inProgressBadge}
+          <span class="badge on-dark-status-started">{inProgressBadge}</span>
+        {/if}
+        <span class="visual-scrim-sub">
+          {#if creatorText}{creatorText}{/if}{#if creatorText && (row.entry.release_year || meta.videoDuration)}{' · '}{/if}{#if meta.videoDuration}{meta.videoDuration}{:else if row.entry.release_year}{row.entry.release_year}{:else if !creatorText}{entryKindLabel(row.entry.kind)}{/if}
+        </span>
+      {/snippet}
+    </VisualGridTile>
   {/each}
-</ul>
+</VisualGridList>
 
 <style>
-  ul.want-visual-grid {
+  :global(ul.visual-grid-list.want-visual-grid) {
     margin-top: 0.7rem;
   }
 
-  .want-tile {
-    min-width: 0;
-  }
-
-  .want-tile.is-finished .want-title-link {
+  :global(.want-tile.is-finished .want-title-link) {
     color: var(--ink-soft);
   }
 
-  .want-tile.is-circular-artist .want-card-actions {
+  :global(.want-tile.is-circular-artist) .want-card-actions {
     justify-content: center;
   }
 
-  .want-tile.is-circular-artist :global(.want-remove-btn) {
+  :global(.want-tile.is-circular-artist .want-remove-btn) {
     margin-left: 0;
   }
 
-  .want-caption {
+  :global(.visual-grid-caption.want-caption) {
     gap: 0.18rem;
   }
 
@@ -427,26 +325,24 @@
     border-color: rgba(120, 171, 216, 0.5);
   }
 
-  .want-tile.is-gallery.is-finished .visual-gallery-scrim {
+  :global(.want-tile.is-gallery.is-finished .visual-gallery-scrim) {
     opacity: 1;
   }
 
-  .want-tile.is-gallery.is-finished .want-gallery-actions {
+  :global(.want-tile.is-gallery.is-finished .want-gallery-actions) {
     opacity: 1;
     pointer-events: auto;
   }
 
-  .want-gallery-surface:focus-within .want-gallery-top-left,
-  .want-gallery-surface:focus-within .want-gallery-duration,
-  .want-tile.is-gallery.is-finished .want-gallery-top-left,
-  .want-tile.is-gallery.is-finished .want-gallery-duration {
+  :global(.want-gallery-surface:focus-within) .want-gallery-top-left,
+  :global(.want-tile.is-gallery.is-finished) .want-gallery-top-left,
+  :global(.want-tile.is-gallery.is-finished .want-gallery-duration) {
     opacity: 0;
     visibility: hidden;
   }
 
   @media (hover: hover) {
-    .want-gallery-surface:hover .want-gallery-top-left,
-    .want-gallery-surface:hover .want-gallery-duration {
+    :global(.want-gallery-surface:hover) .want-gallery-top-left {
       opacity: 0;
       visibility: hidden;
     }

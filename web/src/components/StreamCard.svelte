@@ -5,11 +5,9 @@
   import { formatRelativeAge } from '../lib/utils/format';
   import { createStreamItemController } from '../lib/utils/streamItem.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
-  import ArtworkTileFrame from './ArtworkTileFrame.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
-  import MathTitle from './MathTitle.svelte';
-  import TvCastMark from './TvCastMark.svelte';
+  import VisualGridTile from './VisualGridTile.svelte';
 
   interface Props {
     item: Item;
@@ -108,6 +106,7 @@
   });
 
   let galleryAriaLabel = $derived.by(() => {
+    if (showLabels) return undefined;
     const parts: string[] = [ctrl.plainTitle];
     if (!singleFeedMode && ctrl.feedTitleText) parts.push(ctrl.feedTitleText);
     if (dateLabel) parts.push(dateLabel);
@@ -240,208 +239,121 @@
   {/if}
 {/snippet}
 
-{#if showLabels}
-  <li
-    class="stream-tile visual-grid-tile is-grid"
-    class:is-selected={selected}
-    class:is-finished={ctrl.isFinished}
-    class:has-feed-affinity={activeAffinity !== null}
-    data-item-id={item.id}
-    data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
-    style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
-  >
-    <a
-      class="visual-grid-art-link"
-      href={ctrl.primaryHref}
-      target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
-      rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-      tabindex="-1"
-      aria-hidden="true"
-      onclick={ctrl.handleVideoPrimaryClick}
-    >
-      <ArtworkTileFrame
-        src={ctrl.rowThumbnailUrl}
-        fallbackSrc={ctrl.rowThumbnailFallbackUrl}
-        showLabels={true}
-        {aspect}
-        title={ctrl.plainTitle}
-      >
-        {#snippet overlay()}
-          {#if ctrl.durationText}
-            <span class="art-overlay-pill art-overlay-duration stream-duration-pill" aria-hidden="true">
-              {ctrl.durationText}
-            </span>
-          {/if}
-          {#if ctrl.hasInProgress}
-            <div class="art-progress-track" aria-hidden="true">
-              <div class="art-progress-fill" style:width={`${ctrl.progressPct}%`}></div>
-            </div>
-          {/if}
-        {/snippet}
-      </ArtworkTileFrame>
-    </a>
+{#snippet affinityPip()}
+  <span class="stream-affinity-pip" aria-hidden="true"></span>
+{/snippet}
 
-    <div class="visual-grid-caption stream-caption">
-      <a
-        class="visual-grid-title stream-title-link"
-        href={ctrl.primaryHref}
-        target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
-        rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-        onclick={ctrl.handleVideoPrimaryClick}
-      >
-        <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
-        {#if ctrl.canCastYouTube}
-          <TvCastMark />
-        {:else if ctrl.opensExternally}
-          <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+<VisualGridTile
+  {showLabels}
+  classPrefix="stream"
+  class={[
+    selected && 'is-selected',
+    ctrl.isFinished && 'is-finished',
+    activeAffinity !== null && 'has-feed-affinity',
+  ]}
+  href={ctrl.primaryHref}
+  opensExternally={ctrl.opensExternally}
+  onLinkClick={ctrl.handleVideoPrimaryClick}
+  title={ctrl.plainTitle}
+  titleHtml={ctrl.displayTitleHtml}
+  canCastTv={ctrl.canCastYouTube}
+  {galleryAriaLabel}
+  data-item-id={item.id}
+  data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
+  style={activeAffinity ? `--affinity-strength: ${activeAffinity.intensity.toFixed(3)}` : undefined}
+  artwork={{
+    src: ctrl.rowThumbnailUrl,
+    fallbackSrc: ctrl.rowThumbnailFallbackUrl,
+    aspect,
+    hasTopEndDot: affinityTier === 'high',
+    kicker: sleeveKicker,
+    subtitle: sleeveSubtitle,
+  }}
+  duration={ctrl.durationText}
+  progressPct={ctrl.hasInProgress ? ctrl.progressPct : null}
+  artworkOverlay={!showLabels && affinityTier === 'high' ? affinityPip : undefined}
+>
+  {#snippet captionMeta()}
+    <div class="stream-meta-row">
+      <div class="stream-meta-info">
+        {#if !singleFeedMode && ctrl.feedTitleText && ctrl.feedLinkHref}
+          <a
+            class="stream-feed-link"
+            class:is-affinity-warm={affinityTier === 'warm'}
+            class:is-affinity-high={affinityTier === 'high'}
+            href={ctrl.feedLinkHref}
+            title={feedLinkTitle}
+          >
+            <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
+            <span class="stream-feed-name">{ctrl.feedTitleText}</span>
+          </a>
         {/if}
-      </a>
+        {#if dateLabel}
+          <span class="stream-meta-part">{dateLabel}</span>
+        {/if}
+        {#if ctrl.remainingText}
+          <span class="stream-meta-part">{ctrl.remainingText}</span>
+        {:else if ctrl.hasInProgress}
+          <span class="stream-meta-part">{ctrl.progressPct}%</span>
+        {/if}
+        {#if ctrl.isFinished}
+          <span class="badge badge-finished">{ctrl.isVideo ? '✓ Watched' : '✓ Finished'}</span>
+        {:else if ctrl.isDismissed}
+          <span class="badge badge-dismissed">Dismissed</span>
+        {/if}
+        {#if ctrl.linkedBadge}
+          <span
+            class="badge badge-linked"
+            title={item.linked_count > 0
+              ? `Linked across ${item.linked_count + 1} sources`
+              : undefined}
+          >
+            {ctrl.linkedBadge}
+          </span>
+        {/if}
+      </div>
 
-      <div class="stream-meta-row">
-        <div class="stream-meta-info">
-          {#if !singleFeedMode && ctrl.feedTitleText && ctrl.feedLinkHref}
-            <a
-              class="stream-feed-link"
-              class:is-affinity-warm={affinityTier === 'warm'}
-              class:is-affinity-high={affinityTier === 'high'}
-              href={ctrl.feedLinkHref}
-              title={feedLinkTitle}
-            >
-              <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
-              <span class="stream-feed-name">{ctrl.feedTitleText}</span>
-            </a>
-          {/if}
-          {#if dateLabel}
-            <span class="stream-meta-part">{dateLabel}</span>
-          {/if}
-          {#if ctrl.remainingText}
-            <span class="stream-meta-part">{ctrl.remainingText}</span>
-          {:else if ctrl.hasInProgress}
-            <span class="stream-meta-part">{ctrl.progressPct}%</span>
-          {/if}
-          {#if ctrl.isFinished}
-            <span class="badge badge-finished">{ctrl.isVideo ? '✓ Watched' : '✓ Finished'}</span>
-          {:else if ctrl.isDismissed}
-            <span class="badge badge-dismissed">Dismissed</span>
-          {/if}
-          {#if ctrl.linkedBadge}
-            <span
-              class="badge badge-linked"
-              title={item.linked_count > 0
-                ? `Linked across ${item.linked_count + 1} sources`
-                : undefined}
-            >
-              {ctrl.linkedBadge}
-            </span>
-          {/if}
-        </div>
-
-        <div class="stream-card-actions">
-          {@render itemActions('grid')}
-        </div>
+      <div class="stream-card-actions">
+        {@render itemActions('grid')}
       </div>
     </div>
-  </li>
-{:else}
-  <li
-    class="stream-tile is-gallery"
-    class:is-selected={selected}
-    class:is-finished={ctrl.isFinished}
-    class:has-feed-affinity={activeAffinity !== null}
-    data-item-id={item.id}
-    data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
-    style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
-  >
-    <div class="visual-gallery-surface stream-gallery-surface">
-      <ArtworkTileFrame
-        src={ctrl.rowThumbnailUrl}
-        fallbackSrc={ctrl.rowThumbnailFallbackUrl}
-        showLabels={false}
-        {aspect}
-        hasTopEndDot={affinityTier === 'high'}
-        hasBottomOverlay={Boolean(ctrl.durationText)}
-        title={ctrl.plainTitle}
-        titleHtml={ctrl.displayTitleHtml}
-        kicker={sleeveKicker}
-        subtitle={sleeveSubtitle}
+  {/snippet}
+
+  {#snippet galleryActions()}
+    {@render itemActions('gallery')}
+  {/snippet}
+
+  {#snippet scrimMeta()}
+    {#if !singleFeedMode && ctrl.feedTitleText}
+      <span
+        class="visual-scrim-sub"
+        class:is-affinity-warm={affinityTier === 'warm'}
+        class:is-affinity-high={affinityTier === 'high'}
       >
-        {#snippet overlay()}
-          {#if affinityTier === 'high'}
-            <span class="stream-affinity-pip" aria-hidden="true"></span>
-          {/if}
-          {#if ctrl.durationText}
-            <span class="art-overlay-pill art-overlay-duration stream-gallery-duration" aria-hidden="true">
-              {ctrl.durationText}
-            </span>
-          {/if}
-          {#if ctrl.hasInProgress}
-            <div class="art-progress-track" aria-hidden="true">
-              <div class="art-progress-fill" style:width={`${ctrl.progressPct}%`}></div>
-            </div>
-          {/if}
-        {/snippet}
-      </ArtworkTileFrame>
-
-      <a
-        class="visual-gallery-cover-link stream-gallery-cover-link"
-        href={ctrl.primaryHref}
-        target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
-        rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-        aria-label={galleryAriaLabel}
-        onclick={ctrl.handleVideoPrimaryClick}
-      >
-        <span class="sr-only">{ctrl.plainTitle}</span>
-      </a>
-
-      <div class="visual-gallery-actions stream-gallery-actions">
-        {@render itemActions('gallery')}
-      </div>
-
-      <div class="visual-gallery-scrim stream-gallery-scrim" aria-hidden="true">
-        <span class="visual-scrim-title">
-          <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
-          {#if ctrl.canCastYouTube}
-            <TvCastMark variant="scrim" />
-          {/if}
-        </span>
-        <span class="visual-scrim-meta">
-          {#if !singleFeedMode && ctrl.feedTitleText}
-            <span
-              class="visual-scrim-sub"
-              class:is-affinity-warm={affinityTier === 'warm'}
-              class:is-affinity-high={affinityTier === 'high'}
-            >
-              {ctrl.feedTitleText}
-            </span>
-          {/if}
-          {#if dateLabel}
-            <span>{#if !singleFeedMode && ctrl.feedTitleText}· {/if}{dateLabel}</span>
-          {/if}
-          {#if ctrl.durationText}
-            <span>· {ctrl.durationText}</span>
-          {/if}
-          {#if ctrl.linkedBadge}
-            <span>· {ctrl.linkedBadge}</span>
-          {/if}
-          {#if ctrl.isFinished}
-            <span>· {ctrl.isVideo ? 'Watched' : 'Finished'}</span>
-          {:else if ctrl.isDismissed}
-            <span>· Dismissed</span>
-          {:else if ctrl.remainingText}
-            <span>· {ctrl.remainingText}</span>
-          {/if}
-        </span>
-      </div>
-    </div>
-  </li>
-{/if}
+        {ctrl.feedTitleText}
+      </span>
+    {/if}
+    {#if dateLabel}
+      <span>{#if !singleFeedMode && ctrl.feedTitleText}· {/if}{dateLabel}</span>
+    {/if}
+    {#if ctrl.durationText}
+      <span>· {ctrl.durationText}</span>
+    {/if}
+    {#if ctrl.linkedBadge}
+      <span>· {ctrl.linkedBadge}</span>
+    {/if}
+    {#if ctrl.isFinished}
+      <span>· {ctrl.isVideo ? 'Watched' : 'Finished'}</span>
+    {:else if ctrl.isDismissed}
+      <span>· Dismissed</span>
+    {:else if ctrl.remainingText}
+      <span>· {ctrl.remainingText}</span>
+    {/if}
+  {/snippet}
+</VisualGridTile>
 
 <style>
-  .stream-tile {
-    min-width: 0;
-  }
-
-  .stream-tile.is-grid.has-feed-affinity:not(.is-selected) :global(.art-mode-grid) {
+  :global(.stream-tile.is-grid.has-feed-affinity:not(.is-selected) .art-mode-grid) {
     border-color: color-mix(
       in srgb,
       var(--tier-S) calc(22% + var(--affinity-strength, 0) * 40%),
@@ -449,7 +361,7 @@
     );
   }
 
-  .stream-tile.is-grid.has-feed-affinity:not(.is-selected):hover :global(.art-mode-grid) {
+  :global(.stream-tile.is-grid.has-feed-affinity:not(.is-selected):hover .art-mode-grid) {
     border-color: color-mix(
       in srgb,
       var(--tier-S) calc(35% + var(--affinity-strength, 0) * 45%),
@@ -457,7 +369,9 @@
     );
   }
 
-  .stream-tile.is-gallery.has-feed-affinity:not(.is-selected) :global(.art-mode-gallery.is-fallback) {
+  :global(
+    .stream-tile.is-gallery.has-feed-affinity:not(.is-selected) .art-mode-gallery.is-fallback
+  ) {
     box-shadow: inset 0 0 0 1px
       color-mix(
         in srgb,
@@ -466,28 +380,28 @@
       );
   }
 
-  .stream-tile.is-grid.is-selected :global(.art-mode-grid) {
+  :global(.stream-tile.is-grid.is-selected .art-mode-grid) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
 
-  .stream-caption {
+  :global(.visual-grid-caption.stream-caption) {
     gap: 0.18rem;
   }
 
-  .stream-title-link {
+  :global(.visual-grid-title.stream-title-link) {
     font-size: 0.94rem;
   }
 
-  :global(ul.visual-grid-list.is-grid[data-tile-density="compact"]) .stream-meta-info {
+  :global(ul.visual-grid-list.is-grid[data-tile-density='compact']) .stream-meta-info {
     font-size: 0.7rem;
   }
 
-  :global(ul.visual-grid-list.is-grid[data-tile-density="micro"]) .stream-meta-info {
+  :global(ul.visual-grid-list.is-grid[data-tile-density='micro']) .stream-meta-info {
     font-size: 0.65rem;
   }
 
-  .stream-tile.is-finished .stream-title-link {
+  :global(.stream-tile.is-finished .stream-title-link) {
     color: var(--ink-soft);
   }
 
@@ -571,18 +485,18 @@
   }
 
   /* Gallery tile */
-  .stream-tile.is-gallery.is-selected {
+  :global(.stream-tile.is-gallery.is-selected) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     position: relative;
     z-index: 2;
   }
 
-  .stream-tile.is-gallery.is-selected .stream-gallery-scrim {
+  :global(.stream-tile.is-gallery.is-selected .stream-gallery-scrim) {
     opacity: 1;
   }
 
-  .stream-tile.is-gallery.is-selected .stream-gallery-actions {
+  :global(.stream-tile.is-gallery.is-selected .stream-gallery-actions) {
     opacity: 1;
     pointer-events: auto;
   }
@@ -601,7 +515,7 @@
     transition: opacity 140ms ease, visibility 140ms ease;
   }
 
-  :global(ul.visual-grid-list[data-tile-density="micro"]) .stream-affinity-pip {
+  :global(ul.visual-grid-list[data-tile-density='micro']) .stream-affinity-pip {
     top: 0.22rem;
     right: 0.22rem;
     width: 5px;
@@ -618,25 +532,23 @@
     font-weight: 600;
   }
 
-  .stream-gallery-surface:focus-within .stream-gallery-duration,
-  .stream-tile.is-gallery.is-selected .stream-gallery-duration,
-  .stream-gallery-surface:focus-within .stream-affinity-pip,
-  .stream-tile.is-gallery.is-selected .stream-affinity-pip {
+  :global(.stream-tile.is-gallery.is-selected .stream-gallery-duration),
+  :global(.stream-gallery-surface:focus-within) .stream-affinity-pip,
+  :global(.stream-tile.is-gallery.is-selected) .stream-affinity-pip {
     opacity: 0;
     visibility: hidden;
   }
 
   @media (hover: hover) {
-    .stream-gallery-surface:hover .stream-gallery-duration,
-    .stream-gallery-surface:hover .stream-affinity-pip {
+    :global(.stream-gallery-surface:hover) .stream-affinity-pip {
       opacity: 0;
       visibility: hidden;
     }
   }
 
   @media (forced-colors: active) {
-    .stream-tile.is-grid.is-selected :global(.art-mode-grid),
-    .stream-tile.is-gallery.is-selected {
+    :global(.stream-tile.is-grid.is-selected .art-mode-grid),
+    :global(.stream-tile.is-gallery.is-selected) {
       outline: 2px solid Highlight;
     }
     .stream-affinity-pip {

@@ -8,15 +8,14 @@
   import { formatCommentsLabel } from '../../lib/utils/format';
   import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
   import {
-    observeGridColumns,
     type ObservedGridLayout,
     type WebTileDensity,
   } from '../../lib/utils/viewMode';
-  import ArtworkTileFrame from '../ArtworkTileFrame.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
-  import TvCastMark from '../TvCastMark.svelte';
+  import VisualGridList from '../VisualGridList.svelte';
+  import VisualGridTile from '../VisualGridTile.svelte';
 
   interface Props {
     items: BoardItemView[];
@@ -61,8 +60,6 @@
     onDismiss,
     onRestore,
   }: Props = $props();
-
-  let layoutClass = $derived(showLabels ? 'is-grid' : 'is-gallery');
 
   function handleStoryPrimaryClick(
     e: MouseEvent,
@@ -163,19 +160,16 @@
   {/if}
 {/snippet}
 
-<ul
+<VisualGridList
   id="roche-board-list"
-  class={`visual-grid-list boards-visual-grid ${layoutClass} is-aspect-landscape`}
-  class:has-custom-columns={columns !== null}
-  style={columns !== null ? `--grid-columns: ${columns}` : undefined}
+  class="boards-visual-grid"
+  {showLabels}
+  aspect="landscape"
+  {columns}
+  {tileDensity}
+  {scopeKey}
+  {onGridLayout}
   data-boards-view="grid"
-  data-grid-labels={showLabels ? 'on' : 'off'}
-  data-grid-columns={columns ?? undefined}
-  data-tile-density={tileDensity}
-  use:observeGridColumns={{
-    onLayout: onGridLayout,
-    key: `${scopeKey ?? ''}:${showLabels}:${columns ?? 'auto'}`,
-  }}
 >
   {#each items as story, idx (story.external_id)}
     {@const plainTitle = storyTitlePlain[story.external_id] ?? story.title}
@@ -195,221 +189,172 @@
     {@const isLive = liveIds.has(story.external_id)}
     {@const isSelected = idx === selectedIdx}
     {@const busy = busyStoryIds.has(story.external_id)}
-    {@const galleryAriaLabel = [
-      `#${story.rank}`,
-      displayTitle,
-      meta.sourceLabel,
-      meta.sleeveSubtitle || null,
-      canCastTv ? `casts to ${smartTube.activeDeviceLabel}` : null,
-    ]
-      .filter(Boolean)
-      .join(' — ')}
+    {@const galleryAriaLabel = !showLabels
+      ? [
+          `#${story.rank}`,
+          displayTitle,
+          meta.sourceLabel,
+          meta.sleeveSubtitle || null,
+          canCastTv ? `casts to ${smartTube.activeDeviceLabel}` : null,
+        ]
+          .filter(Boolean)
+          .join(' — ')
+      : undefined}
 
-    {#if showLabels}
-      <li
-        class="board-tile visual-grid-tile is-grid"
-        class:board-seen={Boolean(story.seen_at)}
-        class:board-in-feed={meta.isInFeed}
-        class:is-kbd-selected={isSelected}
-        data-external-id={story.external_id}
-        data-live-row={isLive ? '1' : undefined}
-        data-in-feed={meta.isInFeed ? '1' : undefined}
-      >
-        <a
-          class="visual-grid-art-link"
-          href={readerHref}
-          tabindex="-1"
-          aria-hidden="true"
-          onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
-        >
-          <ArtworkTileFrame
-            src={da.thumbnailUrl}
-            fallbackSrc={da.fallbackThumbnailUrl}
-            showLabels={true}
-            aspect="landscape"
-            title={displayTitle}
-          >
-            {#snippet fallback()}
-              <div class="board-typographic-plate" aria-hidden="true">
-                <div class="board-plate-source">
-                  {#if favicons.length > 0}
-                    <FeedFavicon title={meta.sourceLabel} candidates={favicons} size="md" />
-                  {/if}
-                  <span class="board-plate-domain">{meta.sourceLabel}</span>
-                </div>
-                <span class="board-plate-title">
-                  <MathTitle html={da.titleHtml} text={displayTitle} />
-                </span>
-              </div>
-            {/snippet}
-            {#snippet overlay()}
-              <span class="art-overlay-pill board-rank-pill" aria-hidden="true">
-                #{story.rank}
+    {#snippet boardGridFallback()}
+      <div class="board-typographic-plate" aria-hidden="true">
+        <div class="board-plate-source">
+          {#if favicons.length > 0}
+            <FeedFavicon title={meta.sourceLabel} candidates={favicons} size="md" />
+          {/if}
+          <span class="board-plate-domain">{meta.sourceLabel}</span>
+        </div>
+        <span class="board-plate-title">
+          <MathTitle html={da.titleHtml} text={displayTitle} />
+        </span>
+      </div>
+    {/snippet}
+
+    <VisualGridTile
+      {showLabels}
+      classPrefix="board"
+      class={[
+        Boolean(story.seen_at) && 'board-seen',
+        meta.isInFeed && 'board-in-feed',
+        isSelected && 'is-kbd-selected',
+      ]}
+      href={readerHref}
+      onLinkClick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
+      title={displayTitle}
+      titleHtml={da.titleHtml}
+      {canCastTv}
+      tvDeviceName={tvLink.deviceName}
+      {galleryAriaLabel}
+      data-external-id={story.external_id}
+      data-live-row={isLive ? '1' : undefined}
+      data-in-feed={meta.isInFeed ? '1' : undefined}
+      artwork={{
+        src: da.thumbnailUrl,
+        fallbackSrc: da.fallbackThumbnailUrl,
+        aspect: 'landscape',
+        hasTopOverlay: true,
+        kicker: `#${story.rank} · ${meta.sourceLabel}`,
+        subtitle: meta.sleeveSubtitle,
+      }}
+      progressPct={meta.showProgress ? meta.progressPct : null}
+      artworkFallback={showLabels ? boardGridFallback : undefined}
+    >
+      {#snippet artworkOverlay()}
+        <span class="art-overlay-pill board-rank-pill" aria-hidden="true">#{story.rank}</span>
+      {/snippet}
+
+      {#snippet captionMeta()}
+        <div class="board-tile-meta-row">
+          <div class="board-tile-meta-info">
+            {#if story.linked_feed_id}
+              <a
+                class="board-tile-feed-link"
+                href={feedAllItemsHref(story.linked_feed_id)}
+                title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
+              >
+                <FeedFavicon
+                  title={meta.linkedFeedLabel || story.domain || 'Feed'}
+                  candidates={favicons}
+                  size="sm"
+                />
+                <span class="board-tile-domain-text">{meta.linkedFeedLabel || 'In Feed'}</span>
+              </a>
+            {:else if story.domain}
+              <span class="board-tile-domain">
+                {#if favicons.length > 0}
+                  <FeedFavicon title={story.domain} candidates={favicons} size="sm" />
+                {/if}
+                <span class="board-tile-domain-text">{story.domain}</span>
               </span>
-              {#if meta.showProgress}
-                <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
-                </div>
-              {/if}
-            {/snippet}
-          </ArtworkTileFrame>
-        </a>
+            {/if}
+            {#if story.score !== null}
+              <span class="board-tile-points">{story.score} pts</span>
+            {/if}
+            {#if meta.discHref}
+              <a
+                class="board-tile-comments"
+                href={meta.discHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {formatCommentsLabel(story.comment_count)}
+              </a>
+            {/if}
+            {#if meta.ageText}
+              <span class="board-tile-age">{meta.ageText}</span>
+            {/if}
+            {#if story.is_finished}
+              <span class="badge badge-finished">✓ Finished</span>
+            {/if}
+          </div>
 
-        <div class="visual-grid-caption board-tile-caption">
-          <a
-            class="visual-grid-title board-tile-title"
-            href={readerHref}
-            onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
-          >
-            <MathTitle html={da.titleHtml} text={displayTitle} />{#if canCastTv}<TvCastMark
-                deviceName={tvLink.deviceName}
-              />{/if}
-          </a>
-
-          <div class="board-tile-meta-row">
-            <div class="board-tile-meta-info">
-              {#if story.linked_feed_id}
-                <a
-                  class="board-tile-feed-link"
-                  href={feedAllItemsHref(story.linked_feed_id)}
-                  title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
-                >
-                  <FeedFavicon
-                    title={meta.linkedFeedLabel || story.domain || 'Feed'}
-                    candidates={favicons}
-                    size="sm"
-                  />
-                  <span class="board-tile-domain-text">{meta.linkedFeedLabel || 'In Feed'}</span>
-                </a>
-              {:else if story.domain}
-                <span class="board-tile-domain">
-                  {#if favicons.length > 0}
-                    <FeedFavicon title={story.domain} candidates={favicons} size="sm" />
-                  {/if}
-                  <span class="board-tile-domain-text">{story.domain}</span>
-                </span>
-              {/if}
-              {#if story.score !== null}
-                <span class="board-tile-points">{story.score} pts</span>
-              {/if}
-              {#if meta.discHref}
-                <a
-                  class="board-tile-comments"
-                  href={meta.discHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {formatCommentsLabel(story.comment_count)}
-                </a>
-              {/if}
-              {#if meta.ageText}
-                <span class="board-tile-age">{meta.ageText}</span>
-              {/if}
-              {#if story.is_finished}
-                <span class="badge badge-finished">✓ Finished</span>
-              {/if}
-            </div>
-
-            <div class="board-tile-actions">
-              {@render storyActions(story, displayTitle, meta.discHref, readerHref, canCastTv, busy, 'grid')}
-            </div>
+          <div class="board-tile-actions">
+            {@render storyActions(
+              story,
+              displayTitle,
+              meta.discHref,
+              readerHref,
+              canCastTv,
+              busy,
+              'grid',
+            )}
           </div>
         </div>
-      </li>
-    {:else}
-      <li
-        class="board-tile is-gallery"
-        class:board-seen={Boolean(story.seen_at)}
-        class:board-in-feed={meta.isInFeed}
-        class:is-kbd-selected={isSelected}
-        data-external-id={story.external_id}
-        data-live-row={isLive ? '1' : undefined}
-        data-in-feed={meta.isInFeed ? '1' : undefined}
-      >
-        <div class="visual-gallery-surface board-gallery-surface">
-          <ArtworkTileFrame
-            src={da.thumbnailUrl}
-            fallbackSrc={da.fallbackThumbnailUrl}
-            showLabels={false}
-            aspect="landscape"
-            hasTopOverlay={true}
-            title={displayTitle}
-            titleHtml={da.titleHtml}
-            kicker={`#${story.rank} · ${meta.sourceLabel}`}
-            subtitle={meta.sleeveSubtitle}
-          >
-            {#snippet overlay()}
-              <span class="art-overlay-pill board-rank-pill" aria-hidden="true">
-                #{story.rank}
-              </span>
-              {#if meta.showProgress}
-                <div class="art-progress-track" aria-hidden="true">
-                  <div class="art-progress-fill" style:width={`${meta.progressPct}%`}></div>
-                </div>
-              {/if}
-            {/snippet}
-          </ArtworkTileFrame>
+      {/snippet}
 
-          <a
-            class="visual-gallery-cover-link"
-            href={readerHref}
-            aria-label={galleryAriaLabel}
-            onclick={(e) => handleStoryPrimaryClick(e, story, tvLink.onclick)}
-          >
-            <span class="sr-only">{displayTitle}</span>
-          </a>
+      {#snippet galleryActions()}
+        {@render storyActions(
+          story,
+          displayTitle,
+          meta.discHref,
+          readerHref,
+          canCastTv,
+          busy,
+          'gallery',
+        )}
+      {/snippet}
 
-          <div class="visual-gallery-actions board-gallery-actions">
-            {@render storyActions(story, displayTitle, meta.discHref, readerHref, canCastTv, busy, 'gallery')}
-          </div>
-
-          <div class="visual-gallery-scrim board-gallery-scrim" aria-hidden="true">
-            <span class="visual-scrim-title">
-              <MathTitle html={da.titleHtml} text={displayTitle} />{#if canCastTv}<TvCastMark
-                  variant="scrim"
-                />{/if}
-            </span>
-            <span class="visual-scrim-meta">
-              <span class="visual-scrim-sub">{meta.sourceLabel}</span>
-              {#if meta.sleeveSubtitle}
-                <span>· {meta.sleeveSubtitle}</span>
-              {/if}
-            </span>
-          </div>
-        </div>
-      </li>
-    {/if}
+      {#snippet scrimMeta()}
+        <span class="visual-scrim-sub">{meta.sourceLabel}</span>
+        {#if meta.sleeveSubtitle}
+          <span>· {meta.sleeveSubtitle}</span>
+        {/if}
+      {/snippet}
+    </VisualGridTile>
   {/each}
-</ul>
+</VisualGridList>
 
 <style>
-  ul.boards-visual-grid {
+  :global(ul.visual-grid-list.boards-visual-grid) {
     margin-top: 0.75rem;
   }
 
   @media (min-width: 601px) {
-    ul.boards-visual-grid.is-grid:not(.has-custom-columns).is-aspect-landscape {
+    :global(
+      ul.visual-grid-list.boards-visual-grid.is-grid:not(.has-custom-columns).is-aspect-landscape
+    ) {
       grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
     }
   }
 
-  .board-tile {
-    min-width: 0;
-  }
-
-  .board-tile.is-grid.is-kbd-selected :global(.art-mode-grid),
-  .board-tile.is-gallery.is-kbd-selected {
+  :global(.board-tile.is-grid.is-kbd-selected .art-mode-grid),
+  :global(.board-tile.is-gallery.is-kbd-selected) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     position: relative;
     z-index: 2;
   }
 
-  .board-tile.board-in-feed.is-grid :global(.art-mode-grid) {
+  :global(.board-tile.board-in-feed.is-grid .art-mode-grid) {
     border-color: color-mix(in srgb, var(--accent) 45%, var(--rule));
   }
 
-  .board-tile.board-seen .board-tile-title {
+  :global(.board-tile.board-seen .board-title-link) {
     color: var(--ink-soft);
   }
 
@@ -463,11 +408,11 @@
     overflow-wrap: break-word;
   }
 
-  .board-tile-caption {
+  :global(.visual-grid-caption.board-caption) {
     gap: 0.2rem;
   }
 
-  .board-tile-title {
+  :global(.visual-grid-title.board-title-link) {
     font-size: 0.94rem;
   }
 
@@ -568,43 +513,43 @@
     text-decoration: none;
   }
 
-  .board-tile.is-gallery.is-kbd-selected .board-gallery-scrim {
+  :global(.board-tile.is-gallery.is-kbd-selected .board-gallery-scrim) {
     opacity: 1;
   }
 
-  .board-tile.is-gallery.is-kbd-selected .board-gallery-actions {
+  :global(.board-tile.is-gallery.is-kbd-selected .board-gallery-actions) {
     opacity: 1;
     pointer-events: auto;
   }
 
-  .board-gallery-surface:focus-within .board-rank-pill,
-  .board-tile.is-gallery.is-kbd-selected .board-rank-pill {
+  :global(.board-gallery-surface:focus-within) .board-rank-pill,
+  :global(.board-tile.is-gallery.is-kbd-selected) .board-rank-pill {
     opacity: 0;
     visibility: hidden;
   }
 
   @media (hover: hover) {
-    .board-gallery-surface:hover .board-rank-pill {
+    :global(.board-gallery-surface:hover) .board-rank-pill {
       opacity: 0;
       visibility: hidden;
     }
   }
 
-  ul.boards-visual-grid.is-grid[data-tile-density='compact'] .board-tile-meta-info {
+  :global(ul.boards-visual-grid.is-grid[data-tile-density='compact']) .board-tile-meta-info {
     font-size: 0.7rem;
   }
 
-  ul.boards-visual-grid.is-grid[data-tile-density='micro'] .board-tile-meta-info {
+  :global(ul.boards-visual-grid.is-grid[data-tile-density='micro']) .board-tile-meta-info {
     font-size: 0.65rem;
     gap: 0.1rem 0.22rem;
   }
 
-  ul.boards-visual-grid[data-tile-density='micro'] .board-typographic-plate {
+  :global(ul.boards-visual-grid[data-tile-density='micro']) .board-typographic-plate {
     padding: 1.35rem 0.4rem 0.35rem;
     gap: 0.2rem;
   }
 
-  ul.boards-visual-grid[data-tile-density='micro'] .board-plate-title {
+  :global(ul.boards-visual-grid[data-tile-density='micro']) .board-plate-title {
     font-size: 0.72rem;
     -webkit-line-clamp: 2;
     line-clamp: 2;
