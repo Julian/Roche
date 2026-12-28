@@ -250,7 +250,11 @@
     }),
   );
 
-  $effect(() => readerLinks.bindProse(linksProseEl, proseLinksKey));
+  $effect(() => {
+    const el = linksProseEl;
+    const key = proseLinksKey;
+    return untrack(() => readerLinks.bindProse(el, key));
+  });
 
   async function loadBoardReader(): Promise<void> {
     autoFinish.resetForReload();
@@ -274,11 +278,11 @@
   $effect(() => {
     void boardId;
     void externalId;
-    readerLinks.close();
-    readerLinks.clearCache();
-    autoFinish.resetForNavigation();
-    videoHero.setFailedPrimaryThumb(null);
     untrack(() => {
+      readerLinks.close();
+      readerLinks.clearCache();
+      autoFinish.resetForNavigation();
+      videoHero.setFailedPrimaryThumb(null);
       void loadBoardReader();
     });
     return () => readerFetch.abort();

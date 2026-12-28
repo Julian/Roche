@@ -13,7 +13,7 @@
   let posTop = $state<number>(0);
   let posLeft = $state<number>(12);
   let measured = $state(false);
-  let refocusAfterRetry = false;
+  let refocusAfterStateSwap = false;
 
   let open = $derived(
     links.activeMode === 'popover' && Boolean(links.activeHref) && Boolean(links.activeRect),
@@ -105,13 +105,15 @@
 
   $effect(() => {
     if (!open) {
-      refocusAfterRetry = false;
+      refocusAfterStateSwap = false;
       return;
     }
-    if (refocusAfterRetry && libState !== 'loading') {
-      refocusAfterRetry = false;
+    if (refocusAfterStateSwap && libState !== 'loading' && !links.actionBusy) {
+      refocusAfterStateSwap = false;
       void tick().then(() => {
         if (!open || !popoverEl) return;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (active && popoverEl.contains(active)) return;
         const first = popoverEl.querySelector<HTMLElement>(
           'a[href], button:not([disabled])',
         );
@@ -120,10 +122,30 @@
     }
   });
 
-  function handleRetryClick(e: MouseEvent): void {
+  function captureFocusForSwap(e: MouseEvent): void {
     const active = typeof document !== 'undefined' ? document.activeElement : null;
-    refocusAfterRetry = active === e.currentTarget;
+    refocusAfterStateSwap =
+      e.detail === 0 || Boolean(active && popoverEl && popoverEl.contains(active));
+  }
+
+  function handleRetryClick(e: MouseEvent): void {
+    captureFocusForSwap(e);
     links.retryLookup();
+  }
+
+  function handleQueueClick(e: MouseEvent): void {
+    captureFocusForSwap(e);
+    void links.queueCurrentLink();
+  }
+
+  function handleNoteFoundClick(e: MouseEvent): void {
+    captureFocusForSwap(e);
+    void links.noteFoundHere();
+  }
+
+  function handleRemoveClick(e: MouseEvent): void {
+    captureFocusForSwap(e);
+    void links.removeCurrentLinkFromQueue();
   }
 
   onDestroy(() => {
@@ -164,7 +186,7 @@
         class="btn btn-small btn-primary"
         disabled={links.actionBusy}
         title="Alt+Click any link to queue immediately"
-        onclick={() => void links.queueCurrentLink()}
+        onclick={handleQueueClick}
       >
         {queueCtaLabel}
       </button>
@@ -184,7 +206,7 @@
           type="button"
           class="btn btn-small btn-ghost"
           disabled={links.actionBusy}
-          onclick={() => void links.noteFoundHere()}
+          onclick={handleNoteFoundClick}
         >
           {links.actionBusy ? 'Saving…' : '+ Note found here'}
         </button>
@@ -195,7 +217,7 @@
         disabled={links.actionBusy}
         title="Remove from Queue"
         aria-label="Remove from Queue"
-        onclick={() => void links.removeCurrentLinkFromQueue()}
+        onclick={handleRemoveClick}
       >
         {links.actionBusy ? 'Removing…' : 'Remove'}
       </button>
@@ -211,7 +233,7 @@
         type="button"
         class="btn btn-small btn-primary"
         disabled={links.actionBusy}
-        onclick={() => void links.queueCurrentLink()}
+        onclick={handleQueueClick}
       >
         {queueCtaLabel}
       </button>
@@ -241,7 +263,7 @@
         type="button"
         class="btn btn-small btn-ghost"
         disabled={links.actionBusy}
-        onclick={() => void links.queueCurrentLink()}
+        onclick={handleQueueClick}
       >
         {links.actionBusy ? 'Saving…' : '+ Re-queue'}
       </button>

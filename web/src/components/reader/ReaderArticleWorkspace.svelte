@@ -21,6 +21,7 @@
     triageBusy: boolean;
     onRetryFetch: () => void | Promise<void>;
     proseEl?: HTMLElement | null;
+    fallbackSummaryEl?: HTMLElement | null;
   }
 
   let {
@@ -41,6 +42,7 @@
     triageBusy,
     onRetryFetch,
     proseEl = $bindable<HTMLElement | null>(null),
+    fallbackSummaryEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 </script>
 
@@ -120,6 +122,7 @@
           ? `Official HTML is not available yet — showing abstract.${actionHint}`
           : `Full paper text is not available locally.${actionHint}`}
       summaryHtml={hasSummary ? summaryHtml : null}
+      bind:summaryEl={fallbackSummaryEl}
       actions={itemHref || canFetchFullArticle ? paperFallbackActions : undefined}
     />
   {:else if isPaper && pdfMediaId && summaryHtml?.trim()}
@@ -130,6 +133,7 @@
       kicker="Abstract"
       message="Extracted full text is not available for this PDF — use PDF view to read the full document."
       {summaryHtml}
+      bind:summaryEl={fallbackSummaryEl}
       actions={canFetchFullArticle ? paperFallbackActions : undefined}
     />
   {:else if summaryHtml?.trim()}

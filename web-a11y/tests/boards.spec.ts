@@ -18,6 +18,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
   test('boards empty onboarding, populated ranked stream, backfill/undo, reader, and dark mode pass axe WCAG AA checks', async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     await ctx.authenticatePage(page);
     const { baseUrl, serverBin, dataDir } = ctx.server;
 

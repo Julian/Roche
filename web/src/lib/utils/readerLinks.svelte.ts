@@ -1,4 +1,4 @@
-import { onDestroy } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type {
@@ -296,6 +296,7 @@ export class ReaderLinksController {
   #popoverEl: HTMLElement | null = null;
   #proseEl: HTMLElement | null = null;
   #hoveredAnchorEl: HTMLAnchorElement | null = null;
+  #pointerInsidePopover = false;
   #suppressFocusAnchor: HTMLAnchorElement | null = null;
   #openTimer: ReturnType<typeof setTimeout> | null = null;
   #closeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -427,11 +428,13 @@ export class ReaderLinksController {
   };
 
   handlePopoverPointerEnter = (): void => {
+    this.#pointerInsidePopover = true;
     this.#clearCloseTimer();
   };
 
   handlePopoverPointerLeave = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') return;
+    this.#pointerInsidePopover = false;
     if (this.activeMode !== 'popover') return;
     if (nodeContains(this.activeAnchorEl, e.relatedTarget)) return;
     this.#scheduleClose();
@@ -443,9 +446,16 @@ export class ReaderLinksController {
 
   handlePopoverFocusOut = (e: FocusEvent): void => {
     if (this.activeMode !== 'popover') return;
+    if (this.actionBusy) return;
     if (
       nodeContains(this.#popoverEl, e.relatedTarget) ||
       nodeContains(this.activeAnchorEl, e.relatedTarget)
+    ) {
+      return;
+    }
+    if (
+      e.relatedTarget === null &&
+      (this.#pointerInsidePopover || this.#hoveredAnchorEl === this.activeAnchorEl)
     ) {
       return;
     }
@@ -1102,26 +1112,29 @@ export class ReaderLinksController {
   }
 
   #closeOverlay(opts: { preserveOpenTimer?: boolean } = {}): void {
-    if (this.activeMode === 'sheet' && this.activeAnchorEl) {
-      this.suppressNextFocusOn(this.activeAnchorEl);
-    }
-    if (!opts.preserveOpenTimer) {
-      this.#clearOpenTimer();
-    }
-    this.#clearCloseTimer();
-    this.#clearCopyTimer();
-    this.#abortLookup();
-    this.#detachWindowListeners();
-    this.activeMode = 'closed';
-    this.activeHref = null;
-    this.activeAnchorText = '';
-    this.activeAnchorEl = null;
-    this.activeRect = null;
-    this.lookup = null;
-    this.lookupLoading = false;
-    this.lookupError = false;
-    this.copied = false;
-    this.#syncActionBusy();
+    untrack(() => {
+      if (this.activeMode === 'sheet' && this.activeAnchorEl) {
+        this.suppressNextFocusOn(this.activeAnchorEl);
+      }
+      if (!opts.preserveOpenTimer) {
+        this.#clearOpenTimer();
+      }
+      this.#clearCloseTimer();
+      this.#clearCopyTimer();
+      this.#abortLookup();
+      this.#detachWindowListeners();
+      this.#pointerInsidePopover = false;
+      this.activeMode = 'closed';
+      this.activeHref = null;
+      this.activeAnchorText = '';
+      this.activeAnchorEl = null;
+      this.activeRect = null;
+      this.lookup = null;
+      this.lookupLoading = false;
+      this.lookupError = false;
+      this.copied = false;
+      this.#syncActionBusy();
+    });
   }
 
   #openPopover(anchor: HTMLAnchorElement, href: string): void {

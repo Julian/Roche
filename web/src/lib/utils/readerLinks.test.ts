@@ -1195,4 +1195,54 @@ describe('ReaderLinksController', () => {
     unbind?.();
     h.ctrl.destroy();
   });
+
+  it('keeps popover open on focusout with null relatedTarget during actionBusy or while pointer is inside popover', async () => {
+    vi.useFakeTimers();
+    let resolveSave!: (value: SaveItemResponse) => void;
+    const h = setupHarness({
+      lookupImpl: async () => makeLookup({ found: false, queueable: true }),
+      saveImpl: () =>
+        new Promise<SaveItemResponse>((resolve) => {
+          resolveSave = resolve;
+        }),
+    });
+    const link = makeFakeAnchor('https://example.org/stay-open', 'Stay open');
+    const prose = makeFakeEventTarget([link]);
+    const unbind = h.ctrl.bindProse(prose as unknown as HTMLElement, 'doc:stay-open');
+
+    prose.dispatch('pointerover', { target: link, pointerType: 'mouse' });
+    await vi.advanceTimersByTimeAsync(READER_LINK_HOVER_OPEN_DELAY_MS);
+    expect(h.ctrl.activeMode).toBe('popover');
+
+    // Pointer enters popover; null-relatedTarget focusout (e.g. button swapped on click) stays open
+    h.ctrl.handlePopoverPointerEnter();
+    h.ctrl.handlePopoverFocusOut({ relatedTarget: null } as unknown as FocusEvent);
+    expect(h.ctrl.activeMode).toBe('popover');
+
+    // Even when pointer leaves popover, focusout while actionBusy stays open (keyboard Enter flow)
+    h.ctrl.handlePopoverPointerLeave({
+      pointerType: 'mouse',
+      relatedTarget: null,
+    } as unknown as PointerEvent);
+    const savePromise = h.ctrl.queueCurrentLink();
+    expect(h.ctrl.actionBusy).toBe(true);
+    h.ctrl.handlePopoverFocusOut({ relatedTarget: null } as unknown as FocusEvent);
+    expect(h.ctrl.activeMode).toBe('popover');
+
+    resolveSave(
+      makeSaveResponse({ id: 'saved-stay-open', url: 'https://example.org/stay-open' }),
+    );
+    await savePromise;
+    expect(h.ctrl.activeMode).toBe('popover');
+    expect(h.ctrl.libraryState).toBe('in_queue');
+
+    // Focus moving to an external element outside popover/anchor still closes cleanly
+    h.ctrl.handlePopoverFocusOut({
+      relatedTarget: makeFakeAnchor('https://other.example', 'Outside'),
+    } as unknown as FocusEvent);
+    expect(h.ctrl.activeMode).toBe('closed');
+
+    unbind?.();
+    h.ctrl.destroy();
+  });
 });

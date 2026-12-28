@@ -42,6 +42,7 @@
   let { id }: Props = $props();
 
   let proseEl = $state<HTMLElement | null>(null);
+  let fallbackSummaryEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
   let linkModalOpen = $state(false);
   let linkModalMode = $state<'simulcast' | 'rebroadcast'>('simulcast');
@@ -194,6 +195,7 @@
         ? data.summary_html
         : null,
   );
+  let linksProseEl = $derived(proseEl ?? fallbackSummaryEl);
   let proseLinksKey = $derived(
     data && proseHtml ? `${data.detail.id}:${proseHtml}` : null,
   );
@@ -241,7 +243,11 @@
     }),
   );
 
-  $effect(() => readerLinks.bindProse(proseEl, proseLinksKey));
+  $effect(() => {
+    const el = linksProseEl;
+    const key = proseLinksKey;
+    return untrack(() => readerLinks.bindProse(el, key));
+  });
 
   $effect(() => {
     if (ctrl.videoPlaying && untrack(() => isTvVideoPlaying)) {
@@ -254,9 +260,11 @@
     const currentEdition = editionParam;
     linkModalOpen = false;
     linkModalTriggerEl = null;
-    readerLinks.close();
-    readerLinks.clearCache();
-    ctrl.resetForNavigation();
+    untrack(() => {
+      readerLinks.close();
+      readerLinks.clearCache();
+      ctrl.resetForNavigation();
+    });
     const initialView = untrack(() => router.route.query.get('view'));
     untrack(() => {
       void ctrl.loadReader(currentId, initialView, currentEdition);
@@ -545,6 +553,7 @@
 
     <ReaderArticleWorkspace
       bind:proseEl
+      bind:fallbackSummaryEl
       contentHtml={data.content_html}
       summaryHtml={data.summary_html}
       pdfMediaId={data.pdf_media_id}
