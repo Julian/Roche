@@ -3,6 +3,8 @@ import { api, ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type { FeedType, Item } from '../api/types';
 import { smartTube } from '../cast/smarttube.svelte';
+import { audioQueue } from '../stores/audioQueue.svelte';
+import { confirmDialog } from '../stores/confirm.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
 import { toast } from '../stores/toast.svelte';
@@ -353,5 +355,214 @@ describe('createStreamItemController', () => {
       dearrow.resetForTests();
       vi.useRealTimers();
     }
+  });
+
+  it('builds consistent overflow menu actions across article, audio, video, finished, dismissed, compact, gallery, and queue modes', () => {
+    const hasAudioSpy = vi.spyOn(audioQueue, 'has').mockReturnValue(false);
+
+    const articleCtrl = createStreamItemController({
+      get item() {
+        return makeItem();
+      },
+    });
+    expect(articleCtrl.dismissTitle).toBe('Dismiss from Inbox');
+    expect(articleCtrl.restoreTitle).toBe('Put back to Inbox');
+    expect(articleCtrl.restoreLabel).toBe('Inbox');
+    expect(articleCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+      'Mark finished',
+    ]);
+    expect(
+      articleCtrl
+        .buildMenuActions({ includeQueueToggle: true })
+        .map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark finished', 'Add to Queue']);
+
+    // Non-feed saved item uses Queue wording and compact Remove from Queue instead of Dismiss
+    const savedCtrl = createStreamItemController({
+      get item() {
+        return makeItem({ feed_id: null, in_want_to_read: true });
+      },
+    });
+    expect(savedCtrl.dismissTitle).toBe('Dismiss from Queue');
+    expect(savedCtrl.restoreTitle).toBe('Put back to Queue');
+    expect(savedCtrl.restoreLabel).toBe('Queue');
+    expect(
+      savedCtrl
+        .buildMenuActions({ includeFinish: false, includeRemoveFromQueue: true })
+        .map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['---', 'Remove from Queue']);
+
+    const audioCtrl = createStreamItemController({
+      get item() {
+        return makeItem({
+          content_type: 'audio',
+          entry_kind: 'podcast_episode',
+          audio_url: 'https://cdn.example/ep.mp3',
+        });
+      },
+    });
+    expect(audioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+      'Mark finished',
+      '---',
+      'Play Next',
+      'Add to Up Next',
+    ]);
+
+    hasAudioSpy.mockReturnValue(true);
+    expect(
+      audioCtrl
+        .buildMenuActions({ includeFinish: false, includeDetails: false })
+        .map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['---', 'Play Next', 'Remove from Up Next']);
+    expect(
+      audioCtrl
+        .buildMenuActions({ includeFinish: false, includeDetails: false, suppressQueueActions: true }),
+    ).toEqual([]);
+
+    // Dismissed audio: hides Play Next; shows Remove from Up Next only if still in Up Next
+    const dismissedAudioCtrl = createStreamItemController({
+      get item() {
+        return makeItem({
+          status: 'archived',
+          is_finished: false,
+          content_type: 'audio',
+          entry_kind: 'podcast_episode',
+          audio_url: 'https://cdn.example/ep.mp3',
+        });
+      },
+    });
+    expect(
+      dismissedAudioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark finished', '---', 'Remove from Up Next']);
+    hasAudioSpy.mockReturnValue(false);
+    expect(
+      dismissedAudioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark finished']);
+
+    // Finished audio still in Up Next keeps Undo finished (with restoreFocus: false) + Remove from Up Next
+    hasAudioSpy.mockReturnValue(true);
+    const finishedCtrl = createStreamItemController({
+      get item() {
+        return makeItem({
+          is_finished: true,
+          status: 'archived',
+          content_type: 'audio',
+          audio_url: 'https://cdn.example/ep.mp3',
+        });
+      },
+    });
+    const finishedActions = finishedCtrl.buildMenuActions();
+    expect(finishedActions.map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+      'Undo finished',
+      '---',
+      'Remove from Up Next',
+    ]);
+    expect(finishedActions[0]).toMatchObject({ kind: 'button', restoreFocus: false });
+
+    // External non-YouTube video includes Details without TV cast
+    const vimeoCtrl = createStreamItemController({
+      get item() {
+        return makeItem({
+          entry_kind: 'video',
+          content_type: 'video',
+          url: 'https://vimeo.com/12345',
+        });
+      },
+    });
+    expect(vimeoCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+      'Mark watched',
+      '---',
+      'Details',
+    ]);
+
+    const prevActive = smartTube.activeDevice;
+    smartTube.activeDevice = {
+      id: 'tv-1',
+      name: '   ',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    try {
+      const ytCtrl = createStreamItemController({
+        get item() {
+          return makeItem({
+            entry_kind: 'video',
+            content_type: 'video',
+            url: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+          });
+        },
+      });
+      // Blank device name trims to 'TV' fallback
+      expect(ytCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+        'Mark watched',
+        '---',
+        'Queue on TV',
+        '---',
+        'Details',
+      ]);
+      expect(ytCtrl.buildMenuActions({ includeFinish: false, includeDetails: false, suppressQueueActions: true })).toEqual([]);
+    } finally {
+      smartTube.activeDevice = prevActive;
+    }
+  });
+
+  it('handles unfinish confirmation race guard and audio queue mutations cleanly', async () => {
+    let currentItem = makeItem({
+      id: 'pod-1',
+      content_type: 'audio',
+      entry_kind: 'podcast_episode',
+      audio_url: 'https://cdn.example/ep.mp3',
+      is_finished: true,
+      status: 'archived',
+    });
+    const onTriageRemoved = vi.fn();
+    const triggerEl = {} as HTMLElement;
+    const ctrl = createStreamItemController({
+      get item() {
+        return currentItem;
+      },
+      onTriageRemoved,
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({});
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    // If item becomes unfinished while confirmation dialog is open, API call is skipped
+    vi.spyOn(confirmDialog, 'ask').mockImplementationOnce(async () => {
+      currentItem = { ...currentItem, is_finished: false };
+      return true;
+    });
+    await ctrl.handleUnfinish(triggerEl);
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(ctrl.busyTriage).toBe(false);
+
+    // Happy-path unfinish invokes callback and clears busy flag
+    currentItem = { ...currentItem, is_finished: true };
+    const confirmSpy = vi.spyOn(confirmDialog, 'ask').mockResolvedValueOnce(true);
+    await ctrl.handleUnfinish(triggerEl);
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ triggerEl }));
+    expect(postSpy).toHaveBeenCalledWith('/api/v1/items/pod-1/unfinish', { requeue: true });
+    expect(onTriageRemoved).toHaveBeenCalledWith('pod-1', 'unfinish');
+    expect(ctrl.busyTriage).toBe(false);
+
+    // Audio queue Play Next & Add/Remove Up Next clear busyAudioQueue even on rejection
+    const addSpy = vi.spyOn(audioQueue, 'add').mockResolvedValue(true);
+    const removeSpy = vi.spyOn(audioQueue, 'remove').mockResolvedValue(true);
+    const hasSpy = vi.spyOn(audioQueue, 'has').mockReturnValue(false);
+
+    await ctrl.handlePlayNext();
+    expect(addSpy).toHaveBeenCalledWith('pod-1', 'next', null);
+    expect(ctrl.busyAudioQueue).toBe(false);
+
+    await ctrl.handleToggleAudioQueue();
+    expect(addSpy).toHaveBeenCalledWith('pod-1', 'end', null);
+
+    hasSpy.mockReturnValue(true);
+    await ctrl.handleToggleAudioQueue();
+    expect(removeSpy).toHaveBeenCalledWith('pod-1');
+
+    addSpy.mockRejectedValueOnce(new Error('queue failed'));
+    await expect(ctrl.handlePlayNext()).rejects.toThrow('queue failed');
+    expect(ctrl.busyAudioQueue).toBe(false);
   });
 });

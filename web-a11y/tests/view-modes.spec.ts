@@ -597,6 +597,16 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(page.locator('.day-heading')).toHaveCount(0);
 
+    // Video cards keep Mark watched inside the ⋯ menu rather than an inconsistent inline Done button
+    const firstYtTile = page.locator('.stream-tile').first();
+    await expect(firstYtTile.locator('.stream-card-actions > button[data-item-action="done"]')).toHaveCount(0);
+    await firstYtTile.locator('button[data-item-action="more"]').click();
+    const ytTileMenu = firstYtTile.locator('[role="menu"]:popover-open');
+    await expect(ytTileMenu).toBeVisible();
+    await expect(ytTileMenu.locator('button[data-item-action="done"]')).toContainText('Mark watched');
+    await page.keyboard.press('Escape');
+    await expect(ytTileMenu).toBeHidden();
+
     // Clicking a YouTube video opens /reader/{id} in-app with a click-to-play youtube-nocookie facade
     const firstYtTitleLink = page.locator('.stream-title-link').first();
     await expect(firstYtTitleLink).not.toHaveAttribute('target', '_blank');
@@ -781,6 +791,65 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       'data-view-mode',
       'list',
     );
+
+    // Podcast list row keeps only Play inline; Mark finished, Play Next, and Up Next live in ⋯
+    const podcastRow = page.locator('.home-stream-list .inbox-row').first();
+    await expect(podcastRow.locator('.inbox-controls > button', { hasText: 'Play' })).toHaveCount(1);
+    await expect(podcastRow.locator('.inbox-controls > button', { hasText: 'Play Next' })).toHaveCount(0);
+    await expect(podcastRow.locator('.inbox-controls > button', { hasText: 'Up Next' })).toHaveCount(0);
+    await podcastRow.locator('button[data-item-action="more"]').click();
+    const podcastRowMenu = podcastRow.locator('[role="menu"]:popover-open');
+    await expect(podcastRowMenu).toBeVisible();
+    await expect(podcastRowMenu.locator('button[data-item-action="done"]')).toContainText('Mark finished');
+    await expect(podcastRowMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
+    await expect(podcastRowMenu.locator('button[data-item-action="audio-up-next"]')).toContainText('Add to Up Next');
+    const podcastRowMenuBox = await podcastRowMenu.boundingBox();
+    const podcastViewportWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(podcastRowMenuBox).toBeTruthy();
+    expect(podcastRowMenuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(podcastRowMenuBox!.x + podcastRowMenuBox!.width).toBeLessThanOrEqual(
+      podcastViewportWidth + 1,
+    );
+    await assertNoHorizontalOverflow(page, '/?feed=<podcast> (list ⋯ menu open, light)');
+    await assertAccessible(page, '/?feed=<podcast> (list ⋯ menu open, light)');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/audio-queue/items'),
+      ),
+      podcastRowMenu.locator('button[data-item-action="audio-up-next"]').click(),
+    ]);
+    await withDarkTheme(page, async () => {
+      await podcastRow.locator('button[data-item-action="more"]').click();
+      await expect(podcastRowMenu).toBeVisible();
+      await expect(podcastRowMenu.locator('button[data-item-action="audio-up-next"]')).toContainText(
+        'Remove from Up Next',
+      );
+      await assertAccessible(page, '/?feed=<podcast> (list ⋯ menu open, dark)');
+      await page.keyboard.press('Escape');
+      await expect(podcastRowMenu).toBeHidden();
+    });
+    await podcastRow.locator('button[data-item-action="more"]').click();
+    await expect(podcastRowMenu.locator('button[data-item-action="audio-up-next"]')).toContainText(
+      'Remove from Up Next',
+    );
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/audio-queue/items/'),
+      ),
+      podcastRowMenu.locator('button[data-item-action="audio-up-next"]').click(),
+    ]);
+    await podcastRow.locator('button[data-item-action="more"]').click();
+    await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/finish')),
+      podcastRowMenu.locator('button[data-item-action="done"]').click(),
+    ]);
+    await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(0);
+    await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unfinish')),
+      page.locator('#roche-toast-region .roche-toast-undo').last().click(),
+    ]);
+    await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(1);
+
     await page.locator('[aria-label="Stream view mode"] [data-view-option="grid"]').click();
     await expect(page.locator('[data-stream-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(
@@ -789,8 +858,35 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await expect(
       page.locator('button[aria-label="Add Episode 12: Archival Grids to Want queue"]'),
     ).toBeVisible();
+    const podcastTile = page.locator('.stream-tile').first();
+    await podcastTile.locator('button[data-item-action="more"]').click();
+    const podcastTileMenu = podcastTile.locator('[role="menu"]:popover-open');
+    await expect(podcastTileMenu).toBeVisible();
+    await expect(podcastTileMenu.locator('button[data-item-action="done"]')).toContainText('Mark finished');
+    await expect(podcastTileMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
+    await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid ⋯ menu open, light)');
+    await assertAccessible(page, '/?feed=<podcast> (grid ⋯ menu open, light)');
+    await page.keyboard.press('Escape');
+    await expect(podcastTileMenu).toBeHidden();
     await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid, light)');
     await assertAccessible(page, '/?feed=<podcast> (grid, light)');
+
+    // Podcast Gallery (labels OFF): Queue toggle moves into ⋯ so overlay stays <= 4 buttons and passes axe AA
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-stream-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    const podcastWallTile = page.locator('.stream-tile').first();
+    const podcastWallMore = podcastWallTile.locator('button[data-item-action="more"]');
+    await podcastWallMore.focus();
+    await page.keyboard.press('Enter');
+    const podcastWallMenu = podcastWallTile.locator('[role="menu"]:popover-open');
+    await expect(podcastWallMenu).toBeVisible();
+    await expect(podcastWallMenu.locator('button[data-item-action="queue"]')).toContainText('Add to Queue');
+    await expect(podcastWallMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
+    await assertNoHorizontalOverflow(page, '/?feed=<podcast> (gallery ⋯ menu open, light)');
+    await assertAccessible(page, '/?feed=<podcast> (gallery ⋯ menu open, light)');
+    await page.keyboard.press('Escape');
+    await expect(podcastWallMenu).toBeHidden();
+    await page.locator('[data-grid-labels-toggle]').click();
 
     // Explicit 375px narrow-phone check (default AND stepped to max columns in both Labels ON & OFF)
     const origViewport = page.viewportSize();
@@ -799,6 +895,19 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
         await page.setViewportSize({ width: 375, height: 667 });
         await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid, 375px)');
         await assertAccessible(page, '/?feed=<podcast> (grid, 375px)');
+
+        // Open ⋯ menu at 375px and verify compact bounding box stays inside viewport
+        const narrowTile = page.locator('.stream-tile').first();
+        await narrowTile.locator('button[data-item-action="more"]').click();
+        const narrowMenu = narrowTile.locator('[role="menu"]:popover-open');
+        await expect(narrowMenu).toBeVisible();
+        const narrowBox = await narrowMenu.boundingBox();
+        expect(narrowBox).toBeTruthy();
+        expect(narrowBox!.x).toBeGreaterThanOrEqual(0);
+        expect(narrowBox!.x + narrowBox!.width).toBeLessThanOrEqual(376);
+        await assertNoHorizontalOverflow(page, '/?feed=<podcast> (grid ⋯ menu open, 375px)');
+        await page.keyboard.press('Escape');
+        await expect(narrowMenu).toBeHidden();
 
         const streamInc = page.locator('[data-grid-cols-inc]');
         while (await streamInc.isEnabled()) {
@@ -986,6 +1095,19 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       await castDialog.getByRole('button', { name: 'Connect Living Room TV' }).click();
       await castDialog.locator('.js-modal-close').click();
       await expect(castDialog).not.toBeVisible();
+
+      // Connected TV exposes Queue on Living Room TV + Details inside the Inbox row ⋯ menu
+      const tvInboxRow = page.locator('.inbox-row', { hasText: tvVideoTitle }).first();
+      await expect(tvInboxRow).toBeVisible();
+      await tvInboxRow.locator('button[data-item-action="more"]').click();
+      const tvInboxMenu = tvInboxRow.locator('[role="menu"]:popover-open');
+      await expect(tvInboxMenu).toBeVisible();
+      await expect(tvInboxMenu.locator('button[data-item-action="tv-queue"]')).toContainText(
+        'Queue on Living Room TV',
+      );
+      await expect(tvInboxMenu.locator('a[data-item-action="details"]')).toContainText('Details');
+      await page.keyboard.press('Escape');
+      await expect(tvInboxMenu).toBeHidden();
 
       await gotoAndAssertOk(
         page,

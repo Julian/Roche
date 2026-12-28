@@ -201,6 +201,7 @@ export function anchorPopoverFallback(
     // full-width `left`/`right` insets) take effect across viewport resizes.
     clearInline();
     const panelRect = node.getBoundingClientRect();
+    if (panelRect.width === 0 && panelRect.height === 0) return;
     const viewportWidth =
       (typeof document !== 'undefined' && document.documentElement?.clientWidth) ||
       window.innerWidth;
@@ -251,6 +252,7 @@ export function anchorPopoverFallback(
         window.addEventListener('scroll', schedulePosition, { passive: true, capture: true });
         listening = true;
       }
+      applyPosition();
       schedulePosition();
     } else {
       stop();

@@ -22,6 +22,7 @@
     tagIdByLowerName?: Record<string, string>;
     returnTo?: string;
     onWidgetsChanged?: () => void | Promise<void>;
+    onWtrItemQueueChanged?: (id: string, inQueue: boolean) => void | Promise<void>;
     onWtrItemCompleted?: (id: string) => void | Promise<void>;
     onWtrItemRestored?: () => void | Promise<void>;
   }
@@ -33,6 +34,7 @@
     tagIdByLowerName = {},
     returnTo = '/',
     onWidgetsChanged,
+    onWtrItemQueueChanged,
     onWtrItemCompleted,
     onWtrItemRestored,
   }: Props = $props();
@@ -103,6 +105,8 @@
             feedType={item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null}
             {tagIdByLowerName}
             {returnTo}
+            onQueueChanged={(id, inQueue) =>
+              void (onWtrItemQueueChanged ? onWtrItemQueueChanged(id, inQueue) : onWidgetsChanged?.())}
             onTriageRemoved={(id) => void onWtrItemCompleted?.(id)}
             onTriageRestored={() => void (onWtrItemRestored ?? onWidgetsChanged)?.()}
           />

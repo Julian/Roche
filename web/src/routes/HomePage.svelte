@@ -35,11 +35,11 @@
   import { HomeBatchDismissController } from '../lib/utils/homeBatchDismiss.svelte';
   import {
     dismissItem,
-    finishItem,
     restoreItem,
     toggleItemQueue,
     toggleItemStar,
   } from '../lib/utils/itemActions';
+  import type { StreamTriageAction } from '../lib/utils/streamItem.svelte';
   import { handleListKeyDown } from '../lib/utils/listNav';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
@@ -585,12 +585,6 @@
         await restoreItem(item, {
           onRestored: () => handleStreamItemRemoved(item.id, 'restore'),
         });
-      } else if (!item.is_finished && !item.feed_id) {
-        await finishItem(item, {
-          titlePlain: displayTitle,
-          onRemoved: () => handleStreamItemRemoved(item.id, 'finish'),
-          onRestored: handleStreamItemRestored,
-        });
       } else if (!item.is_finished) {
         await dismissItem(item, {
           titlePlain: displayTitle,
@@ -862,7 +856,7 @@
 
   function handleStreamItemRemoved(
     id: string,
-    action?: 'dismiss' | 'restore' | 'finish',
+    action?: StreamTriageAction,
   ): void {
     const removed = items.find((i) => i.id === id);
     const wasInProgress = Boolean(
@@ -879,8 +873,11 @@
     if (statusParam === 'all') {
       void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
       void loadHomeWidgets();
-      if (removed?.feed_id) {
+      if (removed?.feed_id || action === 'unfinish') {
         void loadFeedsAndTags();
+      }
+      if (action === 'unfinish') {
+        void refresh.syncUnread();
       }
       return;
     }
@@ -890,12 +887,23 @@
     if (statusParam === 'new') {
       applyUnreadRemovalEffect(removed);
     }
-    if (action === 'finish' || action === 'restore' || removed?.in_want_to_read || wasInProgress) {
+    if (
+      action === 'finish' ||
+      action === 'unfinish' ||
+      action === 'restore' ||
+      removed?.in_want_to_read ||
+      wasInProgress
+    ) {
       void loadHomeWidgets();
     }
-    if (action === 'restore' || (action === 'finish' && removed?.feed_id) || (removed?.linked_count ?? 0) > 0) {
+    if (
+      action === 'restore' ||
+      action === 'unfinish' ||
+      (action === 'finish' && removed?.feed_id) ||
+      (removed?.linked_count ?? 0) > 0
+    ) {
       void loadFeedsAndTags();
-      if ((removed?.linked_count ?? 0) > 0) {
+      if (action === 'unfinish' || (removed?.linked_count ?? 0) > 0) {
         void refresh.syncUnread();
       }
     }
@@ -984,7 +992,7 @@
               returnTo={router.fullPath}
               onTriageRemoved={handleInProgressTriageRemoved}
               onTriageRestored={handleStreamItemRestored}
-              onQueueChanged={() => void loadHomeWidgets()}
+              onQueueChanged={handleStreamQueueChanged}
             />
           {:else}
             <InProgressCatalogRow
@@ -1298,6 +1306,7 @@
       {tagIdByLowerName}
       returnTo={router.fullPath}
       onWidgetsChanged={loadHomeWidgets}
+      onWtrItemQueueChanged={handleStreamQueueChanged}
       onWtrItemCompleted={handleWtrItemCompleted}
       onWtrItemRestored={handleStreamItemRestored}
     />

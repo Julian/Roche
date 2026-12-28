@@ -760,6 +760,14 @@ li.board-row:focus-within .inbox-controls-subtle {
   opacity: 1;
 }
 
+li.inbox-row:has(.popover-trigger.is-open) .inbox-controls-subtle,
+li.inbox-row:has(:popover-open) .inbox-controls-subtle,
+li.board-row:has(.popover-trigger.is-open) .inbox-controls-subtle,
+li.board-row:has(:popover-open) .inbox-controls-subtle {
+  opacity: 1;
+  transition: none;
+}
+
 @media (max-width: 600px) {
   .inbox-controls-subtle {
     opacity: 1;
@@ -1267,7 +1275,7 @@ li.board-row:focus-within .inbox-controls-subtle {
     inset: auto;
     top: calc(anchor(bottom) + 0.35rem);
     right: anchor(right);
-    position-try-fallbacks: flip-inline, flip-block;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
 
   .popover-panel-left {

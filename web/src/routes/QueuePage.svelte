@@ -597,7 +597,7 @@
       <p class="empty">Loading queue…</p>
     {:else if data && !hasAnyContent && !audioQueue.error}
       <p class="empty">
-        All queues are empty. Save a URL, add a book, movie, or album on the right, or use Play Next / + Up Next on any podcast episode.
+        All queues are empty. Save a URL, add a book, movie, or album on the right, or use Play Next / Add to Up Next from any podcast episode’s ⋯ menu.
       </p>
     {:else if data && hasWantContent}
       <div class="queue-controls">

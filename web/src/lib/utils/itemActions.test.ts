@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
+import { confirmDialog } from '../stores/confirm.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
   dismissItem,
@@ -9,6 +10,7 @@ import {
   restoreItem,
   toggleItemQueue,
   toggleItemStar,
+  unfinishItem,
 } from './itemActions';
 
 const SAMPLE_ITEM: Item = {
@@ -95,6 +97,10 @@ describe('itemActions helpers', () => {
     const onRestored = vi.fn();
     expect(await restoreItem(SAMPLE_ITEM, { onRestored })).toBe(true);
     expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenLastCalledWith('Put back to Inbox');
+
+    expect(await restoreItem({ id: 'saved-1', feed_id: null })).toBe(true);
+    expect(toastSpy).toHaveBeenLastCalledWith('Put back to Queue');
 
     postSpy.mockResolvedValueOnce({ rank_slug: 'articles' });
     const onFinishedRankTarget = vi.fn();
@@ -176,5 +182,61 @@ describe('itemActions helpers', () => {
     loadQueueSpy.mockClear();
     expect(await dismissItem(rebroadcastItem)).toBe(true);
     expect(loadQueueSpy).toHaveBeenCalledWith(true);
+  });
+
+  it('unfinishItem prompts confirmation with triggerEl, respects onRequestStart, and handles audioQueue/errors', async () => {
+    const confirmSpy = vi.spyOn(confirmDialog, 'ask').mockResolvedValueOnce(false);
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({});
+    const loadQueueSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
+    const onUnfinished = vi.fn();
+    const triggerEl = {} as HTMLElement;
+
+    expect(await unfinishItem(SAMPLE_ITEM, { triggerEl, onUnfinished })).toBe(false);
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ triggerEl }));
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(onUnfinished).not.toHaveBeenCalled();
+
+    // Bails when onRequestStart returns false
+    confirmSpy.mockResolvedValueOnce(true);
+    expect(
+      await unfinishItem(SAMPLE_ITEM, {
+        onRequestStart: () => false,
+        onUnfinished,
+      }),
+    ).toBe(false);
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Plain unlinked item does not reload audioQueue
+    confirmSpy.mockResolvedValueOnce(true);
+    const onRequestEnd = vi.fn();
+    expect(await unfinishItem(SAMPLE_ITEM, { onUnfinished, onRequestEnd })).toBe(true);
+    expect(postSpy).toHaveBeenCalledWith('/api/v1/items/item-1/unfinish', { requeue: true });
+    expect(loadQueueSpy).not.toHaveBeenCalled();
+    expect(onUnfinished).toHaveBeenCalledTimes(1);
+    expect(onRequestEnd).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledWith('Marked unfinished');
+
+    // Linked / rebroadcast items reload audioQueue
+    confirmSpy.mockResolvedValueOnce(true);
+    expect(await unfinishItem({ ...SAMPLE_ITEM, has_linked_audio: true })).toBe(true);
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+
+    loadQueueSpy.mockClear();
+    confirmSpy.mockResolvedValueOnce(true);
+    expect(await unfinishItem({ ...SAMPLE_ITEM, is_rebroadcast: true })).toBe(true);
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+
+    // ApiError and non-ApiError rejections show proper error toasts and still invoke onRequestEnd
+    confirmSpy.mockResolvedValueOnce(true);
+    postSpy.mockRejectedValueOnce(new ApiError({ status: 400, message: 'Cannot unfinish' }));
+    expect(await unfinishItem(SAMPLE_ITEM, { onUnfinished, onRequestEnd })).toBe(false);
+    expect(toastSpy).toHaveBeenLastCalledWith('Cannot unfinish', { isError: true });
+    expect(onRequestEnd).toHaveBeenCalledTimes(2);
+
+    confirmSpy.mockResolvedValueOnce(true);
+    postSpy.mockRejectedValueOnce(new Error('network down'));
+    expect(await unfinishItem(SAMPLE_ITEM)).toBe(false);
+    expect(toastSpy).toHaveBeenLastCalledWith('Unable to mark item unfinished.', { isError: true });
   });
 });

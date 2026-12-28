@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FeedType, Item } from '../lib/api/types';
   import type { FeedAffinity } from '../lib/utils/feedAffinity';
+  import type { StreamTriageAction } from '../lib/utils/streamItem.svelte';
   import type {
     ArtworkAspect,
     ObservedGridLayout,
@@ -29,7 +30,7 @@
     returnTo?: string;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
-    onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
+    onTriageRemoved?: (id: string, action?: StreamTriageAction) => void;
     onTriageRestored?: () => void;
   }
 

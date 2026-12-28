@@ -3,10 +3,13 @@
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
-  import { deriveBoardStoryMeta } from '../../lib/utils/boardActions';
+  import {
+    buildBoardStoryMenuActions,
+    deriveBoardStoryMeta,
+  } from '../../lib/utils/boardActions';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { formatCommentsLabel } from '../../lib/utils/format';
-  import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
+  import { isUnmodifiedPrimaryClick, isVideoItem } from '../../lib/utils/video';
   import {
     type ObservedGridLayout,
     type WebTileDensity,
@@ -14,6 +17,8 @@
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
+  import type { RowMenuAction } from '../../lib/utils/rowActionMenu';
+  import RowActionMenu from '../RowActionMenu.svelte';
   import VisualGridList from '../VisualGridList.svelte';
   import VisualGridTile from '../VisualGridTile.svelte';
 
@@ -35,6 +40,8 @@
     onOpenStory: (story: BoardItemView, opts?: { wasCast?: boolean }) => void;
     onStar: (story: BoardItemView) => void | Promise<void>;
     onQueue: (story: BoardItemView) => void | Promise<void>;
+    onFinish?: (story: BoardItemView) => void | Promise<void>;
+    onUnfinish?: (story: BoardItemView, triggerEl: HTMLElement | null) => void | Promise<void>;
     onDismiss: (story: BoardItemView) => void | Promise<void>;
     onRestore: (story: BoardItemView) => void | Promise<void>;
   }
@@ -57,6 +64,8 @@
     onOpenStory,
     onStar,
     onQueue,
+    onFinish,
+    onUnfinish,
     onDismiss,
     onRestore,
   }: Props = $props();
@@ -75,26 +84,12 @@
 {#snippet storyActions(
   story: BoardItemView,
   displayTitle: string,
-  discHref: string | null,
-  readerHref: string,
-  canCastTv: boolean,
+  menuActions: readonly RowMenuAction[],
   busy: boolean,
   variant: 'grid' | 'gallery',
 )}
   {@const btnClass =
     variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost btn-icon board-act-btn'}
-  {#if canCastTv}
-    <a
-      class={variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost board-details-btn'}
-      href={readerHref}
-      aria-label={`Details for ${displayTitle}`}
-      onclick={(e) => {
-        if (isUnmodifiedPrimaryClick(e)) onOpenStory(story);
-      }}
-    >
-      Details
-    </a>
-  {/if}
   <button
     type="button"
     class={btnClass}
@@ -121,18 +116,6 @@
   >
     <span aria-hidden="true">{story.in_want_to_read ? '✓' : '+'}</span>
   </button>
-  {#if variant === 'gallery' && discHref}
-    <a
-      class={btnClass}
-      href={discHref}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={formatCommentsLabel(story.comment_count)}
-      aria-label={`Open discussion for ${displayTitle} (${formatCommentsLabel(story.comment_count)})`}
-    >
-      {story.comment_count ?? '↗'}
-    </a>
-  {/if}
   {#if filterView === 'dismissed'}
     <button
       type="button"
@@ -158,6 +141,15 @@
       <Icons name="dismiss" size={14} />
     </button>
   {/if}
+  <RowActionMenu
+    items={menuActions}
+    ariaLabel={`More actions for ${displayTitle}`}
+    {variant}
+    dataAttr="data-board-action"
+    triggerAction="board-more"
+    disabled={busy}
+    resetKey={`${story.external_id}:${story.is_finished}:${filterView}`}
+  />
 {/snippet}
 
 <VisualGridList
@@ -189,6 +181,25 @@
     {@const isLive = liveIds.has(story.external_id)}
     {@const isSelected = idx === selectedIdx}
     {@const busy = busyStoryIds.has(story.external_id)}
+    {@const menuActions = buildBoardStoryMenuActions({
+      story,
+      readerHref,
+      tvCast: tvLink,
+      busy,
+      includeDiscussion: !showLabels,
+      onOpenStory: (s) => onOpenStory(s),
+      onFinish,
+      onUnfinish,
+      onQueueOnTv: (s) => {
+        if (!tvLink.videoId) return;
+        void smartTube.queueVideo({
+          videoId: tvLink.videoId,
+          itemId: s.linked_entry_id ?? null,
+          title: plainTitle,
+          channel: meta.linkedFeedLabel || meta.cleanAuthor || s.domain || null,
+        });
+      },
+    })}
     {@const galleryAriaLabel = !showLabels
       ? [
           `#${story.rank}`,
@@ -289,7 +300,9 @@
               <span class="board-tile-age">{meta.ageText}</span>
             {/if}
             {#if story.is_finished}
-              <span class="badge badge-finished">✓ Finished</span>
+              <span class="badge badge-finished">
+                {isVideoItem({ url: story.url }) ? '✓ Watched' : '✓ Finished'}
+              </span>
             {/if}
           </div>
 
@@ -297,9 +310,7 @@
             {@render storyActions(
               story,
               displayTitle,
-              meta.discHref,
-              readerHref,
-              canCastTv,
+              menuActions,
               busy,
               'grid',
             )}
@@ -311,9 +322,7 @@
         {@render storyActions(
           story,
           displayTitle,
-          meta.discHref,
-          readerHref,
-          canCastTv,
+          menuActions,
           busy,
           'gallery',
         )}
@@ -494,6 +503,7 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
+    max-width: 100%;
     gap: 0.12rem;
     flex-shrink: 0;
   }
@@ -503,14 +513,6 @@
     min-width: 24px;
     min-height: 24px;
     color: var(--ink-soft);
-  }
-
-  .board-details-btn {
-    padding: 0.14rem 0.42rem;
-    min-height: 24px;
-    font-size: 0.74rem;
-    color: var(--ink-soft);
-    text-decoration: none;
   }
 
   :global(.board-tile.is-gallery.is-kbd-selected .board-gallery-scrim) {
@@ -523,6 +525,7 @@
   }
 
   :global(.board-gallery-surface:focus-within) .board-rank-pill,
+  :global(.board-gallery-surface:has(.popover-trigger.is-open)) .board-rank-pill,
   :global(.board-tile.is-gallery.is-kbd-selected) .board-rank-pill {
     opacity: 0;
     visibility: hidden;
@@ -558,9 +561,6 @@
   @media (pointer: coarse) {
     .board-act-btn {
       min-width: 44px;
-      min-height: 44px;
-    }
-    .board-details-btn {
       min-height: 44px;
     }
     .board-tile-comments,

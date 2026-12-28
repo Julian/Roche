@@ -10,7 +10,12 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
+  import {
+    finishBoardStory,
+    toggleBoardStoryQueue,
+    toggleBoardStoryStar,
+    unfinishBoardStory,
+  } from '../lib/utils/boardActions';
   import {
     clampExcerpt,
     formatRelativeAge,
@@ -390,7 +395,7 @@
     const bId = selectedBoard.id;
     const extId = story.external_id;
     const expectedEpoch = pager.epoch;
-    if (hiddenIds.has(extId)) return;
+    if (hiddenIds.has(extId) || busyStoryIds.has(extId)) return;
 
     const isLiveStory = liveIds.has(extId);
 
@@ -499,22 +504,23 @@
   }
 
   async function handleRestore(story: BoardItemView): Promise<void> {
-    if (!selectedBoard) return;
-    const bId = selectedBoard.id;
-    const expectedEpoch = pager.epoch;
-    try {
-      const res = await endpoints.boards.undismissView(bId, story.external_id, { url: story.url });
-      updateBoardCounts(bId, res.visible_count, res.dismissed_count);
-      if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
-        pager.markExcluded(story.external_id);
-        items = items.filter((i) => i.external_id !== story.external_id);
+    await withBusyStory(story, async (bId, extId, expectedEpoch) => {
+      try {
+        const res = await endpoints.boards.undismissView(bId, extId, { url: story.url });
+        if (boardsFetch.destroyed) return;
+        updateBoardCounts(bId, res.visible_count, res.dismissed_count);
+        if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
+          pager.markExcluded(extId);
+          items = items.filter((i) => i.external_id !== extId);
+        }
+        toast.show('Restored to board');
+      } catch (err) {
+        if (boardsFetch.destroyed) return;
+        toast.show(err instanceof ApiError ? err.message : 'Unable to restore story.', {
+          isError: true,
+        });
       }
-      toast.show('Restored to board');
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to restore story.', {
-        isError: true,
-      });
-    }
+    });
   }
 
   function updateStory(
@@ -595,6 +601,144 @@
         onUndo: (inQueue) => updateStory(bId, extId, expectedEpoch, { in_want_to_read: inQueue }),
         onRevert: (prev) => updateStory(bId, extId, expectedEpoch, { in_want_to_read: prev }),
       });
+    });
+  }
+
+  async function handleFinish(story: BoardItemView): Promise<void> {
+    await withBusyStory(story, async (bId, extId, expectedEpoch) => {
+      const prevFinished = story.is_finished;
+      const prevInQueue = story.in_want_to_read;
+      const wasDismissedView = viewMode === 'dismissed';
+      let hasFeedLink = Boolean(story.linked_feed_id);
+      let leftDismissedView = false;
+
+      await finishBoardStory(bId, story, {
+        toastTitle: dearrow.peekTitle(story.url, storyTitlePlain[extId] ?? story.title),
+        restoreQueueOnUndo: prevInQueue,
+        wrapUndo: async (runUndo) => {
+          if (busyStoryIds.has(extId)) return;
+          const undoEpoch = pager.epoch;
+          if (!boardsFetch.destroyed) {
+            busyStoryIds = new Set([...busyStoryIds, extId]);
+          }
+          try {
+            await runUndo();
+          } finally {
+            if (!boardsFetch.destroyed && !pager.isStale(undoEpoch)) {
+              const nextBusy = new Set(busyStoryIds);
+              nextBusy.delete(extId);
+              busyStoryIds = nextBusy;
+            }
+          }
+        },
+        onOptimistic: () =>
+          updateStory(bId, extId, expectedEpoch, {
+            is_finished: true,
+            in_want_to_read: false,
+          }),
+        onPromoted: (res) => {
+          const promotedItem = res.result.board_item;
+          if (promotedItem?.linked_feed_id || res.result.item.feed_id) {
+            hasFeedLink = true;
+          }
+          if (boardsFetch.destroyed) {
+            if (hasFeedLink) void refresh.syncUnread();
+            return;
+          }
+          if (wasDismissedView && promotedItem && !promotedItem.is_dismissed) {
+            leftDismissedView = true;
+            if (!pager.isStale(expectedEpoch) && selectedBoard?.id === bId) {
+              pager.markExcluded(extId);
+              items = items.filter((i) => i.external_id !== extId);
+              const nextVisible = activeCount + 1;
+              const nextDismissed = Math.max(0, dismissedCount - 1);
+              updateBoardCounts(bId, nextVisible, nextDismissed);
+            }
+          } else {
+            applyPromotedStory(bId, extId, expectedEpoch, res, {
+              is_finished: true,
+              in_want_to_read: false,
+            });
+          }
+          if (hasFeedLink) {
+            void refresh.syncUnread();
+          }
+        },
+        onUndo: ({ queueRestored }) => {
+          if (hasFeedLink) {
+            void refresh.syncUnread();
+          }
+          if (boardsFetch.destroyed || selectedBoard?.id !== bId) return;
+          if (leftDismissedView || (wasDismissedView && hasFeedLink) || pager.isStale(expectedEpoch)) {
+            void loadBoardsAndItems();
+          } else {
+            updateStory(bId, extId, expectedEpoch, {
+              is_finished: prevFinished,
+              in_want_to_read: queueRestored,
+              linked_read_progress: 0,
+              linked_inbox_state: hasFeedLink ? 'unread' : story.linked_inbox_state,
+            });
+          }
+        },
+        onRevert: () =>
+          updateStory(bId, extId, expectedEpoch, {
+            is_finished: prevFinished,
+            in_want_to_read: prevInQueue,
+          }),
+      });
+    });
+  }
+
+  async function handleUnfinish(
+    story: BoardItemView,
+    triggerEl: HTMLElement | null = null,
+  ): Promise<void> {
+    if (!selectedBoard) return;
+    const bId = selectedBoard.id;
+    const extId = story.external_id;
+    const wasDismissedView = viewMode === 'dismissed';
+    if (busyStoryIds.has(extId) || !story.linked_entry_id) return;
+
+    let requestEpoch = pager.epoch;
+    let hasFeedLink = Boolean(story.linked_feed_id);
+
+    await unfinishBoardStory(story, {
+      triggerEl,
+      onRequestStart: () => {
+        if (boardsFetch.destroyed || selectedBoard?.id !== bId || busyStoryIds.has(extId)) {
+          return false;
+        }
+        const liveStory = items.find((i) => i.external_id === extId);
+        if (!liveStory || !liveStory.is_finished || !liveStory.linked_entry_id) {
+          return false;
+        }
+        hasFeedLink = Boolean(liveStory.linked_feed_id);
+        requestEpoch = pager.epoch;
+        busyStoryIds = new Set([...busyStoryIds, extId]);
+        return true;
+      },
+      onRequestEnd: () => {
+        if (!boardsFetch.destroyed && !pager.isStale(requestEpoch)) {
+          const nextBusy = new Set(busyStoryIds);
+          nextBusy.delete(extId);
+          busyStoryIds = nextBusy;
+        }
+      },
+      onUnfinished: () => {
+        if (hasFeedLink) {
+          void refresh.syncUnread();
+        }
+        if (boardsFetch.destroyed || selectedBoard?.id !== bId) return;
+        if ((wasDismissedView && hasFeedLink) || pager.isStale(requestEpoch)) {
+          void loadBoardsAndItems();
+        } else {
+          updateStory(bId, extId, requestEpoch, {
+            is_finished: false,
+            linked_read_progress: 0,
+            linked_inbox_state: hasFeedLink ? 'unread' : story.linked_inbox_state,
+          });
+        }
+      },
     });
   }
 
@@ -911,6 +1055,8 @@
               onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
               onStar={handleStar}
               onQueue={handleQueue}
+              onFinish={handleFinish}
+              onUnfinish={handleUnfinish}
               onDismiss={handleDismiss}
               onRestore={handleRestore}
             />
@@ -935,6 +1081,8 @@
           onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
           onStar={handleStar}
           onQueue={handleQueue}
+          onFinish={handleFinish}
+          onUnfinish={handleUnfinish}
           onDismiss={handleDismiss}
           onRestore={handleRestore}
         />

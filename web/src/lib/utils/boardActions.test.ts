@@ -8,11 +8,15 @@ import {
   type BoardPromoteViewResponse,
   type Item,
 } from '../api/types';
+import { confirmDialog } from '../stores/confirm.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
+  buildBoardStoryMenuActions,
   deriveBoardStoryMeta,
+  finishBoardStory,
   toggleBoardStoryQueue,
   toggleBoardStoryStar,
+  unfinishBoardStory,
 } from './boardActions';
 
 const SAMPLE_ITEM: Item = {
@@ -365,6 +369,264 @@ describe('boardActions helpers', () => {
       expect(onOptimistic).toHaveBeenCalledWith(true);
       expect(onRevert).toHaveBeenCalledWith(false);
       expect(toastSpy).toHaveBeenCalledWith('Queue unavailable', { isError: true });
+    });
+  });
+
+  describe('finishBoardStory & unfinishBoardStory', () => {
+    it('promotes a story with finish action, supports Undo (including queued non-feed & feed-linked requeue), and reverts on error', async () => {
+      const promoted = promoteResponse({ is_finished: true, in_want_to_read: false });
+      const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(promoted);
+      let capturedUndo: (() => void | Promise<void>) | undefined;
+      const toastSpy = vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+        capturedUndo = opts?.onUndo;
+        return 1;
+      });
+      const onOptimistic = vi.fn();
+      const onPromoted = vi.fn();
+      const onUndo = vi.fn();
+      const onRevert = vi.fn();
+      const wrapUndo = vi.fn(async (run: () => Promise<void>) => {
+        await run();
+      });
+
+      expect(
+        await finishBoardStory('board-1', SAMPLE_STORY, {
+          toastTitle: SAMPLE_STORY.title,
+          restoreQueueOnUndo: true,
+          wrapUndo,
+          onOptimistic,
+          onPromoted,
+          onUndo,
+          onRevert,
+        }),
+      ).toBe(true);
+
+      expect(onOptimistic).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/boards/board-1/items/hn-42/promote-view', {
+        action: 'finish',
+      });
+      expect(onPromoted).toHaveBeenCalledWith(promoted);
+      expect(toastSpy).toHaveBeenCalledWith(
+        "Marked 'Writing a Compiler in Rust' finished & logged to Diary",
+        expect.objectContaining({ onUndo: expect.any(Function) }),
+      );
+
+      // Non-feed queued story passes requeue: true on Undo and runs inside wrapUndo
+      postSpy.mockResolvedValueOnce({});
+      await capturedUndo?.();
+      expect(wrapUndo).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/items/entry-1/unfinish', { requeue: true });
+      expect(onUndo).toHaveBeenCalledWith({ queueRestored: true });
+
+      // Feed-linked queued story calls unfinish(requeue: false) + local addItemToQueue
+      const linkedPromoted = promoteResponse({
+        id: 'entry-feed-1',
+        feed_id: 'feed-1',
+        is_finished: true,
+        in_want_to_read: false,
+      });
+      postSpy.mockResolvedValueOnce(linkedPromoted);
+      expect(
+        await finishBoardStory('board-1', SAMPLE_STORY, {
+          restoreQueueOnUndo: true,
+          onUndo,
+        }),
+      ).toBe(true);
+      postSpy.mockResolvedValueOnce({});
+      postSpy.mockResolvedValueOnce({});
+      await capturedUndo?.();
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/items/entry-feed-1/unfinish', {
+        requeue: false,
+      });
+      expect(postSpy).toHaveBeenLastCalledWith(
+        `/api/v1/catalog/lists/${WANT_TO_READ_COLLECTION_ID}/entries`,
+        { entry_id: 'entry-feed-1' },
+      );
+      expect(onUndo).toHaveBeenLastCalledWith({ queueRestored: true });
+
+      // If secondary re-queue fails after unfinish succeeds, onUndo still runs with queueRestored: false
+      postSpy.mockResolvedValueOnce(linkedPromoted);
+      expect(
+        await finishBoardStory('board-1', SAMPLE_STORY, {
+          restoreQueueOnUndo: true,
+          onUndo,
+        }),
+      ).toBe(true);
+      postSpy.mockResolvedValueOnce({});
+      postSpy.mockRejectedValueOnce(new Error('queue add failed'));
+      await capturedUndo?.();
+      expect(onUndo).toHaveBeenLastCalledWith({ queueRestored: false });
+      expect(toastSpy).toHaveBeenLastCalledWith(
+        'Marked unfinished, but could not restore Queue membership.',
+        { isError: true },
+      );
+
+      // ApiError and non-ApiError rejections revert and toast
+      postSpy.mockRejectedValueOnce(new ApiError({ status: 500, message: 'Finish failed' }));
+      expect(
+        await finishBoardStory('board-1', SAMPLE_STORY, { onRevert }),
+      ).toBe(false);
+      expect(onRevert).toHaveBeenCalledTimes(1);
+      expect(toastSpy).toHaveBeenLastCalledWith('Finish failed', { isError: true });
+
+      postSpy.mockRejectedValueOnce(new Error('offline'));
+      expect(await finishBoardStory('board-1', SAMPLE_STORY)).toBe(false);
+      expect(toastSpy).toHaveBeenLastCalledWith('Unable to mark story finished.', {
+        isError: true,
+      });
+    });
+
+    it('uses watched wording for video stories and handles unfinishBoardStory guards, triggerEl, and errors', async () => {
+      const videoStory: BoardItemView = {
+        ...SAMPLE_STORY,
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      };
+      const promoted = promoteResponse({
+        url: videoStory.url,
+        content_type: 'video',
+        entry_kind: 'video',
+        is_finished: true,
+      });
+      const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(promoted);
+      const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
+
+      expect(await finishBoardStory('board-1', videoStory, { toastTitle: 'Great Talk' })).toBe(true);
+      expect(toastSpy).toHaveBeenCalledWith(
+        "Marked 'Great Talk' watched & logged to Diary",
+        expect.any(Object),
+      );
+
+      // Unlinked story returns false without prompting
+      const confirmSpy = vi.spyOn(confirmDialog, 'ask');
+      expect(await unfinishBoardStory(SAMPLE_STORY)).toBe(false);
+      expect(confirmSpy).not.toHaveBeenCalled();
+
+      // Declining confirmation skips API call and forwards triggerEl
+      const triggerEl = {} as HTMLElement;
+      const linkedFinished: BoardItemView = {
+        ...SAMPLE_STORY,
+        linked_entry_id: 'entry-1',
+        is_finished: true,
+      };
+      confirmSpy.mockResolvedValueOnce(false);
+      expect(await unfinishBoardStory(linkedFinished, { triggerEl })).toBe(false);
+      expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ triggerEl }));
+      expect(postSpy).toHaveBeenCalledTimes(1);
+
+      // onRequestStart returning false aborts without API call
+      confirmSpy.mockResolvedValueOnce(true);
+      expect(
+        await unfinishBoardStory(linkedFinished, { onRequestStart: () => false }),
+      ).toBe(false);
+      expect(postSpy).toHaveBeenCalledTimes(1);
+
+      // Confirming with explicit linkedEntryId override calls unfinish(requeue: false)
+      confirmSpy.mockResolvedValueOnce(true);
+      postSpy.mockResolvedValueOnce({});
+      const onUnfinished = vi.fn();
+      const onRequestEnd = vi.fn();
+      expect(
+        await unfinishBoardStory(SAMPLE_STORY, {
+          linkedEntryId: 'entry-override',
+          onUnfinished,
+          onRequestEnd,
+        }),
+      ).toBe(true);
+      expect(postSpy).toHaveBeenLastCalledWith('/api/v1/items/entry-override/unfinish', {
+        requeue: false,
+      });
+      expect(onUnfinished).toHaveBeenCalledTimes(1);
+      expect(onRequestEnd).toHaveBeenCalledTimes(1);
+      expect(toastSpy).toHaveBeenLastCalledWith('Marked unfinished');
+
+      // Error handling
+      confirmSpy.mockResolvedValueOnce(true);
+      postSpy.mockRejectedValueOnce(new Error('network error'));
+      expect(await unfinishBoardStory(linkedFinished, { onRequestEnd })).toBe(false);
+      expect(toastSpy).toHaveBeenLastCalledWith('Unable to mark story unfinished.', {
+        isError: true,
+      });
+      expect(onRequestEnd).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('buildBoardStoryMenuActions', () => {
+    it('builds finish, unfinish, TV cast, discussion, and open original actions across edge cases', () => {
+      const articleMenu = buildBoardStoryMenuActions({
+        story: SAMPLE_STORY,
+        readerHref: '/boards/board-1/read/hn-42',
+        tvCast: { canCast: false },
+        busy: true,
+        includeDiscussion: true,
+        onFinish: () => {},
+        onUnfinish: () => {},
+      });
+      expect(articleMenu.map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+        'Mark finished',
+        '---',
+        'Open discussion (45 comments)',
+        'Open original',
+      ]);
+      expect(articleMenu[0]).toMatchObject({ kind: 'button', disabled: true });
+
+      // Self-post where url === discussion_url omits redundant Open original
+      const selfPostMenu = buildBoardStoryMenuActions({
+        story: {
+          ...SAMPLE_STORY,
+          url: SAMPLE_STORY.discussion_url!,
+          linked_entry_id: 'entry-1',
+          is_finished: true,
+        },
+        readerHref: '/boards/board-1/read/hn-42',
+        tvCast: { canCast: false },
+        onFinish: () => {},
+        onUnfinish: () => {},
+      });
+      expect(selfPostMenu.map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+        'Undo finished',
+      ]);
+      expect(selfPostMenu[0]).toMatchObject({ kind: 'button', restoreFocus: false });
+
+      // Finished without linked_entry_id omits Undo finished; unsafe URL omits Open original; null comment_count omits "(discuss)"
+      const unlinkedFinishedMenu = buildBoardStoryMenuActions({
+        story: {
+          ...SAMPLE_STORY,
+          url: 'javascript:alert(1)',
+          comment_count: null,
+          linked_entry_id: null,
+          is_finished: true,
+        },
+        readerHref: '/boards/board-1/read/hn-42',
+        tvCast: { canCast: true, deviceName: '   ', videoId: null },
+        includeDiscussion: true,
+        onFinish: () => {},
+        onUnfinish: () => {},
+      });
+      expect(unlinkedFinishedMenu.map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+        '---',
+        'Details',
+        'Open discussion',
+      ]);
+
+      // Castable YouTube video with blank deviceName falls back to 'TV'
+      const videoMenu = buildBoardStoryMenuActions({
+        story: {
+          ...SAMPLE_STORY,
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        },
+        readerHref: '/boards/board-1/read/hn-42',
+        tvCast: { canCast: true, deviceName: '   ', videoId: 'dQw4w9WgXcQ' },
+        onFinish: () => {},
+        onQueueOnTv: () => {},
+      });
+      expect(videoMenu.map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
+        'Mark watched',
+        '---',
+        'Queue on TV',
+        '---',
+        'Details',
+        'Open original',
+      ]);
     });
   });
 });

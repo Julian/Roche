@@ -286,7 +286,7 @@
     <p class="empty aq-empty">Loading Up Next…</p>
   {:else if audioQueue.count === 0}
     <p class="empty aq-empty">
-      Up Next is empty. Use <strong>Play Next</strong> or <strong>+ Up Next</strong> on any episode.
+      Up Next is empty. Use <strong>Play Next</strong> or <strong>Add to Up Next</strong> from any episode’s ⋯ menu.
     </p>
   {:else}
     <p class="sr-only" role="status" aria-live="polite">{reorderAnnouncement}</p>

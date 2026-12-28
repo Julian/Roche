@@ -3,7 +3,10 @@
   import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { formatRelativeAge } from '../lib/utils/format';
-  import { createStreamItemController } from '../lib/utils/streamItem.svelte';
+  import {
+    createStreamItemController,
+    type StreamTriageAction,
+  } from '../lib/utils/streamItem.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import FeedFavicon from './FeedFavicon.svelte';
   import {
@@ -11,6 +14,7 @@
     rebroadcastBadgeTitle,
   } from '../lib/utils/rebroadcast';
   import Icons from './Icons.svelte';
+  import RowActionMenu from './RowActionMenu.svelte';
   import VisualGridTile from './VisualGridTile.svelte';
 
   interface Props {
@@ -28,7 +32,7 @@
     selected?: boolean;
     onStarChanged?: (id: string, isFavorite: boolean) => void;
     onQueueChanged?: (id: string, inQueue: boolean) => void;
-    onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
+    onTriageRemoved?: (id: string, action?: StreamTriageAction) => void;
     onTriageRestored?: () => void;
   }
 
@@ -110,6 +114,20 @@
     return rawAuthor;
   });
 
+  let gridMenuActions = $derived(
+    ctrl.buildMenuActions({
+      includeFinish: true,
+      includeDetails: true,
+    }),
+  );
+  let galleryMenuActions = $derived(
+    ctrl.buildMenuActions({
+      includeFinish: true,
+      includeDetails: true,
+      includeQueueToggle: Boolean(item.feed_id),
+    }),
+  );
+
   let galleryAriaLabel = $derived.by(() => {
     if (showLabels) return undefined;
     const parts: string[] = [ctrl.plainTitle];
@@ -130,10 +148,6 @@
 {#snippet itemActions(variant: 'grid' | 'gallery')}
   {@const btnClass =
     variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost btn-icon stream-act-btn'}
-  {@const detailsClass =
-    variant === 'gallery'
-      ? 'art-overlay-btn'
-      : 'btn btn-small btn-ghost btn-quiet stream-details-link'}
   {#if ctrl.hasAudio}
     <button
       type="button"
@@ -157,7 +171,7 @@
   >
     {ctrl.isFavorite ? '★' : '☆'}
   </button>
-  {#if item.feed_id}
+  {#if variant === 'grid' && item.feed_id}
     <button
       type="button"
       class={btnClass}
@@ -172,70 +186,24 @@
       <span aria-hidden="true">{ctrl.inQueue ? '✓' : '+'}</span>
     </button>
   {/if}
-  {#if ctrl.canCastYouTube && ctrl.youtubeVideoId}
-    <button
-      type="button"
-      class={btnClass}
-      title={`Queue on ${smartTube.activeDevice?.name ?? 'TV'}`}
-      aria-label={`Queue ${ctrl.plainTitle} on TV`}
-      onclick={ctrl.handleQueueOnTv}
-    >
-      <Icons name="tv" size={13} />
-    </button>
-  {/if}
-  {#if ctrl.opensExternally || ctrl.canCastYouTube}
-    <a
-      class={detailsClass}
-      href={ctrl.readerHref}
-      data-item-action="details"
-      aria-label={`Details for ${ctrl.plainTitle}`}
-    >
-      Details
-    </a>
-  {/if}
   {#if ctrl.isDismissed}
     <button
       type="button"
       class={btnClass}
       data-item-action="restore"
-      title="Put back to Inbox"
-      aria-label={`Put ${ctrl.plainTitle} back to Inbox`}
+      title={ctrl.restoreTitle}
+      aria-label={ctrl.restoreAriaLabel}
       disabled={ctrl.busyTriage}
       onclick={ctrl.handleMarkNew}
     >
       <Icons name="restore" size={14} />
     </button>
-  {:else if !ctrl.isFinished && !item.feed_id}
-    <button
-      type="button"
-      class={btnClass}
-      data-item-action="done"
-      title={ctrl.isVideo ? 'Mark watched' : 'Mark finished'}
-      aria-label={ctrl.isVideo ? `Mark ${ctrl.plainTitle} watched` : `Mark ${ctrl.plainTitle} finished`}
-      disabled={ctrl.busyTriage}
-      onclick={ctrl.handleFinish}
-    >
-      <span aria-hidden="true">✓</span>
-    </button>
   {:else if !ctrl.isFinished}
-    {#if ctrl.isVideo}
-      <button
-        type="button"
-        class={btnClass}
-        data-item-action="done"
-        title="Mark watched"
-        aria-label={`Mark ${ctrl.plainTitle} watched`}
-        disabled={ctrl.busyTriage}
-        onclick={ctrl.handleFinish}
-      >
-        <span aria-hidden="true">✓</span>
-      </button>
-    {/if}
     <button
       type="button"
       class={btnClass}
       data-item-action="dismiss"
-      title="Dismiss from Inbox"
+      title={ctrl.dismissTitle}
       aria-label={`Dismiss ${ctrl.plainTitle}`}
       disabled={ctrl.busyTriage}
       onclick={ctrl.handleDismiss}
@@ -243,6 +211,14 @@
       <Icons name="dismiss" size={14} />
     </button>
   {/if}
+  <RowActionMenu
+    items={variant === 'gallery' ? galleryMenuActions : gridMenuActions}
+    ariaLabel={`More actions for ${ctrl.plainTitle}`}
+    {variant}
+    dataAttr="data-item-action"
+    triggerAction="more"
+    resetKey={`${item.id}:${item.status}:${item.is_finished}`}
+  />
 {/snippet}
 
 {#snippet affinityPip()}
@@ -497,12 +473,6 @@
     color: var(--ink-soft);
   }
 
-  .stream-details-link {
-    padding: 0.12rem 0.36rem;
-    min-height: 24px;
-    font-size: 0.72rem;
-  }
-
   /* Gallery tile */
   :global(.stream-tile.is-gallery.is-selected) {
     outline: 2px solid var(--accent);
@@ -553,6 +523,7 @@
 
   :global(.stream-tile.is-gallery.is-selected .stream-gallery-duration),
   :global(.stream-gallery-surface:focus-within) .stream-affinity-pip,
+  :global(.stream-gallery-surface:has(.popover-trigger.is-open)) .stream-affinity-pip,
   :global(.stream-tile.is-gallery.is-selected) .stream-affinity-pip {
     opacity: 0;
     visibility: hidden;
@@ -580,9 +551,6 @@
   @media (pointer: coarse) {
     .stream-act-btn {
       min-width: 44px;
-      min-height: 44px;
-    }
-    .stream-details-link {
       min-height: 44px;
     }
   }

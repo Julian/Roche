@@ -10,9 +10,13 @@ import type {
   RankedEntryRow,
 } from '../lib/api/types';
 import BoardsVisualGrid from './boards/BoardsVisualGrid.svelte';
+import BoardStoryRow from './boards/BoardStoryRow.svelte';
 import CatalogVisualGrid from './CatalogVisualGrid.svelte';
 import DiaryVisualGrid from './DiaryVisualGrid.svelte';
 import FeedsVisualGrid from './FeedsVisualGrid.svelte';
+import ItemRow from './ItemRow.svelte';
+import RowActionMenu from './RowActionMenu.svelte';
+import StreamCard from './StreamCard.svelte';
 import StreamVisualGrid from './StreamVisualGrid.svelte';
 import VisualGridList from './VisualGridList.svelte';
 import VisualGridTile from './VisualGridTile.svelte';
@@ -598,5 +602,186 @@ describe('Refactored visual-grid components preserve DOM contracts in Grid & Gal
     expect(wall.body).toContain('feed-gallery-unread');
     expect(wall.body).toContain('feed-gallery-settings-btn');
     expect(wall.body).not.toContain('visual-gallery-actions');
+  });
+
+  it('RowActionMenu, ItemRow, StreamCard, BoardStoryRow & BoardsVisualGrid render consistent ⋯ menus across variants', () => {
+    // RowActionMenu omits DOM entirely when empty or divider-only, and exposes separator without aria-hidden
+    const emptyMenu = render(RowActionMenu, {
+      props: { items: [{ kind: 'divider', id: 'd1' }], ariaLabel: 'More actions' },
+    });
+    expect(emptyMenu.body).not.toContain('role="menu"');
+    const dividerMenu = render(RowActionMenu, {
+      props: {
+        items: [
+          { kind: 'button', id: 'a', label: 'First', onSelect: () => {} },
+          { kind: 'divider', id: 'd1' },
+          { kind: 'button', id: 'b', label: 'Second', onSelect: () => {} },
+        ],
+        ariaLabel: 'More actions for Sample',
+      },
+    });
+    expect(dividerMenu.body).toContain('role="separator"');
+    expect(dividerMenu.body).not.toContain('role="separator" aria-hidden="true"');
+    expect(dividerMenu.body).not.toContain('title="More actions"');
+
+    const podcastItem = makeStreamItem({
+      id: 'pod-1',
+      entry_kind: 'podcast_episode',
+      content_type: 'audio',
+      audio_url: 'https://cdn.example/ep.mp3',
+      url: 'https://podcast.example/ep-1',
+    });
+    const podcastRow = render(ItemRow, { props: { item: podcastItem } });
+    expect(podcastRow.body).toContain('data-item-action="more"');
+    expect(podcastRow.body).toContain('data-item-action="dismiss"');
+    expect(podcastRow.body).toContain('role="menu"');
+    expect(podcastRow.body).toContain('Mark finished');
+    expect(podcastRow.body).toContain('Play Next');
+    expect(podcastRow.body).toContain('Add to Up Next');
+    // Only Play is rendered inline; Play Next & Add to Up Next sit inside role="menu"
+    const [beforeMenu] = podcastRow.body.split('role="menu"');
+    expect(beforeMenu).toContain('Play');
+    expect(beforeMenu).not.toContain('Play Next');
+    expect(beforeMenu).not.toContain('Add to Up Next');
+    expect(beforeMenu).not.toContain('+ Up Next');
+
+    // Compact Reading Queue row uses Remove from Queue instead of Dismiss
+    const compactQueuedRow = render(ItemRow, {
+      props: { item: makeStreamItem({ in_want_to_read: true }), variant: 'compact' },
+    });
+    const [, compactMenu] = compactQueuedRow.body.split('role="menu"');
+    expect(compactMenu).toContain('Remove from Queue');
+    expect(compactMenu).not.toContain('data-item-action="dismiss"');
+
+    // Queue mode omits audio queue items once finishedRankTarget is set
+    const queueRankedRow = render(ItemRow, {
+      props: {
+        item: podcastItem,
+        variant: 'queue',
+        queueFinish: { target: { rankSlug: 'podcasts', focusId: 'pod-1' } },
+      },
+    });
+    expect(queueRankedRow.body).not.toContain('role="menu"');
+
+    // Finished & dismissed stream rows
+    const finishedRow = render(ItemRow, {
+      props: { item: makeStreamItem({ is_finished: true, status: 'archived' }) },
+    });
+    expect(finishedRow.body).not.toContain('data-item-action="dismiss"');
+    expect(finishedRow.body).toContain('Undo finished');
+
+    const savedDismissedRow = render(ItemRow, {
+      props: { item: makeStreamItem({ feed_id: null, is_finished: false, status: 'archived' }) },
+    });
+    expect(savedDismissedRow.body).toContain('Put back to Queue');
+    expect(savedDismissedRow.body).toContain('Mark watched');
+
+    const videoItem = makeStreamItem({
+      id: 'vid-1',
+      entry_kind: 'video',
+      content_type: 'video',
+      url: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+    });
+    const videoRow = render(ItemRow, { props: { item: videoItem } });
+    const [videoBeforeMenu, videoMenu] = videoRow.body.split('role="menu"');
+    expect(videoBeforeMenu).toContain('data-item-action="dismiss"');
+    expect(videoBeforeMenu).toContain('data-item-action="more"');
+    expect(videoBeforeMenu).not.toContain('data-item-action="done"');
+    expect(videoMenu).toContain('Mark watched');
+
+    // StreamCard in Grid (inline Queue + ⋯) and Gallery (Queue moved into ⋯ for <= 4 overlay buttons)
+    const podcastGridCard = render(StreamCard, {
+      props: { item: podcastItem, showLabels: true, aspect: 'square' },
+    });
+    const [cardGridBefore, cardGridMenu] = podcastGridCard.body.split('role="menu"');
+    expect(cardGridBefore).toContain('data-item-action="queue"');
+    expect(cardGridBefore).toContain('data-item-action="more"');
+    expect(cardGridMenu).toContain('Mark finished');
+    expect(cardGridMenu).toContain('Play Next');
+    expect(cardGridMenu).toContain('Add to Up Next');
+
+    const podcastGalleryCard = render(StreamCard, {
+      props: { item: podcastItem, showLabels: false, aspect: 'square' },
+    });
+    const [cardWallBefore, cardWallMenu] = podcastGalleryCard.body.split('role="menu"');
+    expect(cardWallBefore).not.toContain('data-item-action="queue"');
+    expect(cardWallBefore).toContain('data-item-action="more"');
+    expect(cardWallMenu).toContain('Add to Queue');
+    expect(cardWallMenu).toContain('Play Next');
+
+    const boardStory = makeBoardItem({ is_finished: false });
+    const boardRow = render(BoardStoryRow, {
+      props: {
+        story: boardStory,
+        plainTitle: boardStory.title,
+        faviconCandidates: [],
+        readerHref: '/boards/board-1/read/40005',
+        viewMode: 'active',
+        isLive: false,
+        isSelected: false,
+        busy: false,
+        onOpenStory: () => {},
+        onStar: () => {},
+        onQueue: () => {},
+        onFinish: () => {},
+        onUnfinish: () => {},
+        onDismiss: () => {},
+        onRestore: () => {},
+      },
+    });
+    expect(boardRow.body).toContain('data-board-action="board-more"');
+    expect(boardRow.body).toContain('data-board-action="board-finish"');
+    expect(boardRow.body).toContain('Mark finished');
+    expect(boardRow.body).toContain('Open original');
+
+    // BoardsVisualGrid in Gallery mode places Open discussion inside ⋯ and uses ✓ Watched for finished videos
+    const finishedVideoStory = makeBoardItem({
+      url: 'https://www.youtube.com/watch?v=9bZkp7q19f0',
+      is_finished: true,
+    });
+    const boardGridFinished = render(BoardsVisualGrid, {
+      props: {
+        items: [finishedVideoStory],
+        boardId: 'board-1',
+        showLabels: true,
+        storyReaderHref: (s: BoardItemView, bId: string) => `/boards/${bId}/read/${s.external_id}`,
+        filterView: 'active',
+        liveIds: new Set<string>(),
+        selectedIdx: -1,
+        busyStoryIds: new Set<string>(),
+        onOpenStory: () => {},
+        onStar: () => {},
+        onQueue: () => {},
+        onFinish: () => {},
+        onUnfinish: () => {},
+        onDismiss: () => {},
+        onRestore: () => {},
+      },
+    });
+    expect(boardGridFinished.body).toContain('✓ Watched');
+    expect(boardGridFinished.body).toContain('Undo finished');
+
+    const boardWall = render(BoardsVisualGrid, {
+      props: {
+        items: [boardStory],
+        boardId: 'board-1',
+        showLabels: false,
+        storyReaderHref: (s: BoardItemView, bId: string) => `/boards/${bId}/read/${s.external_id}`,
+        filterView: 'active',
+        liveIds: new Set<string>(),
+        selectedIdx: -1,
+        busyStoryIds: new Set<string>(),
+        onOpenStory: () => {},
+        onStar: () => {},
+        onQueue: () => {},
+        onFinish: () => {},
+        onUnfinish: () => {},
+        onDismiss: () => {},
+        onRestore: () => {},
+      },
+    });
+    const [, boardWallMenu] = boardWall.body.split('role="menu"');
+    expect(boardWallMenu).toContain('Mark finished');
+    expect(boardWallMenu).toContain('Open discussion (12 comments)');
   });
 });

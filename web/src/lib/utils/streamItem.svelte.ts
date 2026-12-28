@@ -5,8 +5,10 @@ import {
   type Item,
 } from '../api/types';
 import { getCastableYouTubeVideoId, smartTube } from '../cast/smarttube.svelte';
+import { audioQueue } from '../stores/audioQueue.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
 import { player } from '../stores/player.svelte';
+import type { RowMenuAction } from './rowActionMenu';
 import { isPlayableAudioItem } from './audio';
 import { feedAllItemsHref } from './entryDetail';
 import {
@@ -25,10 +27,13 @@ import {
   restoreItem,
   toggleItemQueue,
   toggleItemStar,
+  unfinishItem,
 } from './itemActions';
 import type { FinishedRowTarget } from './queueState';
 import { linkedFormatBadgeLabel } from './simulcast';
 import { externalOnlyVideoHref, isVideoItem } from './video';
+
+export type StreamTriageAction = 'dismiss' | 'restore' | 'finish' | 'unfinish';
 
 export interface StreamItemControllerProps {
   item: Item;
@@ -43,7 +48,7 @@ export interface StreamItemControllerProps {
   onRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
   onStarChanged?: (id: string, isFavorite: boolean) => void;
   onQueueChanged?: (id: string, inQueue: boolean) => void;
-  onTriageRemoved?: (id: string, action?: 'dismiss' | 'restore' | 'finish') => void;
+  onTriageRemoved?: (id: string, action?: StreamTriageAction) => void;
   onTriageRestored?: () => void;
 }
 
@@ -52,8 +57,10 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     busyStar = $state(false);
     busyQueue = $state(false);
     busyTriage = $state(false);
+    busyAudioQueue = $state(false);
     isFavorite = $derived(props.item.is_favorite);
     inQueue = $derived(props.item.in_want_to_read);
+    inAudioQueue = $derived(audioQueue.has(props.item.id));
 
     readerHref = $derived.by(() => {
       const encodedId = encodeURIComponent(props.item.id);
@@ -170,6 +177,14 @@ export function createStreamItemController(props: StreamItemControllerProps) {
           ? `Remove ${this.plainTitle} from Queue`
           : `Add ${this.plainTitle} to Queue`,
     );
+    dismissTitle = $derived(props.item.feed_id ? 'Dismiss from Inbox' : 'Dismiss from Queue');
+    restoreTitle = $derived(props.item.feed_id ? 'Put back to Inbox' : 'Put back to Queue');
+    restoreLabel = $derived(props.item.feed_id ? 'Inbox' : 'Queue');
+    restoreAriaLabel = $derived(
+      props.item.feed_id
+        ? `Put ${this.plainTitle} back to Inbox`
+        : `Put ${this.plainTitle} back to Queue`,
+    );
 
     toggleStar = async (): Promise<void> => {
       if (this.busyStar) return;
@@ -271,6 +286,178 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         this.busyTriage = false;
       }
     };
+
+    handleUnfinish = async (triggerEl: HTMLElement | null = null): Promise<void> => {
+      if (this.busyTriage) return;
+      const item = props.item;
+      const targetId = item.id;
+      const onTriageRemoved = props.onTriageRemoved;
+      await unfinishItem(item, {
+        triggerEl,
+        onRequestStart: () => {
+          if (this.busyTriage || props.item.id !== targetId || !props.item.is_finished) {
+            return false;
+          }
+          this.busyTriage = true;
+          return true;
+        },
+        onRequestEnd: () => {
+          this.busyTriage = false;
+        },
+        onUnfinished: () => onTriageRemoved?.(targetId, 'unfinish'),
+      });
+    };
+
+    handlePlayNext = async (): Promise<void> => {
+      if (this.busyAudioQueue || this.busyTriage) return;
+      const itemId = props.item.id;
+      this.busyAudioQueue = true;
+      try {
+        await audioQueue.add(itemId, 'next', player.track?.itemId ?? null);
+      } finally {
+        this.busyAudioQueue = false;
+      }
+    };
+
+    handleToggleAudioQueue = async (): Promise<void> => {
+      if (this.busyAudioQueue || this.busyTriage) return;
+      const itemId = props.item.id;
+      const wasInQueue = this.inAudioQueue;
+      this.busyAudioQueue = true;
+      try {
+        if (wasInQueue) {
+          await audioQueue.remove(itemId);
+        } else {
+          await audioQueue.add(itemId, 'end', player.track?.itemId ?? null);
+        }
+      } finally {
+        this.busyAudioQueue = false;
+      }
+    };
+
+    buildMenuActions(opts: {
+      includeFinish?: boolean;
+      includeDetails?: boolean;
+      includeQueueToggle?: boolean;
+      includeRemoveFromQueue?: boolean;
+      suppressQueueActions?: boolean;
+    } = {}): RowMenuAction[] {
+      const {
+        includeFinish = true,
+        includeDetails = true,
+        includeQueueToggle = false,
+        includeRemoveFromQueue = false,
+        suppressQueueActions = false,
+      } = opts;
+      const actions: RowMenuAction[] = [];
+
+      if (includeFinish) {
+        if (!this.isFinished) {
+          actions.push({
+            kind: 'button',
+            id: 'finish',
+            label: this.isVideo ? 'Mark watched' : 'Mark finished',
+            dataAction: 'done',
+            tone: 'accent',
+            disabled: this.busyTriage,
+            onSelect: () => this.handleFinish(),
+          });
+        } else {
+          actions.push({
+            kind: 'button',
+            id: 'unfinish',
+            label: 'Undo finished',
+            dataAction: 'unfinish',
+            disabled: this.busyTriage,
+            restoreFocus: false,
+            onSelect: (triggerEl) => this.handleUnfinish(triggerEl),
+          });
+        }
+      }
+
+      if (includeQueueToggle && !this.isFinished) {
+        actions.push({
+          kind: 'button',
+          id: 'queue',
+          label: this.inQueue ? 'Remove from Queue' : 'Add to Queue',
+          dataAction: 'queue',
+          disabled: this.busyQueue || this.busyTriage,
+          onSelect: () => this.toggleQueue(),
+        });
+      }
+
+      if (this.hasAudio && !suppressQueueActions) {
+        const audioActions: RowMenuAction[] = [];
+        const audioDisabled = this.busyAudioQueue || this.busyTriage;
+        if (!this.isFinished && !this.isDismissed) {
+          audioActions.push({
+            kind: 'button',
+            id: 'play-next',
+            label: 'Play Next',
+            dataAction: 'audio-play-next',
+            disabled: audioDisabled,
+            onSelect: () => this.handlePlayNext(),
+          });
+        }
+        if ((!this.isFinished && !this.isDismissed) || this.inAudioQueue) {
+          audioActions.push({
+            kind: 'button',
+            id: 'up-next',
+            label: this.inAudioQueue ? 'Remove from Up Next' : 'Add to Up Next',
+            dataAction: 'audio-up-next',
+            disabled: audioDisabled,
+            onSelect: () => this.handleToggleAudioQueue(),
+          });
+        }
+        if (audioActions.length > 0) {
+          actions.push({ kind: 'divider', id: 'div-audio' }, ...audioActions);
+        }
+      }
+
+      if (!suppressQueueActions && this.canCastYouTube && this.youtubeVideoId) {
+        const tvName = smartTube.activeDevice?.name?.trim() || 'TV';
+        actions.push(
+          { kind: 'divider', id: 'div-tv' },
+          {
+            kind: 'button',
+            id: 'tv-queue',
+            label: `Queue on ${tvName}`,
+            dataAction: 'tv-queue',
+            onSelect: () => this.handleQueueOnTv(),
+          },
+        );
+      }
+
+      if (includeDetails && (this.opensExternally || this.canCastYouTube)) {
+        actions.push(
+          { kind: 'divider', id: 'div-details' },
+          {
+            kind: 'link',
+            id: 'details',
+            label: 'Details',
+            href: this.readerHref,
+            dataAction: 'details',
+          },
+        );
+      }
+
+      if (includeRemoveFromQueue && this.inQueue) {
+        actions.push(
+          { kind: 'divider', id: 'div-remove-queue' },
+          {
+            kind: 'button',
+            id: 'remove-queue',
+            label: 'Remove from Queue',
+            dataAction: 'queue',
+            tone: 'danger',
+            disabled: this.busyQueue || this.busyTriage,
+            onSelect: () => this.toggleQueue(),
+          },
+        );
+      }
+
+      return actions;
+    }
 
     handlePlay = (e: MouseEvent): void => {
       const item = props.item;

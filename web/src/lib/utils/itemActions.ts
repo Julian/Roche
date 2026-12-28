@@ -2,9 +2,11 @@ import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
+import { confirmDialog } from '../stores/confirm.svelte';
 import { toast } from '../stores/toast.svelte';
 import { clampExcerpt } from './format';
 import type { FinishedRowTarget } from './queueState';
+import { UNDO_FINISHED_DIALOG } from './readerAutoFinish';
 import { addItemToQueue, isVideoItem, removeItemFromQueue } from './video';
 
 export async function toggleItemStar(
@@ -121,13 +123,13 @@ export async function dismissItem(
 }
 
 export async function restoreItem(
-  item: Pick<Item, 'id'>,
+  item: Pick<Item, 'id'> & Partial<Pick<Item, 'feed_id'>>,
   callbacks: { onRestored?: () => void } = {},
 ): Promise<boolean> {
   try {
     await endpoints.items.markNew(item.id);
     callbacks.onRestored?.();
-    toast.show('Put back to Inbox');
+    toast.show(item.feed_id === null ? 'Put back to Queue' : 'Put back to Inbox');
     return true;
   } catch (err) {
     toast.show(err instanceof ApiError ? err.message : 'Unable to restore item.', {
@@ -191,5 +193,52 @@ export async function finishItem(
       isError: true,
     });
     return false;
+  }
+}
+
+export async function unfinishItem(
+  item: Pick<Item, 'id' | 'title'> &
+    Partial<
+      Pick<
+        Item,
+        'linked_count' | 'has_linked_audio' | 'is_rebroadcast' | 'rebroadcast_edition_count'
+      >
+    >,
+  callbacks: {
+    triggerEl?: HTMLElement | null;
+    skipConfirm?: boolean;
+    onRequestStart?: () => boolean | void;
+    onRequestEnd?: () => void;
+    onUnfinished?: () => void;
+  } = {},
+): Promise<boolean> {
+  if (!callbacks.skipConfirm) {
+    const confirmed = await confirmDialog.ask({
+      ...UNDO_FINISHED_DIALOG,
+      triggerEl: callbacks.triggerEl ?? null,
+    });
+    if (!confirmed) return false;
+  }
+  if (callbacks.onRequestStart?.() === false) return false;
+  try {
+    await endpoints.items.unfinish(item.id, { requeue: true });
+    if (
+      (item.linked_count ?? 0) > 0 ||
+      item.has_linked_audio ||
+      item.is_rebroadcast ||
+      (item.rebroadcast_edition_count ?? 0) > 1
+    ) {
+      void audioQueue.load(true);
+    }
+    callbacks.onUnfinished?.();
+    toast.show('Marked unfinished');
+    return true;
+  } catch (err) {
+    toast.show(err instanceof ApiError ? err.message : 'Unable to mark item unfinished.', {
+      isError: true,
+    });
+    return false;
+  } finally {
+    callbacks.onRequestEnd?.();
   }
 }

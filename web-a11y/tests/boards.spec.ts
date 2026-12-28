@@ -406,6 +406,131 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
       'true'
     );
 
+    // 6b. Mark finished directly from the Board ⋯ overflow menu (List, Grid & Gallery) + keyboard/focus + dark mode + Undo
+    const linkedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');
+    const linkedMoreBtn = linkedRow.locator('button[data-board-action="board-more"]');
+    const linkedMenu = linkedRow.locator('[role="menu"]:popover-open');
+
+    // Keyboard: ArrowDown on trigger opens menu and focuses first menuitem; ArrowDown cycles; Escape restores trigger focus
+    await linkedMoreBtn.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(linkedMenu).toBeVisible();
+    const finishMenuBtn = linkedMenu.locator('button[data-board-action="board-finish"]');
+    const openOrigLink = linkedMenu.locator('a[data-board-action="board-open-original"]');
+    await expect(finishMenuBtn).toBeFocused();
+    await expect(finishMenuBtn).toContainText('Mark finished');
+    await expect(openOrigLink).toContainText('Open original');
+    await page.keyboard.press('ArrowDown');
+    await expect(openOrigLink).toBeFocused();
+    await assertNoHorizontalOverflow(page, '/boards (story ⋯ menu open, light)');
+    const menuBox = await linkedMenu.boundingBox();
+    const boardViewport = await page.evaluate(() => ({
+      width: document.documentElement.clientWidth,
+      height: window.innerHeight,
+    }));
+    expect(menuBox).toBeTruthy();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(boardViewport.width + 1);
+    expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(boardViewport.height + 1);
+    await assertAccessible(page, '/boards (story ⋯ menu open, light)');
+    // Tab past last menuitem closes the popover cleanly (tested while menu is genuinely open)
+    await page.keyboard.press('Tab');
+    await expect(linkedMenu).toBeHidden();
+    // Dark-mode open-menu accessibility check: enter dark theme first, then open menu
+    await withDarkTheme(page, async () => {
+      await linkedMoreBtn.click();
+      await expect(linkedMenu).toBeVisible();
+      await assertAccessible(page, '/boards (story ⋯ menu open, dark)');
+      await page.keyboard.press('Escape');
+      await expect(linkedMenu).toBeHidden();
+    });
+    // Re-open with ArrowUp -> focuses last menuitem, Escape restores trigger focus
+    await linkedMoreBtn.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(openOrigLink).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(linkedMenu).toBeHidden();
+    await expect(linkedMoreBtn).toBeFocused();
+
+    // Mark finished from List menu + Undo toast
+    await linkedMoreBtn.click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+      ),
+      finishMenuBtn.click(),
+    ]);
+    await expect(linkedRow.locator('.badge-finished')).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/unfinish')
+      ),
+      page.locator('#roche-toast-region .roche-toast-undo').last().click(),
+    ]);
+    await expect(linkedRow.locator('.badge-finished')).toHaveCount(0);
+
+    // Also verify ⋯ menu Mark finished + Undo finished confirmation focus return in Grid & Gallery views
+    await boardViewSwitch.locator('[data-view-option="grid"]').click();
+    const linkedTile = page.locator('#roche-board-list .board-tile[data-external-id="40005"]');
+    const linkedTileMoreBtn = linkedTile.locator('button[data-board-action="board-more"]');
+    await linkedTileMoreBtn.click();
+    const tileMenu = linkedTile.locator('[role="menu"]:popover-open');
+    await expect(tileMenu).toBeVisible();
+    const gridMenuBox = await tileMenu.boundingBox();
+    expect(gridMenuBox).toBeTruthy();
+    expect(gridMenuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(gridMenuBox!.x + gridMenuBox!.width).toBeLessThanOrEqual(boardViewport.width + 1);
+    await assertNoHorizontalOverflow(page, '/boards (grid story ⋯ menu open)');
+    await assertAccessible(page, '/boards (grid story ⋯ menu open)');
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+      ),
+      tileMenu.locator('button[data-board-action="board-finish"]').click(),
+    ]);
+    await expect(linkedTile.locator('.badge-finished')).toBeVisible();
+
+    // Gallery mode (labels OFF): open ⋯ menu verifies Open discussion + Undo finished + axe AA
+    await page.locator('[data-grid-labels-toggle]').click();
+    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    const wallTile = page.locator('#roche-board-list .board-tile[data-external-id="40005"]');
+    const wallMoreBtn = wallTile.locator('button[data-board-action="board-more"]');
+    await wallMoreBtn.focus();
+    await page.keyboard.press('Enter');
+    const wallMenu = wallTile.locator('[role="menu"]:popover-open');
+    await expect(wallMenu).toBeVisible();
+    await expect(wallMenu.locator('a[data-board-action="board-discussion"]')).toContainText(
+      'Open discussion'
+    );
+    await assertNoHorizontalOverflow(page, '/boards (gallery story ⋯ menu open)');
+    await assertAccessible(page, '/boards (gallery story ⋯ menu open)');
+    await page.keyboard.press('Escape');
+    await expect(wallMenu).toBeHidden();
+    await page.locator('[data-grid-labels-toggle]').click();
+
+    // Cancel on Undo Finished confirmation restores focus to ⋯ trigger; confirming unfinishes cleanly
+    await linkedTileMoreBtn.click();
+    await expect(tileMenu).toBeVisible();
+    await tileMenu.locator('button[data-board-action="board-unfinish"]').click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.locator('button', { hasText: 'Cancel' }).click();
+    await expect(confirmDialog).not.toBeVisible();
+    await expect(linkedTileMoreBtn).toBeFocused();
+
+    await linkedTileMoreBtn.click();
+    await expect(tileMenu).toBeVisible();
+    await tileMenu.locator('button[data-board-action="board-unfinish"]').click();
+    await expect(confirmDialog).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/unfinish')
+      ),
+      confirmDialog.locator('button', { hasText: 'Undo Finished' }).click(),
+    ]);
+    await expect(linkedTile.locator('.badge-finished')).toHaveCount(0);
+    await boardViewSwitch.locator('[data-view-option="list"]').click();
+
     // 7. Dismissed view shows both board-dismissed and feed-dismissed stories, passes axe WCAG AA,
     //    and restoring all dismissed stories reveals empty state cleanly
     await gotoAndAssertOk(

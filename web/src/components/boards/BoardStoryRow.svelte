@@ -3,7 +3,10 @@
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
-  import { deriveBoardStoryMeta } from '../../lib/utils/boardActions';
+  import {
+    buildBoardStoryMenuActions,
+    deriveBoardStoryMeta,
+  } from '../../lib/utils/boardActions';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import {
@@ -11,11 +14,12 @@
     formatCommentsLabel,
     safeUsableArtworkUrl,
   } from '../../lib/utils/format';
-  import { isUnmodifiedPrimaryClick } from '../../lib/utils/video';
+  import { isUnmodifiedPrimaryClick, isVideoItem } from '../../lib/utils/video';
   import FallbackImg from '../FallbackImg.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
+  import RowActionMenu from '../RowActionMenu.svelte';
   import TvCastMark from '../TvCastMark.svelte';
 
   interface Props {
@@ -30,6 +34,8 @@
     onOpenStory: (story: BoardItemView, opts?: { wasCast?: boolean }) => void;
     onStar: (story: BoardItemView) => void | Promise<void>;
     onQueue: (story: BoardItemView) => void | Promise<void>;
+    onFinish?: (story: BoardItemView) => void | Promise<void>;
+    onUnfinish?: (story: BoardItemView, triggerEl: HTMLElement | null) => void | Promise<void>;
     onDismiss: (story: BoardItemView) => void | Promise<void>;
     onRestore: (story: BoardItemView) => void | Promise<void>;
   }
@@ -46,6 +52,8 @@
     onOpenStory,
     onStar,
     onQueue,
+    onFinish,
+    onUnfinish,
     onDismiss,
     onRestore,
   }: Props = $props();
@@ -67,6 +75,26 @@
   let displayTitle = $derived(dearrowState.title);
   let meta = $derived(deriveBoardStoryMeta(story, plainTitle));
   let tvLink = $derived(smartTube.resolveLink(meta.tvCastTarget));
+  let menuActions = $derived(
+    buildBoardStoryMenuActions({
+      story,
+      readerHref,
+      tvCast: tvLink,
+      busy,
+      onOpenStory: (s) => onOpenStory(s),
+      onFinish,
+      onUnfinish,
+      onQueueOnTv: (s) => {
+        if (!tvLink.videoId) return;
+        void smartTube.queueVideo({
+          videoId: tvLink.videoId,
+          itemId: s.linked_entry_id ?? null,
+          title: plainTitle,
+          channel: meta.linkedFeedLabel || meta.cleanAuthor || s.domain || null,
+        });
+      },
+    }),
+  );
 
   function handlePrimaryClick(e: MouseEvent): void {
     if (!isUnmodifiedPrimaryClick(e)) return;
@@ -151,7 +179,9 @@
         </a>
       {/if}
       {#if story.is_finished}
-        <span class="badge badge-finished">✓ Finished</span>
+        <span class="badge badge-finished">
+          {isVideoItem({ url: story.url }) ? '✓ Watched' : '✓ Finished'}
+        </span>
       {/if}
     </div>
 
@@ -186,18 +216,6 @@
       {#if meta.ageText}
         <span>{meta.ageText}</span>
       {/if}
-      {#if tvLink.canCast}
-        <a
-          class="meta-details-link"
-          href={readerHref}
-          aria-label={`Details for ${displayTitle}`}
-          onclick={(e) => {
-            if (isUnmodifiedPrimaryClick(e)) onOpenStory(story);
-          }}
-        >
-          Details
-        </a>
-      {/if}
     </div>
 
     {#if story.summary}
@@ -212,6 +230,7 @@
         class="btn btn-small btn-ghost"
         data-board-action="board-restore"
         aria-label={`Restore ${displayTitle}`}
+        disabled={busy}
         onclick={() => void onRestore(story)}
       >
         <Icons name="restore" />
@@ -224,11 +243,21 @@
         data-board-action="board-dismiss"
         title="Dismiss story"
         aria-label={`Dismiss ${displayTitle}`}
+        disabled={busy}
         onclick={() => void onDismiss(story)}
       >
         <Icons name="dismiss" />
       </button>
     {/if}
+    <RowActionMenu
+      items={menuActions}
+      ariaLabel={`More actions for ${displayTitle}`}
+      variant="row"
+      dataAttr="data-board-action"
+      triggerAction="board-more"
+      disabled={busy}
+      resetKey={`${story.external_id}:${story.is_finished}:${viewMode}`}
+    />
   </div>
 </li>
 
