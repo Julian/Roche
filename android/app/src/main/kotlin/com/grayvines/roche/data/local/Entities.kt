@@ -77,7 +77,11 @@ data class EntryContentEntity(
         ],
     indices =
         [
-            Index(value = ["inboxState"]),
+            Index(
+                value = ["inboxState", "sortTs", "entryId"],
+                orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.DESC],
+            ),
+            Index(value = ["progress", "entryId"]),
             Index(value = ["interactionUpdatedAt"]),
             Index(value = ["isLocalDirty"]),
         ],
@@ -92,6 +96,7 @@ data class EntryStateEntity(
     val isCachedOffline: Boolean = false,
     val hlc: String = "",
     val isLocalDirty: Boolean = false,
+    @ColumnInfo(defaultValue = "") val sortTs: String = "",
 )
 
 @Entity(tableName = "entries_fts")

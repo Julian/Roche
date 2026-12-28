@@ -742,21 +742,22 @@ internal fun buildMergedEntryStateIfAccepted(
     val mergedUpdatedAt =
         clampedInteractionUpdatedAt ?: mergedEntry.updatedAt.ifBlank { txCtx.nowIso }
     return buildMergedEntryStateEntity(
-        targetId = targetId,
-        existingState = existingState,
-        incomingSnap =
-            FfiEntryStateSnapshot(
-                inboxState =
-                    normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD),
-                readAt = clampedReadAt,
-                progress = stateDto.progress,
-                interactionUpdatedAt = clampedInteractionUpdatedAt,
-                hlc = stateHlc,
-            ),
-        hlcCmp = hlcCmp,
-        mergedUpdatedAt = mergedUpdatedAt,
-        nowMs = txCtx.nowMs,
-    )
+            targetId = targetId,
+            existingState = existingState,
+            incomingSnap =
+                FfiEntryStateSnapshot(
+                    inboxState =
+                        normalizeInboxState(stateDto.inboxState, fallback = INBOX_STATE_UNREAD),
+                    readAt = clampedReadAt,
+                    progress = stateDto.progress,
+                    interactionUpdatedAt = clampedInteractionUpdatedAt,
+                    hlc = stateHlc,
+                ),
+            hlcCmp = hlcCmp,
+            mergedUpdatedAt = mergedUpdatedAt,
+            nowMs = txCtx.nowMs,
+        )
+        .copy(sortTs = mergedEntry.publishedAt ?: mergedEntry.createdAt)
 }
 
 private fun buildMergedEntryStateEntity(

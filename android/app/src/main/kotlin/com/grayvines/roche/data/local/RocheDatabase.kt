@@ -1,6 +1,9 @@
+@file:Suppress("StringLiteralDuplication")
+
 package com.grayvines.roche.data.local
 
 import android.content.Context
+import android.os.Process
 import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
@@ -38,7 +41,7 @@ import kotlin.coroutines.CoroutineContext
             RebroadcastLinkEntity::class,
             RebroadcastCueEntity::class,
         ],
-    version = 27,
+    version = 28,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -114,6 +117,7 @@ abstract class RocheDatabase : RoomDatabase() {
                     MIGRATION_24_25,
                     MIGRATION_25_26,
                     MIGRATION_26_27,
+                    MIGRATION_27_28,
                 )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
@@ -121,17 +125,23 @@ abstract class RocheDatabase : RoomDatabase() {
 }
 
 private const val TABLE_ENTRIES = "entries"
+private const val TABLE_ENTRY_STATE = "entry_state"
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_IS_LOCAL_DIRTY_SNAKE = "is_local_dirty"
 private const val COL_IS_SNAPSHOT_DIRTY = "isSnapshotDirty"
 private const val COL_HAS_DISCUSSIONS = "hasDiscussions"
+private const val COL_SORT_TS = "sortTs"
 private const val TABLE_INFO_NAME_COL = 1
 private const val TR_ENTRIES_HAS_DISCUSSIONS_AI = "tr_entries_has_discussions_ai"
 private const val TR_ENTRIES_HAS_DISCUSSIONS_AU = "tr_entries_has_discussions_au"
+private const val TR_ENTRY_STATE_SORT_TS_AI = "tr_entry_state_sort_ts_ai"
+private const val TR_ENTRY_STATE_SORT_TS_AU = "tr_entry_state_sort_ts_au"
+private const val TR_ENTRIES_SORT_TS_AU = "tr_entries_sort_ts_au"
 
 internal fun reinstallSchemaTriggers(connection: SQLiteConnection) {
     RocheSchemaCallback.reinstallTableRevisionTriggers(connection)
     RocheSchemaCallback.reinstallHasDiscussionsTriggers(connection)
+    RocheSchemaCallback.reinstallSortTsTriggers(connection)
 }
 
 private class CompositeRocheDao(private val db: RocheDatabase) :
@@ -157,6 +167,7 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
             COL_IS_LOCAL_DIRTY_SNAKE,
             COL_IS_SNAPSHOT_DIRTY,
             COL_HAS_DISCUSSIONS,
+            COL_SORT_TS,
         )
 
     private val REVISION_TRACKED_TABLES: List<String> =
@@ -184,12 +195,14 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
         configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
         installHasDiscussionsTriggersIfMissing(connection)
+        installSortTsTriggersIfMissing(connection)
     }
 
     override suspend fun onOpen(connection: SQLiteConnection) {
         configureConnectionPragmas(connection)
         installTableRevisionTriggers(connection)
         installHasDiscussionsTriggersIfMissing(connection)
+        installSortTsTriggersIfMissing(connection)
     }
 
     fun reinstallTableRevisionTriggers(connection: SQLiteConnection) {
@@ -203,6 +216,14 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
         connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AI`")
         connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRIES_HAS_DISCUSSIONS_AU`")
         createHasDiscussionsTriggers(connection)
+    }
+
+    fun reinstallSortTsTriggers(connection: SQLiteConnection) {
+        if (!tableHasColumn(connection, TABLE_ENTRY_STATE, COL_SORT_TS)) return
+        connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRY_STATE_SORT_TS_AI`")
+        connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRY_STATE_SORT_TS_AU`")
+        connection.execSQL("DROP TRIGGER IF EXISTS `$TR_ENTRIES_SORT_TS_AU`")
+        createSortTsTriggers(connection)
     }
 
     private fun installHasDiscussionsTriggersIfMissing(connection: SQLiteConnection) {
@@ -239,6 +260,65 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
                 "AFTER UPDATE OF `metadataJson` ON `entries` " +
                 "WHEN NEW.`hasDiscussions` != ($expr) " +
                 "BEGIN $setSql; END"
+        )
+    }
+
+    private fun installSortTsTriggersIfMissing(connection: SQLiteConnection) {
+        if (!tableHasColumn(connection, TABLE_ENTRY_STATE, COL_SORT_TS)) return
+        val expected = expectedSortTsTriggers()
+        val existing = HashMap<String, String>()
+        connection
+            .prepare(
+                "SELECT `name`, COALESCE(`sql`, '') FROM `sqlite_master` WHERE `type` = 'trigger' " +
+                    "AND `name` IN ('$TR_ENTRY_STATE_SORT_TS_AI', '$TR_ENTRY_STATE_SORT_TS_AU', " +
+                    "'$TR_ENTRIES_SORT_TS_AU')"
+            )
+            .use { stmt ->
+                while (stmt.step()) {
+                    existing[stmt.getText(0)] = stmt.getText(1)
+                }
+            }
+        val allCurrent = expected.all { (name, sql) -> existing[name] == sql }
+        if (!allCurrent) {
+            reinstallSortTsTriggers(connection)
+        }
+    }
+
+    private fun createSortTsTriggers(connection: SQLiteConnection) {
+        for (sql in expectedSortTsTriggers().values) {
+            connection.execSQL(sql)
+        }
+    }
+
+    private fun expectedSortTsTriggers(): Map<String, String> {
+        val lookupExpr =
+            "COALESCE((SELECT COALESCE(`publishedAt`, `createdAt`) " +
+                "FROM `entries` WHERE `id` = NEW.`entryId`), '')"
+        val setSql =
+            "UPDATE `entry_state` SET `sortTs` = $lookupExpr WHERE `entryId` = NEW.`entryId`"
+        val aiSql =
+            "CREATE TRIGGER `$TR_ENTRY_STATE_SORT_TS_AI` " +
+                "AFTER INSERT ON `entry_state` " +
+                "WHEN NEW.`sortTs` != $lookupExpr " +
+                "BEGIN $setSql; END"
+        val auSql =
+            "CREATE TRIGGER `$TR_ENTRY_STATE_SORT_TS_AU` " +
+                "AFTER UPDATE OF `sortTs` ON `entry_state` " +
+                "WHEN NEW.`sortTs` != $lookupExpr " +
+                "BEGIN $setSql; END"
+        val entriesAuSql =
+            "CREATE TRIGGER `$TR_ENTRIES_SORT_TS_AU` " +
+                "AFTER UPDATE OF `publishedAt`, `createdAt` ON `entries` " +
+                "WHEN COALESCE(OLD.`publishedAt`, OLD.`createdAt`) " +
+                "IS NOT COALESCE(NEW.`publishedAt`, NEW.`createdAt`) " +
+                "BEGIN UPDATE `entry_state` " +
+                "SET `sortTs` = COALESCE(NEW.`publishedAt`, NEW.`createdAt`, '') " +
+                "WHERE `entryId` = NEW.`id` " +
+                "AND `sortTs` != COALESCE(NEW.`publishedAt`, NEW.`createdAt`, ''); END"
+        return linkedMapOf(
+            TR_ENTRY_STATE_SORT_TS_AI to aiSql,
+            TR_ENTRY_STATE_SORT_TS_AU to auSql,
+            TR_ENTRIES_SORT_TS_AU to entriesAuSql,
         )
     }
 
@@ -370,15 +450,44 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
     }
 }
 
+private const val MMAP_SIZE_BYTES_64BIT = 67_108_864L
+
 internal class ConfiguredBundledSQLiteDriver(
     private val delegate: BundledSQLiteDriver = BundledSQLiteDriver()
 ) : SQLiteDriver by delegate {
     override fun open(fileName: String): SQLiteConnection =
-        delegate.open(fileName).also(::configureConnectionPragmas)
+        delegate.open(fileName).also { conn ->
+            val mmapBytes =
+                if (fileName.isBlank() || fileName == ":memory:") {
+                    null
+                } else if (is64BitRuntime()) {
+                    MMAP_SIZE_BYTES_64BIT
+                } else {
+                    0L
+                }
+            configureConnectionPragmas(conn, mmapSizeBytes = mmapBytes)
+        }
 }
 
-internal fun configureConnectionPragmas(connection: SQLiteConnection) {
+internal fun is64BitRuntime(): Boolean =
+    if (System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)) {
+        Process.is64Bit()
+    } else {
+        "64" in System.getProperty("os.arch").orEmpty()
+    }
+
+// Keep per-connection page cache at 8 MiB (-8192 KiB): Room's WAL pool can hold up to 5
+// concurrent connections (~40 MiB worst-case RSS), staying well within Android lmkd budgets.
+// File-backed 64-bit connections additionally enable a modest 64 MiB mmap window so repeated
+// cold/warm B-tree reads avoid syscall overhead without risking 32-bit virtual-memory exhaustion.
+internal fun configureConnectionPragmas(
+    connection: SQLiteConnection,
+    mmapSizeBytes: Long? = null,
+) {
     connection.execSQL("PRAGMA recursive_triggers = ON")
     connection.execSQL("PRAGMA cache_size = -8192")
     connection.execSQL("PRAGMA temp_store = MEMORY")
+    if (mmapSizeBytes != null) {
+        connection.execSQL("PRAGMA mmap_size = $mmapSizeBytes")
+    }
 }

@@ -18,18 +18,17 @@ use crate::{
 };
 
 static FEED_SELECT_BY_JSON_IDS_SQL: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "WITH target_feeds(collection_id) AS MATERIALIZED (
-             SELECT value FROM json_each(?)
-         )
-         {}",
-        build_feed_select_with_stats_sql(
-            "FROM target_feeds tf_s
-    JOIN collection_entries ce ON ce.collection_id = tf_s.collection_id",
-            "",
-            "WHERE fs.collection_id IN (SELECT collection_id FROM target_feeds)
+    build_feed_select_with_stats_sql(
+        Some(
+            "target_feeds(collection_id) AS MATERIALIZED (
+                 SELECT DISTINCT value FROM json_each(?)
+             )",
+        ),
+        "FROM target_feeds tf_s
+    CROSS JOIN collection_entries ce ON ce.collection_id = tf_s.collection_id",
+        "",
+        "WHERE fs.collection_id IN (SELECT collection_id FROM target_feeds)
   AND e.merged_into_id IS NULL",
-        )
     )
 });
 

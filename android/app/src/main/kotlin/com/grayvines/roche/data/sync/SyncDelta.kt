@@ -464,6 +464,7 @@ internal fun isUserVisibleEntryStateChange(
             updatedAt = existingState.updatedAt,
             hlc = existingState.hlc,
             isLocalDirty = existingState.isLocalDirty,
+            sortTs = existingState.sortTs,
         )
     return withoutSyncMeta != existingState
 }

@@ -148,6 +148,7 @@ internal constructor(
     internal val recentEntries = RecentEntryCache()
 
     private val boardsLoadMutex = Mutex()
+    private val prewarmCache = ColdStartPrewarmCache()
     private var cachedBoardTables: CachedBoardTablesState? = null
     private var cachedBoardsProjection: CachedBoardsBase? = null
     private val activeSliceCounts = ConcurrentHashMap<String, AtomicInteger>()
@@ -156,17 +157,15 @@ internal constructor(
     private val _hydrationRevision = MutableStateFlow(0L)
     internal val hydrationRevision: StateFlow<Long> = _hydrationRevision
 
-    @Volatile
-    internal var latestShellUnreadSnapshot: ShellUnreadSnapshot? = null
-        private set
+    internal val latestShellUnreadSnapshot: ShellUnreadSnapshot?
+        get() = prewarmCache.latestShellUnreadSnapshot
 
     @Volatile
     internal var latestInboxArchiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO
         private set
 
-    @Volatile
-    internal var latestHome: HomeDomainData? = null
-        private set
+    internal val latestHome: HomeDomainData?
+        get() = prewarmCache.latestHome
 
     @Volatile
     internal var latestFeeds: FeedsDomainData? = null
@@ -213,6 +212,7 @@ internal constructor(
         private set
 
     internal val homeLoadCount = AtomicInteger(0)
+    internal val shellUnreadLoadCount = AtomicInteger(0)
     internal val feedsLoadCount = AtomicInteger(0)
     internal val inboxLoadCount = AtomicInteger(0)
     internal val boardsProjectionLoadCount = AtomicInteger(0)
@@ -276,25 +276,23 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .collect { (stamp, _) ->
+            .collect { (stamp, epRev) ->
                 beforeDomainLoad?.invoke()
-                if (prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp) {
-                    catalog.prewarmEpInBackgroundIfNeeded()
-                } else if (catalog.hasWarmEpCache()) {
-                    catalog.refreshWarmEpIfStale(includeWtr = true)
-                }
-                prevCompStamp = stamp.comparisonsStamp
-                homeLoadCount.incrementAndGet()
-                val loaded = loadHomeWithWarmEpAlignment(dao, catalog, recentEntries)
-                latestHome = loaded
-                val archiveStamp =
-                    ArchiveRevisionStamp(
-                        entriesStamp = stamp.entriesStamp,
-                        statesStamp = stamp.statesStamp,
-                        logsStamp = stamp.logsStamp,
-                        membersStamp = stamp.membersStamp,
+                val comparisonChanged =
+                    prevCompStamp != null && prevCompStamp != stamp.comparisonsStamp
+                val emission =
+                    resolveHomeEmission(
+                        dao = dao,
+                        catalog = catalog,
+                        recentEntries = recentEntries,
+                        prewarmCache = prewarmCache,
+                        homeLoadCount = homeLoadCount,
+                        stamp = stamp,
+                        epRev = epRev,
+                        comparisonChanged = comparisonChanged,
                     )
-                emit(loaded to archiveStamp)
+                prevCompStamp = stamp.comparisonsStamp
+                emit(emission)
             }
     }
         .flowOn(dispatchers.default)
@@ -477,16 +475,13 @@ internal constructor(
             .conflate()
             .map { stamp ->
                 beforeDomainLoad?.invoke()
-                val archiveStamp =
-                    ArchiveRevisionStamp(
-                        entriesStamp = stamp.entriesStamp,
-                        statesStamp = stamp.statesStamp,
-                        logsStamp = stamp.logsStamp,
-                        membersStamp = stamp.membersStamp,
-                    )
-                loadShellUnreadSnapshot(dao, optimisticIdsProvider, archiveStamp).also { snap ->
-                    latestShellUnreadSnapshot = snap
-                }
+                resolveShellUnreadEmission(
+                    dao = dao,
+                    prewarmCache = prewarmCache,
+                    shellUnreadLoadCount = shellUnreadLoadCount,
+                    stamp = stamp,
+                    optimisticIdsProvider = optimisticIdsProvider,
+                )
             }
             .flowOn(dispatchers.default)
 
@@ -653,9 +648,17 @@ internal constructor(
     internal suspend fun prewarmColdStart() {
         syncManager.ensureSyncStatusLoaded()
         catalog.ensureSystemSeeded()
-        val homeData = loadHomeDomainData(dao, catalog, recentEntries)
-        latestHome = homeData
-        latestShellUnreadSnapshot = ShellUnreadSnapshot(count = homeData.inboxUnreadCount)
+        val epRevBefore = catalog.epWarmupRevision.value
+        val hadWarmEpBefore = catalog.hasWarmEpCache()
+        val loaded = loadHomeWithWarmEpAlignmentResult(dao, catalog, recentEntries)
+        val epRevAfter = catalog.epWarmupRevision.value
+        val hadWarmEpAfter = catalog.hasWarmEpCache()
+        prewarmCache.recordPrewarm(
+            loaded = loaded,
+            epRevBefore = epRevBefore,
+            epRevAfter = epRevAfter,
+            hadWarmEpCache = hadWarmEpBefore && hadWarmEpAfter,
+        )
     }
 
     internal suspend fun loadBoardsProjected(
@@ -674,35 +677,6 @@ internal constructor(
         cachedBoardTables = nextTables
         cachedBoardsProjection = CachedBoardsBase(boardsStamp, projected)
         projected
-    }
-
-    private suspend fun loadRawBoardTablesIncremental(
-        dao: RocheDao,
-        prev: CachedBoardTablesState?,
-    ): CachedBoardTablesState {
-        val currentStamp = dao.getRepositoryStamp()
-        val prevStamp = prev?.stamp
-        val boards =
-            if (prev != null && currentStamp.boardsStamp == prevStamp?.boardsStamp) {
-                prev.tables.boards
-            } else {
-                dao.getAllBoards()
-            }
-        val items =
-            if (prev != null && currentStamp.boardItemsStamp == prevStamp?.boardItemsStamp) {
-                prev.tables.boardItems
-            } else {
-                dao.getAllBoardItems()
-            }
-        val states =
-            if (
-                prev != null && currentStamp.boardItemStatesStamp == prevStamp?.boardItemStatesStamp
-            ) {
-                prev.tables.boardItemStates
-            } else {
-                dao.getAllBoardItemStates()
-            }
-        return CachedBoardTablesState(currentStamp, RawBoardTables(boards, items, states))
     }
 
     internal fun onTrackedSliceActiveChanged(sliceKey: String, active: Boolean) {
@@ -732,6 +706,94 @@ internal constructor(
     private fun notifySliceHydrated() {
         _hydrationRevision.update { it + 1L }
     }
+}
+
+internal suspend fun resolveHomeEmission(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentEntries: RecentEntryCache,
+    prewarmCache: ColdStartPrewarmCache,
+    homeLoadCount: AtomicInteger,
+    stamp: HomeStamp,
+    epRev: Long,
+    comparisonChanged: Boolean,
+): Pair<HomeDomainData, ArchiveRevisionStamp> {
+    val prewarmed =
+        prewarmCache.consumeMatchingHome(
+            stamp = stamp,
+            epWarmupRevision = epRev,
+            hasWarmEpCacheNow = catalog.hasWarmEpCache(),
+            comparisonChanged = comparisonChanged,
+        )
+    if (prewarmed != null) return prewarmed
+    if (comparisonChanged) {
+        catalog.prewarmEpInBackgroundIfNeeded()
+    } else if (catalog.hasWarmEpCache()) {
+        catalog.refreshWarmEpIfStale(includeWtr = true)
+    }
+    homeLoadCount.incrementAndGet()
+    val loaded = loadHomeWithWarmEpAlignment(dao, catalog, recentEntries)
+    prewarmCache.commitLiveHome(loaded)
+    val archiveStamp =
+        ArchiveRevisionStamp(
+            entriesStamp = stamp.entriesStamp,
+            statesStamp = stamp.statesStamp,
+            logsStamp = stamp.logsStamp,
+            membersStamp = stamp.membersStamp,
+        )
+    return loaded to archiveStamp
+}
+
+internal suspend fun resolveShellUnreadEmission(
+    dao: RocheDao,
+    prewarmCache: ColdStartPrewarmCache,
+    shellUnreadLoadCount: AtomicInteger,
+    stamp: ShellStamp,
+    optimisticIdsProvider: () -> Set<String>,
+): ShellUnreadSnapshot {
+    val prewarmed =
+        prewarmCache.consumeMatchingShell(
+            stamp = stamp,
+            hasOptimisticIds = optimisticIdsProvider().isNotEmpty(),
+        )
+    if (prewarmed != null) return prewarmed
+    val archiveStamp =
+        ArchiveRevisionStamp(
+            entriesStamp = stamp.entriesStamp,
+            statesStamp = stamp.statesStamp,
+            logsStamp = stamp.logsStamp,
+            membersStamp = stamp.membersStamp,
+        )
+    shellUnreadLoadCount.incrementAndGet()
+    return loadShellUnreadSnapshot(dao, optimisticIdsProvider, archiveStamp)
+        .also(prewarmCache::commitLiveShell)
+}
+
+internal suspend fun loadRawBoardTablesIncremental(
+    dao: RocheDao,
+    prev: CachedBoardTablesState?,
+): CachedBoardTablesState {
+    val currentStamp = dao.getRepositoryStamp()
+    val prevStamp = prev?.stamp
+    val boards =
+        if (prev != null && currentStamp.boardsStamp == prevStamp?.boardsStamp) {
+            prev.tables.boards
+        } else {
+            dao.getAllBoards()
+        }
+    val items =
+        if (prev != null && currentStamp.boardItemsStamp == prevStamp?.boardItemsStamp) {
+            prev.tables.boardItems
+        } else {
+            dao.getAllBoardItems()
+        }
+    val states =
+        if (prev != null && currentStamp.boardItemStatesStamp == prevStamp?.boardItemStatesStamp) {
+            prev.tables.boardItemStates
+        } else {
+            dao.getAllBoardItemStates()
+        }
+    return CachedBoardTablesState(currentStamp, RawBoardTables(boards, items, states))
 }
 
 internal suspend fun loadShellUnreadSnapshot(

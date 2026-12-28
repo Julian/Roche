@@ -1582,6 +1582,7 @@ private suspend fun mergeFoldedEntryStateInDao(
             isCachedOffline = canonState?.isCachedOffline == true || dupState.isCachedOffline,
             hlc = folded.hlc,
             isLocalDirty = canonState?.isLocalDirty == true || dupState.isLocalDirty,
+            sortTs = canonState?.sortTs.orEmpty(),
         )
     upsertEntryStateDirect(dao, merged, canonState)
     dao.deleteEntryStateById(dupId)

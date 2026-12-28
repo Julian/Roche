@@ -13,6 +13,7 @@ private const val SCHEMA_VERSION_24 = 24
 private const val SCHEMA_VERSION_25 = 25
 private const val SCHEMA_VERSION_26 = 26
 private const val SCHEMA_VERSION_27 = 27
+private const val SCHEMA_VERSION_28 = 28
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -115,6 +116,30 @@ internal val MIGRATION_26_27: Migration =
     object : Migration(SCHEMA_VERSION_26, SCHEMA_VERSION_27) {
         override suspend fun migrate(connection: SQLiteConnection) {
             createRebroadcastTablesV27(connection)
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal val MIGRATION_27_28: Migration =
+    object : Migration(SCHEMA_VERSION_27, SCHEMA_VERSION_28) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "ALTER TABLE `entry_state` ADD COLUMN `sortTs` TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execSQL(
+                "UPDATE `entry_state` SET `sortTs` = COALESCE(" +
+                    "(SELECT COALESCE(`publishedAt`, `createdAt`) " +
+                    "FROM `entries` WHERE `entries`.`id` = `entry_state`.`entryId`), '')"
+            )
+            connection.execSQL("DROP INDEX IF EXISTS `index_entry_state_inboxState`")
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_entry_state_inboxState_sortTs_entryId` " +
+                    "ON `entry_state` (`inboxState` ASC, `sortTs` DESC, `entryId` DESC)"
+            )
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_entry_state_progress_entryId` " +
+                    "ON `entry_state` (`progress`, `entryId`)"
+            )
             reinstallSchemaTriggers(connection)
         }
     }

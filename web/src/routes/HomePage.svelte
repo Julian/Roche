@@ -2,6 +2,7 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import { ApiError, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
+  import { fetchFeedsList } from '../lib/api/feedsLoader';
   import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
@@ -90,7 +91,8 @@
   });
 
   let homeData = $state<HomePayload | null>(null);
-  let metaLoaded = $state(false);
+  let widgetsLoaded = $state(false);
+  let feedsLoaded = $state(false);
   let metaError = $derived(widgetsFetch.error ?? feedsTagsFetch.error);
 
   let items = $state<Item[]>([]);
@@ -307,7 +309,9 @@
   );
 
   let waitingInitialPaint = $derived(
-    !hasLoadedStreamOnce || (!metaLoaded && (isDefaultView || Boolean(feedParam))),
+    !hasLoadedStreamOnce ||
+      (isDefaultView && !widgetsLoaded) ||
+      ((Boolean(feedParam) || Boolean(tagParam)) && !feedsLoaded),
   );
 
   function buildHomeHref(overrides: HomeHrefOverrides): string {
@@ -342,20 +346,29 @@
           totalUnread = payload.unread_total;
           refresh.setUnread(payload.unread_total);
         },
+        onFinally: () => {
+          widgetsLoaded = true;
+        },
       },
     );
   }
 
-  async function loadFeedsAndTags(): Promise<void> {
+  async function loadFeedsAndTags(opts: { force?: boolean } = {}): Promise<void> {
+    const force = opts.force ?? true;
+    const prefsSnap = feedPrefs.captureSyncSnapshot();
     await feedsTagsFetch.run(
       (signal) =>
-        Promise.all([endpoints.feeds.list(signal), endpoints.tags.list(signal)]),
+        Promise.all([fetchFeedsList({ signal, force }), endpoints.tags.list(signal)]),
       {
         onSuccess: ([feedsData, tagsData]) => {
           feeds = feedsData.feeds;
           feedTitlePlain = feedsData.title_plain ?? {};
           feedFavicons = feedsData.favicon_candidates ?? {};
+          feedPrefs.syncFromFeeds(feedsData.feeds, prefsSnap);
           tags = tagsData.tags;
+        },
+        onFinally: () => {
+          feedsLoaded = true;
         },
       },
     );
@@ -604,9 +617,8 @@
   watchDataRevision(reloadInPlace);
 
   onMount(() => {
-    void Promise.all([loadHomeWidgets(), loadFeedsAndTags()]).finally(() => {
-      metaLoaded = true;
-    });
+    void loadHomeWidgets();
+    void loadFeedsAndTags({ force: false });
     const unsub = refresh.onRefreshComplete(reloadInPlace);
     const onKeyDown = (e: KeyboardEvent) => {
       handleListKeyDown(e, {

@@ -21,7 +21,7 @@ use crate::{
         http_auth::RequestSecurityContext,
     },
     db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
-    domain::{CollectionRole, ConsumptionStatus, ItemSortField},
+    domain::{ConsumptionStatus, ItemSortField},
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
 };
 
@@ -112,7 +112,7 @@ pub(in crate::api) async fn home_get(
         want_to_read_page_res,
         unread_total_res,
         recent_diary_res,
-        collections_res,
+        want_counts_res,
     ) = tokio::join!(
         catalog_repo.list_collection_generators(true),
         service.list_in_progress(Some(6)),
@@ -123,14 +123,14 @@ pub(in crate::api) async fn home_get(
             limit: 8,
             ..crate::db::DiaryQuery::default()
         }),
-        catalog_repo.list_collections(true, false),
+        catalog_repo.count_want_collection_members(),
     );
     let mut active_generators = active_generators_res?;
     let in_progress_all = in_progress_res?;
     let want_to_read_page = want_to_read_page_res?;
     let unread_total = unread_total_res?;
     let mut recent_diary = recent_diary_res?;
-    let collections = collections_res?;
+    let want_counts = want_counts_res?;
 
     let mut in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
     let in_progress_ids: HashSet<String> =
@@ -142,14 +142,12 @@ pub(in crate::api) async fn home_get(
         .take(6)
         .collect();
 
-    let wtr_total = collections
+    let wtr_total =
+        want_counts.get(WANT_TO_READ_COLLECTION_ID).copied().unwrap_or(want_to_read_items.len());
+    let other_want_total: usize = want_counts
         .iter()
-        .find(|c| c.id == WANT_TO_READ_COLLECTION_ID)
-        .map_or(want_to_read_items.len(), |c| c.member_count);
-    let other_want_total: usize = collections
-        .iter()
-        .filter(|c| c.role == CollectionRole::Want && c.id != WANT_TO_READ_COLLECTION_ID)
-        .map(|c| c.member_count)
+        .filter(|(id, _)| id.as_str() != WANT_TO_READ_COLLECTION_ID)
+        .map(|(_, count)| *count)
         .sum();
 
     let mut hydration = ViewHydrationInput::default();

@@ -14,6 +14,10 @@ use url::Url;
 use super::{
     ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind, FeedType, ItemRepo,
     SyncRepo, WriteLock, WriteTx, entries_core,
+    group_state_cte::{
+        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_NOT_PROP_DISMISSED_BASE_ENTRY_SQL,
+        CTE_NOT_REBROADCAST_SHADOWED_BASE_ENTRY_SQL, GroupStateCteSet,
+    },
     query_util::{exec_chunked_with_size, fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
 };
 use crate::{
@@ -126,40 +130,58 @@ const FEED_SELECT_STATS_PREFIX: &str = feed_select_sql!(
 );
 
 pub(super) fn build_feed_select_with_stats_sql(
+    leading_ctes: Option<&str>,
     stats_from: &str,
     stats_extra_where: &str,
     outer_tail: &str,
 ) -> String {
     let live_item_sql = entries_core::IS_LIVE_ITEM_SQL;
-    let group_consumed_sql = entries_core::IS_GROUP_CONSUMED_SQL_I;
-    let group_dismissed_sql = entries_core::IS_GROUP_DISMISSED_SQL_I;
-    let rebroadcast_shadowed_sql = entries_core::IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I;
+    let group_ctes = GroupStateCteSet::empty()
+        .with_dismissed()
+        .with_consumed()
+        .with_rebroadcast_shadow()
+        .render_ctes();
+    let with_prefix = leading_ctes.map_or_else(
+        || format!("WITH {group_ctes}\n"),
+        |extra| format!("WITH {extra},\n{group_ctes}\n"),
+    );
+    // `LIMIT -1` prevents SQLite from flattening `base` into the outer `GROUP BY`, turning `base`
+    // into a streaming co-routine so `is_consumed` (`consumption_log` + `_prop_c`) is evaluated
+    // once per row rather than twice (once for `unread_count` and once for `consumed_count`).
     format!(
-        "{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
-    SELECT ce.collection_id,
+        "{with_prefix}{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
+    SELECT base.collection_id,
            SUM(CASE
-               WHEN es.inbox_state = 'unread'
-                AND NOT {group_dismissed_sql}
-                AND NOT {group_consumed_sql}
-                AND NOT {rebroadcast_shadowed_sql}
+               WHEN base.inbox_state = 'unread'
+                AND base.is_consumed = 0
+                AND {CTE_NOT_PROP_DISMISSED_BASE_ENTRY_SQL}
+                AND {CTE_NOT_REBROADCAST_SHADOWED_BASE_ENTRY_SQL}
                THEN 1 ELSE 0
            END) AS unread_count,
-           SUM(CASE
-               WHEN {group_consumed_sql}
-               THEN 1 ELSE 0
-           END) AS consumed_count,
+           SUM(base.is_consumed) AS consumed_count,
            COUNT(*) AS entry_count,
-           MAX(COALESCE(
-               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
-               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
-           )) AS latest_entry_at
-    {stats_from}
-    JOIN entries i ON i.id = ce.entry_id
-    LEFT JOIN entry_state es ON es.entry_id = i.id
-    LEFT JOIN entry_content ec ON ec.entry_id = i.id
-    WHERE i.merged_into_id IS NULL
-      AND {live_item_sql}{stats_extra_where}
-    GROUP BY ce.collection_id
+           MAX(base.effective_ts) AS latest_entry_at
+    FROM (
+        SELECT ce.collection_id,
+               i.id AS entry_id,
+               es.inbox_state,
+               CASE
+                   WHEN {CTE_IS_GROUP_CONSUMED_I_SQL}
+                   THEN 1 ELSE 0
+               END AS is_consumed,
+               COALESCE(
+                   strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
+                   strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
+               ) AS effective_ts
+        {stats_from}
+        JOIN entries i ON i.id = ce.entry_id
+        LEFT JOIN entry_state es ON es.entry_id = i.id
+        LEFT JOIN entry_content ec ON ec.entry_id = i.id
+        WHERE i.merged_into_id IS NULL
+          AND {live_item_sql}{stats_extra_where}
+        LIMIT -1
+    ) base
+    GROUP BY base.collection_id
 ) stats ON stats.collection_id = fs.collection_id
 {outer_tail}"
     )
@@ -167,14 +189,16 @@ pub(super) fn build_feed_select_with_stats_sql(
 
 static FEED_SELECT_BY_ID_SQL: LazyLock<String> = LazyLock::new(|| {
     build_feed_select_with_stats_sql(
+        None,
         "FROM collection_entries ce",
-        "\n      AND ce.collection_id = ?",
-        "WHERE fs.collection_id = ?",
+        "\n      AND ce.collection_id = ?1",
+        "WHERE fs.collection_id = ?1",
     )
 });
 
 static FEED_SELECT_ALL_SQL: LazyLock<String> = LazyLock::new(|| {
     build_feed_select_with_stats_sql(
+        None,
         "FROM feed_sources fs_s
     JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
         "",
@@ -1017,7 +1041,6 @@ impl<'a> FeedRepo<'a> {
                 FEED_SELECT_BY_ID_SQL.as_str(),
             ))
             .bind(&existing_id)
-            .bind(&existing_id)
             .fetch_optional(tx.conn())
             .await?;
             return Ok(raw.map(Feed::try_from).transpose()?);
@@ -1100,7 +1123,6 @@ impl<'a> FeedRepo<'a> {
     pub async fn get(&self, id: &str) -> Result<Option<Feed>> {
         let raw =
             sqlx::query_as::<_, RawFeedRow>(sqlx::AssertSqlSafe(FEED_SELECT_BY_ID_SQL.as_str()))
-                .bind(id)
                 .bind(id)
                 .fetch_optional(self.pool)
                 .await?;

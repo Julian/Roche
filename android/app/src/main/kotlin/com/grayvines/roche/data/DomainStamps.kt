@@ -144,6 +144,134 @@ internal data class CachedBoardsBase(
     val projected: ProjectedBoardsSnapshot,
 )
 
+internal data class PrewarmedHomeSnapshot(
+    val homeStamp: HomeStamp,
+    val epWarmupRevision: Long,
+    val hadWarmEpCache: Boolean,
+    val data: HomeDomainData,
+    val archiveStamp: ArchiveRevisionStamp,
+)
+
+internal data class PrewarmedShellUnreadSnapshot(
+    val shellStamp: ShellStamp,
+    val snapshot: ShellUnreadSnapshot,
+)
+
+internal class ColdStartPrewarmCache {
+    private val lock = Any()
+    private var homePrewarm: PrewarmedHomeSnapshot? = null
+    private var shellPrewarm: PrewarmedShellUnreadSnapshot? = null
+    private var liveHomeCommitted = false
+    private var liveShellCommitted = false
+
+    @Volatile
+    var latestHome: HomeDomainData? = null
+        private set
+
+    @Volatile
+    var latestShellUnreadSnapshot: ShellUnreadSnapshot? = null
+        private set
+
+    fun recordPrewarm(
+        loaded: HomeDomainLoadResult,
+        epRevBefore: Long,
+        epRevAfter: Long,
+        hadWarmEpCache: Boolean,
+    ) {
+        val repoStamp = loaded.repositoryStamp
+        val archiveStamp = repoStamp.toArchiveRevisionStamp()
+        val homeEligible = epRevBefore == epRevAfter && !loaded.needsOutOfTxEpRefresh
+        val shellSnapshot =
+            ShellUnreadSnapshot(
+                count = loaded.data.inboxUnreadCount,
+                archiveStamp = archiveStamp,
+            )
+        synchronized(lock) {
+            val prevHome = homePrewarm
+            val homeNotOlder = prevHome == null || archiveStamp.isAtLeast(prevHome.archiveStamp)
+            if (!liveHomeCommitted && homeEligible && homeNotOlder) {
+                homePrewarm =
+                    PrewarmedHomeSnapshot(
+                        homeStamp = repoStamp.toHomeStamp(),
+                        epWarmupRevision = epRevAfter,
+                        hadWarmEpCache = hadWarmEpCache,
+                        data = loaded.data,
+                        archiveStamp = archiveStamp,
+                    )
+                latestHome = loaded.data
+            }
+            val prevShell = shellPrewarm
+            val shellNotOlder =
+                prevShell == null || archiveStamp.isAtLeast(prevShell.snapshot.archiveStamp)
+            if (!liveShellCommitted && shellNotOlder) {
+                shellPrewarm =
+                    PrewarmedShellUnreadSnapshot(
+                        shellStamp = repoStamp.toShellStamp(),
+                        snapshot = shellSnapshot,
+                    )
+                latestShellUnreadSnapshot = shellSnapshot
+            }
+        }
+    }
+
+    /**
+     * One-shot consumption of a matching prewarmed Home snapshot. Always clears any stored prewarm
+     * entry (on hit or miss) so cold-start payloads are neither pinned in memory nor served stale.
+     */
+    fun consumeMatchingHome(
+        stamp: HomeStamp,
+        epWarmupRevision: Long,
+        hasWarmEpCacheNow: Boolean,
+        comparisonChanged: Boolean,
+    ): Pair<HomeDomainData, ArchiveRevisionStamp>? =
+        synchronized(lock) {
+            val cached = homePrewarm
+            homePrewarm = null
+            if (cached == null || comparisonChanged) return null
+            val epAligned =
+                cached.epWarmupRevision == epWarmupRevision &&
+                    (cached.hadWarmEpCache || !hasWarmEpCacheNow)
+            if (cached.homeStamp != stamp || !epAligned) return null
+            liveHomeCommitted = true
+            latestHome = cached.data
+            cached.data to cached.archiveStamp
+        }
+
+    fun commitLiveHome(data: HomeDomainData) {
+        synchronized(lock) {
+            liveHomeCommitted = true
+            homePrewarm = null
+            latestHome = data
+        }
+    }
+
+    /**
+     * One-shot consumption of a matching prewarmed Shell unread snapshot. Always clears any stored
+     * prewarm entry so stale counts are never retained or re-served.
+     */
+    fun consumeMatchingShell(
+        stamp: ShellStamp,
+        hasOptimisticIds: Boolean,
+    ): ShellUnreadSnapshot? =
+        synchronized(lock) {
+            val cached = shellPrewarm
+            shellPrewarm = null
+            if (cached == null || hasOptimisticIds) return null
+            if (cached.shellStamp != stamp) return null
+            liveShellCommitted = true
+            latestShellUnreadSnapshot = cached.snapshot
+            cached.snapshot
+        }
+
+    fun commitLiveShell(snapshot: ShellUnreadSnapshot) {
+        synchronized(lock) {
+            liveShellCommitted = true
+            shellPrewarm = null
+            latestShellUnreadSnapshot = snapshot
+        }
+    }
+}
+
 internal fun formatCatalogRevisionStamp(stamp: RepositoryStampRow): String =
     "${stamp.entriesStamp}|${stamp.identsStamp}|${stamp.specsStamp}|" +
         "${stamp.membersStamp}|${stamp.generatorsStamp}|${stamp.logsStamp}|${stamp.comparisonsStamp}"

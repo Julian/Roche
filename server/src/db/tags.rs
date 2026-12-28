@@ -12,9 +12,23 @@ use super::{
         IS_IN_ANY_WANT_QUEUE_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL,
         IS_LIVE_SIBLING_SQL, SIBLING_HIGHER_PRIORITY_SQL_I,
     },
+    group_state_cte::{
+        CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_DISMISSED_I_SQL, GroupStateCteSet,
+    },
 };
 
-const TAG_REBROADCAST_SHADOW_SQL: &str = " AND NOT EXISTS (
+/// Query execution strategy for tag unread counts:
+/// - `MaterializedCtes`: amortizes simulcast/rebroadcast link-graph propagation once across bulk
+///   `TagRepo::list` / `list_in_tx` reads and reuses `_reb_raw` / `_sim` for tag-scoped shadowing.
+/// - `Correlated`: avoids materializing full-DB CTEs during single-tag point lookups (`get`,
+///   `list_for_item`, and `WriteTx`-scoped `get_or_create_and_attach_in_tx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagQueryStrategy {
+    MaterializedCtes,
+    Correlated,
+}
+
+const TAG_REBROADCAST_SHADOW_CORRELATED_SQL: &str = " AND NOT EXISTS (
     SELECT 1
     FROM rebroadcast_links rl_sh
     JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id
@@ -29,8 +43,93 @@ const TAG_REBROADCAST_SHADOW_SQL: &str = " AND NOT EXISTS (
       )
 )";
 
-fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
-    let mut qb = QueryBuilder::new(
+const TAG_REBROADCAST_SHADOW_CTE_SQL: &str = " AND NOT EXISTS (
+    SELECT 1
+    FROM _reb_raw rl_sh
+    CROSS JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = rl_sh.reb
+    WHERE rl_sh.orig = i.id
+      AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
+      AND EXISTS (
+          SELECT 1 FROM collection_entries ce_rb_t
+          WHERE ce_rb_t.collection_id = e.id AND ce_rb_t.entry_id = rl_sh.reb
+      )
+)";
+
+fn push_tag_simulcast_shadow_sibling_predicates(qb: &mut QueryBuilder<Sqlite>) {
+    qb.push(SIBLING_HIGHER_PRIORITY_SQL_I)
+        .push(" AND ")
+        .push(IS_LIVE_SIBLING_SQL)
+        .push(
+            " AND EXISTS (
+                  SELECT 1 FROM collection_entries ce_sib_t
+                  WHERE ce_sib_t.collection_id = e.id AND ce_sib_t.entry_id = e_sib.id
+              )
+              AND (
+                  es_sib.inbox_state = 'unread'
+                  OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND (es_sib.read_at IS NULL OR ",
+        )
+        .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
+        .push("))))");
+}
+
+fn push_tag_simulcast_shadow_cte(qb: &mut QueryBuilder<Sqlite>) {
+    qb.push(
+        " AND NOT EXISTS (
+            SELECT 1
+            FROM _sim s_sh
+            CROSS JOIN entries e_sib ON e_sib.id = s_sh.b
+            LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+            LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+            WHERE s_sh.a = i.id
+              AND ",
+    );
+    push_tag_simulcast_shadow_sibling_predicates(qb);
+}
+
+fn push_tag_simulcast_shadow_correlated(qb: &mut QueryBuilder<Sqlite>) {
+    qb.push(" AND NOT (");
+    for arm in 0..2 {
+        if arm == 1 {
+            qb.push(" OR ");
+        }
+        if arm == 0 {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sa
+                    JOIN entries e_sib ON e_sib.id = el_sa.entry_b_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+                    WHERE el_sa.entry_a_id = i.id
+                      AND el_sa.status = 'linked'",
+            );
+        } else {
+            qb.push(
+                "EXISTS (
+                    SELECT 1
+                    FROM entry_links el_sb
+                    JOIN entries e_sib ON e_sib.id = el_sb.entry_a_id
+                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+                    WHERE el_sb.entry_b_id = i.id
+                      AND el_sb.status = 'linked'",
+            );
+        }
+        qb.push(" AND e_sib.merged_into_id IS NULL AND ");
+        push_tag_simulcast_shadow_sibling_predicates(qb);
+    }
+    qb.push(")");
+}
+
+fn build_tag_select_query(
+    strategy: TagQueryStrategy,
+    suffix: &'static str,
+) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::new("");
+    if strategy == TagQueryStrategy::MaterializedCtes {
+        GroupStateCteSet::empty().with_dismissed().with_consumed().push_with_clause(&mut qb);
+    }
+    qb.push(
         "SELECT e.id,
        e.title AS name,
        cs.color,
@@ -60,59 +159,28 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
             "
                   )
               )
-          )
-          AND NOT ",
-        )
-        .push(IS_GROUP_DISMISSED_SQL_I)
-        .push(" AND NOT ")
-        .push(IS_GROUP_CONSUMED_SQL_I)
-        .push(TAG_REBROADCAST_SHADOW_SQL)
-        .push(" AND NOT (");
-    for arm in 0..2 {
-        if arm == 1 {
-            qb.push(" OR ");
+          )",
+        );
+    match strategy {
+        TagQueryStrategy::MaterializedCtes => {
+            qb.push(" AND ")
+                .push(CTE_NOT_GROUP_DISMISSED_I_SQL)
+                .push(" AND ")
+                .push(CTE_NOT_GROUP_CONSUMED_I_SQL)
+                .push(TAG_REBROADCAST_SHADOW_CTE_SQL);
+            push_tag_simulcast_shadow_cte(&mut qb);
         }
-        if arm == 0 {
-            qb.push(
-                "EXISTS (
-                    SELECT 1
-                    FROM entry_links el_sa
-                    JOIN entries e_sib ON e_sib.id = el_sa.entry_b_id
-                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
-                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
-                    WHERE el_sa.entry_a_id = i.id
-                      AND el_sa.status = 'linked'",
-            );
-        } else {
-            qb.push(
-                "EXISTS (
-                    SELECT 1
-                    FROM entry_links el_sb
-                    JOIN entries e_sib ON e_sib.id = el_sb.entry_a_id
-                    LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
-                    LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
-                    WHERE el_sb.entry_b_id = i.id
-                      AND el_sb.status = 'linked'",
-            );
+        TagQueryStrategy::Correlated => {
+            qb.push(" AND NOT ")
+                .push(IS_GROUP_DISMISSED_SQL_I)
+                .push(" AND NOT ")
+                .push(IS_GROUP_CONSUMED_SQL_I)
+                .push(TAG_REBROADCAST_SHADOW_CORRELATED_SQL);
+            push_tag_simulcast_shadow_correlated(&mut qb);
         }
-        qb.push(" AND e_sib.merged_into_id IS NULL AND ")
-            .push(SIBLING_HIGHER_PRIORITY_SQL_I)
-            .push(" AND ")
-            .push(IS_LIVE_SIBLING_SQL)
-            .push(
-                " AND EXISTS (
-                      SELECT 1 FROM collection_entries ce_sib_t
-                      WHERE ce_sib_t.collection_id = e.id AND ce_sib_t.entry_id = e_sib.id
-                  )
-                  AND (
-                      es_sib.inbox_state = 'unread'
-                      OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND (es_sib.read_at IS NULL OR ",
-            )
-            .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
-            .push("))))");
     }
     qb.push(
-        ")) AS unread_count
+        ") AS unread_count
 FROM entries e
 JOIN collection_specs cs ON cs.collection_id = e.id ",
     );
@@ -143,9 +211,10 @@ impl<'a> TagRepo<'a> {
 
     pub async fn get(&self, id: &str) -> Result<Option<Tag>> {
         let mut qb = build_tag_select_query(
+            TagQueryStrategy::Correlated,
             "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ",
         );
-        qb.push_bind(id);
+        qb.push_bind(id.to_owned());
         Ok(qb.build_query_as::<Tag>().fetch_optional(self.pool).await?)
     }
 
@@ -155,11 +224,14 @@ impl<'a> TagRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {
-        let mut qb = build_tag_select_query(concat!(
-            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY ",
-            crate::db::sql_order_by_title!("e.title", "ASC"),
-            ", e.id ASC"
-        ));
+        let mut qb = build_tag_select_query(
+            TagQueryStrategy::MaterializedCtes,
+            concat!(
+                "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
+            ),
+        );
         Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
     }
 
@@ -237,9 +309,10 @@ impl<'a> TagRepo<'a> {
         Self::attach_in_tx(tx, item_id, &tag_id, now).await?;
 
         let mut qb = build_tag_select_query(
+            TagQueryStrategy::Correlated,
             "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL AND e.id = ",
         );
-        qb.push_bind(&tag_id);
+        qb.push_bind(tag_id.clone());
         let tag = qb.build_query_as::<Tag>().fetch_one(tx.conn()).await?;
         Ok(tag)
     }
@@ -339,13 +412,14 @@ impl<'a> TagRepo<'a> {
 
     pub async fn list_for_item(&self, item_id: &str) -> Result<Vec<Tag>> {
         let mut qb = build_tag_select_query(
+            TagQueryStrategy::Correlated,
             "WHERE cs.collection_role = 'tag'
        AND e.merged_into_id IS NULL
        AND EXISTS (
            SELECT 1 FROM collection_entries ce_item
            WHERE ce_item.collection_id = e.id AND ce_item.entry_id = ",
         );
-        qb.push_bind(item_id);
+        qb.push_bind(item_id.to_owned());
         qb.push(concat!(
             ") ORDER BY ",
             crate::db::sql_order_by_title!("e.title", "ASC"),

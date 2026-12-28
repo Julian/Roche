@@ -6,18 +6,23 @@ use sqlx::{QueryBuilder, Sqlite};
 
 use super::{
     HAS_AUDIO_SELF_SQL_I, HAS_LINKED_AUDIO_SQL_I, HAS_LINKED_PODCAST_SQL_I, IS_ANY_FEED_ITEM_SQL,
-    IS_FEED_INBOX_ITEM_SQL, IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I,
-    IS_GROUP_DISMISSED_SQL_E, IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I,
-    IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL,
-    IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E, IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I,
-    IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I, Item,
-    ItemContentProjection, ItemFilter, ItemPage, ItemRepo, SIBLING_HIGHER_PRIORITY_SQL_I,
+    IS_FEED_INBOX_ITEM_SQL, IS_GROUP_CONSUMED_SQL_I, IS_GROUP_DISMISSED_SQL_I,
+    IS_IN_ANY_WANT_QUEUE_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL,
+    IS_LIVE_SIBLING_SQL, IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I,
+    Item, ItemContentProjection, ItemFilter, ItemPage, ItemRepo, SIBLING_HIGHER_PRIORITY_SQL_I,
     SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
     item_select_query_builder, push_item_select_projection,
 };
 use crate::db::{
     DbResult as Result, IN_PROGRESS_MIN_PROGRESS, ItemSortField, ItemStatusFilter,
     READER_AUTO_READ_THRESHOLD, SortOrder,
+    group_state_cte::{
+        CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL, CTE_IS_GROUP_CONSUMED_I_SQL,
+        CTE_IS_GROUP_DISMISSED_I_SQL, CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL,
+        CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_DISMISSED_I_SQL, CTE_NOT_PROP_DISMISSED_I_SQL,
+        CTE_NOT_REBROADCAST_SHADOWED_I_SQL, GLOBAL_INBOX_UNREAD_CTES, GroupStateCteSet,
+        IN_PROGRESS_CANDIDATES_CTE_SQL,
+    },
 };
 #[cfg(test)]
 use crate::db::{InboxState, ItemStatus};
@@ -155,7 +160,6 @@ impl ItemRepo<'_> {
         Ok(self.list_filtered_page(filter).await?.items)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub async fn list_filtered_page(&self, filter: &ItemFilter) -> Result<ItemPage> {
         let per_page = filter.per_page.unwrap_or(50).clamp(1, 200);
         let page = filter.page.unwrap_or(1).max(1);
@@ -188,9 +192,7 @@ impl ItemRepo<'_> {
         // IDs first using only the joins needed by the active predicates, then hydrate correlated
         // subqueries (`fs_primary`, `entry_media`, `tag_names`, `json_each`, `entry_content`) only
         // for the returned page rows instead of every matching row in the inbox.
-        let needs_ec = filter.inbox_only != Some(true)
-            || filter.content_type.is_some()
-            || filter.has_audio.is_some();
+        let plan = ListFilteredPlan::for_filter(filter, fts_query.is_some());
 
         let mut read_tx =
             if fts_query.is_some() { Some(crate::db::begin_read(self.pool).await?) } else { None };
@@ -217,7 +219,6 @@ impl ItemRepo<'_> {
         } else {
             None
         };
-        let has_any_term_feeds = fts_any_meta_query.is_some();
 
         let search_ctx = ItemPageSearchContext {
             search_terms: &search_terms,
@@ -230,171 +231,13 @@ impl ItemRepo<'_> {
             any_feeds_json: any_feeds_json.as_deref(),
         };
 
-        let mut qb = build_list_filtered_page_header_qb(filter, &search_ctx, needs_ec);
-        qb.push(" WHERE i.merged_into_id IS NULL AND ");
-        if filter.inbox_only == Some(true) {
-            if filter.feed_id.is_some() {
-                qb.push(IS_ANY_FEED_ITEM_SQL);
-            } else {
-                qb.push(IS_FEED_INBOX_ITEM_SQL);
-            }
-        } else {
-            qb.push(IS_LIVE_ITEM_SQL);
-        }
-
-        // Collapse linked simulcast groups to their deterministic primary representative in Global
-        // Inbox (`inbox_only = true, feed_id = None, collection_id = None`) and global item lists
-        // (`feed_id = None, collection_id = None`), while keeping per-feed and explicit collection
-        // views unshadowed.
-        let apply_global_shadowing = filter.feed_id.is_none() && filter.collection_id.is_none();
-        if apply_global_shadowing {
-            push_simulcast_shadow_clause(&mut qb, filter, fts_query.is_some());
-        }
-
-        match filter.status {
-            Some(ItemStatusFilter::Unread) => {
-                if filter.inbox_only == Some(true) {
-                    qb.push(" AND es.inbox_state = 'unread'");
-                } else {
-                    qb.push(
-                        " AND (es.inbox_state = 'unread' OR (COALESCE(es.inbox_state, 'none') = 'none' AND (es.read_at IS NULL OR ",
-                    )
-                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-                    .push(")))");
-                }
-                qb.push(" AND NOT ")
-                    .push(IS_GROUP_DISMISSED_SQL_I)
-                    .push(" AND NOT ")
-                    .push(IS_GROUP_CONSUMED_SQL_I);
-                push_rebroadcast_shadow_clause(&mut qb, filter, fts_query.is_some());
-            }
-            Some(ItemStatusFilter::Finished) => {
-                qb.push(" AND ").push(IS_GROUP_CONSUMED_SQL_I);
-            }
-            Some(ItemStatusFilter::Dismissed) => {
-                if filter.inbox_only == Some(true) {
-                    qb.push(" AND ").push(IS_GROUP_DISMISSED_SQL_I);
-                } else {
-                    qb.push(" AND (")
-                        .push(IS_GROUP_DISMISSED_SQL_I)
-                        .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
-                        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-                        .push("))");
-                }
-                qb.push(" AND NOT ").push(IS_GROUP_CONSUMED_SQL_I);
-            }
-            Some(ItemStatusFilter::Archived) => {
-                if filter.inbox_only == Some(true) {
-                    qb.push(" AND ").push(IS_GROUP_DISMISSED_SQL_I);
-                } else {
-                    qb.push(" AND (")
-                        .push(IS_GROUP_DISMISSED_SQL_I)
-                        .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
-                        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-                        .push("))");
-                }
-            }
-            Some(ItemStatusFilter::All) | None => {}
-        }
-        if let Some(f) = &filter.feed_id {
-            qb.push(
-                " AND EXISTS (SELECT 1 FROM collection_entries ce_ff WHERE ce_ff.entry_id = i.id AND ce_ff.collection_id = ",
-            )
-            .push_bind(f)
-            .push(")");
-        }
-        if let Some(t) = &filter.tag_id {
-            qb.push(
-                " AND EXISTS (SELECT 1 FROM collection_entries ce_tf WHERE ce_tf.entry_id = i.id AND ce_tf.collection_id = ",
-            )
-            .push_bind(t)
-            .push(")");
-        }
-        if let Some(ct) = filter.content_type {
-            qb.push(" AND (")
-                .push(crate::db::entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL)
-                .push(" = ")
-                .push_bind(ct)
-                .push(" OR ")
-                .push(has_linked_content_type_sql_i(ct))
-                .push(")");
-        }
-        if let Some(podcast_only) = filter.podcast_only {
-            if podcast_only {
-                qb.push(" AND (i.kind = 'podcast_episode' OR ")
-                    .push(HAS_LINKED_PODCAST_SQL_I)
-                    .push(")");
-            } else {
-                qb.push(" AND i.kind != 'podcast_episode' AND NOT ").push(HAS_LINKED_PODCAST_SQL_I);
-            }
-        }
-        if let Some(has_audio) = filter.has_audio {
-            if has_audio {
-                qb.push(" AND (")
-                    .push(HAS_AUDIO_SELF_SQL_I)
-                    .push(" OR ")
-                    .push(HAS_LINKED_AUDIO_SQL_I)
-                    .push(")");
-            } else {
-                qb.push(" AND NOT (")
-                    .push(HAS_AUDIO_SELF_SQL_I)
-                    .push(" OR ")
-                    .push(HAS_LINKED_AUDIO_SQL_I)
-                    .push(")");
-            }
-        }
-        if filter.in_progress_only == Some(true) {
-            qb.push(" AND (")
-                .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
-                .push(") >= ")
-                .push_bind(IN_PROGRESS_MIN_PROGRESS)
-                .push(" AND (")
-                .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
-                .push(") < ")
-                .push_bind(READER_AUTO_READ_THRESHOLD);
-        }
-
-        if filter.in_progress_only == Some(true) && filter.sort.is_none() {
-            qb.push(
-                " ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at), strftime('%Y-%m-%dT%H:%M:%fZ', es.read_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.published_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)) DESC, i.id DESC",
-            );
-        } else if sort_by_relevance {
-            push_relevance_order_by(&mut qb, filter.order.unwrap_or_default(), has_any_term_feeds);
-        } else {
-            let sort_field = filter.sort.unwrap_or_default();
-            let sort_order = filter.order.unwrap_or_default();
-            if sort_field == ItemSortField::Title {
-                match sort_order {
-                    SortOrder::Asc => {
-                        qb.push(concat!(
-                            " ORDER BY ",
-                            crate::db::sql_order_by_title!("i.title", "ASC"),
-                            ", i.id ASC"
-                        ));
-                    }
-                    SortOrder::Desc => {
-                        qb.push(concat!(
-                            " ORDER BY ",
-                            crate::db::sql_order_by_title!("i.title", "DESC"),
-                            ", i.id DESC"
-                        ));
-                    }
-                }
-            } else {
-                let sort_col = item_sort_sql_expr(sort_field, filter.collection_id.is_some());
-                let sort_dir = sort_order_sql(sort_order);
-                qb.push(format_args!(" ORDER BY {sort_col} {sort_dir}, i.id DESC"));
-            }
-        }
-
-        qb.push(" LIMIT ")
-            .push_bind(i64::try_from(fetch_limit).unwrap_or(51))
-            .push(" OFFSET ")
-            .push_bind(i64::try_from(offset).unwrap_or(0))
-            .push(") page_inner) ");
-
-        push_item_select_projection(&mut qb, proj, "FROM page_ids p JOIN entries i ON i.id = p.id");
-        qb.push(" ORDER BY p.ord ASC");
+        let mut qb = build_list_filtered_page_qb(
+            "",
+            filter,
+            &search_ctx,
+            plan,
+            PageWindow { fetch_limit, offset, proj },
+        );
 
         let mut items = if let Some(mut tx) = read_tx {
             let rows = qb.build_query_as::<Item>().fetch_all(tx.conn()).await?;
@@ -409,29 +252,57 @@ impl ItemRepo<'_> {
     }
 
     pub async fn count_unread(&self) -> Result<i64> {
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT COUNT(*)
-             FROM entry_state es
-             JOIN entries e ON e.id = es.entry_id
-             WHERE e.merged_into_id IS NULL
-               AND es.inbox_state = 'unread' AND NOT ",
-        );
-        qb.push(IS_GROUP_DISMISSED_SQL_E)
-            .push(" AND NOT ")
-            .push(IS_GROUP_CONSUMED_SQL_E)
-            .push(" AND NOT ")
-            .push(IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E)
-            .push(" AND NOT ")
-            .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
-            .push(
-                " AND EXISTS (
-                    SELECT 1 FROM collection_entries ce_f
-                    JOIN feed_sources fs_f ON fs_f.collection_id = ce_f.collection_id
-                    WHERE ce_f.entry_id = e.id
-                      AND fs_f.show_in_inbox = 1
-                )",
-            );
+        let mut qb = build_count_unread_qb("");
         Ok(qb.build_query_scalar().fetch_one(self.pool).await?)
+    }
+
+    /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL + bindings built by
+    /// [`Self::list_filtered_page`] for non-search filters so query-plan tests cannot drift from
+    /// production code.
+    #[cfg(test)]
+    pub(crate) async fn explain_list_filtered_page(
+        &self,
+        filter: &ItemFilter,
+    ) -> Result<Vec<String>> {
+        let per_page = filter.per_page.unwrap_or(50).clamp(1, 200);
+        let page = filter.page.unwrap_or(1).max(1);
+        let offset = page.saturating_sub(1).saturating_mul(per_page);
+        let fetch_limit = per_page.saturating_add(1);
+        let proj = if filter.include_content == Some(false) {
+            ItemContentProjection::MetadataOnly
+        } else {
+            ItemContentProjection::List
+        };
+        let empty_matched = crate::db::search_sql::MatchedCollectionIds::default();
+        let search_ctx = ItemPageSearchContext {
+            search_terms: &[],
+            fts_query: None,
+            fts_meta_query: None,
+            fts_any_meta_query: None,
+            matched_feeds: &empty_matched,
+            matched_tags: &empty_matched,
+            all_feeds_json: None,
+            any_feeds_json: None,
+        };
+        let plan = ListFilteredPlan::for_filter(filter, false);
+        let mut qb = build_list_filtered_page_qb(
+            "EXPLAIN QUERY PLAN ",
+            filter,
+            &search_ctx,
+            plan,
+            PageWindow { fetch_limit, offset, proj },
+        );
+        let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
+    }
+
+    /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL built by
+    /// [`Self::count_unread`].
+    #[cfg(test)]
+    pub(crate) async fn explain_count_unread(&self) -> Result<Vec<String>> {
+        let mut qb = build_count_unread_qb("EXPLAIN QUERY PLAN ");
+        let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
     /// Returns up to `limit` most recent unread `article` items in `feed_id` along with their
@@ -523,29 +394,444 @@ struct ItemPageSearchContext<'a> {
     any_feeds_json: Option<&'a str>,
 }
 
-fn build_list_filtered_page_header_qb(
+#[derive(Debug, Clone, Copy)]
+struct PageWindow {
+    fetch_limit: usize,
+    offset: usize,
+    proj: ItemContentProjection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageIdsDriver {
+    /// Full-text search candidates (`search_candidates sc JOIN entries i`).
+    SearchCandidates,
+    /// Partial-progress candidates (`_in_progress_candidates ip CROSS JOIN entries i`).
+    InProgressCandidates,
+    /// Global Inbox Unread streaming straight from `idx_entry_state_inbox_sort` with ZERO
+    /// `entries` join inside `page_ids` (only valid when no `i.*` / `ec.*` predicates apply).
+    GlobalInboxUnreadIndexOnly,
+    /// Global Inbox Unread driving from `entry_state es CROSS JOIN entries i` (used when `i.*` /
+    /// `ec.*` filters or non-default sort/order are active).
+    GlobalInboxUnreadWithEntries { use_entry_state_sort_order: bool },
+    /// General `entries i LEFT JOIN entry_state es` scan (with optional link-driven CTEs).
+    EntriesScan,
+}
+
+impl PageIdsDriver {
+    const fn drives_from_global_inbox_unread_es(self) -> bool {
+        matches!(self, Self::GlobalInboxUnreadIndexOnly | Self::GlobalInboxUnreadWithEntries { .. })
+    }
+
+    const fn uses_entry_state_sort_order(self) -> bool {
+        matches!(
+            self,
+            Self::GlobalInboxUnreadIndexOnly
+                | Self::GlobalInboxUnreadWithEntries { use_entry_state_sort_order: true }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ListFilteredPlan {
+    driver: PageIdsDriver,
+    group_ctes: GroupStateCteSet,
+    needs_ec: bool,
+}
+
+impl ListFilteredPlan {
+    fn for_filter(filter: &ItemFilter, has_search: bool) -> Self {
+        // Exhaustively destructure `ItemFilter` so adding any future filter field referencing
+        // `i.*` or `ec.*` forces a compile-time review of `GlobalInboxUnreadIndexOnly` eligibility.
+        let ItemFilter {
+            status,
+            feed_id,
+            tag_id,
+            collection_id,
+            inbox_only,
+            in_progress_only,
+            content_type,
+            has_audio,
+            podcast_only,
+            include_content: _,
+            search: _,
+            sort,
+            order,
+            page: _,
+            per_page: _,
+        } = filter;
+
+        let needs_ec = *inbox_only != Some(true) || content_type.is_some() || has_audio.is_some();
+        if has_search {
+            return Self {
+                driver: PageIdsDriver::SearchCandidates,
+                group_ctes: GroupStateCteSet::empty(),
+                needs_ec,
+            };
+        }
+        if *in_progress_only == Some(true) {
+            return Self {
+                driver: PageIdsDriver::InProgressCandidates,
+                group_ctes: GroupStateCteSet::empty(),
+                needs_ec,
+            };
+        }
+        if collection_id.is_some() {
+            return Self {
+                driver: PageIdsDriver::EntriesScan,
+                group_ctes: GroupStateCteSet::empty(),
+                needs_ec,
+            };
+        }
+
+        let has_orthogonal = tag_id.is_some();
+        let apply_global_shadowing = feed_id.is_none();
+        let mut group_ctes = GroupStateCteSet::empty();
+        match status {
+            Some(ItemStatusFilter::Unread) => {
+                group_ctes = group_ctes.with_dismissed().with_consumed();
+                if !has_orthogonal {
+                    group_ctes = group_ctes.with_rebroadcast_shadow();
+                }
+            }
+            Some(ItemStatusFilter::Finished) => {
+                group_ctes = group_ctes.with_consumed();
+            }
+            Some(ItemStatusFilter::Dismissed) => {
+                group_ctes = group_ctes.with_dismissed().with_consumed();
+            }
+            Some(ItemStatusFilter::Archived) => {
+                group_ctes = group_ctes.with_dismissed();
+            }
+            Some(ItemStatusFilter::All) | None => {}
+        }
+        if apply_global_shadowing && *inbox_only == Some(true) && !has_orthogonal {
+            group_ctes = group_ctes.with_global_inbox_shadow();
+        }
+
+        let drive_from_unread_es = *inbox_only == Some(true)
+            && feed_id.is_none()
+            && tag_id.is_none()
+            && matches!(status, Some(ItemStatusFilter::Unread));
+        let driver = if drive_from_unread_es {
+            let use_entry_state_sort_order = sort.unwrap_or_default() == ItemSortField::PublishedAt
+                && order.unwrap_or_default() == SortOrder::Desc;
+            let has_entry_or_content_predicates =
+                needs_ec || content_type.is_some() || has_audio.is_some() || podcast_only.is_some();
+            if use_entry_state_sort_order && !has_entry_or_content_predicates {
+                PageIdsDriver::GlobalInboxUnreadIndexOnly
+            } else {
+                PageIdsDriver::GlobalInboxUnreadWithEntries { use_entry_state_sort_order }
+            }
+        } else {
+            PageIdsDriver::EntriesScan
+        };
+
+        Self { driver, group_ctes, needs_ec }
+    }
+}
+
+fn build_count_unread_qb(prefix: &str) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    GLOBAL_INBOX_UNREAD_CTES.push_with_clause(&mut qb);
+    qb.push(
+        "SELECT COUNT(*)
+         FROM entry_state es
+         WHERE ",
+    )
+    .push(CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL);
+    qb
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_list_filtered_page_qb(
+    prefix: &str,
     filter: &ItemFilter,
     ctx: &ItemPageSearchContext<'_>,
-    needs_ec: bool,
+    plan: ListFilteredPlan,
+    window: PageWindow,
 ) -> QueryBuilder<Sqlite> {
     let sort_by_relevance = ctx.fts_meta_query.is_some();
-    let mut qb = QueryBuilder::<Sqlite>::new("WITH ");
-    if let Some(fts_match) = ctx.fts_query {
-        super::fts::append_search_candidates_cte(
-            &mut qb,
-            fts_match,
-            ctx.search_terms,
-            ctx.matched_feeds,
-            ctx.matched_tags,
+    let has_any_term_feeds = ctx.fts_any_meta_query.is_some();
+    let has_search = ctx.fts_query.is_some();
+
+    let mut qb = build_list_filtered_page_header_qb(prefix, filter, ctx, plan);
+    if plan.driver.drives_from_global_inbox_unread_es() {
+        // Driving from `entry_state es` via `idx_entry_state_inbox_sort`: keep
+        // `es.inbox_state = 'unread'` as a pure leading equality predicate and evaluate all
+        // Bloom-filtered CTE exclusions against `es.entry_id` before any `entries` lookup.
+        qb.push(" WHERE ").push(CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL);
+    } else {
+        qb.push(" WHERE i.merged_into_id IS NULL AND ");
+        if filter.inbox_only == Some(true) {
+            if filter.feed_id.is_some() {
+                qb.push(IS_ANY_FEED_ITEM_SQL);
+            } else {
+                qb.push(IS_FEED_INBOX_ITEM_SQL);
+            }
+        } else {
+            qb.push(IS_LIVE_ITEM_SQL);
+        }
+
+        // Collapse linked simulcast groups to their deterministic primary representative in
+        // Global Inbox (`inbox_only = true, feed_id = None, collection_id = None`) and global
+        // item lists (`feed_id = None, collection_id = None`), while keeping per-feed and
+        // explicit collection views unshadowed.
+        let apply_global_shadowing = filter.feed_id.is_none() && filter.collection_id.is_none();
+        if apply_global_shadowing {
+            if plan.group_ctes.has_global_inbox_shadow() {
+                qb.push(" AND ").push(CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL);
+            } else {
+                push_simulcast_shadow_clause(
+                    &mut qb,
+                    filter,
+                    has_search,
+                    plan.group_ctes.has_dismissed(),
+                );
+            }
+        }
+
+        push_status_filter_clause(&mut qb, filter, has_search, plan.group_ctes);
+    }
+    if let Some(f) = &filter.feed_id {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM collection_entries ce_ff WHERE ce_ff.entry_id = i.id AND ce_ff.collection_id = ",
+        )
+        .push_bind(f.clone())
+        .push(")");
+    }
+    if let Some(t) = &filter.tag_id {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM collection_entries ce_tf WHERE ce_tf.entry_id = i.id AND ce_tf.collection_id = ",
+        )
+        .push_bind(t.clone())
+        .push(")");
+    }
+    if let Some(ct) = filter.content_type {
+        qb.push(" AND (")
+            .push(crate::db::entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL)
+            .push(" = ")
+            .push_bind(ct)
+            .push(" OR ")
+            .push(has_linked_content_type_sql_i(ct))
+            .push(")");
+    }
+    if let Some(podcast_only) = filter.podcast_only {
+        if podcast_only {
+            qb.push(" AND (i.kind = 'podcast_episode' OR ")
+                .push(HAS_LINKED_PODCAST_SQL_I)
+                .push(")");
+        } else {
+            qb.push(" AND i.kind != 'podcast_episode' AND NOT ").push(HAS_LINKED_PODCAST_SQL_I);
+        }
+    }
+    if let Some(has_audio) = filter.has_audio {
+        if has_audio {
+            qb.push(" AND (")
+                .push(HAS_AUDIO_SELF_SQL_I)
+                .push(" OR ")
+                .push(HAS_LINKED_AUDIO_SQL_I)
+                .push(")");
+        } else {
+            qb.push(" AND NOT (")
+                .push(HAS_AUDIO_SELF_SQL_I)
+                .push(" OR ")
+                .push(HAS_LINKED_AUDIO_SQL_I)
+                .push(")");
+        }
+    }
+    if filter.in_progress_only == Some(true) {
+        qb.push(" AND (")
+            .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
+            .push(") >= ")
+            .push_bind(IN_PROGRESS_MIN_PROGRESS)
+            .push(" AND (")
+            .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
+            .push(") < ")
+            .push_bind(READER_AUTO_READ_THRESHOLD);
+    }
+
+    if plan.driver.uses_entry_state_sort_order() {
+        qb.push(" ORDER BY es.sort_ts DESC, es.entry_id DESC");
+    } else if filter.in_progress_only == Some(true) && filter.sort.is_none() {
+        qb.push(
+            " ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at), strftime('%Y-%m-%dT%H:%M:%fZ', es.read_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.published_at), strftime('%Y-%m-%dT%H:%M:%fZ', i.created_at)) DESC, i.id DESC",
         );
-        qb.push(", ");
+    } else if sort_by_relevance {
+        push_relevance_order_by(&mut qb, filter.order.unwrap_or_default(), has_any_term_feeds);
+    } else {
+        let sort_field = filter.sort.unwrap_or_default();
+        let sort_order = filter.order.unwrap_or_default();
+        if sort_field == ItemSortField::Title {
+            match sort_order {
+                SortOrder::Asc => {
+                    qb.push(concat!(
+                        " ORDER BY ",
+                        crate::db::sql_order_by_title!("i.title", "ASC"),
+                        ", i.id ASC"
+                    ));
+                }
+                SortOrder::Desc => {
+                    qb.push(concat!(
+                        " ORDER BY ",
+                        crate::db::sql_order_by_title!("i.title", "DESC"),
+                        ", i.id DESC"
+                    ));
+                }
+            }
+        } else {
+            let sort_col = item_sort_sql_expr(sort_field, filter.collection_id.is_some());
+            let sort_dir = sort_order_sql(sort_order);
+            qb.push(format_args!(" ORDER BY {sort_col} {sort_dir}, i.id DESC"));
+        }
+    }
+
+    qb.push(" LIMIT ")
+        .push_bind(i64::try_from(window.fetch_limit).unwrap_or(51))
+        .push(" OFFSET ")
+        .push_bind(i64::try_from(window.offset).unwrap_or(0))
+        .push(") page_inner) ");
+
+    push_item_select_projection(
+        &mut qb,
+        window.proj,
+        "FROM page_ids p CROSS JOIN entries i ON i.id = p.id",
+    );
+    qb.push(" ORDER BY p.ord ASC");
+    qb
+}
+
+fn push_status_filter_clause(
+    qb: &mut QueryBuilder<Sqlite>,
+    filter: &ItemFilter,
+    has_search: bool,
+    group_ctes: GroupStateCteSet,
+) {
+    match filter.status {
+        Some(ItemStatusFilter::Unread) => {
+            if filter.inbox_only == Some(true) {
+                qb.push(" AND es.inbox_state = 'unread'");
+                if group_ctes.has_dismissed() {
+                    qb.push(" AND ").push(CTE_NOT_PROP_DISMISSED_I_SQL);
+                } else {
+                    qb.push(" AND NOT ").push(IS_GROUP_DISMISSED_SQL_I);
+                }
+            } else {
+                qb.push(
+                    " AND (es.inbox_state = 'unread' OR (COALESCE(es.inbox_state, 'none') = 'none' AND (es.read_at IS NULL OR ",
+                )
+                .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                .push(")))");
+                if group_ctes.has_dismissed() {
+                    qb.push(" AND ").push(CTE_NOT_GROUP_DISMISSED_I_SQL);
+                } else {
+                    qb.push(" AND NOT ").push(IS_GROUP_DISMISSED_SQL_I);
+                }
+            }
+            if group_ctes.has_consumed() {
+                qb.push(" AND ").push(CTE_NOT_GROUP_CONSUMED_I_SQL);
+            } else {
+                qb.push(" AND NOT ").push(IS_GROUP_CONSUMED_SQL_I);
+            }
+            if group_ctes.has_rebroadcast_shadow() {
+                qb.push(" AND ").push(CTE_NOT_REBROADCAST_SHADOWED_I_SQL);
+            } else {
+                push_rebroadcast_shadow_clause(qb, filter, has_search);
+            }
+        }
+        Some(ItemStatusFilter::Finished) => {
+            if group_ctes.has_consumed() {
+                qb.push(" AND ").push(CTE_IS_GROUP_CONSUMED_I_SQL);
+            } else {
+                qb.push(" AND ").push(IS_GROUP_CONSUMED_SQL_I);
+            }
+        }
+        Some(ItemStatusFilter::Dismissed) => {
+            let group_dismissed_sql = if group_ctes.has_dismissed() {
+                CTE_IS_GROUP_DISMISSED_I_SQL
+            } else {
+                IS_GROUP_DISMISSED_SQL_I
+            };
+            if filter.inbox_only == Some(true) {
+                qb.push(" AND ").push(group_dismissed_sql);
+            } else {
+                qb.push(" AND (")
+                    .push(group_dismissed_sql)
+                    .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                    .push("))");
+            }
+            if group_ctes.has_consumed() {
+                qb.push(" AND ").push(CTE_NOT_GROUP_CONSUMED_I_SQL);
+            } else {
+                qb.push(" AND NOT ").push(IS_GROUP_CONSUMED_SQL_I);
+            }
+        }
+        Some(ItemStatusFilter::Archived) => {
+            let group_dismissed_sql = if group_ctes.has_dismissed() {
+                CTE_IS_GROUP_DISMISSED_I_SQL
+            } else {
+                IS_GROUP_DISMISSED_SQL_I
+            };
+            if filter.inbox_only == Some(true) {
+                qb.push(" AND ").push(group_dismissed_sql);
+            } else {
+                qb.push(" AND (")
+                    .push(group_dismissed_sql)
+                    .push(" OR (COALESCE(es.inbox_state, 'none') = 'none' AND es.read_at IS NOT NULL AND NOT ")
+                    .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+                    .push("))");
+            }
+        }
+        Some(ItemStatusFilter::All) | None => {}
+    }
+}
+
+fn build_list_filtered_page_header_qb(
+    prefix: &str,
+    filter: &ItemFilter,
+    ctx: &ItemPageSearchContext<'_>,
+    plan: ListFilteredPlan,
+) -> QueryBuilder<Sqlite> {
+    let sort_by_relevance = ctx.fts_meta_query.is_some();
+    let mut qb = QueryBuilder::<Sqlite>::new(prefix);
+    qb.push("WITH ");
+    match plan.driver {
+        PageIdsDriver::SearchCandidates => {
+            if let Some(fts_match) = ctx.fts_query {
+                super::fts::append_search_candidates_cte(
+                    &mut qb,
+                    fts_match,
+                    ctx.search_terms,
+                    ctx.matched_feeds,
+                    ctx.matched_tags,
+                );
+                qb.push(", ");
+            }
+        }
+        PageIdsDriver::InProgressCandidates => {
+            qb.push(IN_PROGRESS_CANDIDATES_CTE_SQL);
+            qb.push(",\n");
+        }
+        PageIdsDriver::GlobalInboxUnreadIndexOnly
+        | PageIdsDriver::GlobalInboxUnreadWithEntries { .. }
+        | PageIdsDriver::EntriesScan => {
+            if !plan.group_ctes.is_empty() {
+                plan.group_ctes.push_ctes(&mut qb);
+                qb.push(",\n");
+            }
+        }
     }
     qb.push(
         "page_ids(id, ord) AS MATERIALIZED (
              SELECT page_inner.id, ROW_NUMBER() OVER () AS ord
              FROM (
-                 SELECT i.id",
+                 SELECT ",
     );
+    if plan.driver == PageIdsDriver::GlobalInboxUnreadIndexOnly {
+        qb.push("es.entry_id AS id");
+    } else {
+        qb.push("i.id");
+    }
     if sort_by_relevance {
         if let Some(all_json) = ctx.all_feeds_json {
             qb.push(", ");
@@ -560,26 +846,54 @@ fn build_list_filtered_page_header_qb(
             qb.push(" AS in_any_term_feeds");
         }
     }
-    if ctx.fts_query.is_some() {
-        qb.push(
-            " FROM search_candidates sc
-              JOIN entries i ON i.rowid = sc.rowid
-              LEFT JOIN entry_state es ON es.entry_id = i.id",
-        );
-    } else {
-        qb.push(
-            " FROM entries i
-              LEFT JOIN entry_state es ON es.entry_id = i.id",
-        );
+    match plan.driver {
+        PageIdsDriver::SearchCandidates => {
+            qb.push(
+                " FROM search_candidates sc
+                  JOIN entries i ON i.rowid = sc.rowid
+                  LEFT JOIN entry_state es ON es.entry_id = i.id",
+            );
+        }
+        PageIdsDriver::InProgressCandidates => {
+            qb.push(
+                " FROM _in_progress_candidates ip
+                  CROSS JOIN entries i ON i.id = ip.id
+                  LEFT JOIN entry_state es ON es.entry_id = i.id",
+            );
+        }
+        PageIdsDriver::GlobalInboxUnreadIndexOnly => {
+            qb.push(" FROM entry_state es");
+        }
+        PageIdsDriver::GlobalInboxUnreadWithEntries { .. } => {
+            qb.push(
+                " FROM entry_state es
+                  CROSS JOIN entries i ON i.id = es.entry_id",
+            );
+        }
+        PageIdsDriver::EntriesScan => {
+            qb.push(
+                " FROM entries i
+                  LEFT JOIN entry_state es ON es.entry_id = i.id",
+            );
+        }
     }
     if let Some(col_id) = &filter.collection_id {
         qb.push(" JOIN collection_entries ce_cf ON ce_cf.collection_id = ")
             .push_bind(col_id.clone())
             .push(" AND ce_cf.entry_id = i.id");
     }
-    if needs_ec {
+    if plan.needs_ec {
         qb.push(" LEFT JOIN entry_content ec ON ec.entry_id = i.id");
     }
+    push_fts_relevance_joins(&mut qb, ctx, sort_by_relevance);
+    qb
+}
+
+fn push_fts_relevance_joins(
+    qb: &mut QueryBuilder<Sqlite>,
+    ctx: &ItemPageSearchContext<'_>,
+    sort_by_relevance: bool,
+) {
     if sort_by_relevance && let Some(fts_match) = ctx.fts_query {
         qb.push(
             " LEFT JOIN (SELECT rowid AS fts_rowid, bm25(entries_fts, 10.0, 5.0, 2.0, 1.0) AS fts_rank FROM entries_fts WHERE entries_fts MATCH ",
@@ -597,7 +911,6 @@ fn build_list_filtered_page_header_qb(
             .push_bind(any_meta_match.to_owned())
             .push(") fts_any_meta ON fts_any_meta.fts_rowid = i.rowid");
     }
-    qb
 }
 
 fn push_relevance_order_by(
@@ -747,6 +1060,7 @@ fn push_simulcast_shadow_clause(
     qb: &mut QueryBuilder<Sqlite>,
     filter: &ItemFilter,
     has_search: bool,
+    has_dismissed_cte: bool,
 ) {
     let has_orthogonal =
         has_search || filter.tag_id.is_some() || filter.in_progress_only == Some(true);
@@ -807,8 +1121,13 @@ fn push_simulcast_shadow_clause(
                     .push(")))");
                 }
                 Some(ItemStatusFilter::Dismissed | ItemStatusFilter::Archived) => {
+                    let group_dismissed_sql = if has_dismissed_cte {
+                        CTE_IS_GROUP_DISMISSED_I_SQL
+                    } else {
+                        IS_GROUP_DISMISSED_SQL_I
+                    };
                     qb.push(" AND (es_sib.inbox_state = 'dismissed' OR ")
-                        .push(IS_GROUP_DISMISSED_SQL_I)
+                        .push(group_dismissed_sql)
                         .push(" OR (COALESCE(es_sib.inbox_state, 'none') = 'none' AND es_sib.read_at IS NOT NULL AND NOT ")
                         .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
                         .push("))");

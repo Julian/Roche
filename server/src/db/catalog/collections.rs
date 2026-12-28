@@ -229,6 +229,28 @@ impl CatalogRepo<'_> {
         Ok(out)
     }
 
+    /// Returns live member counts keyed by `collection_id` for every non-merged `want`
+    /// collection (`collection_specs.collection_role = 'want'`).
+    ///
+    /// `Want` collections always use `ListStatusFilter::All` (`default_list_status_filter`), so
+    /// this lightweight aggregate avoids scanning all manual/dynamic lists and comparisons when
+    /// only Want queue totals are needed (e.g. Home view).
+    pub async fn count_want_collection_members(&self) -> DbResult<HashMap<String, usize>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT cs.collection_id, COUNT(m.id)
+             FROM collection_specs cs
+             JOIN entries e ON e.id = cs.collection_id
+             LEFT JOIN collection_entries ce ON ce.collection_id = cs.collection_id
+             LEFT JOIN entries m ON m.id = ce.entry_id AND m.merged_into_id IS NULL
+             WHERE cs.collection_role = 'want'
+               AND e.merged_into_id IS NULL
+             GROUP BY cs.collection_id",
+        )
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(cid, cnt)| (cid, usize::try_from(cnt).unwrap_or(0))).collect())
+    }
+
     pub async fn create_manual_collection(
         &self,
         title: &str,

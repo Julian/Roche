@@ -13,6 +13,7 @@ import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.HOME_WANT_TO_READ_PREVIEW_LIMIT
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.catalog.WarmEpTxResolution
 import com.grayvines.roche.data.catalog.hydrateDomainEntriesFromDao
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.catalog.loadActiveDrawSnapshot
@@ -24,8 +25,10 @@ import com.grayvines.roche.data.catalog.toDiaryEntryItem
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
+import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
+import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.model.BoardAdapterType
 import com.grayvines.roche.model.BoardOrderMode
@@ -82,6 +85,7 @@ internal data class SettingsDomainData(
 internal data class HomeDomainLoadResult(
     val data: HomeDomainData,
     val needsOutOfTxEpRefresh: Boolean,
+    val repositoryStamp: RepositoryStampRow,
 )
 
 internal data class QueueDomainLoadResult(
@@ -95,26 +99,32 @@ internal suspend fun loadHomeDomainData(
     recentCache: RecentEntryCache,
 ): HomeDomainData = loadHomeDomainDataWithStatus(dao, catalog, recentCache).data
 
-internal suspend fun loadHomeWithWarmEpAlignment(
+internal suspend fun loadHomeWithWarmEpAlignmentResult(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): HomeDomainData {
+): HomeDomainLoadResult {
     var loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
     if (loaded.needsOutOfTxEpRefresh && catalog.hasWarmEpCache()) {
         catalog.refreshWarmEpIfStale(includeWtr = true)
         loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
     }
-    return loaded.data
+    return loaded
 }
+
+internal suspend fun loadHomeWithWarmEpAlignment(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    recentCache: RecentEntryCache,
+): HomeDomainData = loadHomeWithWarmEpAlignmentResult(dao, catalog, recentCache).data
 
 internal suspend fun loadHomeDomainDataWithStatus(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
 ): HomeDomainLoadResult = dao.executeInReadTransaction {
-    val catalogStamp = dao.getCatalogStamp()
-    val warmEp = catalog.resolveWarmEpInTx(dao, catalogStamp, includeWtr = true)
+    val repositoryStamp = dao.getRepositoryStamp()
+    val warmEp = catalog.resolveWarmEpInTx(dao, repositoryStamp.toCatalogStamp(), includeWtr = true)
     val unreadCount = dao.countVisibleUnreadInboxItems()
     val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
     val recentFallbackIds =
@@ -124,17 +134,10 @@ internal suspend fun loadHomeDomainDataWithStatus(
             emptyList()
         }
     val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
-    val offlineCount = dao.countOfflineCachedEntries()
-    val activeStarted =
-        dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
-            toDiaryEntryItem(it, warmEp.globalTiers)
-        }
-    val wantQueues = loadWantQueueSummaries(dao)
-    val wantToReadPreview = loadWantToReadPreviewFast(dao, warmEp.wtrEp)
-    val enabledGenerators = loadEnabledGeneratorStates(dao)
-    val wantPreviewIds = wantToReadPreview.map { it.entry.id }
+    val catalogSnapshot = loadHomeCatalogSnapshot(dao, warmEp)
     val idsToHydrate =
-        (inProgressIds + unreadPreviewIds + recentFallbackIds + wantPreviewIds).distinct()
+        (inProgressIds + unreadPreviewIds + recentFallbackIds + catalogSnapshot.wantToReadEntryIds)
+            .distinct()
     val hydratedEntries =
         hydratePreviewEntriesByIds(
             dao,
@@ -142,29 +145,46 @@ internal suspend fun loadHomeDomainDataWithStatus(
             preserveOrder = false,
             recentCache = recentCache,
         )
+    HomeDomainLoadResult(
+        data =
+            HomeDomainData(
+                entries = hydratedEntries,
+                inboxUnreadCount = unreadCount,
+                offlineEntryCount = dao.countOfflineCachedEntries(),
+                catalog = catalogSnapshot,
+                subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet(),
+            ),
+        needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh,
+        repositoryStamp = repositoryStamp,
+    )
+}
+
+private suspend fun loadHomeCatalogSnapshot(
+    dao: RocheDao,
+    warmEp: WarmEpTxResolution,
+): CatalogSnapshot {
+    val activeStarted =
+        dao.getActiveStartedEntries(limit = HOME_IN_PROGRESS_LIMIT).map {
+            toDiaryEntryItem(it, warmEp.globalTiers)
+        }
+    val wantQueues = loadWantQueueSummaries(dao)
+    val wantToReadPreview = loadWantToReadPreviewFast(dao, warmEp.wtrEp)
+    val enabledGenerators = loadEnabledGeneratorStates(dao)
+    val wantPreviewIds = wantToReadPreview.mapTo(HashSet()) { it.entry.id }
     val wantEntryIds =
         if (wantQueues.any { it.entryCount > 0 }) {
             dao.getAllWantEntryIds().toHashSet()
         } else {
             emptySet()
         }
-    val homeData =
-        HomeDomainData(
-            entries = hydratedEntries,
-            inboxUnreadCount = unreadCount,
-            offlineEntryCount = offlineCount,
-            catalog =
-                CatalogSnapshot(
-                    wantQueues = wantQueues,
-                    activeStartedEntries = activeStarted,
-                    generators = enabledGenerators,
-                    wantToReadPreview = wantToReadPreview,
-                    wantToReadEntryIds = wantPreviewIds.toHashSet(),
-                    wantEntryIds = wantEntryIds,
-                ),
-            subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet(),
-        )
-    HomeDomainLoadResult(data = homeData, needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh)
+    return CatalogSnapshot(
+        wantQueues = wantQueues,
+        activeStartedEntries = activeStarted,
+        generators = enabledGenerators,
+        wantToReadPreview = wantToReadPreview,
+        wantToReadEntryIds = wantPreviewIds,
+        wantEntryIds = wantEntryIds,
+    )
 }
 
 internal suspend fun loadQueueWithWarmEpAlignment(

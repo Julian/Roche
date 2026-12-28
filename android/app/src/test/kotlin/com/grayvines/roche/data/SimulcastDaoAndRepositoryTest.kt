@@ -14,6 +14,7 @@ import com.grayvines.roche.data.local.FeedLinkEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.MIGRATION_25_26
 import com.grayvines.roche.data.local.MIGRATION_26_27
+import com.grayvines.roche.data.local.MIGRATION_27_28
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
@@ -64,7 +65,7 @@ class SimulcastDaoAndRepositoryTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_25_26, MIGRATION_26_27)
+                    .addMigrations(MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28)
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

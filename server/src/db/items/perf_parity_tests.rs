@@ -1,0 +1,2126 @@
+use std::collections::{BTreeSet, HashMap};
+
+use roche_core::{
+    UtcDateTime,
+    identity::{UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID},
+};
+use sqlx::sqlite::SqlitePoolOptions;
+use url::Url;
+
+use super::*;
+use crate::db::{
+    ArchiveBatchOptions, ArchiveBatchScope, CollectionRole, ConsumptionStatus, ContentType,
+    CreateFeedParams, Db, EntryKind, FeedType, ItemSortField, ItemStatusFilter, SortOrder,
+    UpsertEntryInput,
+    entries_core::{
+        IS_GROUP_CONSUMED_SQL_E, IS_GROUP_DISMISSED_SQL_E, IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E,
+        IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
+    },
+    group_state_cte::{
+        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_IS_GROUP_DISMISSED_I_SQL, CTE_IS_PROTECTED_ES_SQL,
+        CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL, CTE_NOT_REBROADCAST_SHADOWED_I_SQL, GroupStateCteSet,
+    },
+    verify_foreign_key_integrity,
+};
+
+fn ts(s: &str) -> UtcDateTime {
+    s.parse().expect("valid ISO-8601 timestamp")
+}
+
+async fn seed_feed_item(
+    db: &Db,
+    feed_id: &str,
+    title: &str,
+    url_str: &str,
+    published_at: Option<&str>,
+    content_type: ContentType,
+) -> Item {
+    let url = Url::parse(url_str).unwrap();
+    db.items()
+        .create(&NewItem {
+            feed_id: Some(feed_id),
+            title,
+            url: &url,
+            author: None,
+            published_at: published_at.map(ts),
+            summary: None,
+            content_type,
+        })
+        .await
+        .unwrap()
+}
+
+async fn insert_sim_link(db: &Db, a: &str, b: &str, status: &str) {
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    sqlx::query(
+        "INSERT INTO entry_links (entry_a_id, entry_b_id, status, origin)
+         VALUES (?, ?, ?, 'manual')",
+    )
+    .bind(lo)
+    .bind(hi)
+    .bind(status)
+    .execute(db.pool())
+    .await
+    .unwrap();
+}
+
+async fn insert_reb_link(db: &Db, orig: &str, reb: &str, has_updates: bool, status: &str) {
+    sqlx::query(
+        "INSERT INTO rebroadcast_links (original_entry_id, rebroadcast_entry_id, status, origin, has_updates)
+         VALUES (?, ?, ?, 'manual', ?)",
+    )
+    .bind(orig)
+    .bind(reb)
+    .bind(status)
+    .bind(i64::from(has_updates))
+    .execute(db.pool())
+    .await
+    .unwrap();
+}
+
+async fn fetch_id_set(pool: &sqlx::SqlitePool, sql: &str) -> BTreeSet<String> {
+    let ids: Vec<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned())).fetch_all(pool).await.unwrap();
+    ids.into_iter().collect()
+}
+
+async fn explain_plan_lines(pool: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
+    let rows: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    rows.into_iter().map(|(_, _, _, detail)| detail).collect()
+}
+
+/// Verifies 100% SQL set parity between the link-driven `GroupStateCteSet` CTEs and the legacy
+/// correlated SQL predicates across 2-hop `simulcast -> rebroadcast -> simulcast` chains,
+/// `has_updates = 0/1` directionality, merged intermediates/endpoints, and hidden-podcast
+/// Global Inbox shadowing.
+#[tokio::test]
+async fn cte_predicates_match_legacy_correlated_sql_across_complex_link_graphs() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let pod_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &Url::parse("https://pod-vis.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Visible Pod"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let pod_hidden = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &Url::parse("https://pod-hidden.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Hidden Pod"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let yt_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC1111111111111111111111",
+            )
+            .unwrap(),
+            CreateFeedParams {
+                title: Some("Visible YT"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let rss_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &Url::parse("https://blog.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Blog RSS"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1. 2-hop `sim -> reb -> sim` dismissed chain:
+    //    `d_a` (YT) --sim--> `d_b` (Pod orig) --reb(has_updates=1)--> `d_c` (Pod reb) --sim--> `d_d` (YT reb, dismissed)
+    let d_a = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "2-hop dismissed A",
+        "https://yt.example.com/da",
+        Some("2026-01-01T10:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    let d_b = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-hop dismissed B",
+        "https://pod.example.com/db",
+        Some("2026-01-01T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let d_c = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-hop dismissed C",
+        "https://pod.example.com/dc",
+        Some("2026-01-05T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let d_d = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "2-hop dismissed D",
+        "https://yt.example.com/dd",
+        Some("2026-01-05T12:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &d_a.id, &d_b.id, "linked").await;
+    insert_reb_link(&db, &d_b.id, &d_c.id, true, "linked").await;
+    insert_sim_link(&db, &d_c.id, &d_d.id, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&d_d.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 2. 2-hop `sim -> reb -> sim` consumed chain:
+    //    `c_a` --sim--> `c_b` (reb) <--reb(has_updates=0)-- `c_c` (orig) --sim--> `c_d` (consumed)
+    let c_a = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "2-hop consumed A",
+        "https://yt.example.com/ca",
+        Some("2026-01-02T10:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    let c_b = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-hop consumed B",
+        "https://pod.example.com/cb",
+        Some("2026-01-06T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let c_c = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-hop consumed C",
+        "https://pod.example.com/cc",
+        Some("2026-01-02T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let c_d = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "2-hop consumed D",
+        "https://yt.example.com/cd",
+        Some("2026-01-02T12:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &c_a.id, &c_b.id, "linked").await;
+    insert_reb_link(&db, &c_c.id, &c_b.id, false, "linked").await;
+    insert_sim_link(&db, &c_c.id, &c_d.id, "linked").await;
+    db.catalog().log_consumption(&c_d.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    // 3. Directional rebroadcast `has_updates = 1` vs `has_updates = 0`:
+    //    Dismissing `u1_orig` must NOT dismiss `u1_reb`, while dismissing `u0_orig` MUST dismiss `u0_reb`.
+    let u1_orig = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Updated Orig",
+        "https://pod.example.com/u1-orig",
+        Some("2026-01-03T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let u1_reb = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Updated Reb",
+        "https://pod.example.com/u1-reb",
+        Some("2026-01-10T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &u1_orig.id, &u1_reb.id, true, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&u1_orig.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let u0_orig = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Unchanged Orig",
+        "https://pod.example.com/u0-orig",
+        Some("2026-01-03T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let u0_reb = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Unchanged Reb",
+        "https://pod.example.com/u0-reb",
+        Some("2026-01-10T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &u0_orig.id, &u0_reb.id, false, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&u0_orig.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 4. Merged intermediate and endpoint entries must NEVER propagate state or shadow!
+    let canon_target = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Canon Target",
+        "https://blog.example.com/canon",
+        Some("2026-01-04T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let m_live = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Live Near Merged",
+        "https://blog.example.com/m-live",
+        Some("2026-01-04T11:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let m_mid = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Merged Mid",
+        "https://blog.example.com/m-mid",
+        Some("2026-01-04T12:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let m_leaf = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Dismissed Leaf",
+        "https://blog.example.com/m-leaf",
+        Some("2026-01-04T13:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    insert_sim_link(&db, &m_live.id, &m_mid.id, "linked").await;
+    insert_reb_link(&db, &m_mid.id, &m_leaf.id, false, "linked").await;
+    // Also link `m_live` as original to a merged rebroadcast so we test `_reb_sh` ignores merged.
+    insert_reb_link(&db, &m_live.id, &m_mid.id, false, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&m_leaf.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&canon_target.id)
+        .bind(&m_mid.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 5. Global Inbox simulcast shadowing:
+    //    Hidden Podcast (`show_in_inbox = 0`) shadows visible YouTube (`show_in_inbox = 1`).
+    let hidden_pod_ep = seed_feed_item(
+        &db,
+        &pod_hidden.id,
+        "Hidden Pod Ep",
+        "https://pod-hidden.example.com/ep1",
+        Some("2026-01-07T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let vis_yt_sib = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "Visible YT Sibling",
+        "https://yt.example.com/vis-sib",
+        Some("2026-01-07T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &hidden_pod_ep.id, &vis_yt_sib.id, "linked").await;
+
+    // Manually saved Want item (`inbox_state = 'none'`) must NOT shadow a Feed Inbox sibling.
+    let saved_article = db
+        .items()
+        .create(&NewItem {
+            feed_id: None,
+            title: "Manual Article",
+            url: &Url::parse("https://manual.example.com/a1").unwrap(),
+            author: None,
+            published_at: Some(ts("2026-01-08T10:00:00+00:00")),
+            summary: None,
+            content_type: ContentType::Article,
+        })
+        .await
+        .unwrap();
+    let vis_yt_manual_sib = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "YT Linked To Manual Article",
+        "https://yt.example.com/manual-sib",
+        Some("2026-01-08T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &saved_article.id, &vis_yt_manual_sib.id, "linked").await;
+
+    // Tag a mix of items so `TagRepo::list` exercises `_prop_d` and `_prop_c` too.
+    let tag = db.tags().add_named_to_item(&d_a.id, "perf-tag").await.unwrap();
+    db.tags().add_to_item(&c_a.id, &tag.id).await.unwrap();
+    db.tags().add_to_item(&u1_reb.id, &tag.id).await.unwrap();
+    db.tags().add_to_item(&m_live.id, &tag.id).await.unwrap();
+
+    // --- Direct SQL Parity Assertions Across All Live Entries ---
+    let all_ctes = GroupStateCteSet::empty()
+        .with_dismissed()
+        .with_consumed()
+        .with_rebroadcast_shadow()
+        .with_global_inbox_shadow()
+        .with_batch_protection()
+        .render_ctes();
+
+    // A. Group Dismissed parity
+    let legacy_dismissed = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT e.id FROM entries e LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.merged_into_id IS NULL AND {IS_GROUP_DISMISSED_SQL_E}"
+        ),
+    )
+    .await;
+    let cte_dismissed = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT i.id FROM entries i LEFT JOIN entry_state es ON es.entry_id = i.id
+             WHERE i.merged_into_id IS NULL AND {CTE_IS_GROUP_DISMISSED_I_SQL}"
+        ),
+    )
+    .await;
+    assert_eq!(cte_dismissed, legacy_dismissed, "group dismissed CTE parity mismatch");
+    // Verify 2-hop propagation hit `d_a`, `d_b`, `d_c`, `d_d`, hit `u0_reb`, missed `u1_reb`, missed `m_live`.
+    for id in [&d_a.id, &d_b.id, &d_c.id, &d_d.id, &u0_orig.id, &u0_reb.id, &u1_orig.id, &m_leaf.id]
+    {
+        assert!(cte_dismissed.contains(id), "expected {id} in dismissed set");
+    }
+    assert!(
+        !cte_dismissed.contains(&u1_reb.id),
+        "has_updates=1 rebroadcast must not inherit orig dismiss"
+    );
+    assert!(!cte_dismissed.contains(&m_live.id), "merged intermediate must not propagate dismiss");
+
+    // B. Group Consumed parity
+    let legacy_consumed = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT e.id FROM entries e WHERE e.merged_into_id IS NULL AND {IS_GROUP_CONSUMED_SQL_E}"
+        ),
+    )
+    .await;
+    let cte_consumed = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT i.id FROM entries i WHERE i.merged_into_id IS NULL AND {CTE_IS_GROUP_CONSUMED_I_SQL}"
+        ),
+    )
+    .await;
+    assert_eq!(cte_consumed, legacy_consumed, "group consumed CTE parity mismatch");
+    for id in [&c_a.id, &c_b.id, &c_c.id, &c_d.id] {
+        assert!(cte_consumed.contains(id), "expected {id} in consumed set");
+    }
+
+    // C. Rebroadcast Shadow parity
+    let legacy_reb_sh = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT e.id FROM entries e WHERE e.merged_into_id IS NULL AND {IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E}"
+        ),
+    )
+    .await;
+    let cte_reb_sh = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT i.id FROM entries i WHERE i.merged_into_id IS NULL AND NOT ({CTE_NOT_REBROADCAST_SHADOWED_I_SQL})"
+        ),
+    )
+    .await;
+    assert_eq!(cte_reb_sh, legacy_reb_sh, "rebroadcast shadow CTE parity mismatch");
+    assert!(!cte_reb_sh.contains(&m_live.id), "merged rebroadcast must not shadow original");
+
+    // D. Global Inbox Simulcast Shadow parity
+    let legacy_sim_sh = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT e.id FROM entries e WHERE e.merged_into_id IS NULL AND {IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E}"
+        ),
+    )
+    .await;
+    let cte_sim_sh = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT i.id FROM entries i WHERE i.merged_into_id IS NULL AND NOT ({CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL})"
+        ),
+    )
+    .await;
+    assert_eq!(cte_sim_sh, legacy_sim_sh, "global inbox simulcast shadow CTE parity mismatch");
+    assert!(
+        cte_sim_sh.contains(&vis_yt_sib.id),
+        "hidden podcast primary must shadow visible YT sibling in Global Inbox"
+    );
+    assert!(
+        !cte_sim_sh.contains(&vis_yt_manual_sib.id),
+        "manual want article (inbox_state='none') must not shadow Feed Inbox YT sibling"
+    );
+
+    // E. End-to-end API parity: `count_unread` == `list_filtered_page(Global Inbox Unread).len()`
+    let global_unread = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            per_page: Some(200),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let unread_count = db.items().count_unread().await.unwrap();
+    assert_eq!(usize::try_from(unread_count).unwrap(), global_unread.items.len());
+    let unread_ids: BTreeSet<String> = global_unread.items.iter().map(|i| i.id.clone()).collect();
+    assert!(!unread_ids.contains(&vis_yt_sib.id));
+    assert!(!unread_ids.contains(&hidden_pod_ep.id));
+    assert!(unread_ids.contains(&vis_yt_manual_sib.id));
+    assert!(unread_ids.contains(&u1_reb.id));
+    assert!(unread_ids.contains(&m_live.id));
+
+    // F. Dismissed / Archived inbox queries MUST include `inbox_state='unread'` items that are
+    //    group-dismissed (`d_b`, `d_c`, `u0_reb` — note `d_a` and `d_d` are shadowed by podcast).
+    let dismissed_inbox = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Dismissed),
+            per_page: Some(200),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let dismissed_inbox_ids: BTreeSet<String> =
+        dismissed_inbox.items.iter().map(|i| i.id.clone()).collect();
+    assert!(dismissed_inbox_ids.contains(&d_b.id));
+    assert!(dismissed_inbox_ids.contains(&d_c.id));
+    assert!(dismissed_inbox_ids.contains(&u0_reb.id));
+
+    // G. `FeedRepo::list` vs `FeedRepo::get` parity
+    let all_feeds = db.feeds().list().await.unwrap();
+    for f in &all_feeds {
+        let single = db.feeds().get(&f.id).await.unwrap().unwrap();
+        assert_eq!(f.unread_count, single.unread_count, "feed {} unread mismatch", f.id);
+        assert_eq!(f.consumed_count, single.consumed_count, "feed {} consumed mismatch", f.id);
+        assert_eq!(f.entry_count, single.entry_count, "feed {} entry_count mismatch", f.id);
+    }
+
+    // H. `TagRepo::list` (materialized CTE path reusing `_reb_raw` and `_sim`) vs `TagRepo::get`
+    //    (correlated path) parity, including tag-scoped rebroadcast & simulcast shadowing.
+    let shadow_tag = db.tags().add_named_to_item(&hidden_pod_ep.id, "shadow-tag").await.unwrap();
+    db.tags().add_to_item(&vis_yt_sib.id, &shadow_tag.id).await.unwrap();
+    db.tags().add_to_item(&u1_orig.id, &shadow_tag.id).await.unwrap();
+    db.tags().add_to_item(&u1_reb.id, &shadow_tag.id).await.unwrap();
+
+    let tags = db.tags().list().await.unwrap();
+    let perf_tag = tags.iter().find(|t| t.id == tag.id).unwrap();
+    assert_eq!(perf_tag.unread_count, 2);
+    for listed in &tags {
+        let fetched = db.tags().get(&listed.id).await.unwrap().unwrap();
+        assert_eq!(
+            listed.unread_count, fetched.unread_count,
+            "TagRepo::list (CTE) vs TagRepo::get (correlated) mismatch for tag {}",
+            listed.name
+        );
+    }
+    let shadow_listed = tags.iter().find(|t| t.id == shadow_tag.id).unwrap();
+    // `vis_yt_sib` is shadowed by `hidden_pod_ep` inside `shadow-tag`, and `u1_orig` is dismissed
+    // (plus shadowed by `u1_reb`), leaving `hidden_pod_ep` + `u1_reb` = 2 unread.
+    assert_eq!(shadow_listed.unread_count, 2);
+
+    // I. Verify production `count_unread` SQL does not join/scan `entries` in the outer query.
+    let count_plan = db.items().explain_count_unread().await.unwrap();
+    assert!(
+        !count_plan.iter().any(|l| l.contains("SCAN entries")),
+        "count_unread must not full-scan entries: {count_plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn in_progress_candidates_handles_own_inherited_and_recency_override() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Podcast,
+            &Url::parse("https://inprog-pod.example.com/rss").unwrap(),
+            Some("InProg Pod"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Own partial progress (0.45) -> included.
+    let own = seed_feed_item(
+        &db,
+        &feed.id,
+        "Own Progress",
+        "https://inprog.example.com/own",
+        Some("2026-02-01T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE entry_state SET progress = 0.45, interaction_updated_at = '2026-02-05T10:00:00+00:00' WHERE entry_id = ?",
+    )
+    .bind(&own.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 2. Below threshold (0.02) and at auto-read threshold (0.98) -> excluded.
+    let low = seed_feed_item(
+        &db,
+        &feed.id,
+        "Too Low",
+        "https://inprog.example.com/low",
+        Some("2026-02-01T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    sqlx::query("UPDATE entry_state SET progress = 0.02 WHERE entry_id = ?")
+        .bind(&low.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let high = seed_feed_item(
+        &db,
+        &feed.id,
+        "Too High",
+        "https://inprog.example.com/high",
+        Some("2026-02-01T12:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    sqlx::query("UPDATE entry_state SET progress = 0.98 WHERE entry_id = ?")
+        .bind(&high.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 3. Inherited progress across `has_updates = 0` rebroadcast:
+    //    `orig_inh` has 0.55; `reb_inh` has 0.0 -> `reb_inh` inherits 0.55 and shadows `orig_inh`!
+    let orig_inh = seed_feed_item(
+        &db,
+        &feed.id,
+        "Inherited Orig",
+        "https://inprog.example.com/inh-orig",
+        Some("2026-02-01T13:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_inh = seed_feed_item(
+        &db,
+        &feed.id,
+        "Inherited Reb",
+        "https://inprog.example.com/inh-reb",
+        Some("2026-02-04T13:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_inh.id, &reb_inh.id, false, "linked").await;
+    sqlx::query(
+        "UPDATE entry_state SET progress = 0.55, interaction_updated_at = '2026-02-04T14:00:00+00:00' WHERE entry_id = ?",
+    )
+    .bind(&orig_inh.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 4. Recency override: `reb_ovr` has newer interaction at 0.01 (below 0.03) -> overrides older `orig_ovr` (0.60)!
+    let orig_ovr = seed_feed_item(
+        &db,
+        &feed.id,
+        "Override Orig",
+        "https://inprog.example.com/ovr-orig",
+        Some("2026-02-01T14:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_ovr = seed_feed_item(
+        &db,
+        &feed.id,
+        "Override Reb",
+        "https://inprog.example.com/ovr-reb",
+        Some("2026-02-04T15:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_ovr.id, &reb_ovr.id, false, "linked").await;
+    sqlx::query(
+        "UPDATE entry_state SET progress = 0.60, interaction_updated_at = '2026-02-03T10:00:00+00:00' WHERE entry_id = ?",
+    )
+    .bind(&orig_ovr.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE entry_state SET progress = 0.01, interaction_updated_at = '2026-02-06T10:00:00+00:00' WHERE entry_id = ?",
+    )
+    .bind(&reb_ovr.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 5. `has_updates = 1` rebroadcast does NOT inherit original's 0.40 progress.
+    let orig_upd = seed_feed_item(
+        &db,
+        &feed.id,
+        "Updated Orig",
+        "https://inprog.example.com/upd-orig",
+        Some("2026-02-01T15:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_upd = seed_feed_item(
+        &db,
+        &feed.id,
+        "Updated Reb",
+        "https://inprog.example.com/upd-reb",
+        Some("2026-02-04T16:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_upd.id, &reb_upd.id, true, "linked").await;
+    sqlx::query(
+        "UPDATE entry_state SET progress = 0.40, interaction_updated_at = '2026-02-04T17:00:00+00:00' WHERE entry_id = ?",
+    )
+    .bind(&orig_upd.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let page = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            status: Some(ItemStatusFilter::Unread),
+            in_progress_only: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ids: BTreeSet<String> = page.items.iter().map(|i| i.id.clone()).collect();
+    assert!(ids.contains(&own.id), "own partial progress must appear");
+    assert!(ids.contains(&reb_inh.id), "un-updated rebroadcast inheriting 0.55 must appear");
+    assert!(!ids.contains(&orig_inh.id), "original shadowed by inheriting rebroadcast");
+    assert!(!ids.contains(&low.id));
+    assert!(!ids.contains(&high.id));
+    assert!(!ids.contains(&reb_ovr.id), "recency override to 0.01 must exclude rebroadcast");
+    assert!(
+        !ids.contains(&orig_ovr.id),
+        "orig_ovr inherits reb_ovr's newer 0.01 interaction across has_updates=0 link"
+    );
+    assert!(ids.contains(&orig_upd.id), "orig_upd is 0.40 and reb_upd has_updates=1");
+    assert!(!ids.contains(&reb_upd.id), "has_updates=1 rebroadcast must not inherit 0.40");
+
+    // Verify actual production `list_filtered_page` SQL for `in_progress_only = Some(true)` uses
+    // `idx_entry_state_partial_progress` and never full-scans `entries`.
+    let plan = db
+        .items()
+        .explain_list_filtered_page(&ItemFilter {
+            status: Some(ItemStatusFilter::Unread),
+            in_progress_only: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().any(|l| l.contains("idx_entry_state_partial_progress")),
+        "expected idx_entry_state_partial_progress in production plan: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|l| l.contains("SCAN entries")),
+        "must not full-scan entries in production plan: {plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn sort_ts_backfill_triggers_sync_seq_and_inbox_zero() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://sort-ts.example.com/rss").unwrap(),
+            Some("Sort TS Feed"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let a = seed_feed_item(
+        &db,
+        &feed.id,
+        "Item A",
+        "https://sort-ts.example.com/a",
+        Some("2026-03-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let b = seed_feed_item(
+        &db,
+        &feed.id,
+        "Item B",
+        "https://sort-ts.example.com/b",
+        Some("2026-03-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let c = seed_feed_item(
+        &db,
+        &feed.id,
+        "Item C (no published_at)",
+        "https://sort-ts.example.com/c",
+        None,
+        ContentType::Article,
+    )
+    .await;
+
+    // 1. Verify `entry_state.sort_ts` matches `COALESCE(published_at, created_at)` after insert.
+    let mismatch_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM entry_state es
+         JOIN entries e ON e.id = es.entry_id
+         WHERE es.sort_ts != COALESCE(e.published_at, e.created_at)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(mismatch_count, 0);
+
+    // 1b. Verify raw `INSERT INTO entry_state` fires `entry_state_sort_ts_ai` to populate `sort_ts`
+    //     while bumping `sync_clock.current_seq` exactly ONCE (never firing `entry_state_sync_seq_au`).
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES ('raw-es-trigger', 'article', 'Raw Trigger Test', '2026-03-05T08:00:00+00:00', '2026-03-06T00:00:00+00:00', '2026-03-06T00:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let seq_before_ins: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_state (entry_id, inbox_state, progress) VALUES ('raw-es-trigger', 'none', 0.0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let seq_after_ins: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        seq_after_ins,
+        seq_before_ins + 1,
+        "entry_state_sort_ts_ai updating sort_ts must not cause a second sync_seq bump"
+    );
+    let raw_sort_ts: String =
+        sqlx::query_scalar("SELECT sort_ts FROM entry_state WHERE entry_id = 'raw-es-trigger'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(raw_sort_ts, "2026-03-05T08:00:00+00:00");
+
+    // 2. Verify updating `entries.published_at` updates `entry_state.sort_ts` via trigger and
+    //    only bumps `sync_seq` once (for `entries`), never spuriously firing `entry_state_sync_seq_au`.
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET published_at = '2026-03-10T00:00:00+00:00' WHERE id = ?")
+        .bind(&c.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let seq_after: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        seq_after,
+        seq_before + 1,
+        "entries_sort_ts_au updating sort_ts must not spuriously bump sync_seq"
+    );
+    let c_sort_ts: String =
+        sqlx::query_scalar("SELECT sort_ts FROM entry_state WHERE entry_id = ?")
+            .bind(&c.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(c_sort_ts, "2026-03-10T00:00:00+00:00");
+
+    // 3. Clearing `published_at` back to NULL falls back to `entries.created_at`.
+    sqlx::query(
+        "UPDATE entries SET published_at = NULL, created_at = '2026-02-15T00:00:00+00:00' WHERE id = ?",
+    )
+    .bind(&c.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let c_fallback_ts: String =
+        sqlx::query_scalar("SELECT sort_ts FROM entry_state WHERE entry_id = ?")
+            .bind(&c.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(c_fallback_ts, "2026-02-15T00:00:00+00:00");
+
+    // 4. Verify Global Inbox Unread DESC order (with identical timestamp tie-break `id DESC`).
+    let (hi_ab, lo_ab) =
+        if a.id > b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
+    let desc_page = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::PublishedAt),
+            order: Some(SortOrder::Desc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let desc_ids: Vec<String> = desc_page.items.into_iter().map(|i| i.id).collect();
+    assert_eq!(desc_ids, vec![hi_ab.clone(), lo_ab.clone(), c.id.clone()]);
+
+    // 5. Verify ASC still preserves `i.id DESC` tie-breaker on tied timestamps!
+    let asc_page = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::PublishedAt),
+            order: Some(SortOrder::Asc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let asc_ids: Vec<String> = asc_page.items.into_iter().map(|i| i.id).collect();
+    assert_eq!(asc_ids, vec![c.id.clone(), hi_ab, lo_ab]);
+
+    // 6. Verify actual production `list_filtered_page` SQL for Global Inbox Unread (including
+    //    `show_in_inbox = 1` and self-consumed predicates) streams from `idx_entry_state_inbox_sort`
+    //    with zero `TEMP B-TREE FOR ORDER BY` inside `page_ids`!
+    let plan = db
+        .items()
+        .explain_list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::PublishedAt),
+            order: Some(SortOrder::Desc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter().any(|l| l.contains("idx_entry_state_inbox_sort")),
+        "expected idx_entry_state_inbox_sort in production plan: {plan:?}"
+    );
+    let page_ids_start = plan
+        .iter()
+        .position(|l| l.contains("MATERIALIZE page_ids"))
+        .expect("expected MATERIALIZE page_ids in plan");
+    // Only the outer hydration (`ORDER BY p.ord ASC`) or CTE `MERGE (UNION)` arms may sort;
+    // the `page_ids` scan itself must stream straight from `idx_entry_state_inbox_sort`.
+    let page_ids_slice = &plan[page_ids_start..];
+    let outer_start =
+        page_ids_slice.iter().position(|l| l.contains("SCAN p")).unwrap_or(page_ids_slice.len());
+    let page_ids_body = &page_ids_slice[..outer_start];
+    assert!(
+        !page_ids_body.iter().any(|l| l.contains("SCAN entries")),
+        "GlobalInboxUnreadIndexOnly must not scan entries in page_ids: {page_ids_body:?}"
+    );
+    // Count `USE TEMP B-TREE FOR ORDER BY` strictly outside `MERGE (UNION)` CTE arms: `page_ids`
+    // itself must not emit a top-level sort after `idx_entry_state_inbox_sort`.
+    let sort_idx = page_ids_body.iter().position(|l| l.contains("idx_entry_state_inbox_sort"));
+    assert!(
+        sort_idx.is_some(),
+        "idx_entry_state_inbox_sort must be inside page_ids: {page_ids_body:?}"
+    );
+    assert!(
+        !page_ids_body.iter().last().is_some_and(|l| l.contains("USE TEMP B-TREE FOR ORDER BY")),
+        "page_ids must not end with TEMP B-TREE sort: {page_ids_body:?}"
+    );
+
+    // 7. Inbox Zero (dismiss all items -> 0 unread returned cleanly).
+    let outcome = db
+        .items()
+        .archive_batch(&ArchiveBatchScope::AllUnread, ArchiveBatchOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(outcome.archived_count, 3);
+    assert_eq!(db.items().count_unread().await.unwrap(), 0);
+    let zero_page = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(zero_page.items.is_empty());
+    assert!(!zero_page.has_more);
+}
+
+#[tokio::test]
+async fn global_inbox_unread_with_entries_filters_and_sorts() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let rss = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://gi-filters.example.com/rss").unwrap(),
+            Some("GI RSS"),
+            None,
+        )
+        .await
+        .unwrap();
+    let pod = db
+        .feeds()
+        .create(
+            FeedType::Podcast,
+            &Url::parse("https://gi-filters-pod.example.com/rss").unwrap(),
+            Some("GI Pod"),
+            None,
+        )
+        .await
+        .unwrap();
+    let yt = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC3333333333333333333333",
+            )
+            .unwrap(),
+            Some("GI YT"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let art = seed_feed_item(
+        &db,
+        &rss.id,
+        "The Alpha Essay",
+        "https://gi-filters.example.com/art",
+        Some("2026-03-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let ep = seed_feed_item(
+        &db,
+        &pod.id,
+        "Zeta Podcast",
+        "https://gi-filters-pod.example.com/ep",
+        Some("2026-03-02T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let vid = seed_feed_item(
+        &db,
+        &yt.id,
+        "Beta Video",
+        "https://gi-filters.example.com/vid",
+        Some("2026-03-03T10:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+
+    // Distinct `created_at` order (art newest, vid middle, ep oldest) to verify `CreatedAt` sort.
+    sqlx::query("UPDATE entries SET created_at = '2026-03-20T00:00:00+00:00' WHERE id = ?")
+        .bind(&art.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET created_at = '2026-03-15T00:00:00+00:00' WHERE id = ?")
+        .bind(&vid.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET created_at = '2026-03-10T00:00:00+00:00' WHERE id = ?")
+        .bind(&ep.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 1. `content_type` filter on `GlobalInboxUnreadWithEntries`
+    let articles = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            content_type: Some(ContentType::Article),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        articles.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![art.id.as_str()]
+    );
+
+    // 2. `podcast_only` (`true` and `false`)
+    let pods_only = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            podcast_only: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        pods_only.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![ep.id.as_str()]
+    );
+
+    let no_pods = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            podcast_only: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        no_pods.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![vid.id.as_str(), art.id.as_str()]
+    );
+
+    // 3. `has_audio` (`true` and `false`)
+    let with_audio = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            has_audio: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        with_audio.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![ep.id.as_str()]
+    );
+
+    let without_audio = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            has_audio: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        without_audio.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![vid.id.as_str(), art.id.as_str()]
+    );
+
+    // 4. `sort = Title` (`Asc` ignores leading "The " -> Alpha, Beta, Zeta; `Desc` reverses)
+    let title_asc = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::Title),
+            order: Some(SortOrder::Asc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        title_asc.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![art.id.as_str(), vid.id.as_str(), ep.id.as_str()]
+    );
+
+    let title_desc = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::Title),
+            order: Some(SortOrder::Desc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        title_desc.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![ep.id.as_str(), vid.id.as_str(), art.id.as_str()]
+    );
+
+    // 5. `sort = CreatedAt` (`Desc` -> art, vid, ep)
+    let created_desc = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            sort: Some(ItemSortField::CreatedAt),
+            order: Some(SortOrder::Desc),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        created_desc.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![art.id.as_str(), vid.id.as_str(), ep.id.as_str()]
+    );
+}
+
+#[tokio::test]
+async fn archive_batch_protection_and_dry_run_parity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Podcast,
+            &Url::parse("https://batch-prot.example.com/rss").unwrap(),
+            Some("Batch Prot Pod"),
+            None,
+        )
+        .await
+        .unwrap();
+    let yt = db
+        .feeds()
+        .create(
+            FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC2222222222222222222222",
+            )
+            .unwrap(),
+            Some("Batch Prot YT"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Eligible plain unread item
+    let eligible = seed_feed_item(
+        &db,
+        &feed.id,
+        "Eligible",
+        "https://bp.example.com/eligible",
+        Some("2026-01-01T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+
+    // 2. Self in-progress (0.30)
+    let self_prog = seed_feed_item(
+        &db,
+        &feed.id,
+        "Self InProg",
+        "https://bp.example.com/self-prog",
+        Some("2026-01-02T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    sqlx::query("UPDATE entry_state SET progress = 0.30 WHERE entry_id = ?")
+        .bind(&self_prog.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 3. Self active started log vs superseded started log
+    let self_started = seed_feed_item(
+        &db,
+        &feed.id,
+        "Self Started",
+        "https://bp.example.com/self-started",
+        Some("2026-01-03T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    db.catalog()
+        .log_consumption(
+            &self_started.id,
+            ConsumptionStatus::Started,
+            None,
+            Some(ts("2026-01-04T10:00:00+00:00")),
+        )
+        .await
+        .unwrap();
+
+    let superseded_started = seed_feed_item(
+        &db,
+        &feed.id,
+        "Superseded Started",
+        "https://bp.example.com/sup-started",
+        Some("2026-01-03T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    db.catalog()
+        .log_consumption(
+            &superseded_started.id,
+            ConsumptionStatus::Started,
+            None,
+            Some(ts("2026-01-04T10:00:00+00:00")),
+        )
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(
+            &superseded_started.id,
+            ConsumptionStatus::Abandoned,
+            None,
+            Some(ts("2026-01-05T10:00:00+00:00")),
+        )
+        .await
+        .unwrap();
+
+    // 4. Simulcast sibling in Up Next protects podcast primary
+    let pod_sim = seed_feed_item(
+        &db,
+        &feed.id,
+        "Pod Sim",
+        "https://bp.example.com/pod-sim",
+        Some("2026-01-04T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let yt_sim = seed_feed_item(
+        &db,
+        &yt.id,
+        "YT Sim In Up Next",
+        "https://bp.example.com/yt-sim",
+        Some("2026-01-04T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &pod_sim.id, &yt_sim.id, "linked").await;
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position) VALUES (?, ?, 1.0)",
+    )
+    .bind(UP_NEXT_COLLECTION_ID)
+    .bind(&yt_sim.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 5a. Older rebroadcast (`has_updates = 1`), non-dismissed + in-progress -> PROTECTS newer rebroadcast!
+    let orig_nd = seed_feed_item(
+        &db,
+        &feed.id,
+        "Orig NonDismissed Prog",
+        "https://bp.example.com/orig-nd",
+        Some("2026-01-05T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_nd = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb Protected By Orig",
+        "https://bp.example.com/reb-nd",
+        Some("2026-01-15T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_nd.id, &reb_nd.id, true, "linked").await;
+    sqlx::query("UPDATE entry_state SET progress = 0.50 WHERE entry_id = ?")
+        .bind(&orig_nd.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 5b. Older rebroadcast (`has_updates = 1`), DISMISSED + in-progress -> does NOT protect newer rebroadcast!
+    let orig_dis = seed_feed_item(
+        &db,
+        &feed.id,
+        "Orig Dismissed Prog",
+        "https://bp.example.com/orig-dis",
+        Some("2026-01-05T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_dis = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb Not Protected By Dismissed Orig",
+        "https://bp.example.com/reb-dis",
+        Some("2026-01-15T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_dis.id, &reb_dis.id, true, "linked").await;
+    sqlx::query(
+        "UPDATE entry_state SET inbox_state = 'dismissed', progress = 0.50 WHERE entry_id = ?",
+    )
+    .bind(&orig_dis.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 5c. Older rebroadcast (`has_updates = 1`), DISMISSED + in Audio Up Next -> DOES protect newer rebroadcast!
+    let orig_dis_up = seed_feed_item(
+        &db,
+        &feed.id,
+        "Orig Dismissed UpNext",
+        "https://bp.example.com/orig-dis-up",
+        Some("2026-01-05T12:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_dis_up = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb Protected By Dismissed Orig In UpNext",
+        "https://bp.example.com/reb-dis-up",
+        Some("2026-01-15T12:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_dis_up.id, &reb_dis_up.id, true, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&orig_dis_up.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position) VALUES (?, ?, 2.0)",
+    )
+    .bind(UP_NEXT_COLLECTION_ID)
+    .bind(&orig_dis_up.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 5d. Older rebroadcast with NO `entry_state` row + active `'started'` log -> DOES protect newer rebroadcast!
+    let orig_nostate = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::PodcastEpisode),
+            title: "Orig No EntryState Started".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let reb_nostate = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb Protected By NoState Orig",
+        "https://bp.example.com/reb-nostate",
+        Some("2026-01-15T13:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_nostate.id, &reb_nostate.id, true, "linked").await;
+    db.catalog()
+        .log_consumption(
+            &orig_nostate.id,
+            ConsumptionStatus::Started,
+            None,
+            Some(ts("2026-01-06T10:00:00+00:00")),
+        )
+        .await
+        .unwrap();
+
+    // 6. Newer rebroadcast (`has_updates = 0` vs `has_updates = 1`) with progress -> protects orig ONLY when has_updates = 0.
+    let orig_from_u0 = seed_feed_item(
+        &db,
+        &feed.id,
+        "Orig From U0",
+        "https://bp.example.com/orig-u0",
+        Some("2026-01-06T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_u0_prog = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb U0 Prog",
+        "https://bp.example.com/reb-u0-prog",
+        Some("2026-01-16T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_from_u0.id, &reb_u0_prog.id, false, "linked").await;
+    sqlx::query("UPDATE entry_state SET progress = 0.40 WHERE entry_id = ?")
+        .bind(&reb_u0_prog.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let orig_from_u1 = seed_feed_item(
+        &db,
+        &feed.id,
+        "Orig From U1",
+        "https://bp.example.com/orig-u1",
+        Some("2026-01-06T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_u1_prog = seed_feed_item(
+        &db,
+        &feed.id,
+        "Reb U1 Prog",
+        "https://bp.example.com/reb-u1-prog",
+        Some("2026-01-16T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &orig_from_u1.id, &reb_u1_prog.id, true, "linked").await;
+    sqlx::query("UPDATE entry_state SET progress = 0.40 WHERE entry_id = ?")
+        .bind(&reb_u1_prog.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Direct SQL parity across EVERY live `entry_state` row: `_prot_ids` == `IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E`!
+    let ctes = GroupStateCteSet::empty().with_batch_protection().render_ctes();
+    let legacy_prot = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT e.id FROM entries e LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.merged_into_id IS NULL AND {IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E}"
+        ),
+    )
+    .await;
+    let cte_prot = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {ctes}
+             SELECT e.id FROM entries e LEFT JOIN entry_state es ON es.entry_id = e.id
+             WHERE e.merged_into_id IS NULL AND e.id IN (SELECT id FROM _prot_ids)"
+        ),
+    )
+    .await;
+    assert_eq!(
+        cte_prot, legacy_prot,
+        "_prot_ids must match IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E 100%"
+    );
+    assert!(cte_prot.contains(&self_prog.id));
+    assert!(cte_prot.contains(&self_started.id));
+    assert!(!cte_prot.contains(&superseded_started.id));
+    assert!(cte_prot.contains(&pod_sim.id));
+    assert!(cte_prot.contains(&reb_nd.id));
+    assert!(!cte_prot.contains(&reb_dis.id));
+    assert!(cte_prot.contains(&reb_dis_up.id));
+    assert!(cte_prot.contains(&reb_nostate.id));
+    assert!(cte_prot.contains(&orig_from_u0.id));
+    assert!(!cte_prot.contains(&orig_from_u1.id));
+
+    // Also verify `CTE_IS_PROTECTED_ES_SQL` matches for all rows in `entry_state`.
+    let cte_prot_es = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {ctes}
+             SELECT es.entry_id FROM entry_state es
+             JOIN entries e ON e.id = es.entry_id
+             WHERE e.merged_into_id IS NULL AND {CTE_IS_PROTECTED_ES_SQL}"
+        ),
+    )
+    .await;
+    let legacy_prot_es = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT es.entry_id FROM entry_state es
+             JOIN entries e ON e.id = es.entry_id
+             WHERE e.merged_into_id IS NULL AND {IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E}"
+        ),
+    )
+    .await;
+    assert_eq!(cte_prot_es, legacy_prot_es);
+
+    // Dry-run vs live execution parity on `Feed` scope and `AllUnread` scope!
+    let dry_feed = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: feed.id.clone() },
+            ArchiveBatchOptions { dry_run: true, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    let dry_all = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { dry_run: true, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    // All unread unshadowed items are in `feed` (yt_sim is shadowed by pod_sim in Global Inbox).
+    assert_eq!(dry_feed.archived_ids, dry_all.archived_ids);
+    assert_eq!(dry_feed.protected_count, dry_all.protected_count);
+    let expected_eligible: BTreeSet<String> =
+        [eligible.id.clone(), superseded_started.id.clone(), reb_dis.id.clone()]
+            .into_iter()
+            .collect();
+    let actual_eligible: BTreeSet<String> = dry_all.archived_ids.iter().cloned().collect();
+    assert_eq!(actual_eligible, expected_eligible);
+    assert_eq!(dry_all.protected_count, 8); // self_prog, self_started, pod_sim, reb_nd, reb_dis_up, reb_nostate, reb_u0_prog, reb_u1_prog
+
+    // Verify actual production SQL built by `resolve_unbounded_scope_in_conn` (both counts and
+    // candidate IDs) uses BOTH partial indexes (`idx_entry_state_partial_progress` and
+    // `idx_consumption_log_status_ts_iso`) instead of scanning all `entry_state` / `consumption_log`.
+    for prot_plan in [
+        db.items().explain_archive_batch_unbounded_counts(None, None).await.unwrap(),
+        db.items().explain_archive_batch_unbounded_ids(None, None).await.unwrap(),
+    ] {
+        assert!(
+            prot_plan.iter().any(|l| l.contains("idx_entry_state_partial_progress")),
+            "expected idx_entry_state_partial_progress in production plan: {prot_plan:?}"
+        );
+        assert!(
+            prot_plan.iter().any(|l| l.contains("idx_consumption_log_status_ts_iso")),
+            "expected idx_consumption_log_status_ts_iso in production plan: {prot_plan:?}"
+        );
+    }
+
+    // Live execution matches dry-run exactly!
+    let live_all = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { dry_run: false, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(live_all, dry_all);
+}
+
+#[tokio::test]
+async fn archive_batch_older_than_days_and_feed_vs_all_unread_divergence() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let vis_pod = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &Url::parse("https://div-pod.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Div Pod"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let vis_yt = db
+        .feeds()
+        .create_with_params(
+            FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC4444444444444444444444",
+            )
+            .unwrap(),
+            CreateFeedParams {
+                title: Some("Div YT"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let hidden_rss = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &Url::parse("https://div-hidden.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Div Hidden RSS"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Old item (well over 30 days ago) vs brand-new item (now) in `vis_pod`.
+    let old_pod = seed_feed_item(
+        &db,
+        &vis_pod.id,
+        "Old Pod",
+        "https://div.example.com/old-pod",
+        Some("2020-01-01T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let fresh_pod = seed_feed_item(
+        &db,
+        &vis_pod.id,
+        "Fresh Pod",
+        "https://div.example.com/fresh-pod",
+        None,
+        ContentType::Audio,
+    )
+    .await;
+    // Set `fresh_pod` to a far-future timestamp so `older_than_days: Some(7)` never matches it.
+    sqlx::query("UPDATE entries SET published_at = '2099-01-01T00:00:00Z' WHERE id = ?")
+        .bind(&fresh_pod.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Unprotected YouTube sibling shadowed by `old_pod` in Global Inbox (`AllUnread`), but
+    // directly visible and eligible inside `Feed { feed_id: vis_yt.id }`!
+    let shadowed_yt = seed_feed_item(
+        &db,
+        &vis_yt.id,
+        "Shadowed YT",
+        "https://div.example.com/shadowed-yt",
+        Some("2020-01-01T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &old_pod.id, &shadowed_yt.id, "linked").await;
+
+    // Hidden feed item: eligible in `Feed { feed_id: hidden_rss.id }`, excluded from `AllUnread`.
+    let hidden_item = seed_feed_item(
+        &db,
+        &hidden_rss.id,
+        "Hidden Feed Old Article",
+        "https://div.example.com/hidden-old",
+        Some("2020-01-02T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+
+    // 1. `AllUnread` with `older_than_days: Some(7)`: ONLY `old_pod` (excludes `fresh_pod` by
+    //    cutoff, `shadowed_yt` by Global Inbox simulcast shadowing, and `hidden_item` by `show_in_inbox = 0`).
+    let all_older = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { dry_run: true, older_than_days: Some(7) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_older.archived_ids, vec![old_pod.id.clone()]);
+    assert_eq!(all_older.protected_count, 0);
+
+    // 2. `Feed { feed_id: vis_yt.id }` includes the un-protected shadowed sibling!
+    let yt_feed_dry = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: vis_yt.id.clone() },
+            ArchiveBatchOptions { dry_run: true, older_than_days: Some(7) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(yt_feed_dry.archived_ids, vec![shadowed_yt.id.clone()]);
+
+    // 3. `Feed { feed_id: hidden_rss.id }` includes the hidden feed's item!
+    let hidden_feed_dry = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: hidden_rss.id.clone() },
+            ArchiveBatchOptions { dry_run: true, older_than_days: Some(7) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(hidden_feed_dry.archived_ids, vec![hidden_item.id.clone()]);
+
+    // 4. Verify `EXPLAIN QUERY PLAN` for `Feed` scope drives from `collection_entries` PK!
+    let feed_plan = db
+        .items()
+        .explain_archive_batch_unbounded_counts(
+            Some(&vis_pod.id),
+            Some(ts("2025-01-01T00:00:00+00:00")),
+        )
+        .await
+        .unwrap();
+    assert!(
+        feed_plan.iter().any(|l| l.contains("SEARCH ce USING")),
+        "Feed scope must drive from collection_entries PK: {feed_plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn want_collection_member_counts_match_list_collections() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    // Create multiple want queues (including one left empty) plus non-want collections & feeds.
+    let wtr = db.catalog().get_or_create_want_collection("read").await.unwrap();
+    assert_eq!(wtr.id, WANT_TO_READ_COLLECTION_ID);
+    let want_movies = db.catalog().get_or_create_want_collection("movies").await.unwrap();
+    let want_books = db.catalog().get_or_create_want_collection("books").await.unwrap();
+    let normal_list = db
+        .catalog()
+        .create_manual_collection("Favorites 2026", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let _feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://want-test.example.com/rss").unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let a1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Article),
+            title: "Essay 1".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let a2 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Article),
+            title: "Essay 2 (will merge)".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Movie 1".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    db.catalog().add_collection_entry(&wtr.id, &a1.id, None).await.unwrap();
+    db.catalog().add_collection_entry(&wtr.id, &a2.id, None).await.unwrap();
+    db.catalog().add_collection_entry(&want_movies.id, &m1.id, None).await.unwrap();
+    db.catalog().add_collection_entry(&normal_list.id, &m1.id, None).await.unwrap();
+
+    // Mark `a2` as merged into `a1` so we verify merged members are excluded!
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&a1.id)
+        .bind(&a2.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let expected: HashMap<String, usize> = db
+        .catalog()
+        .list_collections(true, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.role == CollectionRole::Want)
+        .map(|c| (c.id, c.member_count))
+        .collect();
+    let actual = db.catalog().count_want_collection_members().await.unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(actual.get(WANT_TO_READ_COLLECTION_ID), Some(&1));
+    assert_eq!(actual.get(&want_movies.id), Some(&1));
+    assert_eq!(actual.get(&want_books.id), Some(&0));
+    assert!(!actual.contains_key(&normal_list.id));
+}
+
+#[tokio::test]
+async fn collection_generators_stats_parity_enabled_and_all() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let gen_enabled = db
+        .catalog()
+        .create_manual_collection("Enabled Gen", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let gen_disabled = db
+        .catalog()
+        .create_manual_collection("Disabled Gen", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let gen_empty = db
+        .catalog()
+        .create_manual_collection("Empty Gen", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    let noise_list = db
+        .catalog()
+        .create_manual_collection("Non-Generator Noise", None, CollectionRole::List, None, None)
+        .await
+        .unwrap();
+
+    let mut entries = Vec::new();
+    for idx in 0..6 {
+        let e = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Movie),
+                title: format!("Film {idx}"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        entries.push(e);
+    }
+
+    // Enabled Gen: 4 members (1 unconsumed, 1 consumed, 1 abandoned, 1 merged -> total_pool=3, consumed=1, abandoned=1, remaining=1)
+    for e in &entries[0..4] {
+        db.catalog().add_collection_entry(&gen_enabled.id, &e.id, None).await.unwrap();
+    }
+    db.catalog()
+        .log_consumption(&entries[1].id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&entries[2].id, ConsumptionStatus::Abandoned, None, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&entries[0].id)
+        .bind(&entries[3].id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Disabled Gen: 2 members (1 consumed, 1 remaining)
+    db.catalog().add_collection_entry(&gen_disabled.id, &entries[4].id, None).await.unwrap();
+    db.catalog().add_collection_entry(&gen_disabled.id, &entries[5].id, None).await.unwrap();
+    db.catalog()
+        .log_consumption(&entries[4].id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+
+    // Noise list has entries too (must not affect generator counts)
+    db.catalog().add_collection_entry(&noise_list.id, &entries[0].id, None).await.unwrap();
+
+    db.catalog().set_collection_generator_enabled(&gen_enabled.id, true).await.unwrap();
+    db.catalog().set_collection_generator_enabled(&gen_disabled.id, false).await.unwrap();
+    db.catalog().set_collection_generator_enabled(&gen_empty.id, true).await.unwrap();
+
+    // Regression test:
+    // Point `gen_enabled.current_entry_id` at the dead merged tombstone `entries[3]` (merged
+    // into `entries[0]`) and verify `list_collection_generators` resolves to canonical `entries[0]`.
+    sqlx::query("UPDATE collection_generators SET current_entry_id = ? WHERE collection_id = ?")
+        .bind(&entries[3].id)
+        .bind(&gen_enabled.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let enabled_only = db.catalog().list_collection_generators(true).await.unwrap();
+    assert_eq!(enabled_only.len(), 2);
+    for g in &enabled_only {
+        let single = db.catalog().get_collection_generator(&g.collection_id).await.unwrap();
+        assert_eq!(g.total_pool, single.total_pool);
+        assert_eq!(g.consumed_count, single.consumed_count);
+        assert_eq!(g.abandoned_count, single.abandoned_count);
+        assert_eq!(g.remaining_count, single.remaining_count);
+        assert_eq!(
+            g.current_entry.as_ref().map(|e| e.id.as_str()),
+            single.current_entry.as_ref().map(|e| e.id.as_str())
+        );
+    }
+    let e_gen = enabled_only.iter().find(|g| g.collection_id == gen_enabled.id).unwrap();
+    assert_eq!(
+        e_gen.current_entry.as_ref().map(|e| e.id.as_str()),
+        Some(entries[0].id.as_str()),
+        "merged current_entry_id must redirect to canonical entry, not return dead tombstone"
+    );
+    assert_eq!(
+        (e_gen.total_pool, e_gen.consumed_count, e_gen.abandoned_count, e_gen.remaining_count),
+        (3, 1, 1, 1)
+    );
+    let empty_gen = enabled_only.iter().find(|g| g.collection_id == gen_empty.id).unwrap();
+    assert_eq!(
+        (
+            empty_gen.total_pool,
+            empty_gen.consumed_count,
+            empty_gen.abandoned_count,
+            empty_gen.remaining_count
+        ),
+        (0, 0, 0, 0)
+    );
+
+    let all_gens = db.catalog().list_collection_generators(false).await.unwrap();
+    assert_eq!(all_gens.len(), 3);
+    let d_gen = all_gens.iter().find(|g| g.collection_id == gen_disabled.id).unwrap();
+    assert_eq!(
+        (d_gen.total_pool, d_gen.consumed_count, d_gen.abandoned_count, d_gen.remaining_count),
+        (2, 1, 0, 1)
+    );
+}
+
+#[tokio::test]
+async fn migration_043_upgraded_db_backfill_and_fk_integrity() {
+    // Apply migrations 001..=042 to a fresh SQLite DB, seed pre-existing rows, then apply 043
+    // and confirm exact `sort_ts` backfill, zero spurious `sync_seq` bumps, index presence,
+    // covering `_merged` plan, and `PRAGMA foreign_key_check`.
+    let pool =
+        SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await.unwrap();
+
+    let mut migrator = sqlx::migrate!("./migrations");
+    let mig_043 = migrator
+        .migrations
+        .iter()
+        .find(|m| m.version == 43)
+        .expect("migration 043 must exist")
+        .clone();
+    let pre_043: Vec<_> = migrator.migrations.iter().filter(|m| m.version < 43).cloned().collect();
+    migrator.migrations = std::borrow::Cow::Owned(pre_043);
+    migrator.run(&pool).await.unwrap();
+
+    // Seed pre-043 entries + entry_state (with published_at, without published_at, and merged).
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES
+           ('e-pub', 'article', 'With Published', '2026-04-01T12:00:00+00:00', '2026-04-02T00:00:00+00:00', '2026-04-02T00:00:00+00:00'),
+           ('e-nopub', 'article', 'No Published', NULL, '2026-04-03T00:00:00+00:00', '2026-04-03T00:00:00+00:00'),
+           ('e-merged', 'article', 'Merged Entry', NULL, '2026-04-04T00:00:00+00:00', '2026-04-04T00:00:00+00:00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = 'e-pub' WHERE id = 'e-merged'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_state (entry_id, inbox_state, progress)
+         VALUES ('e-pub', 'unread', 0.25), ('e-nopub', 'unread', 0.0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let seq_before_043: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // Apply migration 043 now.
+    assert_eq!(mig_043.version, 43);
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    verify_foreign_key_integrity(&pool).await.unwrap();
+
+    let seq_after_043: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        seq_after_043, seq_before_043,
+        "migration 043 sort_ts backfill must NOT bump sync_clock.current_seq"
+    );
+
+    let pub_sort_ts: String =
+        sqlx::query_scalar("SELECT sort_ts FROM entry_state WHERE entry_id = 'e-pub'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let nopub_sort_ts: String =
+        sqlx::query_scalar("SELECT sort_ts FROM entry_state WHERE entry_id = 'e-nopub'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(pub_sort_ts, "2026-04-01T12:00:00+00:00");
+    assert_eq!(nopub_sort_ts, "2026-04-03T00:00:00+00:00");
+
+    // Verify old `idx_entries_merged_into` is dropped and all 3 new indexes exist.
+    let old_idx: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_entries_merged_into'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert!(old_idx.is_none());
+    for idx_name in [
+        "idx_entry_state_partial_progress",
+        "idx_entries_merged_into_id",
+        "idx_entry_state_inbox_sort",
+    ] {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(idx_name)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert!(exists.is_some(), "missing index {idx_name}");
+    }
+
+    // Confirm `_merged` uses COVERING INDEX `idx_entries_merged_into_id` (zero heap lookups!).
+    let merged_plan =
+        explain_plan_lines(&pool, "SELECT id FROM entries WHERE merged_into_id IS NOT NULL").await;
+    assert!(
+        merged_plan.iter().any(|l| l.contains("COVERING INDEX idx_entries_merged_into_id")),
+        "expected covering index idx_entries_merged_into_id in plan: {merged_plan:?}"
+    );
+}

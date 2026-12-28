@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
-import type { Feed } from '../api/types';
+import { fetchFeedsList } from '../api/feedsLoader';
+import type { Feed, FeedsListResponse } from '../api/types';
 import { feedPrefs } from './feedPrefs.svelte';
 import { toast } from './toast.svelte';
 
@@ -212,5 +213,198 @@ describe('FeedPrefsStore', () => {
     expect(feedPrefs.get('pod-2')?.skip_ending_secs).toBe(25);
     expect(feedPrefs.get('pod-1')?.custom_playback_speed).toBe(2.0);
     expect(feedPrefs.get('pod-1')?.skip_intro_secs).toBe(60);
+  });
+
+  it('coalesces with concurrent route fetchFeedsList({ signal }) and survives route abort', async () => {
+    let resolveFeeds: ((val: FeedsListResponse) => void) | null = null;
+    const getSpy = vi.spyOn(api, 'get').mockImplementationOnce(
+      () =>
+        new Promise<FeedsListResponse>((resolve) => {
+          resolveFeeds = resolve;
+        }),
+    );
+
+    const routeController = new AbortController();
+    const routePromise = fetchFeedsList({ signal: routeController.signal });
+    const prefsPromise = feedPrefs.load();
+
+    // Shared coalescer ensures only one GET /api/v1/feeds request is issued.
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    // Aborting the route (e.g. navigating away) must reject only the route caller.
+    routeController.abort();
+    await expect(routePromise).rejects.toMatchObject({ name: 'AbortError' });
+
+    resolveFeeds!({
+      feeds: [makePodcastFeed('pod-shared', { custom_playback_speed: 1.75, skip_intro_secs: 15 })],
+      title_plain: {},
+      favicon_candidates: {},
+    });
+    await prefsPromise;
+
+    expect(feedPrefs.loaded).toBe(true);
+    expect(feedPrefs.get('pod-shared')).toEqual({
+      custom_playback_speed: 1.75,
+      skip_intro_secs: 15,
+      skip_ending_secs: 0,
+      volume_boost: null,
+    });
+  });
+
+  it('preserves concurrent updatePodcastPlaybackPrefs patches when an in-flight route syncFromFeeds resolves', async () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('pod-1', {
+        custom_playback_speed: 1.0,
+        skip_intro_secs: 0,
+        volume_boost: null,
+      }),
+    ]);
+
+    // Route starts fetching feeds and captures snapshot before user edits playback settings
+    const routeSnap = feedPrefs.captureSyncSnapshot();
+
+    vi.spyOn(api, 'patch').mockResolvedValueOnce(
+      makePodcastFeed('pod-1', {
+        custom_playback_speed: 2.0,
+        skip_intro_secs: 45,
+        volume_boost: 'medium_boost',
+      }),
+    );
+
+    await feedPrefs.updatePodcastPlaybackPrefs('pod-1', {
+      custom_playback_speed: 2.0,
+      skip_intro_secs: 45,
+      volume_boost: 'medium_boost',
+    });
+
+    // Older route fetch now settles with stale pod-1 values plus newly discovered pod-2
+    feedPrefs.syncFromFeeds(
+      [
+        makePodcastFeed('pod-1', {
+          custom_playback_speed: 1.0,
+          skip_intro_secs: 0,
+          volume_boost: null,
+        }),
+        makePodcastFeed('pod-2', {
+          custom_playback_speed: 1.5,
+          skip_ending_secs: 20,
+        }),
+      ],
+      routeSnap,
+    );
+
+    expect(feedPrefs.loaded).toBe(true);
+    expect(feedPrefs.get('pod-1')).toEqual({
+      custom_playback_speed: 2.0,
+      skip_intro_secs: 45,
+      skip_ending_secs: 0,
+      volume_boost: 'medium_boost',
+    });
+    expect(feedPrefs.get('pod-2')).toEqual({
+      custom_playback_speed: 1.5,
+      skip_intro_secs: 0,
+      skip_ending_secs: 20,
+      volume_boost: null,
+    });
+  });
+
+  it('ignores stale syncFromFeeds snapshots superseded by feedPrefs.load(true) or reset()', async () => {
+    let resolveForced: ((val: FeedsListResponse) => void) | null = null;
+    vi.spyOn(api, 'get').mockImplementationOnce(
+      () =>
+        new Promise<FeedsListResponse>((resolve) => {
+          resolveForced = resolve;
+        }),
+    );
+
+    // 1. Route starts an earlier fetch before a newer feedPrefs.load(true) begins
+    const olderSnapWhileInFlight = feedPrefs.captureSyncSnapshot();
+    const forcedLoad = feedPrefs.load(true);
+
+    // Older route response arrives while load(true) is still in flight: must NOT overwrite or cancel load(true)
+    feedPrefs.syncFromFeeds(
+      [makePodcastFeed('pod-1', { custom_playback_speed: 1.0 })],
+      olderSnapWhileInFlight,
+    );
+    expect(feedPrefs.loaded).toBe(false);
+    expect(feedPrefs.get('pod-1')).toBeNull();
+
+    // Newer forced load finishes and applies fresh server state
+    resolveForced!({
+      feeds: [makePodcastFeed('pod-1', { custom_playback_speed: 1.75 })],
+      title_plain: {},
+      favicon_candidates: {},
+    });
+    await forcedLoad;
+    expect(feedPrefs.loaded).toBe(true);
+    expect(feedPrefs.get('pod-1')?.custom_playback_speed).toBe(1.75);
+
+    // 2. Older route response arriving AFTER load(true) already completed must NOT overwrite it
+    feedPrefs.syncFromFeeds(
+      [makePodcastFeed('pod-1', { custom_playback_speed: 0.75 })],
+      olderSnapWhileInFlight,
+    );
+    expect(feedPrefs.get('pod-1')?.custom_playback_speed).toBe(1.75);
+
+    // 3. Pre-logout route response arriving AFTER reset() must NOT repopulate feedPrefs
+    const preResetSnap = feedPrefs.captureSyncSnapshot();
+    feedPrefs.reset();
+    feedPrefs.syncFromFeeds(
+      [makePodcastFeed('pod-1', { custom_playback_speed: 1.25 })],
+      preResetSnap,
+    );
+    expect(feedPrefs.loaded).toBe(false);
+    expect(feedPrefs.get('pod-1')).toBeNull();
+  });
+
+  it('coalesces HomePage cold mount + App feedPrefs.load() into 1 request regardless of start order', async () => {
+    // Order 1: HomePage mounts first (captures snapshot + fetchFeedsList), then App calls feedPrefs.load()
+    let resolveFirst: ((val: FeedsListResponse) => void) | null = null;
+    const getSpy = vi.spyOn(api, 'get').mockImplementationOnce(
+      () =>
+        new Promise<FeedsListResponse>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const routeSnap1 = feedPrefs.captureSyncSnapshot();
+    const routeFetch1 = fetchFeedsList({ signal: new AbortController().signal, force: false });
+    const appLoad1 = feedPrefs.load();
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    resolveFirst!({
+      feeds: [makePodcastFeed('pod-order-1', { custom_playback_speed: 1.5 })],
+      title_plain: {},
+      favicon_candidates: {},
+    });
+    const [routeRes1] = await Promise.all([routeFetch1, appLoad1]);
+    feedPrefs.syncFromFeeds(routeRes1.feeds, routeSnap1);
+    expect(feedPrefs.loaded).toBe(true);
+    expect(feedPrefs.get('pod-order-1')?.custom_playback_speed).toBe(1.5);
+
+    // Order 2: App calls feedPrefs.load() first (e.g. login redirect), then HomePage mounts
+    feedPrefs.reset();
+    let resolveSecond: ((val: FeedsListResponse) => void) | null = null;
+    getSpy.mockImplementationOnce(
+      () =>
+        new Promise<FeedsListResponse>((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+
+    const appLoad2 = feedPrefs.load();
+    const routeSnap2 = feedPrefs.captureSyncSnapshot();
+    const routeFetch2 = fetchFeedsList({ signal: new AbortController().signal, force: false });
+    expect(getSpy).toHaveBeenCalledTimes(2);
+
+    resolveSecond!({
+      feeds: [makePodcastFeed('pod-order-2', { custom_playback_speed: 1.75 })],
+      title_plain: {},
+      favicon_candidates: {},
+    });
+    const [routeRes2] = await Promise.all([routeFetch2, appLoad2]);
+    feedPrefs.syncFromFeeds(routeRes2.feeds, routeSnap2);
+    expect(feedPrefs.loaded).toBe(true);
+    expect(feedPrefs.get('pod-order-2')?.custom_playback_speed).toBe(1.75);
   });
 });

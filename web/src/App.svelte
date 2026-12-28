@@ -88,18 +88,23 @@
         status.active_refresh_count,
         status.unread_items_count,
       );
-      if (status.authenticated) {
-        player.restore();
-        void smartTube.loadDevices();
-        void audioQueue.load();
-        void feedPrefs.load();
-      }
       if (!status.authenticated && router.route.name !== 'login') {
         const ret = encodeURIComponent(router.fullPath);
         router.navigate(`/login?return_to=${ret}`, { replace: true });
       } else if (status.authenticated && router.route.name === 'login') {
         const dest = safeLocalReturnTo(router.route.query.get('return_to'), '/');
         router.navigate(dest, { replace: true });
+      }
+      if (status.authenticated) {
+        player.restore();
+        void smartTube.loadDevices();
+        void audioQueue.load();
+        // FeedsPage is loaded via an async route chunk, so starting feedPrefs.load() ahead of it
+        // could settle before mount and trigger a second fetch; HomePage is statically imported and
+        // coalesces via fetchFeedsList() while keeping feedPrefs attached across early navigation.
+        if (router.route.name !== 'feeds') {
+          void feedPrefs.load();
+        }
       }
     });
 

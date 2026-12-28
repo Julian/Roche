@@ -159,7 +159,7 @@ internal const val EXCLUDED_ENTRY_IDS_PREDICATE =
 internal const val COLLECTION_EXCLUDED_ENTRY_IDS_PREDICATE =
     "(:excludedJson IS NULL OR ce.entryId NOT IN (SELECT value FROM json_each(:excludedJson)))"
 
-private const val SYSTEM_COLLECTION_IDS_SQL =
+internal const val SYSTEM_COLLECTION_IDS_SQL =
     "'$STARRED_COLLECTION_ID', '$UP_NEXT_COLLECTION_ID', '$WANT_TO_READ_COLLECTION_ID'"
 
 private const val PRIMARY_FEED_ORDER_LIMIT =
@@ -214,21 +214,16 @@ internal const val IS_FAVORITE_EXPR =
         "WHERE ce_fav.collectionId = '$STARRED_COLLECTION_ID' " +
         "AND ce_fav.entryId = e.id)"
 
-private const val ENTRY_E_SIMULCAST_RANK_SQL =
-    "CASE e.kind " +
-        "WHEN 'podcast_episode' THEN 0 " +
+internal const val SIMULCAST_RANK_WHEN_CLAUSES =
+    "WHEN 'podcast_episode' THEN 0 " +
         "WHEN 'article' THEN 1 " +
         "WHEN 'paper' THEN 2 " +
         "WHEN 'video' THEN 3 " +
         "ELSE 4 END"
 
-internal const val ENTRY_SIB_SIMULCAST_RANK_SQL =
-    "CASE e_sib.kind " +
-        "WHEN 'podcast_episode' THEN 0 " +
-        "WHEN 'article' THEN 1 " +
-        "WHEN 'paper' THEN 2 " +
-        "WHEN 'video' THEN 3 " +
-        "ELSE 4 END"
+private const val ENTRY_E_SIMULCAST_RANK_SQL = "CASE e.kind $SIMULCAST_RANK_WHEN_CLAUSES"
+
+internal const val ENTRY_SIB_SIMULCAST_RANK_SQL = "CASE e_sib.kind $SIMULCAST_RANK_WHEN_CLAUSES"
 
 internal const val ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL =
     "(COALESCE(es_sib.inboxState, 'none') IN ('unread', 'dismissed') " +
@@ -236,16 +231,6 @@ internal const val ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL =
         "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
         "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
         "WHERE ce_sfi.entryId = e_sib.id AND fe_sfi.mergedIntoId IS NULL))"
-
-private const val ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL =
-    "(COALESCE(es_sib.inboxState, 'none') IN ('unread', 'dismissed') " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_sfi " +
-        "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
-        "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
-        "WHERE ce_sfi.entryId = e_sib.id AND fs_sfi.showInInbox = 1 " +
-        "AND fe_sfi.mergedIntoId IS NULL) " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_sst " +
-        "WHERE ce_sst.collectionId = '$STARRED_COLLECTION_ID' AND ce_sst.entryId = e_sib.id))"
 
 private const val LINKED_LIVE_SIBLING_A_JOIN =
     "SELECT 1 FROM entry_links el_sa " +
@@ -301,12 +286,6 @@ internal const val IS_SHADOWED_IN_GLOBAL_INBOX_EXPR =
         "AND $ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL) " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
         "AND $ENTRY_SIB_IS_FEED_INBOX_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL))"
-
-internal const val IS_SHADOWED_IN_STARRED_INBOX_EXPR =
-    "(EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
-        "AND $ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL) " +
-        "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
-        "AND $ENTRY_SIB_IS_VISIBLE_STARRED_EMISSION_SQL AND $SIB_OUTRANKS_E_SQL))"
 
 private const val E_PROGRESS_TS_SQL =
     "COALESCE(es.interactionUpdatedAt, es.readAt, e.publishedAt, e.createdAt)"
@@ -753,21 +732,26 @@ private const val DISMISSED_OR_READ_NON_WANT_ES_EXPR =
         "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
         "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
 
-internal const val IS_ARCHIVED_ES_EXPR =
-    "($IS_GROUP_DISMISSED_ES_EXPR " +
-        "OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
+internal const val READ_NON_WANT_ARCHIVED_E_EXPR =
+    "(COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NOT NULL AND NOT EXISTS (" +
         "SELECT 1 FROM collection_entries ce_wtr " +
         "LEFT JOIN collection_specs cs_wtr ON cs_wtr.collectionId = ce_wtr.collectionId " +
         "WHERE ce_wtr.entryId = e.id " +
         "AND (ce_wtr.collectionId = '$WANT_TO_READ_COLLECTION_ID' " +
-        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want'))))"
+        "OR LOWER(COALESCE(cs_wtr.role, '')) = 'want')))"
 
-internal const val VISIBLE_IN_FEED_INBOX_WHERE =
-    "COALESCE(es.inboxState, 'none') IN ('unread', 'dismissed') " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+internal const val IS_ARCHIVED_ES_EXPR =
+    "($IS_GROUP_DISMISSED_ES_EXPR OR $READ_NON_WANT_ARCHIVED_E_EXPR)"
+
+internal const val VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS =
+    "EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
         "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
+
+internal const val VISIBLE_IN_FEED_INBOX_WHERE =
+    "COALESCE(es.inboxState, 'none') IN ('unread', 'dismissed') " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS"
 
 internal const val STATUS_EXPR = "CASE WHEN $IS_ARCHIVED_ES_EXPR THEN 'archived' ELSE 'unread' END"
 
@@ -795,14 +779,6 @@ internal const val INBOX_FORMAT_FILTER_PREDICATE =
         "OR (LOWER(e.kind) = 'podcast_episode' " +
         "AND ec.videoUrl IS NOT NULL AND TRIM(ec.videoUrl) != '') " +
         "OR $HAS_LINKED_AUDIO_EXPR)))"
-
-internal const val INBOX_STATUS_FILTER_PREDICATE =
-    "(:statusMode = 'all' " +
-        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR) " +
-        "OR (:statusMode = 'archived' AND $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
-        "OR (:statusMode = 'finished' AND $IS_FINISHED_EXPR) " +
-        "OR (:statusMode = 'starred' AND $IS_FAVORITE_EXPR))"
 
 internal const val INBOX_ORDER_BY_DESC =
     "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.id DESC"
@@ -960,161 +936,117 @@ internal const val LIVE_RAW_PREVIEW_BY_IDS_SQL =
 
 private const val COUNT_VISIBLE_UNREAD_INBOX_BODY =
     "FROM entry_state es " +
-        "INNER JOIN entries e ON e.id = es.entryId " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
-        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
-        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
-        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL)"
+        "AND es.entryId NOT IN (SELECT id FROM _prop_d) " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND es.entryId NOT IN (SELECT id FROM _reb_sh) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS"
 
 internal const val COUNT_VISIBLE_UNREAD_INBOX_SQL =
-    "SELECT COUNT(*) $COUNT_VISIBLE_UNREAD_INBOX_BODY"
+    "${GROUP_INBOX_GLOBAL_CTES}SELECT COUNT(*) $COUNT_VISIBLE_UNREAD_INBOX_BODY"
 
 internal const val VISIBLE_UNREAD_INBOX_IDS_IN_SQL =
-    "SELECT e.id $COUNT_VISIBLE_UNREAD_INBOX_BODY AND e.id IN (:ids)"
+    "${GROUP_INBOX_GLOBAL_CTES}SELECT e.id FROM entries e " +
+        "INNER JOIN entry_state es ON es.entryId = e.id " +
+        "WHERE e.id IN (:ids) " +
+        "AND es.inboxState = 'unread' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.entryId NOT IN (SELECT id FROM _prop_d) " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND es.entryId NOT IN (SELECT id FROM _reb_sh) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS"
 
 internal const val VISIBLE_UNREAD_INBOX_IDS_SQL =
-    "SELECT e.id FROM entry_state es " +
-        "INNER JOIN entries e ON e.id = es.entryId " +
+    "${GROUP_INBOX_GLOBAL_CTES}SELECT e.id FROM entry_state es " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
-        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
-        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
-        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL) " +
+        "AND es.entryId NOT IN (SELECT id FROM _prop_d) " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND es.entryId NOT IN (SELECT id FROM _reb_sh) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
-        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+        "$ENTRY_STATE_ORDER_BY_SORT_TS_DESC LIMIT :limit"
+
+private const val VISIBLE_RECENT_UNREAD_BRANCH_SQL =
+    "SELECT e.id AS id, es.sortTs AS sortTs " +
+        "FROM entry_state es " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.inboxState = 'unread' " +
+        "AND (:statusMode != 'archived' OR es.entryId IN (SELECT id FROM _prop_d)) " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
+        "AND $INBOX_STATUS_FILTER_CTE_PREDICATE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$ENTRY_STATE_ORDER_BY_SORT_TS_DESC LIMIT :limit"
+
+private const val VISIBLE_RECENT_DISMISSED_BRANCH_SQL =
+    "SELECT e.id AS id, es.sortTs AS sortTs " +
+        "FROM entry_state es " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
+        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
+        "WHERE es.inboxState = 'dismissed' " +
+        "AND :statusMode != 'unread' " +
+        "AND e.mergedIntoId IS NULL " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
+        "AND $INBOX_STATUS_FILTER_CTE_PREDICATE " +
+        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
+        "$ENTRY_STATE_ORDER_BY_SORT_TS_DESC LIMIT :limit"
 
 internal const val VISIBLE_RECENT_INBOX_IDS_SQL =
-    "SELECT e.id FROM entry_state es " +
-        "INNER JOIN entries e ON e.id = es.entryId " +
-        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-        "WHERE es.inboxState IN ('unread', 'dismissed') " +
-        "AND e.mergedIntoId IS NULL " +
-        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
-        "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
-        "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
-        "WHERE ce_fi.entryId = e.id AND fs_fi.showInInbox = 1 AND fe_fi.mergedIntoId IS NULL) " +
-        "AND $INBOX_STATUS_FILTER_PREDICATE " +
-        "AND $INBOX_FORMAT_FILTER_PREDICATE " +
-        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+    "${GROUP_INBOX_GLOBAL_CTES}SELECT r.id FROM (" +
+        "SELECT id, sortTs FROM ($VISIBLE_RECENT_UNREAD_BRANCH_SQL) " +
+        "UNION ALL " +
+        "SELECT id, sortTs FROM ($VISIBLE_RECENT_DISMISSED_BRANCH_SQL)" +
+        ") r ORDER BY r.sortTs DESC, r.id DESC LIMIT :limit"
 
 internal const val VISIBLE_STARRED_INBOX_IDS_SQL =
-    "SELECT e.id FROM collection_entries ce_st " +
+    "${GROUP_INBOX_STARRED_SHADOW_CTES}SELECT e.id FROM collection_entries ce_st " +
         "INNER JOIN entries e ON e.id = ce_st.entryId " +
         "INNER JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
         "AND e.mergedIntoId IS NULL " +
-        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_CTE_EXPR " +
         "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val VISIBLE_FINISHED_INBOX_IDS_SQL =
-    "WITH group_consumed_ids(entryId) AS (" +
-        "SELECT DISTINCT cl.entryId FROM consumption_log cl " +
-        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
-        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
-        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
-        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
-        "UNION " +
-        "SELECT el.entry_b_id FROM consumption_log cl " +
-        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
-        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
-        "INNER JOIN entry_links el ON el.entry_a_id = cl.entryId AND el.status = 'linked' " +
-        "INNER JOIN entries e_hop ON e_hop.id = el.entry_b_id " +
-        "LEFT JOIN entry_state es_hop ON es_hop.entryId = e_hop.id " +
-        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
-        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
-        "AND e_hop.mergedIntoId IS NULL AND COALESCE(es_hop.inboxState, 'none') != 'deleted' " +
-        "UNION " +
-        "SELECT el.entry_a_id FROM consumption_log cl " +
-        "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
-        "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
-        "INNER JOIN entry_links el ON el.entry_b_id = cl.entryId AND el.status = 'linked' " +
-        "INNER JOIN entries e_hop ON e_hop.id = el.entry_a_id " +
-        "LEFT JOIN entry_state es_hop ON es_hop.entryId = e_hop.id " +
-        "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
-        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
-        "AND e_hop.mergedIntoId IS NULL AND COALESCE(es_hop.inboxState, 'none') != 'deleted'" +
-        "), " +
-        "rebroadcast_consumed_ids(entryId) AS (" +
-        "SELECT entryId FROM group_consumed_ids " +
-        "UNION " +
-        "SELECT rl.original_entry_id FROM group_consumed_ids c " +
-        "INNER JOIN rebroadcast_links rl " +
-        "ON rl.rebroadcast_entry_id = c.entryId AND rl.status = 'linked' " +
-        "UNION " +
-        "SELECT rl.rebroadcast_entry_id FROM group_consumed_ids c " +
-        "INNER JOIN rebroadcast_links rl " +
-        "ON rl.original_entry_id = c.entryId AND rl.status = 'linked' AND rl.has_updates = 0" +
-        "), " +
-        "all_consumed_ids(entryId) AS (" +
-        "SELECT entryId FROM rebroadcast_consumed_ids " +
-        "UNION " +
-        "SELECT el.entry_b_id FROM rebroadcast_consumed_ids rc " +
-        "INNER JOIN entries e_rc ON e_rc.id = rc.entryId " +
-        "LEFT JOIN entry_state es_rc ON es_rc.entryId = e_rc.id " +
-        "INNER JOIN entry_links el ON el.entry_a_id = rc.entryId AND el.status = 'linked' " +
-        "WHERE e_rc.mergedIntoId IS NULL AND COALESCE(es_rc.inboxState, 'none') != 'deleted' " +
-        "UNION " +
-        "SELECT el.entry_a_id FROM rebroadcast_consumed_ids rc " +
-        "INNER JOIN entries e_rc ON e_rc.id = rc.entryId " +
-        "LEFT JOIN entry_state es_rc ON es_rc.entryId = e_rc.id " +
-        "INNER JOIN entry_links el ON el.entry_b_id = rc.entryId AND el.status = 'linked' " +
-        "WHERE e_rc.mergedIntoId IS NULL AND COALESCE(es_rc.inboxState, 'none') != 'deleted'" +
-        ") " +
-        "SELECT e.id FROM all_consumed_ids c " +
-        "INNER JOIN entries e ON e.id = c.entryId " +
-        "INNER JOIN entry_state es ON es.entryId = e.id " +
+    "${GROUP_INBOX_FINISHED_CTES}SELECT e.id FROM _all_consumed_ids c " +
+        "CROSS JOIN entry_state es ON es.entryId = c.id " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE e.mergedIntoId IS NULL " +
-        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
-        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND es.inboxState IN ('unread', 'dismissed') " +
+        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_CTE_EXPR " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
-        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+        "$ENTRY_STATE_ORDER_BY_SORT_TS_DESC LIMIT :limit"
 
 internal const val FEED_SCOPED_INBOX_IDS_SQL =
-    "SELECT e.id FROM collection_entries ce_sc " +
+    "${GROUP_FEED_CTES}SELECT e.id FROM collection_entries ce_sc " +
         "INNER JOIN entries e ON e.id = ce_sc.entryId " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE ce_sc.collectionId = :feedId " +
         "AND $IS_LIVE_ITEM_WHERE " +
         "AND $FEED_ID_SUBQUERY = :feedId " +
-        "AND $INBOX_STATUS_FILTER_PREDICATE " +
+        "AND $INBOX_STATUS_FILTER_CTE_PREDICATE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
-private const val TAG_SCOPED_STATUS_FILTER_PREDICATE =
-    "(:statusMode = 'all' " +
-        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
-        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
-        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
-        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
-        "AND e_rl_sh.mergedIntoId IS NULL " +
-        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_tg " +
-        "WHERE ce_rb_tg.collectionId = cs_tg.collectionId AND ce_rb_tg.entryId = e_rl_sh.id))) " +
-        "OR (:statusMode = 'archived' AND $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
-        "OR (:statusMode = 'finished' AND $IS_FINISHED_EXPR) " +
-        "OR (:statusMode = 'starred' AND $IS_FAVORITE_EXPR))"
-
 internal const val TAG_SCOPED_INBOX_IDS_SQL =
-    "SELECT DISTINCT e.id FROM collection_specs cs_tg " +
+    "${GROUP_TAG_CTES}SELECT DISTINCT e.id FROM collection_specs cs_tg " +
         "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
         "INNER JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
         "INNER JOIN entries e ON e.id = ce_tg.entryId " +
@@ -1123,7 +1055,7 @@ internal const val TAG_SCOPED_INBOX_IDS_SQL =
         "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
         "AND LOWER(te_tg.title) = LOWER(:tagName) " +
         "AND $IS_LIVE_ITEM_WHERE " +
-        "AND $TAG_SCOPED_STATUS_FILTER_PREDICATE " +
+        "AND $TAG_SCOPED_STATUS_FILTER_CTE_PREDICATE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
@@ -1147,20 +1079,20 @@ private const val BATCH_DISMISS_SUMMARY_OUTER_PREFIX =
 
 private const val BATCH_DISMISS_SUMMARY_COLUMNS =
     "e.id AS id, " +
-        "CASE WHEN $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR THEN 1 ELSE 0 END AS isProtected, " +
+        "CASE WHEN $IS_PROTECTED_FROM_BATCH_DISMISS_CTE_EXPR THEN 1 ELSE 0 END AS isProtected, " +
         "$ENTRY_EFFECTIVE_TS_NORM_EXPR AS effTs "
 
 private const val VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE =
     "FROM entry_state es " +
-        "INNER JOIN entries e ON e.id = es.entryId " +
+        "CROSS JOIN entries e ON e.id = es.entryId " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE es.inboxState = 'unread' " +
         "AND e.mergedIntoId IS NULL " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
-        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND es.entryId NOT IN (SELECT id FROM _prop_d) " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND es.entryId NOT IN (SELECT id FROM _sim_sh_global) " +
+        "AND es.entryId NOT IN (SELECT id FROM _reb_sh) " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 private const val VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE =
@@ -1171,10 +1103,10 @@ private const val VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE =
         "WHERE ce_st.collectionId = '$STARRED_COLLECTION_ID' " +
         "AND e.mergedIntoId IS NULL " +
         "AND es.inboxState = 'unread' " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_EXPR " +
-        "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
+        "AND NOT $IS_PROPAGATED_DISMISSED_CTE_EXPR " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND NOT $IS_SHADOWED_IN_STARRED_INBOX_CTE_EXPR " +
+        "AND $VISIBLE_IN_SHOW_IN_INBOX_FEED_EXISTS " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 private const val FEED_SCOPED_BATCH_DISMISS_FROM_WHERE =
@@ -1186,9 +1118,9 @@ private const val FEED_SCOPED_BATCH_DISMISS_FROM_WHERE =
         "AND e.mergedIntoId IS NULL " +
         "AND es.inboxState = 'unread' " +
         "AND $FEED_ID_SUBQUERY = :feedId " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
+        "AND NOT $IS_PROPAGATED_DISMISSED_CTE_EXPR " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_CTE_EXPR " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 private const val TAG_SCOPED_BATCH_DISMISS_FROM_WHERE =
@@ -1202,68 +1134,62 @@ private const val TAG_SCOPED_BATCH_DISMISS_FROM_WHERE =
         "AND LOWER(te_tg.title) = LOWER(:tagName) " +
         "AND e.mergedIntoId IS NULL " +
         "AND es.inboxState = 'unread' " +
-        "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
-        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
-        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
-        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
-        "AND e_rl_sh.mergedIntoId IS NULL " +
-        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_tg " +
-        "WHERE ce_rb_tg.collectionId = cs_tg.collectionId AND ce_rb_tg.entryId = e_rl_sh.id)) " +
+        "AND NOT $IS_PROPAGATED_DISMISSED_CTE_EXPR " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_TAG_REBROADCAST_CS_TG_CTE_EXPR " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 internal const val VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL =
-    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
-        "$VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE) sub"
+    "$GROUP_INBOX_GLOBAL_BATCH_CTES${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}" +
+        "SELECT $BATCH_DISMISS_SUMMARY_COLUMNS$VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE) sub"
 
 internal const val VISIBLE_STARRED_BATCH_DISMISS_SUMMARY_SQL =
-    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
-        "$VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE) sub"
+    "$GROUP_INBOX_STARRED_BATCH_CTES${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}" +
+        "SELECT $BATCH_DISMISS_SUMMARY_COLUMNS$VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE) sub"
 
 internal const val FEED_SCOPED_BATCH_DISMISS_SUMMARY_SQL =
-    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT $BATCH_DISMISS_SUMMARY_COLUMNS" +
-        "$FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+    "$GROUP_FEED_BATCH_CTES${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}" +
+        "SELECT $BATCH_DISMISS_SUMMARY_COLUMNS$FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
         "AND (:starredOnly = 0 OR $IS_FAVORITE_EXPR)) sub"
 
 internal const val TAG_SCOPED_BATCH_DISMISS_SUMMARY_SQL =
-    "${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}SELECT DISTINCT $BATCH_DISMISS_SUMMARY_COLUMNS" +
-        "$TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+    "$GROUP_TAG_BATCH_CTES${BATCH_DISMISS_SUMMARY_OUTER_PREFIX}" +
+        "SELECT DISTINCT $BATCH_DISMISS_SUMMARY_COLUMNS$TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
         "AND (:starredOnly = 0 OR $IS_FAVORITE_EXPR)) sub"
 
 internal const val BATCH_DISMISSIBLE_UNREAD_INBOX_IDS_SQL =
-    "SELECT e.id $VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE" +
-        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+    "${GROUP_INBOX_GLOBAL_BATCH_CTES}SELECT e.id $VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_CTE_EXPR " +
         "AND $OLDER_THAN_CUTOFF_PREDICATE " +
-        "$INBOX_ORDER_BY_DESC LIMIT :limit"
+        "$ENTRY_STATE_ORDER_BY_SORT_TS_DESC LIMIT :limit"
 
 internal const val BATCH_DISMISSIBLE_STARRED_INBOX_IDS_SQL =
-    "SELECT e.id $VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE" +
-        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+    "${GROUP_INBOX_STARRED_BATCH_CTES}SELECT e.id $VISIBLE_STARRED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_CTE_EXPR " +
         "AND $OLDER_THAN_CUTOFF_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val FEED_SCOPED_BATCH_DISMISSIBLE_IDS_SQL =
-    "SELECT e.id $FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
-        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+    "${GROUP_FEED_BATCH_CTES}SELECT e.id $FEED_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_CTE_EXPR " +
         "AND $OLDER_THAN_CUTOFF_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val TAG_SCOPED_BATCH_DISMISSIBLE_IDS_SQL =
-    "SELECT DISTINCT e.id $TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
-        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
+    "${GROUP_TAG_BATCH_CTES}SELECT DISTINCT e.id $TAG_SCOPED_BATCH_DISMISS_FROM_WHERE" +
+        "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_CTE_EXPR " +
         "AND $OLDER_THAN_CUTOFF_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
 internal const val IN_PROGRESS_READER_ENTRY_IDS_SQL =
-    "SELECT e.id FROM entry_state es " +
-        "INNER JOIN entries e ON e.id = es.entryId " +
+    "${GROUP_IN_PROGRESS_CTES}SELECT e.id FROM _in_progress_candidates ipc " +
+        "CROSS JOIN entries e ON e.id = ipc.id " +
+        "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE $IS_LIVE_ITEM_WHERE " +
         "AND $EFFECTIVE_READ_PROGRESS_EXPR >= 0.02 AND $EFFECTIVE_READ_PROGRESS_EXPR < 0.98 " +
-        "AND NOT $IS_ARCHIVED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_ARCHIVED_CTE_EXPR " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
         "AND NOT $IS_SHADOWED_IN_PROGRESS_EXPR " +
         "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
         "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
@@ -1304,16 +1230,25 @@ internal const val STARRED_LIVE_ENTRY_IDS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         INBOX_ORDER_BY_DESC
 
+// `LIMIT -1` prevents SQLite from flattening `base` into the outer `GROUP BY`, turning `base` into
+// a streaming co-routine so `isFinished` (`consumption_log` + `_prop_c`) is evaluated once per row
+// rather than twice (for `unreadCount` and `consumedCount`).
+private const val FEED_STATS_OUTER_PREFIX =
+    "${GROUP_FEED_CTES}SELECT base.id AS id, " +
+        "COALESCE(SUM(CASE " +
+        "WHEN base.isFinished = 0 AND base.isArchived = 0 AND base.isShadowed = 0 " +
+        "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
+        "COALESCE(SUM(base.isFinished), 0) AS consumedCount, " +
+        "COUNT(*) AS entryCount, " +
+        "MAX(base.effTs) AS latestEntryAt " +
+        "FROM ("
+
 private const val FEED_STATS_SELECT_FROM =
     "SELECT ce.collectionId AS id, " +
-        "COALESCE(SUM(CASE WHEN NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
-        "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
-        "COALESCE(SUM(CASE WHEN $IS_FINISHED_EXPR THEN 1 ELSE 0 END), 0) AS consumedCount, " +
-        "COUNT(*) AS entryCount, " +
-        "MAX(COALESCE(" +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.publishedAt), '')), " +
-        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(e.createdAt), '')))) AS latestEntryAt " +
+        "CASE WHEN $IS_FINISHED_CTE_EXPR THEN 1 ELSE 0 END AS isFinished, " +
+        "CASE WHEN $IS_ARCHIVED_CTE_EXPR THEN 1 ELSE 0 END AS isArchived, " +
+        "CASE WHEN $IS_SHADOWED_BY_NEWER_REBROADCAST_CTE_EXPR THEN 1 ELSE 0 END AS isShadowed, " +
+        "$ENTRY_EFFECTIVE_TS_NORM_EXPR AS effTs " +
         "FROM feed_sources fs " +
         "INNER JOIN entries fe ON fe.id = fs.collectionId " +
         "INNER JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
@@ -1324,16 +1259,18 @@ private const val FEED_STATS_SELECT_FROM =
 
 private const val FEED_STATS_TAIL_WHERE_GROUP =
     "AND $IS_LIVE_ITEM_WHERE " +
-        "AND ce.collectionId = $FEED_ID_SUBQUERY " +
-        "GROUP BY ce.collectionId"
+        "AND $IS_PRIMARY_FEED_CE_PREDICATE " +
+        "LIMIT -1) base GROUP BY base.id"
 
-internal const val FEED_STATS_SQL = "$FEED_STATS_SELECT_FROM$FEED_STATS_TAIL_WHERE_GROUP"
+internal const val FEED_STATS_SQL =
+    "$FEED_STATS_OUTER_PREFIX$FEED_STATS_SELECT_FROM$FEED_STATS_TAIL_WHERE_GROUP"
 
 internal const val FEED_STATS_BY_IDS_SQL =
-    "${FEED_STATS_SELECT_FROM}AND fs.collectionId IN (:feedIds) $FEED_STATS_TAIL_WHERE_GROUP"
+    "$FEED_STATS_OUTER_PREFIX${FEED_STATS_SELECT_FROM}" +
+        "AND fs.collectionId IN (:feedIds) $FEED_STATS_TAIL_WHERE_GROUP"
 
 internal const val TAG_UNREAD_COUNTS_SQL =
-    "SELECT ce.collectionId AS id, COUNT(DISTINCT ce.entryId) AS unreadCount " +
+    "${GROUP_TAG_CTES}SELECT ce.collectionId AS id, COUNT(DISTINCT ce.entryId) AS unreadCount " +
         "FROM collection_specs cs " +
         "INNER JOIN entries te ON te.id = cs.collectionId " +
         "INNER JOIN collection_entries ce ON ce.collectionId = cs.collectionId " +
@@ -1342,16 +1279,9 @@ internal const val TAG_UNREAD_COUNTS_SQL =
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE cs.role = 'tag' AND te.mergedIntoId IS NULL " +
         "AND $IS_LIVE_ITEM_WHERE " +
-        "AND NOT $IS_ARCHIVED_ES_EXPR " +
-        "AND NOT $IS_FINISHED_EXPR " +
-        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
-        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
-        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
-        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
-        "AND e_rl_sh.mergedIntoId IS NULL " +
-        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
-        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_t " +
-        "WHERE ce_rb_t.collectionId = ce.collectionId AND ce_rb_t.entryId = e_rl_sh.id)) " +
+        "AND NOT $IS_ARCHIVED_CTE_EXPR " +
+        "AND NOT $IS_FINISHED_CTE_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_TAG_REBROADCAST_CE_CTE_EXPR " +
         "GROUP BY ce.collectionId"
 
 internal const val LEGACY_FEED_LINKS_FOR_ENTRIES_SQL =

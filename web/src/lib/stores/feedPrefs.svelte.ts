@@ -1,5 +1,6 @@
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
+import { clearInFlightFeedsList, fetchFeedsList } from '../api/feedsLoader';
 import type { Feed, UpdateFeedRequest, VolumeBoost } from '../api/types';
 import { clampPlaybackSpeed, clampTrimSeconds } from '../utils/playbackTrim';
 import { normalizeVolumeBoost } from '../utils/podcastSettings';
@@ -17,6 +18,11 @@ export interface UpdatePodcastPlaybackPrefsPatch {
   skip_intro_secs?: number;
   skip_ending_secs?: number;
   volume_boost?: VolumeBoost | null;
+}
+
+export interface FeedPrefsSyncSnapshot {
+  readonly loadGen: number;
+  readonly feedPatchGen: ReadonlyMap<string, number>;
 }
 
 function toFeedPlaybackPref(feed: Feed): FeedPlaybackPref {
@@ -45,18 +51,45 @@ class FeedPrefsStore {
     return this.byId[feedId] ?? null;
   }
 
-  syncFromFeeds(feeds: readonly Feed[]): void {
-    this.#loadGen += 1;
-    this.#inFlightLoad = null;
+  #mergeFeeds(
+    feeds: readonly Feed[],
+    snapFeedPatchGen?: ReadonlyMap<string, number>,
+  ): Record<string, FeedPlaybackPref> {
     const next: Record<string, FeedPlaybackPref> = {};
     for (const f of feeds) {
+      if (snapFeedPatchGen) {
+        const prevGen = snapFeedPatchGen.get(f.id) ?? 0;
+        const currGen = this.#feedPatchGen.get(f.id) ?? 0;
+        const existing = this.byId[f.id];
+        if (currGen !== prevGen && existing) {
+          next[f.id] = existing;
+          continue;
+        }
+      }
       next[f.id] = toFeedPlaybackPref(f);
     }
-    this.byId = next;
+    return next;
+  }
+
+  captureSyncSnapshot(): FeedPrefsSyncSnapshot {
+    return {
+      loadGen: this.#loadGen,
+      feedPatchGen: new Map(this.#feedPatchGen),
+    };
+  }
+
+  syncFromFeeds(feeds: readonly Feed[], snapshot?: FeedPrefsSyncSnapshot): void {
+    if (snapshot && snapshot.loadGen !== this.#loadGen) {
+      return;
+    }
+    this.#loadGen += 1;
+    this.#inFlightLoad = null;
+    this.byId = this.#mergeFeeds(feeds, snapshot?.feedPatchGen);
     this.loaded = true;
   }
 
   syncSingleFeed(feed: Feed): void {
+    this.#feedPatchGen.set(feed.id, (this.#feedPatchGen.get(feed.id) ?? 0) + 1);
     this.byId = {
       ...this.byId,
       [feed.id]: toFeedPlaybackPref(feed),
@@ -74,22 +107,11 @@ class FeedPrefsStore {
 
     const run = (async () => {
       try {
-        const res = await endpoints.feeds.list();
+        const res = await fetchFeedsList({ force });
         if (myLoadGen !== this.#loadGen) {
           return;
         }
-        const next: Record<string, FeedPlaybackPref> = {};
-        for (const f of res.feeds ?? []) {
-          const prevGen = snapFeedPatchGen.get(f.id) ?? 0;
-          const currGen = this.#feedPatchGen.get(f.id) ?? 0;
-          const existing = this.byId[f.id];
-          if (currGen !== prevGen && existing) {
-            next[f.id] = existing;
-          } else {
-            next[f.id] = toFeedPlaybackPref(f);
-          }
-        }
-        this.byId = next;
+        this.byId = this.#mergeFeeds(res.feeds ?? [], snapFeedPatchGen);
         this.loaded = true;
       } catch {
         // Ignore transient background preference fetch errors; callers retry on demand.
@@ -181,6 +203,7 @@ class FeedPrefsStore {
     this.#loadGen += 1;
     this.#inFlightLoad = null;
     this.#feedPatchGen.clear();
+    clearInFlightFeedsList();
     this.byId = {};
     this.loaded = false;
   }

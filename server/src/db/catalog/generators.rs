@@ -58,7 +58,7 @@ macro_rules! generator_pool_stats_columns_sql {
 }
 
 macro_rules! list_generators_sql {
-    ($extra_where:literal, $order_prefix:literal) => {
+    ($extra_where:literal, $stats_extra_where:literal, $order_prefix:literal) => {
         concat!(
             "SELECT cg.collection_id, cs.slug AS collection_slug, e.title AS collection_title,
                     cg.enabled, cg.current_entry_id, cg.drawn_at, cg.updated_at,
@@ -69,15 +69,17 @@ macro_rules! list_generators_sql {
              JOIN collection_specs cs ON cs.collection_id = cg.collection_id
              JOIN entries e ON e.id = cg.collection_id
              LEFT JOIN (
-                 SELECT ce.collection_id, ",
+                 SELECT cg_s.collection_id, ",
             generator_pool_stats_columns_sql!(),
-            "    FROM collection_entries ce
+            "    FROM collection_generators cg_s
+                 JOIN collection_entries ce ON ce.collection_id = cg_s.collection_id
                  JOIN entries m ON m.id = ce.entry_id
-                 WHERE m.merged_into_id IS NULL
-                 GROUP BY ce.collection_id
+                 WHERE m.merged_into_id IS NULL ",
+            $stats_extra_where,
+            "    GROUP BY cg_s.collection_id
              ) stats ON stats.collection_id = cg.collection_id
              WHERE e.merged_into_id IS NULL
-               AND cs.rule_json IS NULL
+               AND NULLIF(TRIM(cs.rule_json), '') IS NULL
                AND cs.collection_role = 'list'
                AND cg.collection_id != ? ",
             $extra_where,
@@ -89,8 +91,9 @@ macro_rules! list_generators_sql {
     };
 }
 
-const LIST_ENABLED_GENERATORS_SQL: &str = list_generators_sql!("AND cg.enabled = 1", "");
-const LIST_ALL_GENERATORS_SQL: &str = list_generators_sql!("", "cg.enabled DESC, ");
+const LIST_ENABLED_GENERATORS_SQL: &str =
+    list_generators_sql!("AND cg.enabled = 1", "AND cg_s.enabled = 1", "");
+const LIST_ALL_GENERATORS_SQL: &str = list_generators_sql!("", "", "cg.enabled DESC, ");
 
 impl CatalogRepo<'_> {
     pub async fn list_collection_generators(
@@ -114,8 +117,8 @@ impl CatalogRepo<'_> {
         for row in rows {
             let current_entry = match row.current_entry_id.as_deref() {
                 Some(cid) => match entries_by_id.get(cid) {
-                    Some(found) => Some(found.clone()),
-                    None => Self::get_entry_in_tx(tx.conn(), cid).await?,
+                    Some(found) if found.merged_into_id.is_none() => Some(found.clone()),
+                    _ => Self::get_entry_in_tx(tx.conn(), cid).await?,
                 },
                 None => None,
             };

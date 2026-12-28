@@ -319,6 +319,7 @@ macro_rules! entry_simulcast_rank_sql {
         )
     };
 }
+pub(crate) use entry_simulcast_rank_sql;
 
 macro_rules! is_simulcast_group_consumed_sql {
     ($entry_id:literal) => {
@@ -486,30 +487,38 @@ macro_rules! sibling_higher_priority_sql {
     ($alias:literal) => {
         concat!(
             "(",
-            entry_simulcast_rank_sql!("e_sib"),
+            $crate::db::entries_core::entry_simulcast_rank_sql!("e_sib"),
             " < ",
-            entry_simulcast_rank_sql!($alias),
+            $crate::db::entries_core::entry_simulcast_rank_sql!($alias),
             " OR (",
-            entry_simulcast_rank_sql!("e_sib"),
+            $crate::db::entries_core::entry_simulcast_rank_sql!("e_sib"),
             " = ",
-            entry_simulcast_rank_sql!($alias),
+            $crate::db::entries_core::entry_simulcast_rank_sql!($alias),
             " AND e_sib.id < ",
             $alias,
             ".id))"
         )
     };
 }
+pub(crate) use sibling_higher_priority_sql;
 
-/// Predicate checking whether sibling `e_sib` (joined to `entry_state es_sib`) is a Feed Inbox
-/// emission (regardless of `show_in_inbox`).
-pub const SIBLING_IS_FEED_INBOX_SQL: &str = "(
+macro_rules! sibling_is_feed_inbox_sql {
+    () => {
+        "(
     es_sib.inbox_state IN ('unread', 'dismissed')
     AND EXISTS (
         SELECT 1 FROM collection_entries ce_sib
         JOIN feed_sources fs_sib ON fs_sib.collection_id = ce_sib.collection_id
         WHERE ce_sib.entry_id = e_sib.id
     )
-)";
+)"
+    };
+}
+pub(crate) use sibling_is_feed_inbox_sql;
+
+/// Predicate checking whether sibling `e_sib` (joined to `entry_state es_sib`) is a Feed Inbox
+/// emission (regardless of `show_in_inbox`).
+pub const SIBLING_IS_FEED_INBOX_SQL: &str = sibling_is_feed_inbox_sql!();
 
 /// Predicate checking whether feed sibling `e_sib` does NOT belong to any `show_in_inbox = 1`
 /// feed (so a hidden Podcast primary suppresses linked `YouTube` siblings in Global Inbox).
@@ -622,6 +631,7 @@ pub const IS_GROUP_DISMISSED_SQL_E: &str = is_group_dismissed_sql!("e.id");
 /// from Global Inbox, Feed Unread, unread counts, and batch-dismiss counts.
 pub const IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I: &str = is_shadowed_by_newer_rebroadcast_sql!("i");
 /// Same as [`IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I`] for entry alias `e`.
+#[cfg(test)]
 pub const IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E: &str = is_shadowed_by_newer_rebroadcast_sql!("e");
 
 /// Effective read/playback progress for entry alias `i`: preserves `i`'s own progress and carries
@@ -792,6 +802,7 @@ END";
 /// emissions.
 pub const IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I: &str = is_shadowed_in_global_inbox_sql!("i");
 /// Same as [`IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I`] for entry alias `e`.
+#[cfg(test)]
 pub const IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E: &str = is_shadowed_in_global_inbox_sql!("e");
 
 /// Single-entry audio capability predicate for entry alias `i` (joined to `entry_content ec`).
@@ -938,18 +949,21 @@ macro_rules! up_next_collection_id_literal {
         "3864ff37-5ed3-5256-9380-f85ff8054f1c"
     };
 }
+pub(crate) use up_next_collection_id_literal;
 
 macro_rules! in_progress_min_progress_sql_literal {
     () => {
         "0.03"
     };
 }
+pub(crate) use in_progress_min_progress_sql_literal;
 
 macro_rules! reader_auto_read_threshold_sql_literal {
     () => {
         "0.98"
     };
 }
+pub(crate) use reader_auto_read_threshold_sql_literal;
 
 // Compile-time guarantees that SQL literal constants never drift from `roche_core` domain/identity
 // constants.
@@ -995,20 +1009,10 @@ macro_rules! is_in_progress_fraction_sql {
     };
 }
 
-macro_rules! has_active_started_log_sql {
-    ($entry_id_expr:literal, $cl_alias:literal, $sup_alias:literal) => {
+macro_rules! started_log_not_superseded_sql {
+    ($cl_alias:literal, $sup_alias:literal) => {
         concat!(
-            "EXISTS (
-                SELECT 1 FROM consumption_log ",
-            $cl_alias,
-            " WHERE ",
-            $cl_alias,
-            ".entry_id = ",
-            $entry_id_expr,
-            " AND ",
-            $cl_alias,
-            ".status = 'started'
-              AND NOT EXISTS (
+            "NOT EXISTS (
                   SELECT 1 FROM consumption_log ",
             $sup_alias,
             "
@@ -1025,7 +1029,28 @@ macro_rules! has_active_started_log_sql {
             ".ts) >= strftime('%Y-%m-%dT%H:%M:%fZ', ",
             $cl_alias,
             ".ts)
-              )
+              )"
+        )
+    };
+}
+pub(crate) use started_log_not_superseded_sql;
+
+macro_rules! has_active_started_log_sql {
+    ($entry_id_expr:literal, $cl_alias:literal, $sup_alias:literal) => {
+        concat!(
+            "EXISTS (
+                SELECT 1 FROM consumption_log ",
+            $cl_alias,
+            " WHERE ",
+            $cl_alias,
+            ".entry_id = ",
+            $entry_id_expr,
+            " AND ",
+            $cl_alias,
+            ".status = 'started'
+              AND ",
+            started_log_not_superseded_sql!($cl_alias, $sup_alias),
+            "
             )"
         )
     };

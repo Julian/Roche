@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { ApiError } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
+  import { fetchFeedsList } from '../lib/api/feedsLoader';
   import type {
     AntennaPodImportReport,
     CreateFeedRequest,
@@ -257,13 +258,16 @@
   async function loadFeeds(opts?: {
     preserveOpenDrafts?: boolean;
     forceRefreshDraftId?: string;
+    force?: boolean;
   }): Promise<void> {
-    await feedsFetch.run((signal) => endpoints.feeds.list(signal), {
+    const force = opts?.force ?? true;
+    const prefsSnap = feedPrefs.captureSyncSnapshot();
+    await feedsFetch.run((signal) => fetchFeedsList({ signal, force }), {
       onSuccess: (res) => {
         feeds = res.feeds;
         feedTitlePlain = res.title_plain ?? {};
         feedFavicons = res.favicon_candidates ?? {};
-        feedPrefs.syncFromFeeds(res.feeds);
+        feedPrefs.syncFromFeeds(res.feeds, prefsSnap);
         const drafts: typeof editDrafts = {};
         for (const f of res.feeds) {
           const existing = editDrafts[f.id];
@@ -304,7 +308,7 @@
 
   onMount(() => {
     router.setTitle('Feeds');
-    void loadFeeds();
+    void loadFeeds({ force: false });
     const unsubRefresh = refresh.onRefreshComplete(reloadInPlace);
     const unsubViewShortcut = viewMode.registerShortcut({
       isModalOpen: () => modals.anyOpen || editingFeedId !== null,

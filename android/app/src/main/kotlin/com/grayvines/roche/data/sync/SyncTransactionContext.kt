@@ -637,8 +637,14 @@ internal suspend fun upsertEntryStateDirect(
     state: EntryStateEntity,
     existing: EntryStateEntity? = null,
 ) {
-    if (existing != null && state == existing) return
-    val single = listOf(state)
+    val normalized =
+        if (state.sortTs.isEmpty() && existing != null) {
+            state.copy(sortTs = existing.sortTs)
+        } else {
+            state
+        }
+    if (existing != null && normalized.copy(sortTs = existing.sortTs) == existing) return
+    val single = listOf(normalized)
     if (existing == null) {
         if (dao.insertEntryStatesIgnore(single).firstOrNull() == SQLITE_IGNORE_ROW_ID) {
             dao.updateEntryStates(single)

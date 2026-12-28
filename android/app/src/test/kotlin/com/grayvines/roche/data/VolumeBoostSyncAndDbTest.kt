@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.MIGRATION_25_26
 import com.grayvines.roche.data.local.MIGRATION_26_27
+import com.grayvines.roche.data.local.MIGRATION_27_28
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.updateFeedPodcastSettingsGraph
 import com.grayvines.roche.data.local.upsertFeed
@@ -59,7 +60,12 @@ class VolumeBoostSyncAndDbTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27)
+                    .addMigrations(
+                        MIGRATION_24_25,
+                        MIGRATION_25_26,
+                        MIGRATION_26_27,
+                        MIGRATION_27_28,
+                    )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

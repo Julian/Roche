@@ -14,6 +14,7 @@ pub mod content_codec;
 pub mod entries_core;
 mod error;
 mod feeds;
+mod group_state_cte;
 mod items;
 mod maintenance;
 mod media;
@@ -259,12 +260,21 @@ impl Db {
             .statement_cache_capacity(512);
 
         if !is_in_memory {
-            // Note: `cache_size = -16000` is per SQLite connection (up to 16 connections = 256 MiB
-            // worst-case page cache), while `mmap_size` is shared across connections in OS page cache.
+            // 1 GiB on 64-bit; cap at 32 MiB on 32-bit targets where virtual address space is
+            // limited across up to 16 pooled connections.
+            #[cfg(target_pointer_width = "64")]
+            const MMAP_SIZE: &str = "1073741824";
+            #[cfg(not(target_pointer_width = "64"))]
+            const MMAP_SIZE: &str = "33554432";
+
+            // Note: `cache_size = -16000` allocates a private heap page cache per SQLite
+            // connection (up to 16 connections = 256 MiB worst-case private RSS), whereas
+            // `mmap_size` establishes a per-connection virtual address mapping backed by a single
+            // shared copy of physical pages in the OS page cache.
             connect_options = connect_options
                 .pragma("cache_size", "-16000")
                 .pragma("temp_store", "MEMORY")
-                .pragma("mmap_size", "268435456")
+                .pragma("mmap_size", MMAP_SIZE)
                 .pragma("wal_autocheckpoint", "4000");
         }
 
