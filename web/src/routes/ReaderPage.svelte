@@ -28,6 +28,7 @@
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
   import ReaderItemHeader from '../components/reader/ReaderItemHeader.svelte';
   import ReaderPdfToolbar from '../components/reader/ReaderPdfToolbar.svelte';
+  import ReaderRebroadcastBar from '../components/reader/ReaderRebroadcastBar.svelte';
   import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
   import ReaderVideoHero from '../components/reader/ReaderVideoHero.svelte';
 
@@ -40,6 +41,7 @@
   let proseEl = $state<HTMLElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
   let linkModalOpen = $state(false);
+  let linkModalMode = $state<'simulcast' | 'rebroadcast'>('simulcast');
   let linkModalTriggerEl = $state<HTMLElement | null>(null);
 
   const ctrl = createReaderController({
@@ -160,6 +162,8 @@
       (isAudioLoaded && isPlayingAudio),
   );
   let showProseTools = $derived(Boolean(data?.content_html) && ctrl.pdfMode !== 'pdf');
+  let editionParam = $derived(router.route.query.get('edition'));
+  let readerHeadingEl = $state<HTMLElement | null>(null);
 
   const reader = createReaderDwell({
     showProseTools: () => showProseTools,
@@ -197,27 +201,36 @@
 
   $effect(() => {
     const currentId = id;
+    const currentEdition = editionParam;
     linkModalOpen = false;
     linkModalTriggerEl = null;
     ctrl.resetForNavigation();
     const initialView = untrack(() => router.route.query.get('view'));
     untrack(() => {
-      void ctrl.loadReader(currentId, initialView);
+      void ctrl.loadReader(currentId, initialView, currentEdition);
     });
     return () => ctrl.abortLoad();
   });
 
   watchDataRevision(() => {
     if (!ctrl.fetchingFull) {
-      void ctrl.loadReader(id, ctrl.pdfMode);
+      void ctrl.loadReader(id, ctrl.pdfMode, editionParam);
     }
   });
 
   onMount(() => player.onAudioAutoFinished(ctrl.handleAudioAutoFinished));
 
-  function openLinkModal(triggerEl: HTMLElement | null): void {
+  function openLinkModal(
+    triggerEl: HTMLElement | null,
+    mode: 'simulcast' | 'rebroadcast' = 'simulcast',
+  ): void {
+    linkModalMode = mode;
     linkModalTriggerEl = triggerEl;
     linkModalOpen = true;
+  }
+
+  function openRebroadcastLinkModal(triggerEl: HTMLElement | null): void {
+    openLinkModal(triggerEl, 'rebroadcast');
   }
 
   function pauseActiveMediaForCast(): void {
@@ -296,9 +309,19 @@
       type="button"
       class="reader-rail-link reader-rail-link-btn"
       disabled={ctrl.linkBusy}
-      onclick={(e) => openLinkModal(e.currentTarget as HTMLElement)}
+      onclick={(e) => openLinkModal(e.currentTarget as HTMLElement, 'simulcast')}
     >
       {meta.hasLinkedSources ? 'Link another source…' : 'Link counterpart…'}
+    </button>
+  {/if}
+  {#if meta.canLinkRebroadcast}
+    <button
+      type="button"
+      class="reader-rail-link reader-rail-link-btn"
+      disabled={ctrl.linkBusy}
+      onclick={(e) => openRebroadcastLinkModal(e.currentTarget as HTMLElement)}
+    >
+      Link rebroadcast…
     </button>
   {/if}
   {#if data?.feed}
@@ -326,6 +349,7 @@
 >
   {#if data}
     <ReaderItemHeader
+      bind:headingEl={readerHeadingEl}
       {data}
       {ctrl}
       {reader}
@@ -354,7 +378,26 @@
         onBeforeCastLinkedSource: pauseActiveMediaForCast,
       }}
       onOpenLinkModal={openLinkModal}
+      onOpenRebroadcastLinkModal={openRebroadcastLinkModal}
     />
+
+    {#if data.rebroadcast || data.standalone_rebroadcast}
+      <ReaderRebroadcastBar
+        rebroadcast={data.rebroadcast}
+        standalone={data.standalone_rebroadcast}
+        returnTo={ctrl.returnTo}
+        busy={ctrl.linkBusy}
+        canLinkEdition={meta.canLinkRebroadcast}
+        onUnlinkEntry={ctrl.unlinkRebroadcastEntry}
+        onDismissCue={async () => {
+          await ctrl.dismissStandaloneRebroadcastCue();
+          if (!ctrl.data?.standalone_rebroadcast) {
+            readerHeadingEl?.focus({ preventScroll: true });
+          }
+        }}
+        onOpenLinkModal={openRebroadcastLinkModal}
+      />
+    {/if}
 
     {#if data.pdf_media_id}
       <ReaderPdfToolbar
@@ -494,9 +537,11 @@
       open={linkModalOpen}
       entryId={data.detail.id}
       entryTitle={videoHero.heroTitlePlain}
+      mode={linkModalMode}
       busy={ctrl.linkBusy}
       returnFocusEl={linkModalTriggerEl}
-      onLink={ctrl.linkCounterpart}
+      fallbackFocusEl={readerHeadingEl}
+      onLink={linkModalMode === 'rebroadcast' ? ctrl.linkRebroadcast : ctrl.linkCounterpart}
       onClose={() => {
         linkModalOpen = false;
       }}
@@ -520,7 +565,7 @@
         historyHref={`/entries/${encodeURIComponent(data.detail.id)}`}
         isFinished={meta.isFinished}
         compareHref={meta.compareHref}
-        railLinksExtra={data.feed || meta.canLinkMoreSources ? railLinksExtra : undefined}
+        railLinksExtra={data.feed || meta.canLinkMoreSources || meta.canLinkRebroadcast ? railLinksExtra : undefined}
       />
     {/if}
   {/snippet}

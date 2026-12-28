@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 use roche_core::{
     UtcDateTime,
@@ -11,12 +14,22 @@ use roche_core::{
     },
 };
 use serde::Serialize;
+use tokio::sync::Semaphore;
 
-use crate::db::{Db, DbError, DbResult, FeedType, InboxState, RebroadcastScanEntryRow};
+use crate::db::{
+    AutoRebroadcastCueInput, AutoRebroadcastEdgeInput, Db, DbError, DbResult, FeedType, InboxState,
+    RebroadcastScanEntryRow,
+};
+
+/// Concurrency cap for background post-poll incremental rebroadcast detection so bursty feed
+/// refreshes never spawn unbounded CPU/SQLite scans concurrently.
+static POST_POLL_REBROADCAST_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
 
 /// Options controlling [`scan_rebroadcasts`].
 #[derive(Debug, Clone)]
 pub struct RebroadcastScanOptions {
+    /// Preview findings without mutating the database when `true`.
+    pub dry_run: bool,
     /// Restrict the scan to a specific feed (UUID or exact title, scanned regardless of feed type).
     pub feed_id: Option<String>,
     /// Scan all feed types (RSS, `YouTube`, arXiv, podcasts) instead of podcast feeds only.
@@ -29,7 +42,13 @@ pub struct RebroadcastScanOptions {
 
 impl Default for RebroadcastScanOptions {
     fn default() -> Self {
-        Self { feed_id: None, all_feeds: false, min_confidence: None, include_standalone: true }
+        Self {
+            dry_run: true,
+            feed_id: None,
+            all_feeds: false,
+            min_confidence: None,
+            include_standalone: true,
+        }
     }
 }
 
@@ -121,7 +140,7 @@ pub struct StandaloneRebroadcastView {
     pub original_air_hint: Option<OriginalAirDateHint>,
 }
 
-/// Complete read-only report returned by `roche rebroadcast scan`.
+/// Complete report returned by `roche rebroadcast scan`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RebroadcastScanReport {
     pub dry_run: bool,
@@ -129,9 +148,52 @@ pub struct RebroadcastScanReport {
     pub feeds_scanned: usize,
     pub entries_scanned: usize,
     pub feeds_with_findings: usize,
+    pub links_created: usize,
+    pub links_updated: usize,
+    pub cues_created: usize,
+    pub queue_swapped: usize,
+    pub queue_pruned: usize,
     pub matches: Vec<DiscoveredRebroadcastMatchView>,
     pub chains: Vec<RebroadcastEditionChainView>,
     pub standalone: Vec<StandaloneRebroadcastView>,
+}
+
+/// Compact summary returned by `POST /api/v1/rebroadcast/scan` for Web/Android UI feedback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RebroadcastScanSummary {
+    pub dry_run: bool,
+    pub feeds_scanned: usize,
+    pub entries_scanned: usize,
+    pub feeds_with_findings: usize,
+    pub matches_found: usize,
+    pub chains_found: usize,
+    pub standalone_found: usize,
+    pub links_created: usize,
+    pub links_updated: usize,
+    pub cues_created: usize,
+    pub queue_swapped: usize,
+    pub queue_pruned: usize,
+}
+
+impl RebroadcastScanReport {
+    #[must_use]
+    pub const fn to_summary(&self) -> RebroadcastScanSummary {
+        RebroadcastScanSummary {
+            dry_run: self.dry_run,
+            feeds_scanned: self.feeds_scanned,
+            entries_scanned: self.entries_scanned,
+            feeds_with_findings: self.feeds_with_findings,
+            matches_found: self.matches.len(),
+            chains_found: self.chains.len(),
+            standalone_found: self.standalone.len(),
+            links_created: self.links_created,
+            links_updated: self.links_updated,
+            cues_created: self.cues_created,
+            queue_swapped: self.queue_swapped,
+            queue_pruned: self.queue_pruned,
+        }
+    }
 }
 
 struct ScanFeedInfo {
@@ -250,8 +312,9 @@ fn classify_proposed_action(
     }
 }
 
-/// Runs a read-only rebroadcast discovery scan across subscribed feeds (podcast feeds by default,
-/// or all feeds / a specific feed via [`RebroadcastScanOptions`]). Performs zero database writes.
+/// Runs a rebroadcast discovery scan across subscribed feeds (podcast feeds by default, or all
+/// feeds / a specific feed via [`RebroadcastScanOptions`]), persisting newly discovered links and
+/// standalone cues unless `opts.dry_run` is `true`.
 #[allow(clippy::too_many_lines)]
 pub async fn scan_rebroadcasts(
     db: &Db,
@@ -295,6 +358,11 @@ pub async fn scan_rebroadcasts(
     let config = RebroadcastMatchConfig { min_confidence };
     let mut entries_scanned = 0usize;
     let mut feeds_with_findings = 0usize;
+    let mut links_created = 0usize;
+    let mut links_updated = 0usize;
+    let mut cues_created = 0usize;
+    let mut queue_swapped = 0usize;
+    let mut queue_pruned = 0usize;
     let mut matches: Vec<DiscoveredRebroadcastMatchView> = Vec::new();
     let mut chains: Vec<RebroadcastEditionChainView> = Vec::new();
     let mut standalone: Vec<StandaloneRebroadcastView> = Vec::new();
@@ -305,6 +373,19 @@ pub async fn scan_rebroadcasts(
             continue;
         }
         entries_scanned += rows.len();
+
+        let (existing_pairs, active_pairs) =
+            db.rebroadcast().list_existing_link_pairs_for_feed(&feed.id).await?;
+        let rejected_pairs: HashSet<(String, String)> =
+            existing_pairs.difference(&active_pairs).cloned().collect();
+        let rejected_cue_ids =
+            db.rebroadcast().list_rejected_cue_entry_ids_for_feed(&feed.id).await?;
+        let mut active_linked_entry_ids: HashSet<String> =
+            HashSet::with_capacity(active_pairs.len() * 2);
+        for (o, r) in &active_pairs {
+            active_linked_entry_ids.insert(o.clone());
+            active_linked_entry_ids.insert(r.clone());
+        }
 
         let mut blocked_keys: HashSet<String> = HashSet::new();
         if let Some(k) = canonicalize_url_match_key(&feed.feed_url) {
@@ -330,22 +411,105 @@ pub async fn scan_rebroadcasts(
         .await
         .map_err(|err| DbError::Internal(format!("Rebroadcast matching task failed: {err}")))?;
 
-        let feed_found = !detection.matches.is_empty()
-            || (opts.include_standalone && !detection.standalone.is_empty());
+        let accepted_matches: Vec<_> = detection
+            .matches
+            .into_iter()
+            .filter(|m| {
+                let fwd = (m.original_id.clone(), m.rebroadcast_id.clone());
+                let rev = (m.rebroadcast_id.clone(), m.original_id.clone());
+                if rejected_pairs.contains(&fwd) {
+                    return false;
+                }
+                // Only suppress on a reverse-direction `rejected` edge when the forward pair is
+                // not already active (a resolved 2-cycle leaves forward=linked, reverse=rejected).
+                !rejected_pairs.contains(&rev) || active_pairs.contains(&fwd)
+            })
+            .collect();
+        for m in &accepted_matches {
+            active_linked_entry_ids.insert(m.original_id.clone());
+            active_linked_entry_ids.insert(m.rebroadcast_id.clone());
+        }
+        let accepted_standalone: Vec<_> = detection
+            .standalone
+            .into_iter()
+            .filter(|c| {
+                !rejected_cue_ids.contains(&c.entry_id)
+                    && !active_linked_entry_ids.contains(&c.entry_id)
+            })
+            .collect();
+
+        if !opts.dry_run && (!accepted_matches.is_empty() || !accepted_standalone.is_empty()) {
+            let edge_inputs: Vec<AutoRebroadcastEdgeInput> = accepted_matches
+                .iter()
+                .map(|m| AutoRebroadcastEdgeInput {
+                    original_entry_id: m.original_id.clone(),
+                    rebroadcast_entry_id: m.rebroadcast_id.clone(),
+                    confidence: m.confidence,
+                    match_tier: m.tier,
+                    reasons: m.reasons.clone(),
+                    has_updates: m.has_updates,
+                    update_reasons: m.update_reasons.clone(),
+                })
+                .collect();
+            let cue_inputs: Vec<AutoRebroadcastCueInput> = if opts.include_standalone {
+                accepted_standalone
+                    .iter()
+                    .map(|c| AutoRebroadcastCueInput {
+                        entry_id: c.entry_id.clone(),
+                        cues: c.cues.clone(),
+                        has_updates: c.has_updates,
+                        update_reasons: c.update_reasons.clone(),
+                        original_air_hint: c
+                            .original_air_hint
+                            .map(OriginalAirDateHint::format_short),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let applied =
+                db.rebroadcast().apply_feed_scan_results(&edge_inputs, &cue_inputs, None).await?;
+            links_created += applied.links_created;
+            links_updated += applied.links_updated;
+            cues_created += applied.cues_created;
+            queue_swapped += applied.queue_swapped;
+            queue_pruned += applied.queue_pruned;
+        }
+
+        let feed_found = !accepted_matches.is_empty()
+            || (opts.include_standalone && !accepted_standalone.is_empty());
         if feed_found {
             feeds_with_findings += 1;
         }
 
+        let accepted_member_ids: HashSet<&str> = accepted_matches
+            .iter()
+            .flat_map(|m| [m.original_id.as_str(), m.rebroadcast_id.as_str()])
+            .collect();
+        let filtered_chains: Vec<_> = detection
+            .chains
+            .into_iter()
+            .filter_map(|mut chain| {
+                chain.edition_ids.retain(|id| accepted_member_ids.contains(id.as_str()));
+                if chain.edition_ids.len() < 2 {
+                    return None;
+                }
+                chain.root_original_id = chain.edition_ids[0].clone();
+                chain.canonical_latest_id = chain.edition_ids[chain.edition_ids.len() - 1].clone();
+                Some(chain)
+            })
+            .collect();
+
         let updates_by_rebroadcast_id: HashMap<String, bool> =
-            detection.matches.iter().map(|m| (m.rebroadcast_id.clone(), m.has_updates)).collect();
+            accepted_matches.iter().map(|m| (m.rebroadcast_id.clone(), m.has_updates)).collect();
         let mut chain_pos_by_id: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (chain_idx, chain) in detection.chains.iter().enumerate() {
+        for (chain_idx, chain) in filtered_chains.iter().enumerate() {
             for (pos, ed_id) in chain.edition_ids.iter().enumerate() {
                 chain_pos_by_id.insert(ed_id.as_str(), (chain_idx, pos));
             }
         }
 
-        for m in detection.matches {
+        for m in accepted_matches {
             let (Some(reb), Some(orig)) =
                 (summary_by_id.get(&m.rebroadcast_id), summary_by_id.get(&m.original_id))
             else {
@@ -354,7 +518,7 @@ pub async fn scan_rebroadcasts(
             let (chain_editions, chain_pos) = chain_pos_by_id
                 .get(m.rebroadcast_id.as_str())
                 .map_or((None, None), |&(ci, pos)| {
-                    (Some(detection.chains[ci].edition_ids.as_slice()), Some(pos))
+                    (Some(filtered_chains[ci].edition_ids.as_slice()), Some(pos))
                 });
             let proposed_action = classify_proposed_action(
                 orig,
@@ -384,7 +548,7 @@ pub async fn scan_rebroadcasts(
             });
         }
 
-        for chain in detection.chains {
+        for chain in filtered_chains {
             let editions: Vec<RebroadcastEntrySummary> =
                 chain.edition_ids.iter().filter_map(|id| summary_by_id.get(id).cloned()).collect();
             if editions.len() >= 2 {
@@ -400,7 +564,7 @@ pub async fn scan_rebroadcasts(
         }
 
         if opts.include_standalone {
-            for cue in detection.standalone {
+            for cue in accepted_standalone {
                 if let Some(entry) = summary_by_id.get(&cue.entry_id) {
                     standalone.push(StandaloneRebroadcastView {
                         feed_id: feed.id.clone(),
@@ -439,15 +603,127 @@ pub async fn scan_rebroadcasts(
     });
 
     Ok(RebroadcastScanReport {
-        dry_run: true,
+        dry_run: opts.dry_run,
         min_confidence,
         feeds_scanned: selected_feeds.len(),
         entries_scanned,
         feeds_with_findings,
+        links_created,
+        links_updated,
+        cues_created,
+        queue_swapped,
+        queue_pruned,
         matches,
         chains,
         standalone,
     })
+}
+
+/// Runs incremental same-feed rebroadcast detection for newly polled podcast episodes.
+///
+/// Persists any detected rebroadcast links (with transitive chain closure) and standalone cues
+/// involving `inserted_entry_ids`, swaps unread queued older editions in Audio `Up Next` in-place
+/// for the newest edition, and prunes newly polled rebroadcasts of already-consumed/dismissed
+/// episodes from Audio `Up Next` (so pure reruns are auto-dismissed and updated rebroadcasts
+/// surface in Inbox only).
+///
+/// Non-fatal: logs warnings on unexpected DB errors so feed polling never fails.
+pub async fn auto_detect_rebroadcasts_after_feed_poll(
+    db: &Db,
+    feed_id: &str,
+    inserted_entry_ids: &[String],
+) {
+    if inserted_entry_ids.is_empty() {
+        return;
+    }
+    let Ok(_permit) = POST_POLL_REBROADCAST_SEMAPHORE.acquire().await else {
+        return;
+    };
+    if let Err(err) =
+        auto_detect_rebroadcasts_after_feed_poll_inner(db, feed_id, inserted_entry_ids).await
+    {
+        tracing::warn!(
+            feed_id,
+            inserted_count = inserted_entry_ids.len(),
+            error = %err,
+            "Incremental post-poll rebroadcast detection failed"
+        );
+    }
+}
+
+async fn auto_detect_rebroadcasts_after_feed_poll_inner(
+    db: &Db,
+    feed_id: &str,
+    inserted_entry_ids: &[String],
+) -> DbResult<()> {
+    let Some(feed) = db.feeds().get(feed_id).await? else {
+        return Ok(());
+    };
+    if feed.feed_type != FeedType::Podcast {
+        return Ok(());
+    }
+
+    let rows = db.rebroadcast().list_scan_entries_for_feed(feed_id).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut blocked_keys: HashSet<String> = HashSet::new();
+    if let Some(k) = canonicalize_url_match_key(feed.url.as_str()) {
+        blocked_keys.insert(k);
+    }
+    if let Some(ref su) = feed.site_url
+        && let Some(k) = canonicalize_url_match_key(su)
+    {
+        blocked_keys.insert(k);
+    }
+
+    let feed_title = plain_title(feed.title.as_deref().unwrap_or(feed.url.as_str()));
+    let candidates: Vec<RebroadcastEntryCandidate> =
+        rows.into_iter().map(|row| to_match_candidate(row, feed_title.clone())).collect();
+    let detection = tokio::task::spawn_blocking(move || {
+        detect_feed_rebroadcasts(&candidates, &blocked_keys, RebroadcastMatchConfig::default())
+    })
+    .await
+    .map_err(|err| DbError::Internal(format!("Rebroadcast matching task failed: {err}")))?;
+
+    let inserted_set: HashSet<String> = inserted_entry_ids.iter().cloned().collect();
+    let edge_inputs: Vec<AutoRebroadcastEdgeInput> = detection
+        .matches
+        .into_iter()
+        .filter(|m| {
+            inserted_set.contains(&m.rebroadcast_id) || inserted_set.contains(&m.original_id)
+        })
+        .map(|m| AutoRebroadcastEdgeInput {
+            original_entry_id: m.original_id,
+            rebroadcast_entry_id: m.rebroadcast_id,
+            confidence: m.confidence,
+            match_tier: m.tier,
+            reasons: m.reasons,
+            has_updates: m.has_updates,
+            update_reasons: m.update_reasons,
+        })
+        .collect();
+    let cue_inputs: Vec<AutoRebroadcastCueInput> = detection
+        .standalone
+        .into_iter()
+        .filter(|c| inserted_set.contains(&c.entry_id))
+        .map(|c| AutoRebroadcastCueInput {
+            entry_id: c.entry_id,
+            cues: c.cues,
+            has_updates: c.has_updates,
+            update_reasons: c.update_reasons,
+            original_air_hint: c.original_air_hint.map(OriginalAirDateHint::format_short),
+        })
+        .collect();
+
+    if !edge_inputs.is_empty() || !cue_inputs.is_empty() {
+        let _ = db
+            .rebroadcast()
+            .apply_feed_scan_results(&edge_inputs, &cue_inputs, Some(&inserted_set))
+            .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

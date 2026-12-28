@@ -290,6 +290,10 @@ data class InboxEntry(
     val hasLinkedArticle: Boolean = false,
     val hasLinkedPaper: Boolean = false,
     val isShadowedInGlobalInbox: Boolean = false,
+    val isShadowedByNewerRebroadcast: Boolean = false,
+    val isRebroadcast: Boolean = false,
+    val isUpdatedRebroadcast: Boolean = false,
+    val rebroadcastEditionCount: Int = 0,
 ) {
     val visibleInFeedInbox: Boolean
         get() = inFeedInbox && feedShowsInInbox

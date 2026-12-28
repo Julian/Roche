@@ -320,7 +320,7 @@ macro_rules! entry_simulcast_rank_sql {
     };
 }
 
-macro_rules! is_group_consumed_sql {
+macro_rules! is_simulcast_group_consumed_sql {
     ($entry_id:literal) => {
         concat!(
             "(EXISTS (
@@ -340,17 +340,144 @@ macro_rules! is_group_consumed_sql {
     };
 }
 
-macro_rules! is_group_dismissed_sql {
+macro_rules! is_rebroadcast_only_consumed_sql {
     ($entry_id:literal) => {
         concat!(
-            "(es.inbox_state = 'dismissed' OR ",
+            "(EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_nc
+                JOIN entries e_rl_nc ON e_rl_nc.id = rl_nc.rebroadcast_entry_id
+                WHERE rl_nc.original_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_nc.status = 'linked'
+                  AND e_rl_nc.merged_into_id IS NULL
+                  AND ",
+            is_simulcast_group_consumed_sql!("e_rl_nc.id"),
+            "
+            ) OR EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_oc
+                JOIN entries e_rl_oc ON e_rl_oc.id = rl_oc.original_entry_id
+                WHERE rl_oc.rebroadcast_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_oc.status = 'linked'
+                  AND rl_oc.has_updates = 0
+                  AND e_rl_oc.merged_into_id IS NULL
+                  AND ",
+            is_simulcast_group_consumed_sql!("e_rl_oc.id"),
+            "
+            ))"
+        )
+    };
+}
+
+macro_rules! is_group_consumed_sql {
+    ($entry_id:literal) => {
+        concat!(
+            "(",
+            is_simulcast_group_consumed_sql!($entry_id),
+            " OR ",
+            is_rebroadcast_only_consumed_sql!($entry_id),
+            " OR ",
+            exists_linked_live_sibling_sql!(
+                $entry_id,
+                "e_sim_rbc",
+                "",
+                is_rebroadcast_only_consumed_sql!("e_sim_rbc.id")
+            ),
+            ")"
+        )
+    };
+}
+
+macro_rules! is_simulcast_group_dismissed_sql {
+    ($entry_id:literal, $es_alias:literal) => {
+        concat!(
+            "(COALESCE(",
+            $es_alias,
+            ".inbox_state, 'none') = 'dismissed' OR ",
             exists_linked_live_sibling_sql!(
                 $entry_id,
                 "e_sib",
                 "JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
-                "es_sib.inbox_state = 'dismissed'"
+                "COALESCE(es_sib.inbox_state, 'none') = 'dismissed'"
             ),
             ")"
+        )
+    };
+}
+
+macro_rules! is_rebroadcast_only_dismissed_sql {
+    ($entry_id:literal) => {
+        concat!(
+            "(EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_nd
+                JOIN entries e_rl_nd ON e_rl_nd.id = rl_nd.rebroadcast_entry_id
+                LEFT JOIN entry_state es_rl_nd ON es_rl_nd.entry_id = e_rl_nd.id
+                WHERE rl_nd.original_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_nd.status = 'linked'
+                  AND e_rl_nd.merged_into_id IS NULL
+                  AND ",
+            is_simulcast_group_dismissed_sql!("e_rl_nd.id", "es_rl_nd"),
+            "
+            ) OR EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_od
+                JOIN entries e_rl_od ON e_rl_od.id = rl_od.original_entry_id
+                LEFT JOIN entry_state es_rl_od ON es_rl_od.entry_id = e_rl_od.id
+                WHERE rl_od.rebroadcast_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_od.status = 'linked'
+                  AND rl_od.has_updates = 0
+                  AND e_rl_od.merged_into_id IS NULL
+                  AND ",
+            is_simulcast_group_dismissed_sql!("e_rl_od.id", "es_rl_od"),
+            "
+            ))"
+        )
+    };
+}
+
+macro_rules! is_group_dismissed_sql {
+    ($entry_id:literal) => {
+        concat!(
+            "(",
+            is_simulcast_group_dismissed_sql!($entry_id, "es"),
+            " OR ",
+            is_rebroadcast_only_dismissed_sql!($entry_id),
+            " OR ",
+            exists_linked_live_sibling_sql!(
+                $entry_id,
+                "e_sim_rbd",
+                "",
+                is_rebroadcast_only_dismissed_sql!("e_sim_rbd.id")
+            ),
+            ")"
+        )
+    };
+}
+
+macro_rules! is_shadowed_by_newer_rebroadcast_sql {
+    ($alias:literal) => {
+        concat!(
+            "EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_sh
+                JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id
+                JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = e_rl_sh.id
+                WHERE rl_sh.original_entry_id = ",
+            $alias,
+            ".id
+                  AND rl_sh.status = 'linked'
+                  AND e_rl_sh.merged_into_id IS NULL
+                  AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
+            )"
         )
     };
 }
@@ -467,17 +594,193 @@ macro_rules! entry_has_video_sql {
     };
 }
 
-/// Group-aware `'consumed'` predicate for entry alias `i`: true if `i` or any live 1-hop
-/// `'linked'` sibling has a `'consumed'` row in `consumption_log`.
+/// Simulcast-only group `'consumed'` predicate (ignores `rebroadcast_links` so rebroadcast scans
+/// can inspect pre-chain consumption state without self-referential recursion).
+pub const IS_SIMULCAST_GROUP_CONSUMED_SQL_I: &str = is_simulcast_group_consumed_sql!("i.id");
+
+/// Simulcast-only group `'dismissed'` predicate (ignores `rebroadcast_links`).
+pub const IS_SIMULCAST_GROUP_DISMISSED_SQL_I: &str =
+    is_simulcast_group_dismissed_sql!("i.id", "es");
+
+/// Group-aware `'consumed'` predicate for entry alias `i`: true if `i`, a live 1-hop simulcast
+/// sibling, a newer linked rebroadcast edition (or its simulcast sibling), or an older linked
+/// original edition with `has_updates = 0` (or its simulcast sibling) has a `'consumed'` log.
 pub const IS_GROUP_CONSUMED_SQL_I: &str = is_group_consumed_sql!("i.id");
 /// Same as [`IS_GROUP_CONSUMED_SQL_I`] for entry alias `e`.
 pub const IS_GROUP_CONSUMED_SQL_E: &str = is_group_consumed_sql!("e.id");
 
 /// Group-aware `'dismissed'` predicate for entry alias `i` (joined to `entry_state es`): true if
-/// `i` or any live 1-hop `'linked'` sibling has `entry_state.inbox_state = 'dismissed'`.
+/// `i`, a live 1-hop simulcast sibling, a newer linked rebroadcast edition (or its simulcast
+/// sibling), or an older linked original edition with `has_updates = 0` (or its simulcast sibling)
+/// has `entry_state.inbox_state = 'dismissed'`.
 pub const IS_GROUP_DISMISSED_SQL_I: &str = is_group_dismissed_sql!("i.id");
 /// Same as [`IS_GROUP_DISMISSED_SQL_I`] for entry alias `e` (joined to `entry_state es`).
 pub const IS_GROUP_DISMISSED_SQL_E: &str = is_group_dismissed_sql!("e.id");
+
+/// Rebroadcast shadowing predicate for entry alias `i`: true iff `i` has a newer live `'linked'`
+/// rebroadcast edition in Inbox (`unread` or `dismissed`), hiding the superseded older edition
+/// from Global Inbox, Feed Unread, unread counts, and batch-dismiss counts.
+pub const IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I: &str = is_shadowed_by_newer_rebroadcast_sql!("i");
+/// Same as [`IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I`] for entry alias `e`.
+pub const IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E: &str = is_shadowed_by_newer_rebroadcast_sql!("e");
+
+/// Effective read/playback progress for entry alias `i`: preserves `i`'s own progress and carries
+/// partial resume progress (`0 < progress < 1`) across un-updated (`has_updates = 0`) live linked
+/// rebroadcast editions ordered by `interaction_updated_at` recency so seeking backwards,
+/// restarting, or unfinishing on a newer edition is never snapped back by an older edition.
+pub const EFFECTIVE_READ_PROGRESS_SQL_I: &str = "CASE
+    WHEN COALESCE(es.progress, 0.0) >= 1.0 THEN COALESCE(es.progress, 0.0)
+    ELSE COALESCE((
+        SELECT rp.progress
+        FROM (
+            SELECT COALESCE(es_rp1.progress, 0.0) AS progress,
+                   strftime('%Y-%m-%dT%H:%M:%fZ', es_rp1.interaction_updated_at) AS ts,
+                   e_rp1.id AS id
+            FROM rebroadcast_links rl_rp1
+            JOIN entries e_rp1 ON e_rp1.id = rl_rp1.rebroadcast_entry_id
+            JOIN entry_state es_rp1 ON es_rp1.entry_id = e_rp1.id
+            WHERE rl_rp1.original_entry_id = i.id
+              AND rl_rp1.status = 'linked'
+              AND rl_rp1.has_updates = 0
+              AND e_rp1.merged_into_id IS NULL
+              AND COALESCE(es_rp1.progress, 0.0) > 0.0
+              AND COALESCE(es_rp1.progress, 0.0) < 1.0
+            UNION ALL
+            SELECT COALESCE(es_rp2.progress, 0.0) AS progress,
+                   strftime('%Y-%m-%dT%H:%M:%fZ', es_rp2.interaction_updated_at) AS ts,
+                   e_rp2.id AS id
+            FROM rebroadcast_links rl_rp2
+            JOIN entries e_rp2 ON e_rp2.id = rl_rp2.original_entry_id
+            JOIN entry_state es_rp2 ON es_rp2.entry_id = e_rp2.id
+            WHERE rl_rp2.rebroadcast_entry_id = i.id
+              AND rl_rp2.status = 'linked'
+              AND rl_rp2.has_updates = 0
+              AND e_rp2.merged_into_id IS NULL
+              AND COALESCE(es_rp2.progress, 0.0) > 0.0
+              AND COALESCE(es_rp2.progress, 0.0) < 1.0
+        ) rp
+        WHERE COALESCE(es.progress, 0.0) <= 0.0
+        OR (
+            es.interaction_updated_at IS NULL
+            AND (
+                rp.ts IS NOT NULL
+                OR rp.progress > COALESCE(es.progress, 0.0)
+            )
+        ) OR (
+            es.interaction_updated_at IS NOT NULL
+            AND rp.ts IS NOT NULL
+            AND (
+                rp.ts > strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at)
+                OR (
+                    rp.ts = strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at)
+                    AND rp.progress > COALESCE(es.progress, 0.0)
+                )
+            )
+        )
+        ORDER BY rp.ts DESC NULLS LAST, rp.progress DESC, rp.id ASC
+        LIMIT 1
+    ), COALESCE(es.progress, 0.0))
+END";
+
+/// True iff entry alias `i` is either a matched newer rebroadcast edition (`rebroadcast_links`)
+/// or carries an active standalone self-declared rebroadcast cue (`rebroadcast_cues`) when not
+/// already actively linked in `rebroadcast_links`.
+pub const IS_REBROADCAST_SQL_I: &str = "(
+    EXISTS (
+        SELECT 1
+        FROM rebroadcast_links rl_rb
+        JOIN entries e_rl_rb ON e_rl_rb.id = rl_rb.original_entry_id
+        WHERE rl_rb.rebroadcast_entry_id = i.id
+          AND rl_rb.status = 'linked'
+          AND e_rl_rb.merged_into_id IS NULL
+    )
+    OR (
+        EXISTS (
+            SELECT 1
+            FROM rebroadcast_cues rc_rb
+            WHERE rc_rb.entry_id = i.id
+              AND rc_rb.status = 'detected'
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM rebroadcast_links rl_rbg1
+            JOIN entries e_rl_rbg1 ON e_rl_rbg1.id = rl_rbg1.rebroadcast_entry_id
+            WHERE rl_rbg1.original_entry_id = i.id
+              AND rl_rbg1.status = 'linked'
+              AND e_rl_rbg1.merged_into_id IS NULL
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM rebroadcast_links rl_rbg2
+            JOIN entries e_rl_rbg2 ON e_rl_rbg2.id = rl_rbg2.original_entry_id
+            WHERE rl_rbg2.rebroadcast_entry_id = i.id
+              AND rl_rbg2.status = 'linked'
+              AND e_rl_rbg2.merged_into_id IS NULL
+        )
+    )
+)";
+
+/// True iff entry alias `i` is a rebroadcast carrying updates (either a linked rebroadcast edge
+/// with `has_updates = 1` or a detected standalone cue with `has_updates = 1` when unlinked).
+pub const IS_UPDATED_REBROADCAST_SQL_I: &str = "(
+    EXISTS (
+        SELECT 1
+        FROM rebroadcast_links rl_ru
+        JOIN entries e_rl_ru ON e_rl_ru.id = rl_ru.original_entry_id
+        WHERE rl_ru.rebroadcast_entry_id = i.id
+          AND rl_ru.status = 'linked'
+          AND rl_ru.has_updates = 1
+          AND e_rl_ru.merged_into_id IS NULL
+    )
+    OR (
+        EXISTS (
+            SELECT 1
+            FROM rebroadcast_cues rc_ru
+            WHERE rc_ru.entry_id = i.id
+              AND rc_ru.status = 'detected'
+              AND rc_ru.has_updates = 1
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM rebroadcast_links rl_rug1
+            JOIN entries e_rl_rug1 ON e_rl_rug1.id = rl_rug1.rebroadcast_entry_id
+            WHERE rl_rug1.original_entry_id = i.id
+              AND rl_rug1.status = 'linked'
+              AND e_rl_rug1.merged_into_id IS NULL
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM rebroadcast_links rl_rug2
+            JOIN entries e_rl_rug2 ON e_rl_rug2.id = rl_rug2.original_entry_id
+            WHERE rl_rug2.rebroadcast_entry_id = i.id
+              AND rl_rug2.status = 'linked'
+              AND e_rl_rug2.merged_into_id IS NULL
+        )
+    )
+)";
+
+/// Total number of live editions in `i`'s rebroadcast chain (0 if `i` has no active linked
+/// rebroadcast edges; `1 + linked_editions` when linked).
+pub const REBROADCAST_EDITION_COUNT_SQL_I: &str = "CASE
+    WHEN EXISTS (
+        SELECT 1 FROM rebroadcast_links rl_ec1
+        JOIN entries e_ec1 ON e_ec1.id = rl_ec1.rebroadcast_entry_id
+        WHERE rl_ec1.original_entry_id = i.id AND rl_ec1.status = 'linked' AND e_ec1.merged_into_id IS NULL
+    ) OR EXISTS (
+        SELECT 1 FROM rebroadcast_links rl_ec2
+        JOIN entries e_ec2 ON e_ec2.id = rl_ec2.original_entry_id
+        WHERE rl_ec2.rebroadcast_entry_id = i.id AND rl_ec2.status = 'linked' AND e_ec2.merged_into_id IS NULL
+    ) THEN 1
+        + (SELECT COUNT(*)
+           FROM rebroadcast_links rl_eca
+           JOIN entries e_eca ON e_eca.id = rl_eca.rebroadcast_entry_id
+           WHERE rl_eca.original_entry_id = i.id AND rl_eca.status = 'linked' AND e_eca.merged_into_id IS NULL)
+        + (SELECT COUNT(*)
+           FROM rebroadcast_links rl_ecb
+           JOIN entries e_ecb ON e_ecb.id = rl_ecb.original_entry_id
+           WHERE rl_ecb.rebroadcast_entry_id = i.id AND rl_ecb.status = 'linked' AND e_ecb.merged_into_id IS NULL)
+    ELSE 0
+END";
 
 /// Global Inbox shadowing predicate for entry alias `i`: true iff `i` has a live 1-hop `'linked'`
 /// Feed Inbox sibling (`es_sib.inbox_state IN ('unread', 'dismissed')` belonging to at least one
@@ -567,13 +870,16 @@ pub const LINKED_SIBLING_COUNT_SQL_I: &str = "(
        AND e_cb.merged_into_id IS NULL)
 )";
 
-/// Canonical SQL predicate matching unread, non-dismissed, non-consumed inbox items (aliased as
-/// `e` joined to `entry_state es`), respecting simulcast group completion and dismissal.
+/// Canonical SQL predicate matching unread, non-dismissed, non-consumed, non-rebroadcast-shadowed
+/// inbox items (aliased as `e` joined to `entry_state es`), respecting simulcast and directional
+/// rebroadcast completion/dismissal.
 pub const IS_UNREAD_INBOX_ENTRY_SQL: &str = concat!(
     "(es.inbox_state = 'unread' AND NOT ",
     is_group_dismissed_sql!("e.id"),
     " AND NOT ",
     is_group_consumed_sql!("e.id"),
+    " AND NOT ",
+    is_shadowed_by_newer_rebroadcast_sql!("e"),
     ")"
 );
 
@@ -747,12 +1053,16 @@ macro_rules! in_up_next_queue_sql {
 
 /// Canonical SQL predicate checking whether an entry (aliased as `e`, joined to `entry_state es`)
 /// is protected from batch dismiss:
-/// - In progress (`IN_PROGRESS_MIN_PROGRESS <= progress < READER_AUTO_READ_THRESHOLD`) on self or
-///   any live 1-hop `'linked'` simulcast sibling,
-/// - Has an active `'started'` log (not superseded by `'consumed'` or `'abandoned'`) on self or
-///   any live 1-hop `'linked'` simulcast sibling, or
-/// - Belongs to Audio Up Next (`UP_NEXT_COLLECTION_ID`) on self or any live 1-hop `'linked'`
-///   simulcast sibling.
+/// - In progress (`IN_PROGRESS_MIN_PROGRESS <= progress < READER_AUTO_READ_THRESHOLD`) on self,
+///   any live 1-hop `'linked'` simulcast sibling, any live non-dismissed older rebroadcast edition
+///   (regardless of `has_updates`, since dismissing `e` would satisfy the older edition and hide
+///   it from In Progress), or any live un-updated (`has_updates = 0`) newer rebroadcast edition,
+/// - Has an active `'started'` log (not superseded by `'consumed'` or `'abandoned'`) on self,
+///   any live 1-hop `'linked'` simulcast sibling, any live non-dismissed older rebroadcast
+///   edition, or any live un-updated newer rebroadcast edition,
+/// - Belongs to Audio Up Next (`UP_NEXT_COLLECTION_ID`) on self, any live 1-hop `'linked'`
+///   simulcast sibling, or any rebroadcast edition that dismissing `e` would satisfy (older
+///   editions or un-updated newer editions).
 pub const IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E: &str = concat!(
     "(",
     is_in_progress_fraction_sql!("es"),
@@ -775,6 +1085,47 @@ pub const IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E: &str = concat!(
             ")"
         )
     ),
+    " OR EXISTS (
+        SELECT 1
+        FROM rebroadcast_links rl_pr1
+        JOIN entries e_pr1 ON e_pr1.id = rl_pr1.original_entry_id
+        LEFT JOIN entry_state es_pr1 ON es_pr1.entry_id = e_pr1.id
+        WHERE rl_pr1.rebroadcast_entry_id = e.id
+          AND rl_pr1.status = 'linked'
+          AND e_pr1.merged_into_id IS NULL
+          AND (
+              ",
+    in_up_next_queue_sql!("e_pr1.id", "ce_up_pr1"),
+    " OR (
+                  COALESCE(es_pr1.inbox_state, 'none') != 'dismissed' AND (
+                      ",
+    is_in_progress_fraction_sql!("es_pr1"),
+    " OR ",
+    has_active_started_log_sql!("e_pr1.id", "cl_ps_pr1", "cl_ps_pr1_sup"),
+    "
+                  )
+              )
+          )
+    )",
+    " OR EXISTS (
+        SELECT 1
+        FROM rebroadcast_links rl_pr2
+        JOIN entries e_pr2 ON e_pr2.id = rl_pr2.rebroadcast_entry_id
+        LEFT JOIN entry_state es_pr2 ON es_pr2.entry_id = e_pr2.id
+        WHERE rl_pr2.original_entry_id = e.id
+          AND rl_pr2.status = 'linked'
+          AND rl_pr2.has_updates = 0
+          AND e_pr2.merged_into_id IS NULL
+          AND (
+              ",
+    in_up_next_queue_sql!("e_pr2.id", "ce_up_pr2"),
+    " OR ",
+    is_in_progress_fraction_sql!("es_pr2"),
+    " OR ",
+    has_active_started_log_sql!("e_pr2.id", "cl_ps_pr2", "cl_ps_pr2_sup"),
+    "
+          )
+    )",
     ")"
 );
 

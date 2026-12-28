@@ -45,6 +45,9 @@ const SAMPLE_ITEM: Item = {
   linked_count: 0,
   has_linked_audio: false,
   has_linked_video: false,
+  is_rebroadcast: false,
+  is_updated_rebroadcast: false,
+  rebroadcast_edition_count: 0,
 };
 
 describe('itemActions helpers', () => {
@@ -152,6 +155,26 @@ describe('itemActions helpers', () => {
 
     loadQueueSpy.mockClear();
     expect(await dismissItem(linkedVideo)).toBe(true);
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+
+    // Rebroadcast episodes without simulcast links must also refresh audioQueue on finish/dismiss.
+    const rebroadcastItem: Item = {
+      ...SAMPLE_ITEM,
+      id: 'pod-reb-2',
+      entry_kind: 'podcast_episode',
+      content_type: 'audio',
+      linked_count: 0,
+      has_linked_audio: false,
+      is_rebroadcast: true,
+      rebroadcast_edition_count: 2,
+    };
+    loadQueueSpy.mockClear();
+    postSpy.mockResolvedValueOnce({});
+    expect(await finishItem(rebroadcastItem)).toBe(true);
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+
+    loadQueueSpy.mockClear();
+    expect(await dismissItem(rebroadcastItem)).toBe(true);
     expect(loadQueueSpy).toHaveBeenCalledWith(true);
   });
 });

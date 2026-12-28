@@ -758,12 +758,24 @@ internal fun buildInboxTileContentDescription(
     }
     add(entry.formattedPublishedLabel)
     entry.duration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-    when {
-        entry.isFinished -> add("Finished")
-        entry.isDismissed -> add("Dismissed")
-        entry.isNew -> add("New")
-    }
+    resolveRebroadcastBadgeLabel(entry)?.let(::add)
+    resolveEntryStatusLabel(entry)?.let(::add)
     if (entry.isFavorite) add("Starred")
     if (entry.isCachedOffline) add("Offline")
 }
     .joinToString(", ")
+
+private fun resolveRebroadcastBadgeLabel(entry: InboxEntry): String? =
+    when {
+        entry.isUpdatedRebroadcast -> "Updated rebroadcast"
+        entry.isRebroadcast -> "Rebroadcast"
+        else -> null
+    }
+
+private fun resolveEntryStatusLabel(entry: InboxEntry): String? =
+    when {
+        entry.isFinished -> "Finished"
+        entry.isDismissed -> "Dismissed"
+        entry.isNew -> "New"
+        else -> null
+    }

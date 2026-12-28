@@ -638,6 +638,10 @@ internal fun buildInboxGridMetaText(entry: InboxEntry, showChannelName: Boolean)
         }
         add(entry.formattedPublishedLabel)
         when {
+            entry.isUpdatedRebroadcast -> add("Updated rebroadcast")
+            entry.isRebroadcast -> add("Rebroadcast")
+        }
+        when {
             entry.isFinished -> add("✓")
             entry.isDismissed -> add("Dismissed")
         }

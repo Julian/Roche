@@ -9,6 +9,7 @@ use super::{
     IS_FEED_INBOX_ITEM_SQL, IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I,
     IS_GROUP_DISMISSED_SQL_E, IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I,
     IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL,
+    IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E, IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I,
     IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I, Item,
     ItemContentProjection, ItemFilter, ItemPage, ItemRepo, SIBLING_HIGHER_PRIORITY_SQL_I,
     SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
@@ -265,6 +266,7 @@ impl ItemRepo<'_> {
                     .push(IS_GROUP_DISMISSED_SQL_I)
                     .push(" AND NOT ")
                     .push(IS_GROUP_CONSUMED_SQL_I);
+                push_rebroadcast_shadow_clause(&mut qb, filter, fts_query.is_some());
             }
             Some(ItemStatusFilter::Finished) => {
                 qb.push(" AND ").push(IS_GROUP_CONSUMED_SQL_I);
@@ -342,9 +344,13 @@ impl ItemRepo<'_> {
             }
         }
         if filter.in_progress_only == Some(true) {
-            qb.push(" AND COALESCE(es.progress, 0.0) >= ")
+            qb.push(" AND (")
+                .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
+                .push(") >= ")
                 .push_bind(IN_PROGRESS_MIN_PROGRESS)
-                .push(" AND COALESCE(es.progress, 0.0) < ")
+                .push(" AND (")
+                .push(crate::db::entries_core::EFFECTIVE_READ_PROGRESS_SQL_I)
+                .push(") < ")
                 .push_bind(READER_AUTO_READ_THRESHOLD);
         }
 
@@ -413,6 +419,8 @@ impl ItemRepo<'_> {
         qb.push(IS_GROUP_DISMISSED_SQL_E)
             .push(" AND NOT ")
             .push(IS_GROUP_CONSUMED_SQL_E)
+            .push(" AND NOT ")
+            .push(IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E)
             .push(" AND NOT ")
             .push(IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E)
             .push(
@@ -664,6 +672,75 @@ fn push_sibling_orthogonal_filters(
     if has_search {
         qb.push(" AND e_sib.rowid IN (SELECT rowid FROM search_candidates)");
     }
+}
+
+fn push_rebroadcast_shadow_clause(
+    qb: &mut QueryBuilder<Sqlite>,
+    filter: &ItemFilter,
+    has_search: bool,
+) {
+    let has_orthogonal = has_search
+        || filter.tag_id.is_some()
+        || filter.collection_id.is_some()
+        || filter.in_progress_only == Some(true);
+
+    if !has_orthogonal {
+        qb.push(" AND NOT ").push(IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I);
+        return;
+    }
+
+    qb.push(
+        " AND NOT EXISTS (
+            SELECT 1
+            FROM rebroadcast_links rl_sh
+            JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id
+            JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = e_rl_sh.id
+            WHERE rl_sh.original_entry_id = i.id
+              AND rl_sh.status = 'linked'
+              AND e_rl_sh.merged_into_id IS NULL
+              AND es_rl_sh.inbox_state IN ('unread', 'dismissed')",
+    );
+    if let Some(ref tag_id) = filter.tag_id {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM collection_entries ce_rb_tf WHERE ce_rb_tf.entry_id = e_rl_sh.id AND ce_rb_tf.collection_id = ",
+        )
+        .push_bind(tag_id.clone())
+        .push(")");
+    }
+    if let Some(ref col_id) = filter.collection_id {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM collection_entries ce_rb_cf WHERE ce_rb_cf.entry_id = e_rl_sh.id AND ce_rb_cf.collection_id = ",
+        )
+        .push_bind(col_id.clone())
+        .push(")");
+    }
+    if filter.in_progress_only == Some(true) {
+        // Only shadow `i` in the In-Progress view when `e_rl_sh` itself appears in In-Progress
+        // (either via its own partial progress or by inheriting `i`'s progress across an
+        // un-updated `has_updates = 0` link where `e_rl_sh` was not more recently interacted with).
+        qb.push(" AND ((COALESCE(es_rl_sh.progress, 0.0) >= ")
+            .push_bind(IN_PROGRESS_MIN_PROGRESS)
+            .push(" AND COALESCE(es_rl_sh.progress, 0.0) < ")
+            .push_bind(READER_AUTO_READ_THRESHOLD)
+            .push(
+                ") OR (rl_sh.has_updates = 0 AND COALESCE(es_rl_sh.progress, 0.0) < 1.0 \
+                 AND COALESCE(es.progress, 0.0) >= ",
+            )
+            .push_bind(IN_PROGRESS_MIN_PROGRESS)
+            .push(" AND COALESCE(es.progress, 0.0) < ")
+            .push_bind(READER_AUTO_READ_THRESHOLD)
+            .push(
+                " AND (COALESCE(es_rl_sh.progress, 0.0) <= 0.0 \
+                   OR es_rl_sh.interaction_updated_at IS NULL \
+                   OR (es.interaction_updated_at IS NOT NULL \
+                       AND strftime('%Y-%m-%dT%H:%M:%fZ', es.interaction_updated_at) \
+                         > strftime('%Y-%m-%dT%H:%M:%fZ', es_rl_sh.interaction_updated_at)))))",
+            );
+    }
+    if has_search {
+        qb.push(" AND e_rl_sh.rowid IN (SELECT rowid FROM search_candidates)");
+    }
+    qb.push(")");
 }
 
 fn push_simulcast_shadow_clause(

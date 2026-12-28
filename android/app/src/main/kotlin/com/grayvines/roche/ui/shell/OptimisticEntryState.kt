@@ -60,9 +60,9 @@ internal fun buildOptimisticTriagePatch(
 ): OptimisticEntryTriagePatch {
     val knownVisibility = entry != null || previousPatch?.knownVisibility == true
     val isVisibleGlobal =
-        entry?.let { it.visibleInFeedInbox && !it.isShadowedInGlobalInbox }
-            ?: previousPatch?.isVisibleInGlobalInbox
-            ?: false
+        entry?.let {
+            it.visibleInFeedInbox && !it.isShadowedInGlobalInbox && !it.isShadowedByNewerRebroadcast
+        } ?: previousPatch?.isVisibleInGlobalInbox ?: false
     val wasVisibleUnread =
         previousPatch?.wasVisibleUnreadInInbox ?: (isVisibleGlobal && entry?.isNew == true)
     return OptimisticEntryTriagePatch(
@@ -387,6 +387,9 @@ private fun resolveEntryTriageModalCloseTransform(
         is MainAction.LinkEntries -> { modal ->
             modal.clearLinkEntryIfMatching(action.entryId)
         }
+        is MainAction.LinkRebroadcastEntries -> { modal ->
+            modal.clearLinkEntryIfMatching(action.entryId)
+        }
         else -> null
     }
 
@@ -643,22 +646,50 @@ private suspend fun onToggleArchiveCommitted(
     initialUndoKind: UndoActionKind.RestoreEntryArchive,
     snapshot: ArchiveStateSnapshot,
 ) {
-    val siblingIds = host.repository.simulcast.getLiveLinkedSiblingIds(entry.id).toSet()
-    if (siblingIds.isNotEmpty() && !targetDismiss) {
-        patchEntryCachesForIds(host, siblingIds) { sib ->
-            if (sib.isDismissed) sib.copy(status = ItemStatus.UNREAD, readAt = null) else sib
-        }
-    }
+    val relatedIds = collectRelatedArchiveIds(host, entry.id, targetDismiss)
+    patchRelatedArchiveCaches(host, relatedIds, targetDismiss)
     if (targetDismiss && coordinator.isCurrentTarget(entry.id, opId)) {
         host.cleanupRemovedEntries(
-            removedIds = siblingIds + entry.id,
+            removedIds = relatedIds + entry.id,
             evictFromAudioQueue = true,
             evictFromRecentCache = false,
-            closeUiForIds = siblingIds,
+            closeUiForIds = relatedIds,
         )
     }
     if (coordinator.isCurrentTarget(entry.id, opId)) {
         reconcileArchiveUndoSnapshot(host, entry, targetDismiss, initialUndoKind, snapshot)
+    }
+}
+
+private suspend fun collectRelatedArchiveIds(
+    host: MainViewModel,
+    entryId: String,
+    targetDismiss: Boolean,
+): Set<String> {
+    val simulcastSiblings = host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet()
+    val rebroadcastRelated =
+        if (targetDismiss) {
+            host.repository.rebroadcast.getSatisfiedRebroadcastIds(entryId)
+        } else {
+            host.repository.rebroadcast.getSatisfyingRebroadcastIds(entryId)
+        }
+    return simulcastSiblings + rebroadcastRelated
+}
+
+private fun patchRelatedArchiveCaches(
+    host: MainViewModel,
+    relatedIds: Set<String>,
+    targetDismiss: Boolean,
+) {
+    if (relatedIds.isEmpty()) return
+    if (targetDismiss) {
+        patchEntryCachesForIds(host, relatedIds) { sib ->
+            if (sib.isNew) sib.copy(status = ItemStatus.ARCHIVED) else sib
+        }
+    } else {
+        patchEntryCachesForIds(host, relatedIds) { sib ->
+            if (sib.isDismissed) sib.copy(status = ItemStatus.UNREAD, readAt = null) else sib
+        }
     }
 }
 
@@ -766,14 +797,7 @@ private suspend fun executeOptimisticArchiveUndo(
                 forceClear = !coordinator.hasPendingRequiredStamp(pending.itemId)
             } else {
                 requiredStamp = computeRequiredArchiveStamp(stampBefore, dao.getRepositoryStamp())
-                patchEntryCachesAfterCommit(host, pending.itemId) { cached ->
-                    cached.copy(
-                        status = pending.previousStatus,
-                        readAt = pending.previousReadAt,
-                        isFinished = pending.wasFinished,
-                        readProgress = pending.previousProgress,
-                    )
-                }
+                patchRestoredSingleEntryCaches(host, pending)
                 if (coordinator.isCurrentTarget(pending.itemId, opId)) {
                     host.showCompletionStatusIfNoNewerUndo("Restored entry", startedSeq)
                 }
@@ -784,6 +808,24 @@ private suspend fun executeOptimisticArchiveUndo(
                 host.showStatusMessage("Could not undo (${err.message ?: "error"})")
             }
         forceClear to requiredStamp
+    }
+}
+
+private suspend fun patchRestoredSingleEntryCaches(
+    host: MainViewModel,
+    pending: UndoActionKind.RestoreEntryArchive,
+) {
+    patchEntryCachesAfterCommit(host, pending.itemId) { cached ->
+        cached.copy(
+            status = pending.previousStatus,
+            readAt = pending.previousReadAt,
+            isFinished = pending.wasFinished,
+            readProgress = pending.previousProgress,
+        )
+    }
+    if (!pending.wasFinished && pending.previousStatus == ItemStatus.UNREAD) {
+        val relatedIds = collectRelatedArchiveIds(host, pending.itemId, targetDismiss = false)
+        patchRelatedArchiveCaches(host, relatedIds, targetDismiss = false)
     }
 }
 
@@ -834,7 +876,8 @@ private suspend fun patchRestoredBatchCaches(
 ) {
     val byId = snapshots.associateBy { it.itemId }
     val siblingIds =
-        host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(byId.keys).toSet()
+        host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(byId.keys).toSet() +
+            host.repository.rebroadcast.getSatisfyingRebroadcastIdsForEntries(byId.keys)
     for ((id, snap) in byId) {
         patchEntryCachesAfterCommit(host, id) { cached ->
             if (cached.isDismissed) {

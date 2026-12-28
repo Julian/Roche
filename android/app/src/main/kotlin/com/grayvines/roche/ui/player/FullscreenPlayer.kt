@@ -747,7 +747,13 @@ private fun PlayerOverflowMenuButton(
                 text = { Text("Open Full Show Notes in Reader") },
                 onClick = {
                     showOverflowMenu = false
-                    onAction(MainAction.OpenReader(entry.id, forceArticleView = true))
+                    onAction(
+                        MainAction.OpenReader(
+                            entryId = entry.id,
+                            forceArticleView = true,
+                            exactEdition = true,
+                        )
+                    )
                 },
                 modifier = Modifier.testTag("player_open_reader_btn"),
             )

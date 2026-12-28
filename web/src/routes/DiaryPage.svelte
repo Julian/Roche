@@ -365,6 +365,7 @@
                 titlePlain: data.title_plain,
                 titleHtml: data.title_html,
                 entryFeedTitles: data.entry_feed_titles,
+                exactEdition: true,
               })}
               <li class="diary-entry-row">
                 <span class="diary-date">{formatMonthDay(log.ts)}</span>

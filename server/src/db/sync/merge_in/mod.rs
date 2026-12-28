@@ -1,6 +1,7 @@
 mod boards;
 mod entries;
 mod graph;
+mod rebroadcast;
 mod simulcast;
 mod tombstones;
 
@@ -95,6 +96,8 @@ pub(in crate::db::sync) struct CleanEchoSkipSet {
     pub board_item_states: EchoKeySet<(String, String)>,
     pub feed_links: EchoKeySet<(String, String)>,
     pub entry_links: EchoKeySet<(String, String)>,
+    pub rebroadcast_links: EchoKeySet<(String, String)>,
+    pub rebroadcast_cues: EchoKeySet<String>,
 }
 
 impl CleanEchoSkipSet {
@@ -109,6 +112,8 @@ impl CleanEchoSkipSet {
             && self.board_item_states.is_empty()
             && self.feed_links.is_empty()
             && self.entry_links.is_empty()
+            && self.rebroadcast_links.is_empty()
+            && self.rebroadcast_cues.is_empty()
     }
 
     pub fn taint_collection_entries_for_entry(&mut self, entry_id: &str) {
@@ -924,6 +929,8 @@ const fn is_pure_pull_request(
         && req.board_item_states.is_empty()
         && req.feed_links.is_empty()
         && req.entry_links.is_empty()
+        && req.rebroadcast_links.is_empty()
+        && req.rebroadcast_cues.is_empty()
 }
 
 fn client_hlc_within_clock(client_hlc: Option<&str>, last_hlc: &str) -> bool {
@@ -1161,6 +1168,14 @@ impl SyncRepo<'_> {
         }
         if !req.entry_links.is_empty() {
             Self::merge_incoming_entry_links_in_tx(tx.conn(), &req.entry_links, ctx).await?;
+        }
+        if !req.rebroadcast_links.is_empty() {
+            Self::merge_incoming_rebroadcast_links_in_tx(tx.conn(), &req.rebroadcast_links, ctx)
+                .await?;
+        }
+        if !req.rebroadcast_cues.is_empty() {
+            Self::merge_incoming_rebroadcast_cues_in_tx(tx.conn(), &req.rebroadcast_cues, ctx)
+                .await?;
         }
         if !req.consumption_log.is_empty() {
             Self::merge_incoming_consumption_log_in_tx(tx, &req.consumption_log, ctx).await?;
@@ -1638,6 +1653,12 @@ fn find_max_request_hlc<'a>(
     }
     for el in &req.entry_links {
         consider(&el.hlc);
+    }
+    for rl in &req.rebroadcast_links {
+        consider(&rl.hlc);
+    }
+    for rc in &req.rebroadcast_cues {
+        consider(&rc.hlc);
     }
 
     best.map(|(_, raw)| raw)

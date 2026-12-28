@@ -139,10 +139,22 @@ internal class MainInboxReaderDelegate(
 
     internal suspend fun executeEntryMutation(action: MainAction.EntryMutation) {
         when (action) {
-            is MainAction.LinkEntries -> performLinkEntries(action.entryId, action.targetEntryId)
+            is MainAction.LinkEntries ->
+                performLinkEntries(host, action.entryId, action.targetEntryId)
+            is MainAction.LinkRebroadcastEntries ->
+                performLinkRebroadcastEntries(
+                    host,
+                    action.entryId,
+                    action.targetEntryId,
+                    action.hasUpdates,
+                )
             is MainAction.UnlinkEntryPair ->
-                performUnlinkEntryPair(action.entryId, action.targetEntryId)
-            is MainAction.SplitEntryFromGroup -> performSplitEntryFromGroup(action.entryId)
+                performUnlinkEntryPair(host, action.entryId, action.targetEntryId)
+            is MainAction.SplitEntryFromGroup -> performSplitEntryFromGroup(host, action.entryId)
+            is MainAction.UnlinkRebroadcastEntry ->
+                performUnlinkRebroadcastEntry(host, action.entryId)
+            is MainAction.DismissRebroadcastCue ->
+                performDismissRebroadcastCue(host, action.entryId)
             is MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries(action)
             else -> executeCoreEntryMutation(action)
         }
@@ -176,8 +188,11 @@ internal class MainInboxReaderDelegate(
             is MainAction.DeleteEntry,
             is MainAction.ArchiveVisibleEntries,
             is MainAction.LinkEntries,
+            is MainAction.LinkRebroadcastEntries,
             is MainAction.UnlinkEntryPair,
-            is MainAction.SplitEntryFromGroup -> Unit
+            is MainAction.SplitEntryFromGroup,
+            is MainAction.UnlinkRebroadcastEntry,
+            is MainAction.DismissRebroadcastCue -> Unit
         }
     }
 
@@ -562,34 +577,6 @@ internal class MainInboxReaderDelegate(
             }
     }
 
-    private suspend fun performLinkEntries(entryId: String, targetEntryId: String) {
-        runSuspendCatching { host.repository.simulcast.linkEntries(entryId, targetEntryId) }
-            .onSuccess { host.showStatusMessage("Linked counterparts") }
-            .onFailure { error ->
-                host.showStatusMessage("Could not link (${error.message ?: "error"})")
-            }
-    }
-
-    private suspend fun performUnlinkEntryPair(entryId: String, targetEntryId: String) {
-        runSuspendCatching { host.repository.simulcast.unlinkEntryPair(entryId, targetEntryId) }
-            .onSuccess { host.showStatusMessage("Unlinked pair") }
-            .onFailure { error ->
-                host.showStatusMessage("Could not unlink (${error.message ?: "error"})")
-            }
-    }
-
-    private suspend fun performSplitEntryFromGroup(entryId: String) {
-        runSuspendCatching { host.repository.simulcast.splitEntryFromGroup(entryId) }
-            .onSuccess { count ->
-                if (count > 0) {
-                    host.showStatusMessage("Split from linked group")
-                }
-            }
-            .onFailure { error ->
-                host.showStatusMessage("Could not split (${error.message ?: "error"})")
-            }
-    }
-
     private suspend fun performSetFeedAutoDownload(feedId: String, enabled: Boolean) {
         host.repository.feeds.setFeedAutoDownload(feedId = feedId, enabled = enabled)
         val msg =
@@ -612,6 +599,83 @@ internal class MainInboxReaderDelegate(
     }
 }
 
+internal suspend fun performLinkEntries(
+    host: MainViewModel,
+    entryId: String,
+    targetEntryId: String,
+) {
+    runSuspendCatching { host.repository.simulcast.linkEntries(entryId, targetEntryId) }
+        .onSuccess { host.showStatusMessage("Linked counterparts") }
+        .onFailure { error ->
+            host.showStatusMessage("Could not link (${error.message ?: "error"})")
+        }
+}
+
+internal suspend fun performLinkRebroadcastEntries(
+    host: MainViewModel,
+    entryId: String,
+    targetEntryId: String,
+    hasUpdates: Boolean,
+) {
+    runSuspendCatching {
+        host.repository.rebroadcast.linkEntriesManual(entryId, targetEntryId, hasUpdates)
+    }
+        .onSuccess { host.showStatusMessage("Linked rebroadcast edition") }
+        .onFailure { error ->
+            host.showStatusMessage("Could not link rebroadcast (${error.message ?: "error"})")
+        }
+}
+
+internal suspend fun performUnlinkEntryPair(
+    host: MainViewModel,
+    entryId: String,
+    targetEntryId: String,
+) {
+    runSuspendCatching { host.repository.simulcast.unlinkEntryPair(entryId, targetEntryId) }
+        .onSuccess { host.showStatusMessage("Unlinked pair") }
+        .onFailure { error ->
+            host.showStatusMessage("Could not unlink (${error.message ?: "error"})")
+        }
+}
+
+internal suspend fun performSplitEntryFromGroup(host: MainViewModel, entryId: String) {
+    runSuspendCatching { host.repository.simulcast.splitEntryFromGroup(entryId) }
+        .onSuccess { count ->
+            if (count > 0) {
+                host.showStatusMessage("Split from linked group")
+            }
+        }
+        .onFailure { error ->
+            host.showStatusMessage("Could not split (${error.message ?: "error"})")
+        }
+}
+
+internal suspend fun performUnlinkRebroadcastEntry(host: MainViewModel, entryId: String) {
+    runSuspendCatching { host.repository.rebroadcast.unlinkEntryFromChain(entryId) }
+        .onSuccess { count ->
+            if (count > 0) {
+                host.showStatusMessage("Marked as not a rebroadcast")
+            }
+        }
+        .onFailure { error ->
+            host.showStatusMessage("Could not unlink rebroadcast (${error.message ?: "error"})")
+        }
+}
+
+internal suspend fun performDismissRebroadcastCue(host: MainViewModel, entryId: String) {
+    runSuspendCatching { host.repository.rebroadcast.dismissStandaloneCue(entryId) }
+        .onSuccess { dismissed ->
+            if (dismissed) {
+                host.showStatusMessage("Dismissed rebroadcast label")
+            }
+        }
+        .onFailure { error ->
+            host.showStatusMessage(
+                "Could not dismiss rebroadcast label (${error.message ?: "error"})"
+            )
+        }
+}
+
 internal suspend fun finishArchiveVisibleEntries(
     host: MainViewModel,
     snapshots: List<ArchiveStateSnapshot>,
@@ -619,7 +683,8 @@ internal suspend fun finishArchiveVisibleEntries(
 ) {
     val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
     val linkedSiblingIds =
-        host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+        host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds) +
+            host.repository.rebroadcast.getSatisfiedRebroadcastIdsForEntries(dismissedItemIds)
     val allDismissed = dismissedItemIds + linkedSiblingIds
     patchEntryCachesForIds(host, allDismissed) { entry ->
         if (entry.isNew) entry.copy(status = ItemStatus.ARCHIVED) else entry

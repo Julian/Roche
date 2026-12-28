@@ -12,6 +12,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.toCatalogStamp
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 import java.util.concurrent.ConcurrentHashMap
@@ -78,6 +79,16 @@ internal data class OfflineDomainData(
     val entryById: Map<String, InboxEntry> = emptyMap(),
 )
 
+internal data class ReaderTargetSpec(
+    val readerEntryId: String? = null,
+    val readerRequestedEntryId: String? = readerEntryId,
+    val exactEdition: Boolean = false,
+    val playerEntryId: String? = null,
+) {
+    val targetIds: Set<String>
+        get() = setOfNotNull(readerEntryId, readerRequestedEntryId, playerEntryId)
+}
+
 internal data class ReaderDomainData(
     val entryById: Map<String, InboxEntry> = emptyMap(),
     val feeds: List<FeedItem> = emptyList(),
@@ -85,6 +96,7 @@ internal data class ReaderDomainData(
     val queueEntries: List<InboxEntry> = emptyList(),
     val selectedFeedTitle: String? = null,
     val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
+    val rebroadcastBundlesByEntryId: Map<String, ReaderRebroadcastBundle> = emptyMap(),
 )
 
 internal data class SearchDomainData(
@@ -543,22 +555,27 @@ internal constructor(
         offlineStamped(inFlightIdsFlow).map { it.first }
 
     internal fun readerStamped(
-        targetEntryIdsFlow: Flow<Set<String>>,
+        targetSpecFlow: Flow<ReaderTargetSpec>,
         selectedFeedIdFlow: Flow<String?>,
     ): Flow<Pair<ReaderDomainData, ArchiveRevisionStamp>> =
         combine(
                 throttledStampFlow.map { it.toReaderStamp() }.distinctUntilChanged(),
-                targetEntryIdsFlow.distinctUntilChanged(),
+                targetSpecFlow.distinctUntilChanged(),
                 selectedFeedIdFlow.distinctUntilChanged(),
-            ) { stamp, targetIds, selectedFeedId ->
-                Triple(stamp, targetIds, selectedFeedId)
+            ) { stamp, targetSpec, selectedFeedId ->
+                Triple(stamp, targetSpec, selectedFeedId)
             }
             .distinctUntilChanged()
             .conflate()
-            .map { (stamp, targetIds, selectedFeedId) ->
+            .map { (stamp, targetSpec, selectedFeedId) ->
                 beforeDomainLoad?.invoke()
                 val loaded =
-                    loadReaderDomainDataFromDao(dao, recentEntries, targetIds, selectedFeedId)
+                    loadReaderDomainDataFromDao(
+                        dao = dao,
+                        recentEntries = recentEntries,
+                        targetSpec = targetSpec,
+                        selectedFeedId = selectedFeedId,
+                    )
                 val archiveStamp =
                     ArchiveRevisionStamp(
                         entriesStamp = stamp.entriesStamp,
@@ -574,7 +591,16 @@ internal constructor(
         targetEntryIdsFlow: Flow<Set<String>>,
         selectedFeedIdFlow: Flow<String?>,
     ): Flow<ReaderDomainData> =
-        readerStamped(targetEntryIdsFlow, selectedFeedIdFlow).map { it.first }
+        readerStamped(
+                targetSpecFlow =
+                    targetEntryIdsFlow.map { ids ->
+                        val first = ids.firstOrNull()
+                        val second = ids.drop(1).firstOrNull()
+                        ReaderTargetSpec(readerEntryId = first, playerEntryId = second)
+                    },
+                selectedFeedIdFlow = selectedFeedIdFlow,
+            )
+            .map { it.first }
 
     internal fun playbackAudio(
         currentEntryIdFlow: Flow<String?> = flowOf(null)

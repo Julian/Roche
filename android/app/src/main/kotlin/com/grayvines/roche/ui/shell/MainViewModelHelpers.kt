@@ -129,7 +129,8 @@ private fun dispatchOverlayNavigation(
     when (action) {
         MainAction.OpenSearch -> navController.openSearch()
         MainAction.CloseSearch -> navController.closeSearch()
-        is MainAction.OpenReader -> navController.openReader(action.entryId)
+        is MainAction.OpenReader ->
+            navController.openReader(action.entryId, exactEdition = action.exactEdition)
         MainAction.CloseReader -> navController.closeReader()
         is MainAction.OpenBoardReader ->
             navController.openBoardReader(action.boardId, action.externalId)

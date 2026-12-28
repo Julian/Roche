@@ -50,15 +50,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.containsReaderHtmlMarkup
 import com.grayvines.roche.core.extractEntryFetchError
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.media.isExtractableArticleUrl
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -77,6 +80,7 @@ import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
+import com.grayvines.roche.ui.shell.LinkEntrySheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -184,6 +188,11 @@ private data class ReaderArticleCallbacks(
     val onJumpToAnchor: (String) -> Unit,
     val onZoomPdfPage: (Int) -> Unit,
     val onZoomInlineImage: (ImageBitmap, ArticleBlock.ImageBlock) -> Unit,
+    val onOpenRebroadcastEditions: () -> Unit = {},
+    val onOpenLatestRebroadcast: (String) -> Unit = {},
+    val onUnlinkRebroadcast: (String) -> Unit = {},
+    val onDismissRebroadcastCue: (String) -> Unit = {},
+    val onLinkRebroadcast: (String) -> Unit = {},
 )
 
 private data class ReaderContentBundle(
@@ -195,6 +204,7 @@ private data class ReaderContentBundle(
     val awaitingBlankHydration: Boolean,
     val awaitingContent: Boolean,
     val simulcast: ReaderSimulcastPresentation,
+    val rebroadcastBundle: ReaderRebroadcastBundle? = null,
     val metrics: ReaderLayoutMetrics,
 )
 
@@ -202,6 +212,7 @@ private data class ReaderContentBundle(
 private fun rememberReaderContentBundle(
     entry: InboxEntry,
     simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
     isHydrating: Boolean,
     isDownloadingOffline: Boolean,
     isAudioDownloadingOffline: Boolean,
@@ -210,14 +221,12 @@ private fun rememberReaderContentBundle(
         remember(entry, simulcastBundle, isAudioDownloadingOffline) {
             resolveReaderSimulcastPresentation(entry, simulcastBundle, isAudioDownloadingOffline)
         }
-    val siblingHtml = simulcastBundle?.richerProseHtml
-    val effectiveHtml = siblingHtml ?: resolveReaderHtmlBody(entry)
-    val effectiveBaseUrl =
-        if (siblingHtml != null) {
-            simulcastBundle.richerProseBaseUrl ?: entry.url
-        } else {
-            entry.url
+    val resolvedProse =
+        remember(entry, simulcastBundle, rebroadcastBundle) {
+            resolveEffectiveReaderProse(entry, simulcastBundle, rebroadcastBundle)
         }
+    val effectiveHtml = resolvedProse.html
+    val effectiveBaseUrl = resolvedProse.baseUrl
     val parsedState =
         rememberParsedArticleBlocks(
             htmlBody = effectiveHtml,
@@ -231,7 +240,7 @@ private fun rememberReaderContentBundle(
             url = entry.url,
             isDownloadingOffline = isDownloadingOffline,
         )
-    val plainParagraphs = rememberReaderPlainParagraphs(entry)
+    val plainParagraphs = rememberReaderPlainParagraphs(entry, resolvedProse.plainTextOverride)
     val fetchError =
         remember(entry.isVideo, entry.metadataJson) {
             if (entry.isVideo) null else extractEntryFetchError(entry.metadataJson)
@@ -257,6 +266,7 @@ private fun rememberReaderContentBundle(
         awaitingBlankHydration = awaitingBlankHydration,
         awaitingContent = awaitingContent,
         simulcast = simulcast,
+        rebroadcastBundle = rebroadcastBundle,
         metrics = metrics,
     )
 }
@@ -283,6 +293,7 @@ private class ReaderOverlayState(
 ) {
     var showTypographyDrawer by mutableStateOf(initialShowTypography)
     var showLinkedSourcesSheet by mutableStateOf(initialShowLinkedSources)
+    var showRebroadcastEditionsSheet by mutableStateOf(false)
     var activeLightboxTarget by mutableStateOf<ReaderLightboxTarget?>(null)
 }
 
@@ -301,6 +312,7 @@ fun ReaderView(
     isInAudioUpNext: Boolean = false,
     catalogReleaseYear: Int? = null,
     simulcastBundle: ReaderSimulcastBundle? = null,
+    rebroadcastBundle: ReaderRebroadcastBundle? = null,
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
     isSmartTubeConnected: Boolean = false,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
@@ -313,6 +325,7 @@ fun ReaderView(
         rememberReaderContentBundle(
             entry = entry,
             simulcastBundle = simulcastBundle,
+            rebroadcastBundle = rebroadcastBundle,
             isHydrating = isHydrating,
             isDownloadingOffline = isDownloadingOffline,
             isAudioDownloadingOffline = isAudioDownloadingOffline,
@@ -334,6 +347,7 @@ fun ReaderView(
             isInAudioUpNext = isInAudioUpNext,
             onOpenVideo = onOpenVideo,
             onOpenLightbox = { overlay.activeLightboxTarget = it },
+            onOpenRebroadcastEditions = { overlay.showRebroadcastEditionsSheet = true },
         )
     ReaderScrollProgressEffect(
         entry = entry,
@@ -379,7 +393,10 @@ private fun ReaderViewBodyAndOverlays(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val offlineProseEntryId = simulcastBundle?.richerProseEntryId ?: entry.id
+    val offlineProseEntryId =
+        simulcastBundle?.richerProseEntryId
+            ?: content.rebroadcastBundle?.richerProseEntryId
+            ?: entry.id
     CompositionLocalProvider(LocalOfflineEntryId provides offlineProseEntryId) {
         ReaderViewScaffold(
             entry = entry,
@@ -406,12 +423,58 @@ private fun ReaderViewBodyAndOverlays(
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )
+    ReaderRebroadcastOverlaySheet(
+        showRebroadcastEditionsSheet = overlay.showRebroadcastEditionsSheet,
+        rebroadcastBundle = content.rebroadcastBundle,
+        onDismiss = { overlay.showRebroadcastEditionsSheet = false },
+        onAction = onAction,
+    )
     ReaderActiveLightbox(
         target = overlay.activeLightboxTarget,
         content = content,
         listState = listState,
         coroutineScope = coroutineScope,
         onDismiss = { overlay.activeLightboxTarget = null },
+    )
+}
+
+@Composable
+private fun ReaderRebroadcastOverlaySheet(
+    showRebroadcastEditionsSheet: Boolean,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    if (
+        !showRebroadcastEditionsSheet ||
+            rebroadcastBundle == null ||
+            !rebroadcastBundle.hasEditionChain
+    ) {
+        return
+    }
+    ReaderRebroadcastEditionsBottomSheet(
+        bundle = rebroadcastBundle,
+        onDismiss = onDismiss,
+        onSelectEdition = { editionEntryId, exactEdition ->
+            onAction(
+                MainAction.OpenReader(
+                    entryId = editionEntryId,
+                    forceArticleView = true,
+                    exactEdition = exactEdition,
+                )
+            )
+        },
+        onUnlinkEntry = { targetId ->
+            onAction(MainAction.UnlinkRebroadcastEntry(targetId))
+        },
+        onLinkAnotherEdition = { targetId ->
+            onAction(
+                MainAction.OpenLinkEntrySheet(
+                    entryId = targetId,
+                    mode = LinkEntrySheetMode.REBROADCAST,
+                )
+            )
+        },
     )
 }
 
@@ -492,6 +555,7 @@ private fun buildReaderArticleCallbacks(
     isInAudioUpNext: Boolean,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     onOpenLightbox: (ReaderLightboxTarget) -> Unit,
+    onOpenRebroadcastEditions: () -> Unit = {},
 ): ReaderArticleCallbacks {
     val audioId = content.simulcast.audioEntry?.id ?: entry.id
     val videoTarget = content.simulcast.videoEntry ?: entry
@@ -539,8 +603,15 @@ private fun buildReaderArticleCallbacks(
         onZoomPdfPage = { pageIdx ->
             content.pdfSession?.let { onOpenLightbox(ReaderLightboxTarget.PdfPage(it, pageIdx)) }
         },
-        onZoomInlineImage = { bitmap, block ->
-            onOpenLightbox(buildInlineImageLightboxTarget(bitmap, block))
+        onZoomInlineImage = { bmp, blk ->
+            onOpenLightbox(buildInlineImageLightboxTarget(bmp, blk))
+        },
+        onOpenRebroadcastEditions = onOpenRebroadcastEditions,
+        onOpenLatestRebroadcast = { onAction(MainAction.OpenReader(it, forceArticleView = true)) },
+        onUnlinkRebroadcast = { onAction(MainAction.UnlinkRebroadcastEntry(it)) },
+        onDismissRebroadcastCue = { onAction(MainAction.DismissRebroadcastCue(it)) },
+        onLinkRebroadcast = {
+            onAction(MainAction.OpenLinkEntrySheet(it, LinkEntrySheetMode.REBROADCAST))
         },
     )
 }
@@ -692,10 +763,76 @@ private fun LazyListScope.readerViewBodyItems(
 }
 
 @Composable
-private fun rememberReaderPlainParagraphs(entry: InboxEntry): List<String> =
-    remember(entry.contentText, entry.summary) {
-        splitPlainTextParagraphs(entry.contentText?.takeIf { it.isNotBlank() } ?: entry.summary)
+private fun rememberReaderPlainParagraphs(
+    entry: InboxEntry,
+    plainTextOverride: String? = null,
+): List<String> =
+    remember(entry.contentText, entry.summary, plainTextOverride) {
+        splitPlainTextParagraphs(
+            plainTextOverride?.takeIf { it.isNotBlank() }
+                ?: entry.contentText?.takeIf { it.isNotBlank() }
+                ?: entry.summary
+        )
     }
+
+internal data class ResolvedReaderProse(
+    val html: String?,
+    val baseUrl: String,
+    val plainTextOverride: String?,
+)
+
+internal fun resolveEffectiveReaderProse(
+    entry: InboxEntry,
+    simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+): ResolvedReaderProse {
+    val siblingHtml = simulcastBundle?.richerProseHtml?.takeIf { it.isNotBlank() }
+    val entryHtml = resolveReaderHtmlBody(entry)
+    val rebHtml =
+        rebroadcastBundle
+            ?.takeIf { it.richerProseEntryId != null }
+            ?.richerProseHtml
+            ?.takeIf {
+                it.isNotBlank()
+            }
+    val rebText =
+        rebroadcastBundle
+            ?.takeIf { it.richerProseEntryId != null }
+            ?.richerProseText
+            ?.takeIf {
+                it.isNotBlank()
+            }
+    val freshRichHtml = entryHtml?.takeIf {
+        cleanSearchSnippetText(it).length >= REBROADCAST_SPARSE_PROSE_CHARS
+    }
+    return when {
+        siblingHtml != null ->
+            ResolvedReaderProse(
+                html = siblingHtml,
+                baseUrl = simulcastBundle.richerProseBaseUrl ?: entry.url,
+                plainTextOverride = null,
+            )
+        rebHtml != null ->
+            ResolvedReaderProse(
+                html = rebHtml,
+                baseUrl = rebroadcastBundle.richerProseBaseUrl ?: entry.url,
+                plainTextOverride = null,
+            )
+        rebText != null && freshRichHtml != null ->
+            ResolvedReaderProse(
+                html = freshRichHtml,
+                baseUrl = entry.url,
+                plainTextOverride = null,
+            )
+        rebText != null ->
+            ResolvedReaderProse(
+                html = null,
+                baseUrl = rebroadcastBundle.richerProseBaseUrl ?: entry.url,
+                plainTextOverride = rebText,
+            )
+        else -> ResolvedReaderProse(html = entryHtml, baseUrl = entry.url, plainTextOverride = null)
+    }
+}
 
 @Composable
 private fun ReaderPdfJumpFooter(
@@ -771,11 +908,10 @@ private fun LazyListScope.readerPreBodyItems(
                 isLocalPdf = content.metrics.isLocalPdf,
                 catalogReleaseYear = catalogReleaseYear,
                 simulcastBundle = content.simulcast.bundle,
+                rebroadcastBundle = content.rebroadcastBundle,
                 showDeArrowTitleToggle = !videoHeroHandlesPrimaryDeArrow,
                 dividerColor = dividerColor,
-                onSelectFeed = callbacks.onSelectFeed,
-                onSelectTag = callbacks.onSelectTag,
-                onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                callbacks = callbacks,
                 onOpenLinkedSheet = onOpenLinkedSheet,
             )
         }
@@ -1014,11 +1150,10 @@ private fun ReaderHeaderItem(
     isLocalPdf: Boolean,
     catalogReleaseYear: Int?,
     simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
     showDeArrowTitleToggle: Boolean,
     dividerColor: Color,
-    onSelectFeed: (String) -> Unit,
-    onSelectTag: (String) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    callbacks: ReaderArticleCallbacks,
     onOpenLinkedSheet: () -> Unit,
 ) {
     Column {
@@ -1027,15 +1162,29 @@ private fun ReaderHeaderItem(
             isLocalPdf = isLocalPdf,
             catalogReleaseYear = catalogReleaseYear,
             showDeArrowTitleToggle = showDeArrowTitleToggle,
-            onSelectFeed = onSelectFeed,
-            onOpenExternalUrl = onOpenExternalUrl,
+            onSelectFeed = callbacks.onSelectFeed,
+            onOpenExternalUrl = callbacks.onOpenExternalUrl,
         )
         if (simulcastBundle?.hasLinkedSiblings == true) {
             Spacer(modifier = Modifier.height(10.dp))
             ReaderLinkedSourcesStrip(
                 bundle = simulcastBundle,
                 onOpenLinkedSheet = onOpenLinkedSheet,
-                onOpenExternalUrl = onOpenExternalUrl,
+                onOpenExternalUrl = callbacks.onOpenExternalUrl,
+            )
+        }
+        if (
+            rebroadcastBundle != null &&
+                (rebroadcastBundle.hasEditionChain || rebroadcastBundle.standalone != null)
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+            ReaderRebroadcastBanner(
+                bundle = rebroadcastBundle,
+                onOpenEditionsSheet = callbacks.onOpenRebroadcastEditions,
+                onOpenLatestEdition = callbacks.onOpenLatestRebroadcast,
+                onUnlinkEntry = callbacks.onUnlinkRebroadcast,
+                onDismissCue = callbacks.onDismissRebroadcastCue,
+                onLinkRebroadcast = callbacks.onLinkRebroadcast,
             )
         }
         if (entry.tags.isNotEmpty()) {
@@ -1048,7 +1197,7 @@ private fun ReaderHeaderItem(
                     FilterChipPill(
                         label = "#$tag",
                         selected = false,
-                        onClick = { onSelectTag(tag) },
+                        onClick = { callbacks.onSelectTag(tag) },
                     )
                 }
             }

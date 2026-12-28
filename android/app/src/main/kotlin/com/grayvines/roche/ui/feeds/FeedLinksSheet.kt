@@ -70,7 +70,9 @@ internal fun FeedLinksBottomSheet(
     onUnlinkFeeds: (feedAId: String, feedBId: String, isDismissingSuggestion: Boolean) -> Unit,
     onScanSimulcasts: () -> Unit,
     onDismiss: () -> Unit,
-    isBusy: Boolean = isScanning,
+    onScanRebroadcasts: () -> Unit = {},
+    isScanningRebroadcasts: Boolean = false,
+    isBusy: Boolean = isScanning || isScanningRebroadcasts,
     onRetryLoad: () -> Unit = {},
 ) {
     RocheFormModalBottomSheet(
@@ -89,8 +91,10 @@ internal fun FeedLinksBottomSheet(
         ) {
             FeedLinksSheetHeader(
                 isScanning = isScanning,
+                isScanningRebroadcasts = isScanningRebroadcasts,
                 isBusy = isBusy,
                 onScanSimulcasts = onScanSimulcasts,
+                onScanRebroadcasts = onScanRebroadcasts,
             )
             FeedLinksSheetBody(
                 overview = overview,
@@ -111,8 +115,10 @@ internal fun FeedLinksBottomSheet(
 @Composable
 private fun FeedLinksSheetHeader(
     isScanning: Boolean,
+    isScanningRebroadcasts: Boolean,
     isBusy: Boolean,
     onScanSimulcasts: () -> Unit,
+    onScanRebroadcasts: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,26 +136,62 @@ private fun FeedLinksSheetHeader(
             color = colors.textMuted,
             fontSize = 12.5.sp,
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            HeaderActionButton(
-                label = if (isScanning) "Scanning…" else "Scan for simulcasts",
-                contentDescription =
-                    if (isScanning) "Scanning for simulcasts" else "Scan for simulcasts",
-                style = RocheButtonStyle.PRIMARY,
-                enabled = !isBusy,
-                onClick = onScanSimulcasts,
-                modifier = Modifier.testTag("feed_links_scan_btn"),
+        FeedLinksScanActionRow(
+            isScanning = isScanning,
+            isScanningRebroadcasts = isScanningRebroadcasts,
+            isBusy = isBusy,
+            onScanSimulcasts = onScanSimulcasts,
+            onScanRebroadcasts = onScanRebroadcasts,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeedLinksScanActionRow(
+    isScanning: Boolean,
+    isScanningRebroadcasts: Boolean,
+    isBusy: Boolean,
+    onScanSimulcasts: () -> Unit,
+    onScanRebroadcasts: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val simulcastLabel = if (isScanning) "Scanning…" else "Scan for simulcasts"
+    val rebroadcastLabel = if (isScanningRebroadcasts) "Scanning…" else "Scan for rebroadcasts"
+    val rebroadcastDesc =
+        if (isScanningRebroadcasts) {
+            "Scanning podcast feeds for rebroadcasts"
+        } else {
+            "Scan podcast feeds for rebroadcasts"
+        }
+    FlowRow(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        HeaderActionButton(
+            label = simulcastLabel,
+            contentDescription =
+                if (isScanning) "Scanning for simulcasts" else "Scan for simulcasts",
+            style = RocheButtonStyle.PRIMARY,
+            enabled = !isBusy,
+            onClick = onScanSimulcasts,
+            modifier = Modifier.testTag("feed_links_scan_btn"),
+        )
+        HeaderActionButton(
+            label = rebroadcastLabel,
+            contentDescription = rebroadcastDesc,
+            style = RocheButtonStyle.SECONDARY,
+            enabled = !isBusy,
+            onClick = onScanRebroadcasts,
+            modifier = Modifier.testTag("feed_links_rebroadcast_scan_btn"),
+        )
+        if (isScanning || isScanningRebroadcasts) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp).testTag("feed_links_scan_spinner"),
+                strokeWidth = 2.dp,
+                color = colors.accentBlue,
             )
-            if (isScanning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp).testTag("feed_links_scan_spinner"),
-                    strokeWidth = 2.dp,
-                    color = colors.accentBlue,
-                )
-            }
         }
     }
 }

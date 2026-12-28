@@ -29,6 +29,7 @@ import { safeUsableArtworkUrl } from './urlSecurity';
 import { clampPlaybackSpeed } from './playbackTrim';
 import { resolveReaderFetchErrorNotice, type ReaderFetchErrorNotice } from './readerFetchError';
 import { READER_SHORT_PAGE_MAX_SCROLL } from './readerProgress';
+import { canLinkMoreRebroadcastEditions } from './rebroadcast';
 import { canLinkMoreSources as canLinkMoreSimulcastSources } from './simulcast';
 import {
   extractYouTubeVideoId,
@@ -82,6 +83,7 @@ export interface ReaderItemMeta {
   linkedSources: ReaderLinkedSource[];
   hasLinkedSources: boolean;
   canLinkMoreSources: boolean;
+  canLinkRebroadcast: boolean;
 }
 
 export interface VideoPodcastPlaybackPrefs {
@@ -127,6 +129,11 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const linkedSources = data?.linked_sources ?? [];
   const hasLinkedSources = linkedSources.length > 1;
   const canLinkMoreSources = canLinkMoreSimulcastSources(linkedSources.length);
+  const canLinkRebroadcast = Boolean(
+    data?.detail.feed_id &&
+      (data.feed?.feed_type === 'podcast' || data.detail.entry_kind === 'podcast_episode') &&
+      canLinkMoreRebroadcastEditions(data.rebroadcast?.editions.length ?? 0),
+  );
 
   const audioSource = data?.audio_source ?? null;
   const videoSource = data?.video_source ?? null;
@@ -363,6 +370,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     linkedSources,
     hasLinkedSources,
     canLinkMoreSources,
+    canLinkRebroadcast,
   };
 }
 
@@ -380,12 +388,35 @@ export function mergeReaderDetail(current: ItemReaderPayload, updated: ItemDetai
   };
 }
 
-export function markReaderPayloadFinished(current: ItemReaderPayload): ItemReaderPayload {
+function updateRebroadcastEditionConsumption(
+  current: ItemReaderPayload,
+  targetEntryId: string,
+  isConsumed: boolean,
+): ItemReaderPayload['rebroadcast'] {
+  if (!current.rebroadcast) return current.rebroadcast;
+  const editions = current.rebroadcast.editions.map((ed) =>
+    ed.entry_id === targetEntryId ? { ...ed, is_consumed: isConsumed } : ed,
+  );
+  const newerHint = current.rebroadcast.newer_unconsumed_edition;
+  const nextNewerHint =
+    isConsumed && newerHint && newerHint.entry_id === targetEntryId ? null : newerHint;
+  return {
+    ...current.rebroadcast,
+    editions,
+    newer_unconsumed_edition: nextNewerHint,
+  };
+}
+
+export function markReaderPayloadFinished(
+  current: ItemReaderPayload,
+  finishedEntryId = current.detail.id,
+): ItemReaderPayload {
   return {
     ...current,
     triage_state: 'finished',
     is_consumed: true,
     group_progress: 1,
+    rebroadcast: updateRebroadcastEditionConsumption(current, finishedEntryId, true),
     detail: {
       ...current.detail,
       is_finished: true,
@@ -405,6 +436,18 @@ export function markReaderPayloadUnfinished(
     triage_state: 'new',
     is_consumed: false,
     group_progress: updated.read_progress,
+    rebroadcast: updateRebroadcastEditionConsumption(current, current.detail.id, false),
+  };
+}
+
+export function markReaderRebroadcastEditionConsumed(
+  current: ItemReaderPayload,
+  consumedEntryId: string,
+): ItemReaderPayload {
+  if (!current.rebroadcast) return current;
+  return {
+    ...current,
+    rebroadcast: updateRebroadcastEditionConsumption(current, consumedEntryId, true),
   };
 }
 

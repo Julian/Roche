@@ -1339,7 +1339,8 @@ internal fun resolveSearchDiaryOpenAction(
     when {
         log.kind == EntryKind.PODCAST && log.entryId in subscribedFeedIds ->
             MainAction.FilterByFeed(log.entryId)
-        log.entryId in readableEntryIds -> MainAction.OpenReader(log.entryId)
+        log.entryId in readableEntryIds ->
+            MainAction.OpenReader(log.entryId, forceArticleView = true, exactEdition = true)
         else -> MainAction.OpenCatalogDetailSheet(log.entryId)
     }
 

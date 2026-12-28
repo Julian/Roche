@@ -17,6 +17,7 @@ export const FOCUSED_REFINE_EXTENSION_ROUNDS = 5;
 export const FOCUSED_REFINE_MIN_EXTRA_ROUNDS = 2;
 export const MAX_FOCUSED_CUSTOM_ROUNDS = 50;
 export const MAX_SIMULCAST_GROUP_SIZE = 6;
+export const MAX_REBROADCAST_CHAIN_SIZE = 12;
 export const MAX_DEARROW_BATCH_VIDEO_IDS = 100;
 export const MAX_BOARD_PREVIEW_BATCH_URLS = 30;
 export const MAX_BATCH_DISMISS_IDS = 5000;
@@ -131,11 +132,11 @@ export type FeedBackfillRequest = { continuation?: string | null, api_key?: stri
 
 export type FeedBackfillResponse = { feed_id: string, pages_fetched: number, videos_seen: number, inserted: number, linked: number, existing: number, skipped_shorts: number, continuation: string | null, api_key: string | null, client_version: string | null, oldest_published_at?: string | null, has_more: boolean, };
 
-export type Item = { id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, };
+export type Item = { id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, is_rebroadcast: boolean, is_updated_rebroadcast: boolean, rebroadcast_edition_count: number, };
 
-export type ItemDetail = { tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, };
+export type ItemDetail = { tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, is_rebroadcast: boolean, is_updated_rebroadcast: boolean, rebroadcast_edition_count: number, };
 
-export type SaveItemResponse = { title_plain: string, tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, };
+export type SaveItemResponse = { title_plain: string, tags: Array<Tag>, media: Array<MediaAsset>, metadata?: ItemMetadata | null, id: string, entry_kind: EntryKind, feed_id: string | null, feed_url: string | null, feed_title: string | null, feed_thumbnail_url: string | null, feed_show_in_inbox: boolean, title: string, url: string, author: string | null, published_at: string | null, created_at: string, summary: string | null, content_html: string | null, thumbnail_url: string | null, audio_url: string | null, video_url?: string | null, content_type: ContentType, status: ItemStatus, inbox_state: InboxState, in_want_to_read: boolean, is_favorite: boolean, is_finished: boolean, read_at: string | null, read_progress: number, interaction_updated_at: string | null, thumbnail_media_id: string | null, duration: number | null, tag_names: Array<string>, discussions: Array<DiscussionLink>, linked_count: number, has_linked_audio: boolean, has_linked_video: boolean, is_rebroadcast: boolean, is_updated_rebroadcast: boolean, rebroadcast_edition_count: number, };
 
 export type InboxPagePayload = { title_html: { [key in string]: string }, title_plain: { [key in string]: string }, favicon_candidates: { [key in string]: Array<string> }, items: Array<Item>, page: number, per_page: number, has_more: boolean, };
 
@@ -291,15 +292,35 @@ export type ReaderDiscussionLink = { label: string, url: string, };
 
 export type ReaderLinkedSource = { entry_id: string, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, url: string | null, title: string, entry_kind: EntryKind, content_type: ContentType, thumbnail_url: string | null, feed_thumbnail_url: string | null, favicon_candidates: Array<string>, duration: number | null, is_current: boolean, link_origin: EntryLinkOrigin | null, };
 
+export type RebroadcastLinkOrigin = "auto_match" | "manual";
+
+export type RebroadcastTier = "identity_reuse" | "title_and_structure" | "content_fingerprint";
+
+export type ReaderRebroadcastEdition = { entry_id: string, title: string, published_at: string | null, duration: number | null, is_current: boolean, is_latest: boolean, is_consumed: boolean, has_updates: boolean, update_reasons: Array<string>, link_origin: RebroadcastLinkOrigin | null, };
+
+export type ReaderNewerEditionHint = { entry_id: string, title: string, published_at: string | null, has_updates: boolean, };
+
+export type ReaderRebroadcastInfo = { requested_entry_id: string, resolved_entry_id: string, redirected_to_latest: boolean, original_published_at: string | null, editions: Array<ReaderRebroadcastEdition>, newer_unconsumed_edition?: ReaderNewerEditionHint | null, notes_fallback_entry_id?: string | null, notes_fallback_published_at?: string | null, };
+
+export type ReaderStandaloneRebroadcast = { cues: Array<string>, has_updates: boolean, update_reasons: Array<string>, original_air_hint?: string | null, };
+
 export type ReaderAudioSource = { entry_id: string, feed_id: string | null, feed_title: string | null, audio_url: string | null, audio_media_id: string | null, artwork_url: string | null, duration: number | null, read_progress: number, in_audio_queue: boolean, };
 
 export type ReaderVideoSource = { entry_id: string, feed_id: string | null, feed_title: string | null, url: string | null, youtube_video_id: string | null, direct_video_url: string | null, video_media_id: string | null, thumbnail_url: string | null, duration: number | null, is_static_video: boolean, };
 
-export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, rank_entry_id?: string | null, entry_release_year: number | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, fetch_error?: ArticleFetchError | null, chapters?: Array<PodcastChapter>, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, linked_sources: Array<ReaderLinkedSource>, audio_source: ReaderAudioSource | null, video_source: ReaderVideoSource | null, group_progress: number, };
+export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, rank_entry_id?: string | null, entry_release_year: number | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, fetch_error?: ArticleFetchError | null, chapters?: Array<PodcastChapter>, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, linked_sources: Array<ReaderLinkedSource>, audio_source: ReaderAudioSource | null, video_source: ReaderVideoSource | null, group_progress: number, rebroadcast?: ReaderRebroadcastInfo | null, standalone_rebroadcast?: ReaderStandaloneRebroadcast | null, };
 
 export type LinkEntriesRequest = { target_entry_id: string, };
 
 export type EntryLinksResponse = { entry_id: string, linked_sources: Array<ReaderLinkedSource>, };
+
+export type LinkRebroadcastRequest = { target_entry_id: string, has_updates: boolean, };
+
+export type EntryRebroadcastResponse = { entry_id: string, rebroadcast?: ReaderRebroadcastInfo | null, };
+
+export type RebroadcastScanRequest = { dry_run: boolean, feed_id?: string | null, all_feeds: boolean, min_confidence?: number | null, };
+
+export type RebroadcastScanSummary = { dry_run: boolean, feeds_scanned: number, entries_scanned: number, feeds_with_findings: number, matches_found: number, chains_found: number, standalone_found: number, links_created: number, links_updated: number, cues_created: number, queue_swapped: number, queue_pruned: number, };
 
 export type LinkCandidateItem = { entry_id: string, title: string, url: string | null, thumbnail_url: string | null, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, feed_thumbnail_url: string | null, favicon_candidates: Array<string>, entry_kind: EntryKind, content_type: ContentType, published_at: string | null, duration: number | null, };
 
@@ -349,7 +370,12 @@ export type ItemFilter = { status?: ItemStatusFilter | null, feed_id?: string | 
 
 export type BoardItemsQuery = { page?: number | null, per_page?: number | null, include_dismissed?: boolean | null, dismissed_only?: boolean | null, live_more?: boolean | null, live_offset?: number | null, };
 
-export type ItemReaderQuery = { view?: string | null, };
+export type ItemReaderQuery = { view?: string | null,
+/**
+ * Set to `"exact"` (e.g. from Diary links or the Reader Editions switcher) to open the
+ * specifically requested edition instead of resolving to the canonical latest edition.
+ */
+edition?: string | null, };
 
 export type ListsOverviewQuery = { q?: string | null, kind?: string | null, };
 

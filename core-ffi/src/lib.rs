@@ -8,6 +8,7 @@ pub mod identity;
 pub mod lounge;
 pub mod math;
 pub mod ranking;
+pub mod rebroadcast;
 pub mod simulcast;
 pub mod sync;
 pub mod urls;

@@ -311,7 +311,8 @@ internal suspend fun RocheDao.isEligibleForAudioQueueInTx(resolvedId: String): B
 
 internal suspend fun RocheDao.isArchivedOrFinishedInTx(entryId: String): Boolean {
     if (isSingleEntryArchivedOrFinishedInTx(entryId)) return true
-    return getLiveLinkedComponentSiblingIds(entryId).any { sibId ->
+    val peerIds = getLiveLinkedComponentSiblingIds(entryId) + listSatisfyingRebroadcastIds(entryId)
+    return peerIds.any { sibId ->
         val sibState = getEntryStateById(sibId)
         val sibDismissed =
             sibState != null &&

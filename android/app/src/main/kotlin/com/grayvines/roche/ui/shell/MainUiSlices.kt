@@ -243,6 +243,7 @@ data class ModalUiState(
     val isFeedLinksLoading: Boolean = false,
     val feedLinksErrorMessage: String? = null,
     val isScanningSimulcasts: Boolean = false,
+    val isScanningRebroadcasts: Boolean = false,
     val isMutatingFeedLinks: Boolean = false,
     val settings: Settings = Settings(),
 ) {
@@ -268,7 +269,7 @@ data class ModalUiState(
         get() = activeModal.editingCatalogEntryId
 
     val isFeedLinksBusy: Boolean
-        get() = isScanningSimulcasts || isMutatingFeedLinks
+        get() = isScanningSimulcasts || isScanningRebroadcasts || isMutatingFeedLinks
 }
 
 @Stable
@@ -392,7 +393,10 @@ private fun buildFallbackShellUiState(
         bottomNavTabs = settingsState.settings.bottomNavTabs,
         inboxUnreadCount =
             inboxState.allEntries.count {
-                it.visibleInFeedInbox && it.isNew && !it.isShadowedInGlobalInbox
+                it.visibleInFeedInbox &&
+                    it.isNew &&
+                    !it.isShadowedInGlobalInbox &&
+                    !it.isShadowedByNewerRebroadcast
             },
     )
 

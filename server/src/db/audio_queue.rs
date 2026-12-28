@@ -143,6 +143,55 @@ pub async fn enqueue_audio_entries_in_tx(
     Ok(to_insert.len())
 }
 
+/// Swaps `old_entry_id` in-place for `new_entry_id` inside [`UP_NEXT_COLLECTION_ID`], preserving
+/// `old_entry_id`'s exact queue slot (and removing any duplicate row for `new_entry_id` if it was
+/// already auto-enqueued elsewhere in the queue).
+///
+/// Returns `Ok(true)` if `old_entry_id` was queued and replaced, or `Ok(false)` if `old_entry_id`
+/// was not in `UP_NEXT_COLLECTION_ID`.
+pub async fn replace_audio_queue_entry_in_tx(
+    tx: &mut WriteTx<'_>,
+    old_entry_id: &str,
+    new_entry_id: &str,
+    now: UtcDateTime,
+) -> std::result::Result<bool, sqlx::Error> {
+    let old_trimmed = old_entry_id.trim();
+    let new_trimmed = new_entry_id.trim();
+    if old_trimmed.is_empty() || new_trimmed.is_empty() || old_trimmed == new_trimmed {
+        return Ok(false);
+    }
+
+    let rows = AudioQueueRepo::load_queue_rows_in_conn(tx.conn()).await?;
+    let Some(old_idx) = rows.iter().position(|(id, _)| id == old_trimmed) else {
+        return Ok(false);
+    };
+
+    let existing_pos: HashMap<String, Option<f64>> = rows.iter().cloned().collect();
+    let mut next_order: Vec<String> = Vec::with_capacity(rows.len());
+    for (idx, (id, _)) in rows.into_iter().enumerate() {
+        if idx == old_idx {
+            next_order.push(new_trimmed.to_owned());
+        } else if id != new_trimmed {
+            next_order.push(id);
+        }
+    }
+
+    let _ = remove_entry_from_audio_queue_in_tx(tx, old_trimmed, now).await?;
+    let mut inserted_set: HashSet<&str> = HashSet::new();
+    if !existing_pos.contains_key(new_trimmed) {
+        inserted_set.insert(new_trimmed);
+    }
+    AudioQueueRepo::rewrite_queue_positions_in_tx(
+        tx,
+        &next_order,
+        &existing_pos,
+        &inserted_set,
+        now,
+    )
+    .await?;
+    Ok(true)
+}
+
 /// Loads all entry IDs currently in [`UP_NEXT_COLLECTION_ID`] in explicit queue order.
 pub async fn load_audio_queue_entry_ids_in_conn(
     conn: &mut SqliteConnection,

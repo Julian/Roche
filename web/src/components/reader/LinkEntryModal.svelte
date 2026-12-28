@@ -23,9 +23,15 @@
     open: boolean;
     entryId: string;
     entryTitle: string;
+    mode?: 'simulcast' | 'rebroadcast';
     busy?: boolean;
     returnFocusEl?: HTMLElement | null;
-    onLink: (targetEntryId: string, candidateTitle: string) => Promise<LinkCounterpartResult>;
+    fallbackFocusEl?: HTMLElement | null;
+    onLink: (
+      targetEntryId: string,
+      candidateTitle: string,
+      hasUpdates?: boolean,
+    ) => Promise<LinkCounterpartResult>;
     onClose: () => void;
   }
 
@@ -33,15 +39,19 @@
     open,
     entryId,
     entryTitle,
+    mode = 'simulcast',
     busy = false,
     returnFocusEl = null,
+    fallbackFocusEl = null,
     onLink,
     onClose,
   }: Props = $props();
 
+  let isRebroadcastMode = $derived(mode === 'rebroadcast');
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLUListElement | null>(null);
   let query = $state('');
+  let hasUpdates = $state(false);
   let lastSearchedQuery = $state('');
   let hasPendingDebounce = $state(false);
   let candidates = $state<LinkCandidateItem[]>([]);
@@ -97,12 +107,19 @@
     linkErrorMsg = null;
 
     try {
-      const res = await endpoints.simulcast.searchLinkCandidates(
-        entryId,
-        trimmed || undefined,
-        20,
-        ac.signal,
-      );
+      const res = isRebroadcastMode
+        ? await endpoints.rebroadcast.searchCandidates(
+            entryId,
+            trimmed || undefined,
+            20,
+            ac.signal,
+          )
+        : await endpoints.simulcast.searchLinkCandidates(
+            entryId,
+            trimmed || undefined,
+            20,
+            ac.signal,
+          );
       if (myGen !== fetchGen || ac.signal.aborted) return;
       lastSearchedQuery = trimmed;
       candidates = res.candidates;
@@ -137,6 +154,7 @@
 
   function handleOpen(): void {
     query = '';
+    hasUpdates = false;
     lastSearchedQuery = '';
     candidates = [];
     searchErrorMsg = null;
@@ -193,7 +211,9 @@
     linkingEntryId = candidate.entry_id;
     const displayTitle = dearrow.peekTitle(candidate.url, candidate.title);
     try {
-      const res = await onLink(candidate.entry_id, displayTitle);
+      const res = isRebroadcastMode
+        ? await onLink(candidate.entry_id, displayTitle, hasUpdates)
+        : await onLink(candidate.entry_id, displayTitle);
       if (res.ok) {
         handleClose();
       } else {
@@ -216,9 +236,16 @@
   });
 
   let statusText = $derived.by(() => {
-    if (loading || hasPendingDebounce) return 'Searching counterparts…';
+    if (loading || hasPendingDebounce) {
+      return isRebroadcastMode ? 'Searching feed episodes…' : 'Searching counterparts…';
+    }
     if (searchErrorMsg) return '';
     if (candidates.length === 0) {
+      if (isRebroadcastMode) {
+        return query.trim()
+          ? 'No matching episodes found in this feed.'
+          : 'No suggested episodes found in this feed. Try searching by title.';
+      }
       return query.trim()
         ? 'No matching entries found.'
         : 'No suggested counterparts found. Try searching by title or feed.';
@@ -231,22 +258,30 @@
   {open}
   id="roche-link-entry-dialog"
   titleId="roche-link-entry-title"
-  title="Link Counterpart"
+  title={isRebroadcastMode ? 'Link Rebroadcast Edition' : 'Link Counterpart'}
   describedBy="roche-link-entry-desc"
-  closeLabel="Close link counterpart dialog"
+  closeLabel={isRebroadcastMode ? 'Close link rebroadcast dialog' : 'Close link counterpart dialog'}
   bodyClass="link-entry-modal-body"
   {returnFocusEl}
+  {fallbackFocusEl}
   onOpen={handleOpen}
   onClose={handleClose}
 >
   <p id="roche-link-entry-desc" class="link-entry-intro">
-    Combine another format of <strong>{entryTitle}</strong> (such as its podcast episode, YouTube
-    upload, or website article) into one unified reader. Both entries stay intact and can be split
-    anytime.
+    {#if isRebroadcastMode}
+      Link another episode in the same feed as an earlier or later edition of
+      <strong>{entryTitle}</strong>. Both entries stay intact and can be unlinked anytime.
+    {:else}
+      Combine another format of <strong>{entryTitle}</strong> (such as its podcast episode, YouTube
+      upload, or website article) into one unified reader. Both entries stay intact and can be split
+      anytime.
+    {/if}
   </p>
 
   <div class="field">
-    <label for="roche-link-entry-search">Search entries</label>
+    <label for="roche-link-entry-search">
+      {isRebroadcastMode ? 'Search episodes in this feed' : 'Search entries'}
+    </label>
     <input
       bind:this={searchInputEl}
       id="roche-link-entry-search"
@@ -257,12 +292,21 @@
       aria-expanded={hasFreshCandidates}
       aria-controls={candidates.length > 0 ? 'roche-link-entry-listbox' : undefined}
       aria-activedescendant={activeOptionId}
-      placeholder="Filter by title, feed, or URL…"
+      placeholder={isRebroadcastMode
+        ? 'Filter episodes by title…'
+        : 'Filter by title, feed, or URL…'}
       bind:value={query}
       oninput={() => scheduleSearch(query)}
       onkeydown={handleSearchKeydown}
     />
   </div>
+
+  {#if isRebroadcastMode}
+    <label class="link-rebroadcast-updates-toggle">
+      <input type="checkbox" bind:checked={hasUpdates} disabled={busy || linkingEntryId !== null} />
+      <span>Newer edition includes updates (new intro, update segment, or bonus material)</span>
+    </label>
+  {/if}
 
   {#if linkErrorMsg}
     <div class="notice notice-error link-entry-error" role="alert">
@@ -396,6 +440,21 @@
     line-height: 1.45;
   }
 
+  .link-rebroadcast-updates-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    font-size: 0.82rem;
+    color: var(--ink-soft);
+    line-height: 1.35;
+    cursor: pointer;
+  }
+
+  .link-rebroadcast-updates-toggle input {
+    margin-top: 0.15rem;
+    flex-shrink: 0;
+  }
+
   .link-entry-error {
     display: flex;
     align-items: center;
@@ -509,6 +568,18 @@
   @media (pointer: coarse) {
     .link-candidate-option {
       min-height: 44px;
+    }
+
+    .link-rebroadcast-updates-toggle {
+      min-height: 44px;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    .link-rebroadcast-updates-toggle input {
+      margin-top: 0;
+      width: 1.2rem;
+      height: 1.2rem;
     }
   }
 </style>

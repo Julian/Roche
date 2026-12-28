@@ -133,6 +133,7 @@ pub(super) fn build_feed_select_with_stats_sql(
     let live_item_sql = entries_core::IS_LIVE_ITEM_SQL;
     let group_consumed_sql = entries_core::IS_GROUP_CONSUMED_SQL_I;
     let group_dismissed_sql = entries_core::IS_GROUP_DISMISSED_SQL_I;
+    let rebroadcast_shadowed_sql = entries_core::IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I;
     format!(
         "{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
     SELECT ce.collection_id,
@@ -140,6 +141,7 @@ pub(super) fn build_feed_select_with_stats_sql(
                WHEN es.inbox_state = 'unread'
                 AND NOT {group_dismissed_sql}
                 AND NOT {group_consumed_sql}
+                AND NOT {rebroadcast_shadowed_sql}
                THEN 1 ELSE 0
            END) AS unread_count,
            SUM(CASE

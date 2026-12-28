@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -91,6 +92,7 @@ private data class ModalSignals(
     val refreshingBoardIds: Set<String>,
     val inFlightOfflineEntryIds: Set<String>,
     val isScanningSimulcasts: Boolean = false,
+    val isScanningRebroadcasts: Boolean = false,
     val isMutatingFeedLinks: Boolean = false,
 )
 
@@ -110,6 +112,9 @@ internal class ShellModalController(
     private val activeModalFlow: Flow<ActiveModalSheet?> =
         env.transientState.map { it.activeModal }.distinctUntilChanged()
 
+    private val modalQueryFlow: Flow<ActiveModalSheet?> =
+        activeModalFlow.map(::normalizeModalForQueryKey).distinctUntilChanged()
+
     private val signalsFlow: Flow<ModalSignals> =
         combine(
                 env.transientState.map { it.enrichingCatalogEntryIds }.distinctUntilChanged(),
@@ -119,7 +124,13 @@ internal class ShellModalController(
                 boardsFeature.state.map { it.refreshingBoardIds }.distinctUntilChanged(),
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
                 env.transientState
-                    .map { it.isScanningSimulcasts to it.isMutatingFeedLinks }
+                    .map {
+                        Triple(
+                            it.isScanningSimulcasts,
+                            it.isScanningRebroadcasts,
+                            it.isMutatingFeedLinks,
+                        )
+                    }
                     .distinctUntilChanged(),
             ) { enriching, manualRefreshing, refreshingBoards, offlineInFlight, feedLinksBusy ->
                 ModalSignals(
@@ -128,16 +139,21 @@ internal class ShellModalController(
                     refreshingBoardIds = refreshingBoards,
                     inFlightOfflineEntryIds = offlineInFlight,
                     isScanningSimulcasts = feedLinksBusy.first,
-                    isMutatingFeedLinks = feedLinksBusy.second,
+                    isScanningRebroadcasts = feedLinksBusy.second,
+                    isMutatingFeedLinks = feedLinksBusy.third,
                 )
             }
             .distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val gatedPayloadFlow: Flow<Pair<ActiveModalSheet?, ModalDataPayload>> =
-        activeModalFlow
-            .flatMapLatest { modal ->
-                buildPayloadFlowForModal(modal).map { payload -> modal to payload }
+        modalQueryFlow
+            .flatMapLatest { key ->
+                combine(
+                    activeModalFlow.filter { normalizeModalForQueryKey(it) == key },
+                    buildPayloadFlowForModal(key),
+                    ::Pair,
+                )
             }
             .distinctUntilChanged()
 
@@ -164,6 +180,8 @@ internal class ShellModalController(
                             inFlightOfflineEntryIds =
                                 env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
                             isScanningSimulcasts = env.transientState.value.isScanningSimulcasts,
+                            isScanningRebroadcasts =
+                                env.transientState.value.isScanningRebroadcasts,
                             isMutatingFeedLinks = env.transientState.value.isMutatingFeedLinks,
                         ),
                 )
@@ -182,7 +200,8 @@ internal class ShellModalController(
             is ActiveModalSheet.AddUrlOrFeed ->
                 flowOf(ModalDataPayload(activeTab = env.navBackStack.value.activeTab))
             is ActiveModalSheet.EntryContext -> buildEntryContextFlow(modal.entryId)
-            is ActiveModalSheet.LinkEntry -> buildLinkEntryFlow(modal.entryId, modal.query)
+            is ActiveModalSheet.LinkEntry ->
+                buildLinkEntryFlow(modal.entryId, modal.query, modal.mode)
             is ActiveModalSheet.FeedContext -> buildFeedContextFlow(modal.feedId)
             is ActiveModalSheet.FeedLinks -> buildFeedLinksFlow()
             is ActiveModalSheet.AddBoard,
@@ -247,7 +266,11 @@ internal class ShellModalController(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun buildLinkEntryFlow(entryId: String, query: String): Flow<ModalDataPayload> =
+    private fun buildLinkEntryFlow(
+        entryId: String,
+        query: String,
+        mode: LinkEntrySheetMode,
+    ): Flow<ModalDataPayload> =
         env.domainStreams.modalTargetEntryStamp.conflate().transformLatest {
             val cachedEntry = env.domainStreams.recentEntries.get(entryId)
             val baseEntries = cachedEntry?.let { mapOf(it.id to it) }.orEmpty()
@@ -255,16 +278,23 @@ internal class ShellModalController(
             if (query.isNotBlank()) {
                 delay(LINK_ENTRY_SEARCH_DEBOUNCE_MS)
             }
-            emit(loadLinkEntryModalPayload(entryId, query, baseEntries))
+            emit(loadLinkEntryModalPayload(entryId, query, mode, baseEntries))
         }
 
     private suspend fun loadLinkEntryModalPayload(
         entryId: String,
         query: String,
+        mode: LinkEntrySheetMode,
         fallbackEntries: Map<String, InboxEntry>,
     ): ModalDataPayload = runSuspendCatching {
         val sourceEntry = env.repository.inbox.loadInboxEntry(entryId)
-        val candidates = env.repository.simulcast.searchLinkCandidates(entryId, query)
+        val candidates =
+            when (mode) {
+                LinkEntrySheetMode.SIMULCAST ->
+                    env.repository.simulcast.searchLinkCandidates(entryId, query)
+                LinkEntrySheetMode.REBROADCAST ->
+                    env.repository.rebroadcast.searchRebroadcastCandidates(entryId, query)
+            }
         ModalDataPayload(
             entryById = sourceEntry?.let { mapOf(it.id to it) } ?: fallbackEntries,
             linkEntryCandidates = candidates,
@@ -555,11 +585,15 @@ internal class ShellModalController(
             isFeedLinksLoading = payload.isFeedLinksLoading,
             feedLinksErrorMessage = payload.feedLinksErrorMessage,
             isScanningSimulcasts = signals.isScanningSimulcasts,
+            isScanningRebroadcasts = signals.isScanningRebroadcasts,
             isMutatingFeedLinks = signals.isMutatingFeedLinks,
             settings = rawSettings.redactedForUi(),
         )
     }
 }
+
+internal fun normalizeModalForQueryKey(modal: ActiveModalSheet?): ActiveModalSheet? =
+    if (modal is ActiveModalSheet.LinkEntry) modal.copy(hasUpdates = false) else modal
 
 private data class CatalogModalBundle(
     val detail: CatalogDetailLoadedState?,

@@ -13,10 +13,20 @@ import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
  * [CatalogDetail] natively preserves its underlying navigation stack when the user opens
  * [EditEntrySheet] from within a detail sheet (`editingEntryId != null`).
  */
+enum class LinkEntrySheetMode {
+    SIMULCAST,
+    REBROADCAST,
+}
+
 sealed interface ActiveModalSheet {
     data class EntryContext(val entryId: String) : ActiveModalSheet
 
-    data class LinkEntry(val entryId: String, val query: String = "") : ActiveModalSheet
+    data class LinkEntry(
+        val entryId: String,
+        val query: String = "",
+        val mode: LinkEntrySheetMode = LinkEntrySheetMode.SIMULCAST,
+        val hasUpdates: Boolean = false,
+    ) : ActiveModalSheet
 
     data class FeedContext(val feedId: String) : ActiveModalSheet
 

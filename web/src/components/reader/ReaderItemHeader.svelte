@@ -46,6 +46,8 @@
     audio: ReaderHeaderAudio;
     cast: ReaderHeaderCast;
     onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
+    onOpenRebroadcastLinkModal?: (triggerEl: HTMLElement | null) => void;
+    headingEl?: HTMLElement | null;
   }
 
   let {
@@ -58,9 +60,12 @@
     audio,
     cast,
     onOpenLinkModal,
+    onOpenRebroadcastLinkModal,
+    headingEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 
   let meta = $derived(ctrl.meta);
+  let canLinkRebroadcast = $derived(Boolean(onOpenRebroadcastLinkModal && meta.canLinkRebroadcast));
 </script>
 
 {#snippet compactToolsExtra()}
@@ -84,9 +89,20 @@
       {meta.hasLinkedSources ? 'Link another…' : 'Link counterpart…'}
     </button>
   {/if}
+  {#if canLinkRebroadcast && onOpenRebroadcastLinkModal}
+    <button
+      type="button"
+      class="btn btn-small btn-ghost"
+      disabled={ctrl.linkBusy}
+      onclick={(e) => onOpenRebroadcastLinkModal(e.currentTarget as HTMLElement)}
+    >
+      Link rebroadcast…
+    </button>
+  {/if}
 {/snippet}
 
 <ReaderTopBar
+  bind:headingEl
   backHref={ctrl.returnTo}
   backLabel={ctrl.backLabel}
   isStarred={Boolean(data.detail.is_favorite)}
@@ -110,7 +126,7 @@
   onAdjustFont={reader.adjustFont}
   tocItems={reader.tocItems}
   activeTocId={reader.activeTocId}
-  compactToolsExtra={data.feed || meta.canLinkMoreSources ? compactToolsExtra : undefined}
+  compactToolsExtra={data.feed || meta.canLinkMoreSources || canLinkRebroadcast ? compactToolsExtra : undefined}
 >
   {#snippet crumbMeta()}
     {#if data.reading_minutes && !meta.isVideo}

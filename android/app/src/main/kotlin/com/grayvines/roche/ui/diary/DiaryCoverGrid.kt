@@ -207,7 +207,9 @@ private fun DiaryCoverTileHost(
             entryId = diary.entryId,
             externalUrl = diary.url,
             readableIds = state.readableEntryIds,
-            onOpenReader = { onAction(MainAction.OpenReader(it)) },
+            onOpenReader = {
+                onAction(MainAction.OpenReader(it, forceArticleView = true, exactEdition = true))
+            },
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = diary.kind,
             onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },

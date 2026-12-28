@@ -12,6 +12,8 @@ import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedLinkEntity
+import com.grayvines.roche.data.local.RebroadcastCueEntity
+import com.grayvines.roche.data.local.RebroadcastLinkEntity
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
@@ -55,6 +57,10 @@ internal fun prepareOutgoingSlices(
     val tombSel = selectOutgoingTombstones(snap.tombstones, isInitial)
     val feedLinkSel = selectOutgoingFeedLinks(snap.feedLinks, unsyncedFeedIds, isInitial)
     val entryLinkSel = selectOutgoingEntryLinks(snap.entryLinks, excludedGraphRefIds, isInitial)
+    val rebLinkSel =
+        selectOutgoingRebroadcastLinks(snap.rebroadcastLinks, excludedGraphRefIds, isInitial)
+    val rebCueSel =
+        selectOutgoingRebroadcastCues(snap.rebroadcastCues, excludedGraphRefIds, isInitial)
 
     val outgoingChildRefs =
         resolveOutgoingChildRefs(
@@ -65,6 +71,8 @@ internal fun prepareOutgoingSlices(
             sentComparisons = compSel.sent,
             sentFeedLinks = feedLinkSel.sent,
             sentEntryLinks = entryLinkSel.sent,
+            sentRebroadcastLinks = rebLinkSel.sent,
+            sentRebroadcastCues = rebCueSel.sent,
             caches = caches,
         )
     val entrySelection =
@@ -83,10 +91,13 @@ internal fun prepareOutgoingSlices(
         tombSel,
         feedLinkSel,
         entryLinkSel,
+        rebLinkSel,
+        rebCueSel,
         entrySelection,
     )
 }
 
+@Suppress("LongParameterList")
 private fun buildPreparedOutgoingSlices(
     unsyncedFeedIds: Set<String>,
     memSel: SliceSelection<CollectionEntryEntity, Pair<String, String>>,
@@ -96,6 +107,8 @@ private fun buildPreparedOutgoingSlices(
     tombSel: SliceSelection<TombstoneEntity, Pair<String, String>>,
     feedLinkSel: SimulcastLinkSliceSelection<FeedLinkEntity>,
     entryLinkSel: SimulcastLinkSliceSelection<EntryLinkEntity>,
+    rebLinkSel: RebroadcastLinkSliceSelection,
+    rebCueSel: RebroadcastCueSliceSelection,
     entrySelection: EntrySelectionResult,
 ): PreparedOutgoingSlices =
     PreparedOutgoingSlices(
@@ -107,6 +120,8 @@ private fun buildPreparedOutgoingSlices(
         sentTombstones = tombSel.sent,
         sentFeedLinks = feedLinkSel.sent,
         sentEntryLinks = entryLinkSel.sent,
+        sentRebroadcastLinks = rebLinkSel.sent,
+        sentRebroadcastCues = rebCueSel.sent,
         eligibleEntries = entrySelection.eligibleEntries,
         intentionallySkippedEntryIds = entrySelection.intentionallySkippedEntryIds,
         skippedLocalOnly =
@@ -119,6 +134,8 @@ private fun buildPreparedOutgoingSlices(
                 tombstoneHlcByKey = tombSel.skippedDirtyHlcByKey,
                 feedLinkHlcByKey = feedLinkSel.skippedDirtyHlcByKey,
                 entryLinkHlcByKey = entryLinkSel.skippedDirtyHlcByKey,
+                rebroadcastLinkHlcByKey = rebLinkSel.skippedDirtyHlcByKey,
+                rebroadcastCueHlcById = rebCueSel.skippedDirtyHlcById,
             ),
         deferredFromCaps =
             DeferredOverflowRows(
@@ -129,12 +146,15 @@ private fun buildPreparedOutgoingSlices(
                 tombstoneKeys = tombSel.deferredKeys,
                 feedLinkKeys = feedLinkSel.deferredKeys,
                 entryLinkKeys = entryLinkSel.deferredKeys,
+                rebroadcastLinkKeys = rebLinkSel.deferredKeys,
+                rebroadcastCueIds = rebCueSel.deferredIds,
             ),
     )
 
 private fun collectLocalOnlyPdfIds(snap: OutgoingGraphSnapshot): Set<String> =
     snap.entries.filter { isLocalPdfUrl(it.url) }.mapTo(HashSet()) { it.id }
 
+@Suppress("LongParameterList")
 private fun resolveOutgoingChildRefs(
     isInitial: Boolean,
     sentMemberships: List<CollectionEntryEntity>,
@@ -143,6 +163,8 @@ private fun resolveOutgoingChildRefs(
     sentComparisons: List<ComparisonEntity>,
     sentFeedLinks: List<FeedLinkEntity>,
     sentEntryLinks: List<EntryLinkEntity>,
+    sentRebroadcastLinks: List<RebroadcastLinkEntity>,
+    sentRebroadcastCues: List<RebroadcastCueEntity>,
     caches: OutgoingBatchCaches,
 ): Set<String> {
     val refs =
@@ -152,7 +174,9 @@ private fun resolveOutgoingChildRefs(
             sentLogs,
             sentComparisons,
             caches,
-        ) + collectSimulcastLinkRefIds(sentFeedLinks, sentEntryLinks)
+        ) +
+            collectSimulcastLinkRefIds(sentFeedLinks, sentEntryLinks) +
+            collectRebroadcastRefIds(sentRebroadcastLinks, sentRebroadcastCues)
     return if (isInitial) refs else refs - PROTECTED_SYSTEM_COLLECTION_IDS
 }
 

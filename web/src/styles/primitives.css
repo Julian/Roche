@@ -524,6 +524,18 @@ details.editorial-panel[open] > summary {
   background: var(--badge-bg);
 }
 
+.badge-rebroadcast {
+  color: var(--ink-soft);
+  border-color: var(--control-border);
+  background: var(--badge-bg);
+}
+
+.badge-rebroadcast-updated {
+  color: var(--status-started);
+  border-color: var(--status-started);
+  background: var(--badge-bg);
+}
+
 .list-count-badge {
   display: inline-flex;
   align-items: center;

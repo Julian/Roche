@@ -52,6 +52,10 @@ internal fun toInboxEntry(entity: InboxItemRow, tags: List<String>): InboxEntry 
         hasLinkedArticle = entity.hasLinkedArticle,
         hasLinkedPaper = entity.hasLinkedPaper,
         isShadowedInGlobalInbox = entity.isShadowedInGlobalInbox,
+        isShadowedByNewerRebroadcast = entity.isShadowedByNewerRebroadcast,
+        isRebroadcast = entity.isRebroadcast,
+        isUpdatedRebroadcast = entity.isUpdatedRebroadcast,
+        rebroadcastEditionCount = entity.rebroadcastEditionCount,
     )
 
 internal fun createSavedItemEntity(

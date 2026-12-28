@@ -633,7 +633,9 @@ internal suspend fun markFeedEntryFinishedWithHost(
         }
         return false
     }
-    val siblingIds = host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet()
+    val siblingIds =
+        host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet() +
+            host.repository.rebroadcast.getSatisfiedRebroadcastIds(entryId).toSet()
     if (siblingIds.isNotEmpty()) {
         patchEntryCachesForIds(host, siblingIds) { sib ->
             sib.copy(status = com.grayvines.roche.model.ItemStatus.ARCHIVED, isFinished = true)
@@ -671,9 +673,20 @@ internal suspend fun unfinishFeedEntryWithHost(
     isStillCurrent: () -> Boolean,
     startedSeq: Long,
 ): Boolean {
-    val updated = host.repository.inbox.unfinishFeedItem(entryId)
+    val result = runSuspendCatching { host.repository.inbox.unfinishFeedItem(entryId) }
+    val failure = result.exceptionOrNull()
+    if (failure != null) {
+        if (isStillCurrent()) {
+            val detail = failure.message?.takeIf { it.isNotBlank() } ?: "Could not undo finished"
+            host.showCompletionStatusIfNoNewerUndo(detail, startedSeq)
+        }
+        return false
+    }
+    val updated = result.getOrDefault(false)
     if (updated) {
-        val siblingIds = host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet()
+        val siblingIds =
+            host.repository.simulcast.getLiveLinkedSiblingIds(entryId).toSet() +
+                host.repository.rebroadcast.getSatisfyingRebroadcastIds(entryId).toSet()
         if (siblingIds.isNotEmpty()) {
             patchEntryCachesForIds(host, siblingIds) { sib ->
                 sib.copy(

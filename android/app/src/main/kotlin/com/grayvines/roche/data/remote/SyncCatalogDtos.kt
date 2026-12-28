@@ -1,3 +1,5 @@
+@file:Suppress("StringLiteralDuplication")
+
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -164,6 +166,47 @@ data class SyncEntryLinkDto(
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val status: String = "linked",
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val origin: String = "manual",
     val confidence: Double? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("created_at") val createdAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("updated_at") val updatedAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hlc: String = "",
+)
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+data class SyncRebroadcastLinkDto(
+    @SerialName("original_entry_id") val originalEntryId: String,
+    @SerialName("rebroadcast_entry_id") val rebroadcastEntryId: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val status: String = "linked",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val origin: String = "auto_match",
+    val confidence: Double? = null,
+    @SerialName("match_tier") val matchTier: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("reasons_json")
+    val reasonsJson: String = "[]",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("has_updates")
+    val hasUpdates: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("update_reasons_json")
+    val updateReasonsJson: String = "[]",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("created_at") val createdAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("updated_at") val updatedAt: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hlc: String = "",
+)
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+data class SyncRebroadcastCueDto(
+    @SerialName("entry_id") val entryId: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val status: String = "detected",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("cues_json") val cuesJson: String = "[]",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("has_updates")
+    val hasUpdates: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("update_reasons_json")
+    val updateReasonsJson: String = "[]",
+    @SerialName("original_air_hint") val originalAirHint: String? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("created_at") val createdAt: String = "",
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) @SerialName("updated_at") val updatedAt: String = "",
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hlc: String = "",

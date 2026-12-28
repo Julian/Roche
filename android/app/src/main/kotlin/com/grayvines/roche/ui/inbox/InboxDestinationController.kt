@@ -975,7 +975,12 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
 }
 
 internal fun isVisibleInQueryScope(entry: InboxEntry, query: InboxWindowQuery): Boolean =
-    query.selectedFeedId != null || query.selectedTag != null || !entry.isShadowedInGlobalInbox
+    (!entry.isShadowedByNewerRebroadcast ||
+        query.filter != InboxFilter.UNREAD ||
+        query.selectedTag != null) &&
+        (query.selectedFeedId != null ||
+            query.selectedTag != null ||
+            !entry.isShadowedInGlobalInbox)
 
 private data class InboxFeatureFlags(
     val isManualRefreshing: Boolean,
@@ -1122,6 +1127,9 @@ private fun supportsBatchDismissSummary(query: InboxWindowQuery): Boolean =
 private fun isCountedInBatchDismissSummary(entry: InboxEntry, query: InboxWindowQuery): Boolean =
     entry.isNew &&
         entry.inFeedInbox &&
+        (query.filter == InboxFilter.STARRED ||
+            query.selectedTag != null ||
+            !entry.isShadowedByNewerRebroadcast) &&
         (query.selectedTag != null || entry.visibleInFeedInbox && !entry.isShadowedInGlobalInbox) &&
         matchesScope(
             entry = entry,

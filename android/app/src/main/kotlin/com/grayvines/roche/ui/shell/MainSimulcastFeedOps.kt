@@ -5,6 +5,7 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.formatProblemDetailsMessage
 import com.grayvines.roche.model.FeedLinkOrigin
+import com.grayvines.roche.model.RebroadcastScanOutcome
 import com.grayvines.roche.model.SimulcastScanOutcome
 
 internal suspend fun executeSimulcastFeedAction(
@@ -24,6 +25,7 @@ internal suspend fun executeSimulcastFeedAction(
         is MainAction.UnlinkFeeds ->
             performUnlinkFeeds(host, action.feedAId, action.feedBId, action.isDismissingSuggestion)
         MainAction.ScanSimulcasts -> performScanSimulcasts(host)
+        MainAction.ScanRebroadcasts -> performScanRebroadcasts(host)
     }
 }
 
@@ -135,6 +137,66 @@ internal suspend fun performScanSimulcasts(host: MainViewModel) {
         host.updateTransient { it.copy(isScanningSimulcasts = false) }
     }
 }
+
+internal suspend fun performScanRebroadcasts(host: MainViewModel) {
+    if (host.currentTransientState().isFeedLinksBusy) return
+    host.updateTransient { it.copy(isScanningRebroadcasts = true) }
+    try {
+        runSuspendCatching { host.repository.rebroadcast.scanRebroadcasts() }
+            .onSuccess { outcome -> host.showStatusMessage(formatRebroadcastScanMessage(outcome)) }
+            .onFailure { error ->
+                host.showStatusMessage("Rebroadcast scan failed (${formatSimulcastError(error)})")
+            }
+    } finally {
+        host.updateTransient { it.copy(isScanningRebroadcasts = false) }
+    }
+}
+
+internal fun formatRebroadcastScanMessage(outcome: RebroadcastScanOutcome): String {
+    if (!outcome.usedServer) {
+        return if (outcome.serverConfigured) {
+            "Roche server is temporarily unreachable — try again shortly"
+        } else {
+            "Connect to your Roche server to scan for rebroadcasts"
+        }
+    }
+    val parts = buildRebroadcastScanSummaryParts(outcome)
+    val base =
+        if (parts.isNotEmpty()) {
+            parts.joinToString(" · ")
+        } else {
+            "Rebroadcast scan complete · everything is up to date"
+        }
+    return if (!outcome.syncWarning.isNullOrBlank()) {
+        "$base · sync pending — refresh to pull"
+    } else {
+        base
+    }
+}
+
+private fun buildRebroadcastScanSummaryParts(outcome: RebroadcastScanOutcome): List<String> =
+    buildList {
+        if (outcome.linksCreated > 0) {
+            add("Linked ${pluralizeCount(outcome.linksCreated, "rebroadcast", "rebroadcasts")}")
+        }
+        if (outcome.linksUpdated > 0) {
+            add("Updated ${pluralizeCount(outcome.linksUpdated, "link", "links")}")
+        }
+        if (outcome.cuesCreated > 0) {
+            add(
+                "Flagged ${pluralizeCount(outcome.cuesCreated, "self-declared rebroadcast", "self-declared rebroadcasts")}"
+            )
+        }
+        if (outcome.queueSwapped > 0) {
+            add("${outcome.queueSwapped} Up Next updated")
+        }
+        if (outcome.queuePruned > 0) {
+            add("${outcome.queuePruned} Up Next pruned")
+        }
+    }
+
+private fun pluralizeCount(count: Int, singular: String, plural: String): String =
+    if (count == 1) "1 $singular" else "$count $plural"
 
 internal fun formatSimulcastScanMessage(outcome: SimulcastScanOutcome): String =
     when {

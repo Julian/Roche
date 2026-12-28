@@ -88,7 +88,10 @@ pub use maintenance::{
 #[cfg(test)]
 pub use maintenance::{DbStorageStats, flush_fts_pending, verify_and_heal_fts_index};
 pub use media::{Media, MediaRepo, NewMediaSpec};
-pub use rebroadcast::{RebroadcastRepo, RebroadcastScanEntryRow};
+pub use rebroadcast::{
+    AutoRebroadcastCueInput, AutoRebroadcastEdgeInput, RebroadcastChainView, RebroadcastLink,
+    RebroadcastRepo, RebroadcastScanEntryRow,
+};
 pub use simulcast::{
     FeedLinkView, LinkCandidateRow, LinkEntriesOutcome, LinkedEntrySummary, ScanEntryRow,
     SimulcastRepo, SplitEntryOutcome, compute_group_progress,
@@ -98,7 +101,7 @@ pub use sync::{
     MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncCollectionEntryRecord,
     SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryLinkRecord, SyncFeedLinkRecord,
-    SyncMembershipRepairPair, SyncTombstone,
+    SyncMembershipRepairPair, SyncRebroadcastCueRecord, SyncRebroadcastLinkRecord, SyncTombstone,
 };
 pub use sync::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,
@@ -393,7 +396,7 @@ impl Db {
 
     #[must_use]
     pub const fn rebroadcast(&self) -> RebroadcastRepo<'_> {
-        RebroadcastRepo::new(&self.pool)
+        RebroadcastRepo::new(&self.pool, &self.write_lock)
     }
 }
 

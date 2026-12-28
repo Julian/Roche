@@ -19,6 +19,8 @@ import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedLinkEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.RebroadcastCueEntity
+import com.grayvines.roche.data.local.RebroadcastLinkEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.EntryIdentifierDto
 
@@ -55,6 +57,8 @@ private data class DirtyGraphSlice(
     val comparisons: List<ComparisonEntity>,
     val feedLinks: List<FeedLinkEntity> = emptyList(),
     val entryLinks: List<EntryLinkEntity> = emptyList(),
+    val rebroadcastLinks: List<RebroadcastLinkEntity> = emptyList(),
+    val rebroadcastCues: List<RebroadcastCueEntity> = emptyList(),
     val childRefIds: Set<String>,
     val hasTruncatedDirtyPages: Boolean = false,
 )
@@ -115,6 +119,8 @@ private suspend fun loadFullOutgoingSnapshot(
     val unloadedOverflowBase =
         loadInitialUnloadedOverflow(dao, loadedIds, common, cleanLoads, caches)
     val initialLinks = loadInitialSimulcastLinksForSnapshot(dao, loadedIds, unloadedOverflowBase)
+    val initialRebroadcasts =
+        loadInitialRebroadcastsForSnapshot(dao, loadedIds, initialLinks.overflow)
     return OutgoingGraphSnapshot(
         entries = entries,
         statesById = statesById,
@@ -135,7 +141,9 @@ private suspend fun loadFullOutgoingSnapshot(
         boardItemStates = dao.getAllBoardItemStates(),
         feedLinks = initialLinks.feedLinks,
         entryLinks = initialLinks.entryLinks,
-        unloadedInitialOverflow = initialLinks.overflow,
+        rebroadcastLinks = initialRebroadcasts.rebroadcastLinks,
+        rebroadcastCues = initialRebroadcasts.rebroadcastCues,
+        unloadedInitialOverflow = initialRebroadcasts.overflow,
         hasTruncatedDirtyPages = dirtySlice.hasTruncatedDirtyPages,
         clientHlc = common.clientHlc,
     )
@@ -162,9 +170,12 @@ private suspend fun loadDirtyGraphSlice(
         if (loadAllGenerators) generators.filter { it.isLocalDirty } else generators
     val dirtyFeedLinks = dao.getDirtyFeedLinks()
     val dirtyEntryLinks = dao.getDirtyEntryLinks()
+    val dirtyRebroadcastLinks = dao.getDirtyRebroadcastLinks()
+    val dirtyRebroadcastCues = dao.getDirtyRebroadcastCues()
     val childRefIds =
         collectReferencedIdsFromSlices(memberships, dirtyGenerators, logs, comparisons, caches) +
-            collectSimulcastLinkRefIds(dirtyFeedLinks, dirtyEntryLinks)
+            collectSimulcastLinkRefIds(dirtyFeedLinks, dirtyEntryLinks) +
+            collectRebroadcastRefIds(dirtyRebroadcastLinks, dirtyRebroadcastCues)
     val hasTruncatedDirtyPages =
         memberships.size >= memLimit || logs.size >= logLimit || comparisons.size >= compLimit
     return DirtyGraphSlice(
@@ -176,6 +187,8 @@ private suspend fun loadDirtyGraphSlice(
         comparisons = comparisons,
         feedLinks = dirtyFeedLinks,
         entryLinks = dirtyEntryLinks,
+        rebroadcastLinks = dirtyRebroadcastLinks,
+        rebroadcastCues = dirtyRebroadcastCues,
         childRefIds = childRefIds,
         hasTruncatedDirtyPages = hasTruncatedDirtyPages,
     )
@@ -404,6 +417,8 @@ private suspend fun loadDeltaOutgoingSnapshot(
         boardItemStates = dao.getDirtyBoardItemStates(),
         feedLinks = dirtySlice.feedLinks,
         entryLinks = dirtySlice.entryLinks,
+        rebroadcastLinks = dirtySlice.rebroadcastLinks,
+        rebroadcastCues = dirtySlice.rebroadcastCues,
         hasTruncatedDirtyPages =
             dirtyEntries.size >= dirtyEntryLimit || dirtySlice.hasTruncatedDirtyPages,
         clientHlc = common.clientHlc,

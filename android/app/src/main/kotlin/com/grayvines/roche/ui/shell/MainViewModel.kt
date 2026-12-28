@@ -14,6 +14,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.PodcastFeedSettings
+import com.grayvines.roche.model.inferContentType
 import com.grayvines.roche.playback.AudioPlayerBackend
 import com.grayvines.roche.playback.NoOpAudioPlayerBackend
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
@@ -154,6 +155,7 @@ internal constructor(
             resolveStreaming = repository::resolveCollectionDrawStreaming,
         )
     private var feedScopeFilterJob: Job? = null
+    private var readerOpenJob: Job? = null
     internal val diaryFeature =
         DiaryFeatureModel(
             catalog = repository.catalog,
@@ -210,7 +212,7 @@ internal constructor(
     private val queueFeature = createQueueFeatureForHost(this)
     private val settingsFeature = createSettingsFeatureForHost(this)
     private val antennaPodImport = createAntennaPodCoordinatorForHost(this)
-    private val playbackController = createPlaybackControllerForHost(this)
+    internal val playbackController = createPlaybackControllerForHost(this)
     private val castController =
         createCastControllerForHost(this, sharedCastSessionManager, sharedSmartTubeController)
 
@@ -448,14 +450,12 @@ internal constructor(
         ) {
             return
         }
-        if (action is MainAction.OpenReader && !action.forceArticleView) {
+        if (action is MainAction.OpenReader && !action.forceArticleView && !action.exactEdition) {
             val existing = peekCachedEntry(action.entryId)
             if (existing?.contentType == ContentType.AUDIO && !existing.hasLinkedVideo) {
-                viewModelScope.launch {
-                    playbackController.playAudioEntry(
-                        entryId = action.entryId,
-                        openFullscreen = true,
-                    )
+                cancelReaderOpenJob()
+                readerOpenJob = viewModelScope.launch {
+                    openCanonicalAudioOrReaderForHost(this@MainViewModel, action.entryId)
                 }
                 return
             }
@@ -515,7 +515,10 @@ internal constructor(
             return
         }
         when (action) {
-            is MainAction.OpenReader -> launchReaderOpenSideEffects(action.entryId)
+            is MainAction.OpenReader ->
+                launchReaderOpenSideEffects(action.entryId, action.exactEdition)
+            MainAction.CloseReader,
+            is MainAction.OpenBoardReader -> cancelReaderOpenJob()
             is MainAction.FilterByFeed ->
                 action.feedId?.let { feedId ->
                     feedScopeFilterJob = launchFeedScopeFilterFallbackForHost(this, feedId)
@@ -538,9 +541,25 @@ internal constructor(
         }
     }
 
-    private fun launchReaderOpenSideEffects(entryId: String) {
-        readerFeature.hydrateEntryIfNeeded(entryId)
-        viewModelScope.launch { repository.inbox.setReadState(entryId, true) }
+    internal fun clearReaderOpenJobRef() {
+        readerOpenJob = null
+    }
+
+    private fun cancelReaderOpenJob() {
+        readerOpenJob?.cancel()
+        readerOpenJob = null
+    }
+
+    private fun launchReaderOpenSideEffects(entryId: String, exactEdition: Boolean) {
+        cancelReaderOpenJob()
+        if (exactEdition) {
+            readerFeature.hydrateEntryIfNeeded(entryId)
+            viewModelScope.launch { repository.inbox.setReadState(entryId, true) }
+            return
+        }
+        readerOpenJob = viewModelScope.launch {
+            openCanonicalReaderEditionForHost(this@MainViewModel, entryId)
+        }
     }
 
     private fun restoreNavigationSideEffects(restored: SavedNavigationUiState) {
@@ -738,4 +757,53 @@ internal constructor(
     internal companion object {
         internal const val SAVED_NAV_STATE_KEY = "roche_saved_navigation_state"
     }
+}
+
+internal suspend fun openCanonicalAudioOrReaderForHost(host: MainViewModel, entryId: String) {
+    val targetId = host.repository.rebroadcast.resolveCanonicalLatestEditionId(entryId)
+    if (targetId == entryId) {
+        host.playbackController.playAudioEntry(entryId = targetId, openFullscreen = true)
+        return
+    }
+    val resolved = host.repository.inbox.loadInboxEntry(targetId)
+    if (canLaunchAudioFullscreenDirectly(resolved)) {
+        host.playbackController.playAudioEntry(entryId = targetId, openFullscreen = true)
+    } else {
+        host.clearReaderOpenJobRef()
+        host.dispatch(MainAction.OpenReader(targetId, forceArticleView = true, exactEdition = true))
+    }
+}
+
+internal suspend fun openCanonicalReaderEditionForHost(host: MainViewModel, entryId: String) {
+    val resolvedId = host.repository.rebroadcast.resolveCanonicalLatestEditionId(entryId)
+    val targetId =
+        if (resolvedId != entryId) {
+            if (host.navController.redirectReaderToCanonicalEdition(entryId, resolvedId)) {
+                host.readerFeature.redirectReader(entryId, resolvedId)
+                resolvedId
+            } else {
+                host.readerFeature.clearHydrating(entryId)
+                return
+            }
+        } else {
+            if (host.navController.current().selectedReaderEntryId != entryId) {
+                host.readerFeature.clearHydrating(entryId)
+                return
+            }
+            entryId
+        }
+    host.readerFeature.hydrateEntryIfNeeded(targetId)
+    host.repository.inbox.setReadState(targetId, true)
+}
+
+internal fun canLaunchAudioFullscreenDirectly(entry: InboxEntry?): Boolean {
+    if (entry == null || entry.hasLinkedVideo || entry.contentType != ContentType.AUDIO) {
+        return false
+    }
+    val hasExplicitStream =
+        entry.isCachedOffline ||
+            !entry.audioUrl.isNullOrBlank() ||
+            entry.isPodcastEpisode && !entry.videoUrl.isNullOrBlank() ||
+            inferContentType(entry.url) == ContentType.AUDIO
+    return entry.isPlayableAudio && hasExplicitStream
 }

@@ -13,6 +13,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { feedAllItemsHref } from '../lib/utils/entryDetail';
   import { feedLabel, feedTypeLabel } from '../lib/utils/format';
+  import { formatRebroadcastScanToast } from '../lib/utils/rebroadcast';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
     filterLinkableCounterpartFeeds,
@@ -45,6 +46,7 @@
   let showCreateForm = $state(false);
 
   let scanning = $state(false);
+  let scanningRebroadcasts = $state(false);
   let createBusy = $state(false);
   let busyPairKeys = $state<Set<string>>(new Set());
   let actionError = $state<string | null>(null);
@@ -160,9 +162,11 @@
   );
   let lastLoadedSignature = '';
 
-  let shouldRenderPanel = $derived(
+  let hasPodcastFeed = $derived(feeds.some((f) => f.feed_type === 'podcast'));
+  let hasSimulcastSection = $derived(
     feeds.length >= 2 || links.length > 0 || suggestions.length > 0,
   );
+  let shouldRenderPanel = $derived(hasSimulcastSection || hasPodcastFeed);
 
   async function loadFeedLinks(): Promise<void> {
     if (feeds.length < 2) return;
@@ -316,6 +320,34 @@
       }
     } finally {
       scanning = false;
+    }
+  }
+
+  async function handleScanRebroadcasts(): Promise<void> {
+    if (scanningRebroadcasts) return;
+    scanningRebroadcasts = true;
+    try {
+      const summary = await endpoints.rebroadcast.scan({ dry_run: false, all_feeds: false });
+      const panelAlive = !linksFetch.destroyed;
+      if (
+        summary.links_created > 0 ||
+        summary.links_updated > 0 ||
+        summary.cues_created > 0 ||
+        summary.queue_swapped > 0 ||
+        summary.queue_pruned > 0
+      ) {
+        notifyWorkspaceChanged(panelAlive);
+      }
+      toast.show(formatRebroadcastScanToast(summary));
+    } catch (err) {
+      if (!linksFetch.destroyed) {
+        toast.show(
+          err instanceof ApiError ? err.message : 'Unable to scan for podcast rebroadcasts.',
+          { isError: true },
+        );
+      }
+    } finally {
+      scanningRebroadcasts = false;
     }
   }
 
@@ -561,37 +593,54 @@
   <section class="feed-links-panel" aria-labelledby="roche-feed-links-heading">
     <div class="feed-links-header">
       <h3 id="roche-feed-links-heading" class="feed-links-heading">
-        <button
-          bind:this={toggleBtnEl}
-          type="button"
-          class="feed-links-toggle"
-          aria-expanded={expanded}
-          aria-controls={expanded ? 'roche-feed-links-body' : undefined}
-          onclick={handleToggleExpanded}
-        >
-          <span class="feed-links-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-          <span>Simulcast Feed Links</span>
-          {#if links.length > 0}
-            <span class="list-count-badge">{links.length}</span>
-          {/if}
-          {#if suggestions.length > 0}
-            <span class="badge badge-suggestion">
-              +{suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'}
-            </span>
-          {/if}
-        </button>
+        {#if hasSimulcastSection}
+          <button
+            bind:this={toggleBtnEl}
+            type="button"
+            class="feed-links-toggle"
+            aria-expanded={expanded}
+            aria-controls={expanded ? 'roche-feed-links-body' : undefined}
+            onclick={handleToggleExpanded}
+          >
+            <span class="feed-links-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+            <span>Simulcast Feed Links</span>
+            {#if links.length > 0}
+              <span class="list-count-badge">{links.length}</span>
+            {/if}
+            {#if suggestions.length > 0}
+              <span class="badge badge-suggestion">
+                +{suggestions.length} suggestion{suggestions.length === 1 ? '' : 's'}
+              </span>
+            {/if}
+          </button>
+        {:else}
+          <span class="feed-links-static-title">Podcast Rebroadcasts</span>
+        {/if}
       </h3>
 
-      <div class="feed-links-header-actions" role="group" aria-label="Simulcast feed link actions">
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          disabled={scanning || createBusy || hasAnyRowBusy}
-          aria-busy={scanning}
-          onclick={() => void handleScanSimulcasts()}
-        >
-          {scanning ? 'Scanning…' : 'Scan for simulcasts'}
-        </button>
+      <div class="feed-links-header-actions" role="group" aria-label="Feed link and scan actions">
+        {#if feeds.length >= 2}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            disabled={scanning || createBusy || hasAnyRowBusy}
+            aria-busy={scanning}
+            onclick={() => void handleScanSimulcasts()}
+          >
+            {scanning ? 'Scanning simulcasts…' : 'Scan for simulcasts'}
+          </button>
+        {/if}
+        {#if hasPodcastFeed}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            disabled={scanningRebroadcasts}
+            aria-busy={scanningRebroadcasts}
+            onclick={() => void handleScanRebroadcasts()}
+          >
+            {scanningRebroadcasts ? 'Scanning rebroadcasts…' : 'Scan for rebroadcasts'}
+          </button>
+        {/if}
         {#if feeds.length >= 2}
           <button
             bind:this={linkFeedsBtnEl}
@@ -607,7 +656,7 @@
       </div>
     </div>
 
-    {#if expanded}
+    {#if hasSimulcastSection && expanded}
       <div id="roche-feed-links-body" class="feed-links-body">
         {#if loadError}
           <div class="notice notice-error feed-links-alert" role="alert">
@@ -877,6 +926,12 @@
     max-width: 100%;
   }
 
+  .feed-links-static-title {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+  }
+
   .feed-links-toggle {
     display: inline-flex;
     flex-wrap: wrap;
@@ -967,10 +1022,22 @@
     max-width: 100%;
   }
 
+  .feed-links-static-title {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+  }
+
   .feed-links-form-grid select {
     width: 100%;
     min-width: 0;
     max-width: 100%;
+  }
+
+  .feed-links-static-title {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
   }
 
   .feed-links-static-check {
@@ -1042,6 +1109,12 @@
     gap: 0.3rem;
     min-width: 0;
     max-width: 100%;
+  }
+
+  .feed-links-static-title {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
   }
 
   .feed-link-name {

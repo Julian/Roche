@@ -31,6 +31,7 @@
     metaItems?: Snippet;
     quickToolsBefore?: Snippet;
     compactToolsExtra?: Snippet;
+    headingEl?: HTMLElement | null;
   }
 
   let {
@@ -60,6 +61,7 @@
     metaItems,
     quickToolsBefore,
     compactToolsExtra,
+    headingEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 </script>
 
@@ -83,7 +85,7 @@
     >
       {isStarred ? '★' : '☆'}
     </button>
-    <h2>
+    <h2 bind:this={headingEl} tabindex="-1">
       {@render title()}
     </h2>
   </div>
@@ -184,6 +186,10 @@
     margin: 0;
     flex: 1;
     min-width: 0;
+  }
+
+  .reader-header h2[tabindex='-1']:focus:not(:focus-visible) {
+    outline: none;
   }
 
   .reader-header :global(.reader-title-link) {

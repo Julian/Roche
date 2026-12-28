@@ -201,7 +201,7 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: SimulcastCommand,
     },
-    /// Detect same-feed rebroadcasted podcast episodes and edition chains (dry-run preview)
+    /// Detect and link same-feed rebroadcasted podcast episodes and edition chains
     Rebroadcast {
         #[command(subcommand)]
         action: RebroadcastCommand,
@@ -210,9 +210,9 @@ pub(super) enum Command {
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub(super) enum RebroadcastCommand {
-    /// Scan subscribed feeds for rebroadcasted episodes and standalone rerun cues (read-only)
+    /// Scan subscribed feeds for rebroadcasted episodes and standalone rerun cues
     Scan {
-        /// Preview findings without modifying the database (currently always read-only)
+        /// Preview findings without modifying the database
         #[arg(long)]
         dry_run: bool,
         /// Restrict the scan to a specific feed (UUID or exact title, any feed type)

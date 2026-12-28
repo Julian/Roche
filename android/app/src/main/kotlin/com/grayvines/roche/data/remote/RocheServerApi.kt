@@ -520,6 +520,38 @@ internal constructor(
         return parseSimulcastScanReportJson(response.body)
     }
 
+    internal suspend fun scanRebroadcasts(
+        serverUrl: String,
+        token: String,
+        dryRun: Boolean = false,
+        feedId: String? = null,
+        allFeeds: Boolean = false,
+    ): RebroadcastScanSummaryDto? {
+        val base = serverUrl.trimEnd('/')
+        val response =
+            executeServerRequest(
+                serverUrl = base,
+                request =
+                    HttpRequest(
+                        method = METHOD_POST,
+                        url = "$base/api/v1/rebroadcast/scan",
+                        headers = authHeaders(token),
+                        body =
+                            buildRebroadcastScanPayload(
+                                dryRun = dryRun,
+                                feedId = feedId,
+                                allFeeds = allFeeds,
+                            ),
+                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+                    ),
+            )
+        if (isSyncEndpointUnsupported(response.statusCode)) return null
+        ensureSuccess(response)
+        return parseRebroadcastScanSummaryJson(response.body)
+    }
+
     private fun buildSyncPeerHttpRequest(
         serverUrl: String,
         token: String,

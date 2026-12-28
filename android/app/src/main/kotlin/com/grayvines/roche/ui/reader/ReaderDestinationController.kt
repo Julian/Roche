@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.reader
 
 import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ReaderDomainData
+import com.grayvines.roche.data.ReaderTargetSpec
 import com.grayvines.roche.data.SLICE_KEY_READER
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
@@ -18,6 +19,8 @@ import com.grayvines.roche.ui.shell.applySingleEntryOverlays
 import com.grayvines.roche.ui.shell.isSearchOpen
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedReaderEntryId
+import com.grayvines.roche.ui.shell.selectedReaderExactEdition
+import com.grayvines.roche.ui.shell.selectedReaderRequestedEntryId
 import com.grayvines.roche.ui.shell.selectedTag
 import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
@@ -44,12 +47,25 @@ internal class ReaderDestinationController(
     private val readerFeature: ReaderFeatureModel,
     private val playerStateFlow: StateFlow<PodcastPlayerState>,
 ) {
-    private val targetEntryIdsFlow =
+    private val targetSpecFlow =
         combine(
-                env.navBackStack.map { it.selectedReaderEntryId }.distinctUntilChanged(),
+                env.navBackStack
+                    .map {
+                        Triple(
+                            it.selectedReaderEntryId,
+                            it.selectedReaderRequestedEntryId,
+                            it.selectedReaderExactEdition,
+                        )
+                    }
+                    .distinctUntilChanged(),
                 playerStateFlow.map { it.currentEntryId }.distinctUntilChanged(),
-            ) { readerId, playerId ->
-                setOfNotNull(readerId, playerId)
+            ) { (readerId, requestedId, exactEdition), playerId ->
+                ReaderTargetSpec(
+                    readerEntryId = readerId,
+                    readerRequestedEntryId = requestedId,
+                    exactEdition = exactEdition,
+                    playerEntryId = playerId,
+                )
             }
             .distinctUntilChanged()
 
@@ -57,7 +73,7 @@ internal class ReaderDestinationController(
         combine(
                 env.domainStreams
                     .readerStamped(
-                        targetEntryIdsFlow = targetEntryIdsFlow,
+                        targetSpecFlow = targetSpecFlow,
                         selectedFeedIdFlow =
                             env.navBackStack.map { it.selectedFeedId }.distinctUntilChanged(),
                     )
@@ -108,6 +124,7 @@ internal class ReaderDestinationController(
         val targetIds =
             setOfNotNull(
                 env.navBackStack.value.selectedReaderEntryId,
+                env.navBackStack.value.selectedReaderRequestedEntryId,
                 playerStateFlow.value.currentEntryId,
             )
         val cachedPlayback = env.domainStreams.latestPlaybackAudio
@@ -171,12 +188,13 @@ internal class ReaderDestinationController(
                 .filter { !it.isArchived && !it.isFinished && it.isPlayableAudio }
         val selectedId = nav.selectedReaderEntryId
         val activeEntry =
-            resolveActiveReaderEntry(
-                selectedId = selectedId,
-                effectiveById = effectiveById,
-                reader = reader,
-                optimisticFavorites = optimisticFavorites,
-                optimisticArchives = optimisticArchives,
+            resolveActiveEntryForAssemble(
+                selectedId,
+                data,
+                effectiveById,
+                reader,
+                optimisticFavorites,
+                optimisticArchives,
             )
         val entryMapWithActive =
             if (activeEntry != null && activeEntry.id !in effectiveById) {
@@ -211,7 +229,29 @@ internal class ReaderDestinationController(
                     ?: data.feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
             selectedTag = nav.selectedTag,
             simulcastBundlesByEntryId = effectiveBundles,
+            rebroadcastBundlesByEntryId = data.rebroadcastBundlesByEntryId,
             settings = settings,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun resolveActiveEntryForAssemble(
+        selectedId: String?,
+        data: ReaderDomainData,
+        effectiveById: Map<String, InboxEntry>,
+        reader: ReaderFeatureState,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+    ): InboxEntry? {
+        val resolvedSelectedId = selectedId?.let {
+            data.rebroadcastBundlesByEntryId[it]?.resolvedEntryId ?: it
+        }
+        return resolveActiveReaderEntry(
+            resolvedSelectedId,
+            effectiveById,
+            reader,
+            optimisticFavorites,
+            optimisticArchives,
         )
     }
 

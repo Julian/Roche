@@ -117,6 +117,8 @@ internal data class InboxInputStamp(
     val contentsStamp: Long,
     val feedsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class BoardsInputStamp(
@@ -157,6 +159,8 @@ internal fun RepositoryStampRow.toInboxInputStamp(): InboxInputStamp =
         contentsStamp = contentsStamp,
         feedsStamp = feedsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toBoardsInputStamp(): BoardsInputStamp =
@@ -229,6 +233,8 @@ internal fun mergeRepositoryStampsMax(
         boardItemStatesStamp = maxOf(prev.boardItemStatesStamp, next.boardItemStatesStamp),
         feedLinksStamp = maxOf(prev.feedLinksStamp, next.feedLinksStamp),
         entryLinksStamp = maxOf(prev.entryLinksStamp, next.entryLinksStamp),
+        rebroadcastLinksStamp = maxOf(prev.rebroadcastLinksStamp, next.rebroadcastLinksStamp),
+        rebroadcastCuesStamp = maxOf(prev.rebroadcastCuesStamp, next.rebroadcastCuesStamp),
     )
 
 internal data class ShellStamp(
@@ -238,6 +244,8 @@ internal data class ShellStamp(
     val feedsStamp: Long,
     val logsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class HomeStamp(
@@ -252,6 +260,8 @@ internal data class HomeStamp(
     val identsStamp: Long,
     val comparisonsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class FeedsStamp(
@@ -264,6 +274,8 @@ internal data class FeedsStamp(
     val logsStamp: Long,
     val feedLinksStamp: Long = 0L,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class QueueStamp(
@@ -277,6 +289,8 @@ internal data class QueueStamp(
     val identsStamp: Long,
     val comparisonsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class StarredStamp(
@@ -289,6 +303,8 @@ internal data class StarredStamp(
     val feedsStamp: Long,
     val identsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class OfflineStamp(
@@ -301,6 +317,8 @@ internal data class OfflineStamp(
     val logsStamp: Long,
     val identsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class ReaderStamp(
@@ -316,6 +334,8 @@ internal data class ReaderStamp(
     val boardItemsStamp: Long,
     val feedLinksStamp: Long = 0L,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class PlaybackStamp(
@@ -328,6 +348,8 @@ internal data class PlaybackStamp(
     val logsStamp: Long,
     val identsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal data class EnabledDrawsStamp(
@@ -355,10 +377,21 @@ internal data class ModalTargetEntryStamp(
     val logsStamp: Long,
     val identsStamp: Long,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal fun RepositoryStampRow.toShellStamp(): ShellStamp =
-    ShellStamp(entriesStamp, statesStamp, membersStamp, feedsStamp, logsStamp, entryLinksStamp)
+    ShellStamp(
+        entriesStamp = entriesStamp,
+        statesStamp = statesStamp,
+        membersStamp = membersStamp,
+        feedsStamp = feedsStamp,
+        logsStamp = logsStamp,
+        entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
+    )
 
 internal fun RepositoryStampRow.toHomeStamp(): HomeStamp =
     HomeStamp(
@@ -373,6 +406,8 @@ internal fun RepositoryStampRow.toHomeStamp(): HomeStamp =
         identsStamp = identsStamp,
         comparisonsStamp = comparisonsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toFeedsStamp(): FeedsStamp =
@@ -386,6 +421,8 @@ internal fun RepositoryStampRow.toFeedsStamp(): FeedsStamp =
         logsStamp = logsStamp,
         feedLinksStamp = feedLinksStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toQueueStamp(): QueueStamp =
@@ -400,6 +437,8 @@ internal fun RepositoryStampRow.toQueueStamp(): QueueStamp =
         identsStamp = identsStamp,
         comparisonsStamp = comparisonsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toStarredStamp(): StarredStamp =
@@ -413,6 +452,8 @@ internal fun RepositoryStampRow.toStarredStamp(): StarredStamp =
         feedsStamp = feedsStamp,
         identsStamp = identsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toOfflineStamp(): OfflineStamp =
@@ -426,6 +467,8 @@ internal fun RepositoryStampRow.toOfflineStamp(): OfflineStamp =
         logsStamp = logsStamp,
         identsStamp = identsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toReaderStamp(): ReaderStamp =
@@ -442,6 +485,8 @@ internal fun RepositoryStampRow.toReaderStamp(): ReaderStamp =
         boardItemsStamp = boardItemsStamp,
         feedLinksStamp = feedLinksStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toSearchStamp(): RepositoryStampRow =
@@ -461,6 +506,8 @@ internal fun RepositoryStampRow.toPlaybackStamp(): PlaybackStamp =
         logsStamp = logsStamp,
         identsStamp = identsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )
 
 internal fun RepositoryStampRow.toEnabledDrawsStamp(): EnabledDrawsStamp =
@@ -491,4 +538,6 @@ internal fun RepositoryStampRow.toModalTargetEntryStamp(): ModalTargetEntryStamp
         logsStamp = logsStamp,
         identsStamp = identsStamp,
         entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+        rebroadcastCuesStamp = rebroadcastCuesStamp,
     )

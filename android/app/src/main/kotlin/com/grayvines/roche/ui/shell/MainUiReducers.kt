@@ -86,10 +86,12 @@ private fun reduceOverlayUiAction(
         is MainAction.OpenReader -> state.copy(activeModal = null)
         MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
         is MainAction.OpenLinkEntrySheet ->
-            state.copy(activeModal = ActiveModalSheet.LinkEntry(action.entryId))
+            state.copy(activeModal = ActiveModalSheet.LinkEntry(action.entryId, mode = action.mode))
         MainAction.CloseLinkEntrySheet ->
             state.copy(activeModal = state.activeModal.clearLinkEntry())
         is MainAction.UpdateLinkEntryQuery -> reduceUpdateLinkEntryQuery(state, action.query)
+        is MainAction.SetLinkEntryHasUpdates ->
+            reduceSetLinkEntryHasUpdates(state, action.hasUpdates)
         is MainAction.OpenFeedLinksSheet ->
             state.copy(activeModal = ActiveModalSheet.FeedLinks(action.preselectedFeedId))
         MainAction.CloseFeedLinksSheet ->
@@ -102,6 +104,18 @@ private fun reduceUpdateLinkEntryQuery(state: TransientUiState, query: String): 
     val current = state.activeModal as? ActiveModalSheet.LinkEntry
     return if (current != null && current.query != query) {
         state.copy(activeModal = current.copy(query = query))
+    } else {
+        state
+    }
+}
+
+private fun reduceSetLinkEntryHasUpdates(
+    state: TransientUiState,
+    hasUpdates: Boolean,
+): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.LinkEntry
+    return if (current != null && current.hasUpdates != hasUpdates) {
+        state.copy(activeModal = current.copy(hasUpdates = hasUpdates))
     } else {
         state
     }

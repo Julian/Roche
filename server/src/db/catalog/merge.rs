@@ -210,6 +210,13 @@ impl CatalogRepo<'_> {
             now,
         )
         .await?;
+        crate::db::RebroadcastRepo::rewrite_rebroadcast_rows_for_merged_entry_in_tx(
+            tx,
+            dup_resolved,
+            canon_resolved,
+            now,
+        )
+        .await?;
 
         // Mark duplicate as merged tombstone (`entries_fts_au` removes it from FTS automatically)
         let dup_tomb_hlc = tx.next_hlc().await?;

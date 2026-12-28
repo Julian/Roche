@@ -35,8 +35,10 @@ import kotlin.coroutines.CoroutineContext
             BoardItemStateEntity::class,
             FeedLinkEntity::class,
             EntryLinkEntity::class,
+            RebroadcastLinkEntity::class,
+            RebroadcastCueEntity::class,
         ],
-    version = 26,
+    version = 27,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -63,6 +65,8 @@ abstract class RocheDatabase : RoomDatabase() {
     abstract fun listStatusDao(): ListStatusDao
 
     abstract fun simulcastDao(): SimulcastDao
+
+    abstract fun rebroadcastDao(): RebroadcastDao
 
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
         writeLock.withWriteTx(syncDao(), block = block)
@@ -109,6 +113,7 @@ abstract class RocheDatabase : RoomDatabase() {
                     MIGRATION_23_24,
                     MIGRATION_24_25,
                     MIGRATION_25_26,
+                    MIGRATION_26_27,
                 )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
@@ -139,7 +144,8 @@ private class CompositeRocheDao(private val db: RocheDatabase) :
     SyncDao by db.syncDao(),
     BoardDao by db.boardDao(),
     ListStatusDao by db.listStatusDao(),
-    SimulcastDao by db.simulcastDao() {
+    SimulcastDao by db.simulcastDao(),
+    RebroadcastDao by db.rebroadcastDao() {
     override suspend fun <T> executeInReadTransaction(block: suspend () -> T): T =
         db.inReadTx(block)
 }
@@ -170,6 +176,8 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
             "board_item_states",
             "feed_links",
             "entry_links",
+            "rebroadcast_links",
+            "rebroadcast_cues",
         )
 
     override suspend fun onCreate(connection: SQLiteConnection) {

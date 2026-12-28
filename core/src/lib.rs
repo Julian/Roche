@@ -27,6 +27,7 @@ pub mod math_runs;
 pub mod media_urls;
 pub mod pdf_fonts;
 pub mod ranking;
+pub mod rebroadcast;
 pub mod rebroadcast_match;
 pub mod simulcast;
 pub mod simulcast_match;

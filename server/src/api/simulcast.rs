@@ -40,9 +40,9 @@ pub(super) struct EntryLinksResponse {
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct LinkCandidatesQuery {
     #[serde(default)]
-    q: Option<String>,
+    pub(super) q: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    pub(super) limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,7 +64,7 @@ pub(super) struct LinkCandidateItem {
 }
 
 impl LinkCandidateItem {
-    fn from_row(row: LinkCandidateRow, https_only: bool) -> Self {
+    pub(super) fn from_row(row: LinkCandidateRow, https_only: bool) -> Self {
         let base_url = row.url.as_deref().and_then(|u| parse_public_url(u).ok());
         let thumbnail_url = row
             .thumbnail_url
@@ -109,7 +109,7 @@ impl LinkCandidateItem {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct LinkCandidatesResponse {
-    candidates: Vec<LinkCandidateItem>,
+    pub(super) candidates: Vec<LinkCandidateItem>,
 }
 
 #[derive(Debug, Serialize)]

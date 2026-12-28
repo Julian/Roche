@@ -42,7 +42,9 @@ import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isArchivedOrFinishedInTx
 import com.grayvines.roche.data.local.isDynamic
+import com.grayvines.roche.data.local.listSatisfiedRebroadcastIds
 import com.grayvines.roche.data.local.rewriteLinksForMergedEntry
+import com.grayvines.roche.data.local.rewriteRebroadcastForMergedEntry
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncCollectionGeneratorDto
@@ -64,9 +66,8 @@ import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
 import uniffi.roche_core_ffi.hlcClampIncomingTimestampIso
 import uniffi.roche_core_ffi.hlcClampIncomingUpperTimestampIso
 
-internal suspend fun mergeIncomingGraphEdgesInTx(
+internal suspend fun mergeIncomingCollectionEntriesInTx(
     txCtx: SyncTransactionContext,
-    catalogStore: CatalogSyncPort?,
     response: PeerSyncResponseDto,
     redirects: MergeRedirectIndex,
     suppressedEntryIds: Set<String> = emptySet(),
@@ -84,6 +85,15 @@ internal suspend fun mergeIncomingGraphEdgesInTx(
     if (shouldEnforceItemTombstones(response, redirects, txCtx)) {
         enforceLinkedItemTombstones(txCtx, response, redirects)
     }
+}
+
+internal suspend fun mergeIncomingPostLinkGraphEdgesInTx(
+    txCtx: SyncTransactionContext,
+    catalogStore: CatalogSyncPort?,
+    response: PeerSyncResponseDto,
+    redirects: MergeRedirectIndex,
+    onEntityStage: (SyncEntityKind) -> Unit = {},
+) {
     if (response.consumptionLog.isNotEmpty()) {
         onEntityStage(SyncEntityKind.DIARY)
     }
@@ -886,6 +896,9 @@ private suspend fun expandConsumedHlcAcrossLinkedSiblings(
         for (sibId in dao.getLiveLinkedComponentSiblingIds(entryId)) {
             expanded[sibId] = maxHlc(expanded[sibId], hlc)
         }
+        for (satId in dao.listSatisfiedRebroadcastIds(entryId)) {
+            expanded[satId] = maxHlc(expanded[satId], hlc)
+        }
     }
     return expanded
 }
@@ -1265,6 +1278,7 @@ internal suspend fun foldMergedDuplicateInDao(
     repointMergedMembershipsInDao(dao, dupId, canonId, nowIso, collectionEntryTombstones)
     repointMergedComparisonsInDao(dao, dupId, canonId)
     dao.rewriteLinksForMergedEntry(dupId = dupId, canonId = canonId, nowIso = nowIso)
+    dao.rewriteRebroadcastForMergedEntry(dupId = dupId, canonId = canonId, nowIso = nowIso)
     migrateFoldedGeneratorsInDao(
         dao = dao,
         dupId = dupId,

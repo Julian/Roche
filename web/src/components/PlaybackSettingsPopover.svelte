@@ -343,7 +343,7 @@
     <div class="ps-footer">
       <a
         class="ps-open-episode-link"
-        href={`/reader/${encodeURIComponent(player.track.itemId)}`}
+        href={`/reader/${encodeURIComponent(player.track.itemId)}?edition=exact`}
         onclick={() => onNavigate?.()}
       >
         Open episode notes →

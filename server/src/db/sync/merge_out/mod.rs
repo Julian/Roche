@@ -41,7 +41,8 @@ use super::{
     models::{
         PeerSyncResponse, SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
         SyncCollectionGeneratorRecord, SyncComparisonRecord, SyncConsumptionLogRecord,
-        SyncEntryLinkRecord, SyncEntryRecord, SyncFeedLinkRecord, SyncResetReason,
+        SyncEntryLinkRecord, SyncEntryRecord, SyncFeedLinkRecord, SyncRebroadcastCueRecord,
+        SyncRebroadcastLinkRecord, SyncResetReason,
     },
     tombstones::SyncTombstone,
 };
@@ -107,6 +108,8 @@ struct SyncPageDelta {
     board_item_states: Vec<SyncBoardItemStateRecord>,
     feed_links: Vec<SyncFeedLinkRecord>,
     entry_links: Vec<SyncEntryLinkRecord>,
+    rebroadcast_links: Vec<SyncRebroadcastLinkRecord>,
+    rebroadcast_cues: Vec<SyncRebroadcastCueRecord>,
 }
 
 impl SyncPageDelta {
@@ -121,6 +124,8 @@ impl SyncPageDelta {
             && self.board_item_states.is_empty()
             && self.feed_links.is_empty()
             && self.entry_links.is_empty()
+            && self.rebroadcast_links.is_empty()
+            && self.rebroadcast_cues.is_empty()
     }
 }
 
@@ -307,6 +312,8 @@ impl SyncRepo<'_> {
             board_item_states: delta.board_item_states,
             feed_links: delta.feed_links,
             entry_links: delta.entry_links,
+            rebroadcast_links: delta.rebroadcast_links,
+            rebroadcast_cues: delta.rebroadcast_cues,
             collection_memberships_digest,
             server_head_seq: Some(clock.current_seq),
             remaining_counts,

@@ -15,6 +15,10 @@
   import { createStreamItemController } from '../lib/utils/streamItem.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
   import Icons from './Icons.svelte';
+  import {
+    rebroadcastBadgeLabel,
+    rebroadcastBadgeTitle,
+  } from '../lib/utils/rebroadcast';
   import MathTitle from './MathTitle.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
   import TvCastMark from './TvCastMark.svelte';
@@ -119,6 +123,7 @@
 
   let busyAudioQueue = $state(false);
   let inAudioQueue = $derived(audioQueue.has(item.id));
+  let rebBadge = $derived(rebroadcastBadgeLabel(item));
   let activeAffinity = $derived(
     variant === 'stream' &&
       !ctrl.isFinished &&
@@ -281,6 +286,16 @@
             : undefined}
         >
           {ctrl.linkedBadge}
+        </span>
+      {/if}
+      {#if rebBadge}
+        <span
+          class={item.is_updated_rebroadcast
+            ? 'badge badge-rebroadcast-updated'
+            : 'badge badge-rebroadcast'}
+          title={rebroadcastBadgeTitle(item)}
+        >
+          {rebBadge}
         </span>
       {/if}
     </div>

@@ -86,6 +86,9 @@ function makeDetail(overrides: Partial<ItemDetail> = {}): ItemDetail {
     linked_count: 0,
     has_linked_audio: false,
     has_linked_video: false,
+    is_rebroadcast: false,
+    is_updated_rebroadcast: false,
+    rebroadcast_edition_count: 0,
     tags: [],
     media: [],
     metadata: null,
@@ -873,5 +876,370 @@ describe('ReaderController', () => {
     // Clean up player singleton state
     player.track = null;
     player.isPlaying = false;
+  });
+
+  it('forwards edition=exact on loadReader and supports rebroadcast link, unlink, and cue dismissal', async () => {
+    const ctrl = new ReaderController({ afterUpdate: async () => {} });
+    const readerSpy = vi
+      .spyOn(endpoints.items, 'reader')
+      .mockResolvedValueOnce(
+        makePayload({
+          detail: makeDetail({ id: 'ep-1', entry_kind: 'podcast_episode' }),
+          rebroadcast: {
+            requested_entry_id: 'ep-1',
+            resolved_entry_id: 'ep-1',
+            redirected_to_latest: false,
+            original_published_at: '2024-01-01T00:00:00Z',
+            editions: [
+              {
+                entry_id: 'ep-1',
+                title: 'Episode 1',
+                published_at: '2024-01-01T00:00:00Z',
+                duration: 1800,
+                is_current: true,
+                is_latest: false,
+                is_consumed: true,
+                has_updates: false,
+                update_reasons: [],
+                link_origin: null,
+              },
+              {
+                entry_id: 'ep-2',
+                title: 'Episode 1 (Update)',
+                published_at: '2026-01-01T00:00:00Z',
+                duration: 2100,
+                is_current: false,
+                is_latest: true,
+                is_consumed: false,
+                has_updates: true,
+                update_reasons: ['title_update_tag:update'],
+                link_origin: 'auto_match',
+              },
+            ],
+            newer_unconsumed_edition: {
+              entry_id: 'ep-2',
+              title: 'Episode 1 (Update)',
+              published_at: '2026-01-01T00:00:00Z',
+              has_updates: true,
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makePayload({
+          detail: makeDetail({ id: 'ep-1', entry_kind: 'podcast_episode' }),
+          rebroadcast: null,
+          standalone_rebroadcast: {
+            cues: ['rebroadcast'],
+            has_updates: false,
+            update_reasons: [],
+            original_air_hint: '2018',
+          },
+        }),
+      );
+    const unlinkSpy = vi.spyOn(endpoints.rebroadcast, 'unlinkEntry').mockResolvedValue({
+      entry_id: 'ep-1',
+      rebroadcast: null,
+    });
+    const dismissCueSpy = vi
+      .spyOn(endpoints.rebroadcast, 'dismissCue')
+      .mockResolvedValue(undefined);
+    vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(refresh, 'syncUnread').mockResolvedValue(null);
+    const invalidateSpy = vi.spyOn(refresh, 'invalidateData').mockImplementation(() => {});
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    await ctrl.loadReader('ep-1', null, 'exact');
+    expect(readerSpy).toHaveBeenNthCalledWith(
+      1,
+      'ep-1',
+      { view: null, edition: 'exact' },
+      expect.any(AbortSignal),
+    );
+
+    await ctrl.unlinkRebroadcastEntry();
+    expect(unlinkSpy).toHaveBeenCalledWith('ep-1');
+    expect(readerSpy).toHaveBeenNthCalledWith(
+      2,
+      'ep-1',
+      { view: null, edition: 'exact' },
+      expect.any(AbortSignal),
+    );
+
+    await ctrl.dismissStandaloneRebroadcastCue();
+    expect(dismissCueSpy).toHaveBeenCalledWith('ep-1');
+    expect(ctrl.data?.standalone_rebroadcast).toBeNull();
+    // Active Reader patches standalone cue in-place without triggering a disruptive full reload.
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Error path surfaces toast error cleanly.
+    const errToastSpy = vi.spyOn(toast, 'show').mockReturnValue(2);
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'ep-1', entry_kind: 'podcast_episode' }),
+      standalone_rebroadcast: {
+        cues: ['rebroadcast'],
+        has_updates: false,
+        update_reasons: [],
+        original_air_hint: null,
+      },
+    });
+    dismissCueSpy.mockRejectedValueOnce(new ApiError({ status: 500, message: 'Dismiss failed' }));
+    await ctrl.dismissStandaloneRebroadcastCue();
+    expect(errToastSpy).toHaveBeenCalledWith('Dismiss failed', { isError: true });
+    ctrl.destroy();
+  });
+
+  it('handles linkRebroadcast, server redirect Undo, chain-merge Undo, and audio auto-finish on newer edition', async () => {
+    const ctrl = new ReaderController({ afterUpdate: async () => {} });
+    const makeEdition = (
+      entry_id: string,
+      opts: { is_current?: boolean; is_latest?: boolean; has_updates?: boolean; is_consumed?: boolean } = {},
+    ) => ({
+      entry_id,
+      title: `Episode ${entry_id}`,
+      published_at: '2025-01-01T00:00:00Z',
+      duration: 1800,
+      is_current: opts.is_current ?? false,
+      is_latest: opts.is_latest ?? false,
+      is_consumed: opts.is_consumed ?? false,
+      has_updates: opts.has_updates ?? false,
+      update_reasons: [],
+      link_origin: 'manual' as const,
+    });
+
+    // 1. User opens unlinked older v1, links v1 -> newer v2 (hasUpdates=true).
+    // Reloading requestedId='v1' redirects display to canonical latest v2 (`detail.id === 'v2'`).
+    // Clicking Undo must unlink (v1, v2) and reload requestedId='v1' (not v2!).
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }),
+      rebroadcast: null,
+    });
+    const linkSpy = vi.spyOn(endpoints.rebroadcast, 'linkEntries').mockResolvedValueOnce({
+      entry_id: 'v1',
+      rebroadcast: {
+        requested_entry_id: 'v1',
+        resolved_entry_id: 'v1',
+        redirected_to_latest: false,
+        original_published_at: '2024-01-01T00:00:00Z',
+        editions: [
+          makeEdition('v1', { is_current: true }),
+          makeEdition('v2', { is_latest: true, has_updates: true }),
+        ],
+        newer_unconsumed_edition: null,
+      },
+    });
+    const unlinkPairSpy = vi
+      .spyOn(endpoints.rebroadcast, 'unlinkPair')
+      .mockResolvedValue({ entry_id: 'v1', rebroadcast: null });
+    const readerSpy = vi
+      .spyOn(endpoints.items, 'reader')
+      .mockResolvedValueOnce(
+        makePayload({
+          detail: makeDetail({ id: 'v2', entry_kind: 'podcast_episode' }),
+          rebroadcast: {
+            requested_entry_id: 'v1',
+            resolved_entry_id: 'v2',
+            redirected_to_latest: true,
+            original_published_at: '2024-01-01T00:00:00Z',
+            editions: [
+              makeEdition('v1'),
+              makeEdition('v2', { is_current: true, is_latest: true, has_updates: true }),
+            ],
+            newer_unconsumed_edition: null,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makePayload({
+          detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }),
+          rebroadcast: null,
+        }),
+      );
+    vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(refresh, 'syncUnread').mockResolvedValue(null);
+    const invalidateSpy = vi.spyOn(refresh, 'invalidateData').mockImplementation(() => {});
+    let capturedUndo: (() => void | Promise<void>) | undefined;
+    vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      capturedUndo = opts?.onUndo;
+      return 1;
+    });
+
+    const okRes = await ctrl.linkRebroadcast('v2', 'Episode v2', true);
+    expect(okRes).toEqual({ ok: true });
+    expect(linkSpy).toHaveBeenCalledWith('v1', 'v2', true);
+    expect(ctrl.data?.detail.id).toBe('v2');
+    expect(capturedUndo).toBeDefined();
+
+    await capturedUndo!();
+    expect(unlinkPairSpy).toHaveBeenCalledTimes(1);
+    expect(unlinkPairSpy).toHaveBeenCalledWith('v1', 'v2');
+    expect(readerSpy).toHaveBeenNthCalledWith(
+      2,
+      'v1',
+      { view: null, edition: undefined },
+      expect.any(AbortSignal),
+    );
+    expect(ctrl.data?.detail.id).toBe('v1');
+
+    // 2. Inline API error returns `{ ok: false, error }` without crashing.
+    linkSpy.mockRejectedValueOnce(new ApiError({ status: 400, message: 'Different feed' }));
+    const errRes = await ctrl.linkRebroadcast('other-feed-ep', 'Other');
+    expect(errRes).toEqual({ ok: false, error: 'Different feed' });
+
+    // 3. Chain-merge Undo detaches merged editions and re-links pre-existing target chain [b1, b2].
+    linkSpy.mockReset();
+    unlinkPairSpy.mockReset().mockResolvedValue({ entry_id: 'v1', rebroadcast: null });
+    readerSpy.mockReset().mockResolvedValue(
+      makePayload({ detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }) }),
+    );
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }),
+      rebroadcast: null,
+    });
+    linkSpy.mockResolvedValueOnce({
+      entry_id: 'v1',
+      rebroadcast: {
+        requested_entry_id: 'v1',
+        resolved_entry_id: 'v1',
+        redirected_to_latest: false,
+        original_published_at: '2024-01-01T00:00:00Z',
+        editions: [
+          makeEdition('v1', { is_current: true }),
+          makeEdition('b1'),
+          makeEdition('b2', { is_latest: true, has_updates: true }),
+        ],
+        newer_unconsumed_edition: null,
+      },
+    });
+    linkSpy.mockResolvedValueOnce({ entry_id: 'b1', rebroadcast: null });
+    capturedUndo = undefined;
+    await ctrl.linkRebroadcast('b1', 'Episode b1', false);
+    // Navigate away before clicking Undo -> stale-item guard must invalidate instead of reloading.
+    ctrl.data = makePayload({ detail: makeDetail({ id: 'other-id' }) });
+    await capturedUndo!();
+    expect(unlinkPairSpy).toHaveBeenCalledWith('v1', 'b1');
+    expect(unlinkPairSpy).toHaveBeenCalledWith('v1', 'b2');
+    expect(linkSpy).toHaveBeenLastCalledWith('b1', 'b2', true);
+    expect(invalidateSpy).toHaveBeenCalled();
+
+    // 4. Audio auto-finish on newer edition updates `editions[].is_consumed` and clears hint.
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }),
+      rebroadcast: {
+        requested_entry_id: 'v1',
+        resolved_entry_id: 'v1',
+        redirected_to_latest: false,
+        original_published_at: '2024-01-01T00:00:00Z',
+        editions: [
+          makeEdition('v1', { is_current: true, is_consumed: true }),
+          makeEdition('v2', { is_latest: true, is_consumed: false, has_updates: true }),
+        ],
+        newer_unconsumed_edition: {
+          entry_id: 'v2',
+          title: 'Episode v2',
+          published_at: '2025-01-01T00:00:00Z',
+          has_updates: true,
+        },
+      },
+    });
+    ctrl.handleAudioAutoFinished('v2');
+    expect(ctrl.data.rebroadcast?.newer_unconsumed_edition).toBeNull();
+    expect(ctrl.data.rebroadcast?.editions.find((e) => e.entry_id === 'v2')?.is_consumed).toBe(
+      true,
+    );
+    ctrl.destroy();
+  });
+
+  it('preserves per-edge has_updates flags when undoing rebroadcast unlink from older or middle editions', async () => {
+    const ctrl = new ReaderController({ afterUpdate: async () => {} });
+    const makeThreeEditionsPayload = (currentId: string) =>
+      makePayload({
+        detail: makeDetail({ id: currentId, entry_kind: 'podcast_episode' }),
+        rebroadcast: {
+          requested_entry_id: currentId,
+          resolved_entry_id: currentId,
+          redirected_to_latest: false,
+          original_published_at: '2022-01-01T00:00:00Z',
+          editions: [
+            {
+              entry_id: 'v1',
+              title: 'Original',
+              published_at: '2022-01-01T00:00:00Z',
+              duration: 1800,
+              is_current: currentId === 'v1',
+              is_latest: false,
+              is_consumed: false,
+              has_updates: false,
+              update_reasons: [],
+              link_origin: null,
+            },
+            {
+              entry_id: 'v2',
+              title: 'Updated Rerun',
+              published_at: '2024-01-01T00:00:00Z',
+              duration: 2100,
+              is_current: currentId === 'v2',
+              is_latest: false,
+              is_consumed: false,
+              has_updates: true,
+              update_reasons: ['title_update_tag:update'],
+              link_origin: 'auto_match',
+            },
+            {
+              entry_id: 'v3',
+              title: 'Pure Rerun of Updated',
+              published_at: '2026-01-01T00:00:00Z',
+              duration: 2100,
+              is_current: currentId === 'v3',
+              is_latest: true,
+              is_consumed: false,
+              has_updates: false,
+              update_reasons: [],
+              link_origin: 'auto_match',
+            },
+          ],
+          newer_unconsumed_edition: null,
+        },
+      });
+
+    vi.spyOn(endpoints.items, 'reader').mockResolvedValue(
+      makePayload({ detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }) }),
+    );
+    vi.spyOn(endpoints.rebroadcast, 'unlinkEntry').mockResolvedValue({
+      entry_id: 'v1',
+      rebroadcast: null,
+    });
+    const linkSpy = vi.spyOn(endpoints.rebroadcast, 'linkEntries').mockResolvedValue({
+      entry_id: 'v1',
+      rebroadcast: null,
+    });
+    vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(refresh, 'syncUnread').mockResolvedValue(null);
+    let lastUndo: (() => void | Promise<void>) | undefined;
+    vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      lastUndo = opts?.onUndo;
+      return 1;
+    });
+
+    // 1. Unlink from v1 (has_updates=false) when v2 has has_updates=true -> Undo restores (v1, v2, true).
+    ctrl.data = makeThreeEditionsPayload('v1');
+    await ctrl.unlinkRebroadcastEntry('v1');
+    expect(lastUndo).toBeDefined();
+    await lastUndo!();
+    expect(linkSpy).toHaveBeenCalledTimes(1);
+    expect(linkSpy).toHaveBeenCalledWith('v1', 'v2', true);
+
+    // 2. Unlink from middle v2 (has_updates=true, while v3 has has_updates=false) ->
+    //    Undo restores (v2, v1, true) and (v2, v3, false).
+    linkSpy.mockClear();
+    lastUndo = undefined;
+    ctrl.data = makeThreeEditionsPayload('v2');
+    await ctrl.unlinkRebroadcastEntry('v2');
+    expect(lastUndo).toBeDefined();
+    await lastUndo!();
+    expect(linkSpy).toHaveBeenCalledTimes(2);
+    expect(linkSpy).toHaveBeenNthCalledWith(1, 'v2', 'v1', true);
+    expect(linkSpy).toHaveBeenNthCalledWith(2, 'v2', 'v3', false);
+    ctrl.destroy();
   });
 });

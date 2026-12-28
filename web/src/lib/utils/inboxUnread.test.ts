@@ -45,6 +45,9 @@ function makeItem(overrides: Partial<Item> = {}): Item {
     linked_count: 0,
     has_linked_audio: false,
     has_linked_video: false,
+    is_rebroadcast: false,
+    is_updated_rebroadcast: false,
+    rebroadcast_edition_count: 0,
     ...overrides,
   };
 }

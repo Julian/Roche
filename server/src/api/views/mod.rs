@@ -47,7 +47,8 @@ pub(super) use self::{
     rank::{RankSessionApiQuery, RankSessionPayload, RankSubmitRequest, RankSubmitResponse},
     reader::{
         FetchFullContentRequest, FinishItemRequest, FinishItemResponse, ItemReaderPayload,
-        ItemReaderQuery, PdfMode, ReaderAudioSource, ReaderDiscussionLink, ReaderVideoSource,
+        ItemReaderQuery, PdfMode, ReaderAudioSource, ReaderDiscussionLink, ReaderNewerEditionHint,
+        ReaderRebroadcastEdition, ReaderStandaloneRebroadcast, ReaderVideoSource,
         UnfinishItemRequest,
     },
 };
@@ -64,8 +65,9 @@ pub(super) use self::{
     lists::{list_add_resolved_entry, list_detail_get, lists_overview_get},
     rank::{comparison_undo_post, rank_session_get, rank_session_submit},
     reader::{
-        ReaderLinkedSource, build_reader_linked_sources, item_audio_get,
-        item_fetch_full_content_post, item_finish_post, item_reader_get, item_unfinish_post,
+        ReaderLinkedSource, ReaderRebroadcastInfo, build_reader_linked_sources,
+        build_reader_rebroadcast_info, item_audio_get, item_fetch_full_content_post,
+        item_finish_post, item_reader_get, item_unfinish_post,
     },
 };
 use super::error::ApiError;
@@ -453,8 +455,17 @@ pub(super) async fn resolve_entry_reader_rank_info(
         if !is_consumed {
             return (None, None, false);
         }
-        let consumed_member =
+        let mut consumed_member =
             service.db().simulcast().find_consumed_group_member(&item.id).await.ok().flatten();
+        if consumed_member.is_none() {
+            consumed_member = service
+                .db()
+                .rebroadcast()
+                .find_consumed_satisfying_member(&item.id)
+                .await
+                .ok()
+                .flatten();
+        }
         let Some((consumed_id, consumed_kind)) = consumed_member else {
             return (None, None, false);
         };

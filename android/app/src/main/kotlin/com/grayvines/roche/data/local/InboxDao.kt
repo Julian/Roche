@@ -414,6 +414,7 @@ interface InboxDao {
             "AND es.inboxState = 'unread' " +
             "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
             "AND NOT $IS_FINISHED_EXPR " +
+            "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
             "AND NOT $IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR"
     )
     suspend fun getUnarchivedItemStatesByIds(entryIds: List<String>): List<ItemStateRow>
@@ -427,7 +428,8 @@ interface InboxDao {
             "AND $IS_LIVE_ITEM_WHERE " +
             "AND $FEED_ID_SUBQUERY = :feedId " +
             "AND NOT $IS_ARCHIVED_ES_EXPR " +
-            "AND NOT $IS_FINISHED_EXPR"
+            "AND NOT $IS_FINISHED_EXPR " +
+            "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR"
     )
     suspend fun getUnarchivedItemIdsForFeed(feedId: String): List<String>
 
@@ -442,6 +444,7 @@ interface InboxDao {
             "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
             "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
             "AND NOT $IS_FINISHED_EXPR " +
+            "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
             "AND (es.readAt IS NULL OR es.readAt = '') " +
             "AND (LOWER(COALESCE(ec.contentType, '')) = 'audio' " +
             "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '') " +

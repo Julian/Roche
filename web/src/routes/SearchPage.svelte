@@ -519,6 +519,7 @@
               subscribedFeedIds,
               readerItemIds: readerIds,
               returnTo: router.fullPath,
+              exactEdition: true,
               titlePlain: data.title_plain,
               titleHtml: data.title_html,
               entryFeedTitles: data.entry_feed_titles,

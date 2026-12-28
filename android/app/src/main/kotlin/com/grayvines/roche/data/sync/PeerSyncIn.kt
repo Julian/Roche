@@ -183,18 +183,30 @@ private suspend fun reconcilePeerSyncInTx(
             deferred = deferred,
         )
     txCtx.flushPendingTombstones()
+    mergeIncomingCollectionEntriesInTx(
+        txCtx = txCtx,
+        response = response,
+        redirects = mergedEntries.redirects,
+        suppressedEntryIds = mergedEntries.suppressedEntryIds,
+        onEntityStage = onEntityStage,
+    )
     mergeIncomingSimulcastLinksInTx(
         txCtx = txCtx,
         feedLinks = response.feedLinks,
         entryLinks = response.entryLinks,
         redirects = mergedEntries.redirects,
     )
-    mergeIncomingGraphEdgesInTx(
+    mergeIncomingRebroadcastsInTx(
+        txCtx = txCtx,
+        rebroadcastLinks = response.rebroadcastLinks,
+        rebroadcastCues = response.rebroadcastCues,
+        redirects = mergedEntries.redirects,
+    )
+    mergeIncomingPostLinkGraphEdgesInTx(
         txCtx = txCtx,
         catalogStore = catalogStore,
         response = response,
         redirects = mergedEntries.redirects,
-        suppressedEntryIds = mergedEntries.suppressedEntryIds,
         onEntityStage = onEntityStage,
     )
     finalizeDeferredEntryDeletes(txCtx, remainingEntryDeletes)
@@ -235,6 +247,8 @@ private suspend fun mergeIncomingEntriesInTx(
                     response.tombstones,
                     response.feedLinks,
                     response.entryLinks,
+                    response.rebroadcastLinks,
+                    response.rebroadcastCues,
                 )
                 .any { it.isNotEmpty() }
         val mergeRedirects =

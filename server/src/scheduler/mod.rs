@@ -350,6 +350,12 @@ impl<F: FeedFetcher> PollScheduler<F> {
                         outcome.inserted.iter().map(|(eid, _)| eid.clone()).collect();
                     crate::service::auto_link_after_feed_poll(&db, &outcome.feed_id, &inserted_ids)
                         .await;
+                    crate::service::auto_detect_rebroadcasts_after_feed_poll(
+                        &db,
+                        &outcome.feed_id,
+                        &inserted_ids,
+                    )
+                    .await;
                 }
             }
         });

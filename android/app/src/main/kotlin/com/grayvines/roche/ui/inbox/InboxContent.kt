@@ -1859,16 +1859,7 @@ private fun InboxEntryTextColumn(
             feedAffinity = feedAffinity,
             ultraDense = ultraDense,
         )
-        val (trailingBadge, trailingBadgeColor) =
-            when {
-                entry.isFinished -> "✓ Finished" to colors.accentVerdigris
-                entry.isDismissed -> "✕ Dismissed" to colors.textMuted
-                entry.hasDualAudioVideoFormat -> "Audio + Video" to colors.accentBlue
-                entry.linkedCount > 0 -> "Linked (${entry.linkedCount + 1})" to colors.textSecondary
-                entry.contentType != ContentType.AUDIO && entry.isPlayableAudio ->
-                    "AUDIO" to colors.accentBlue
-                else -> null to colors.accentBlue
-            }
+        val (trailingBadge, trailingBadgeColor) = resolveInboxTrailingBadge(entry, colors)
         EntrySourceMetadataRow(
             entry = entry,
             feedTitleColorOverride = resolveAffinityFeedLabelColor(colors, feedAffinity.tier),
@@ -1906,6 +1897,22 @@ private fun InboxEntryTextColumn(
         }
     }
 }
+
+private fun resolveInboxTrailingBadge(
+    entry: InboxEntry,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+): Pair<String?, Color> =
+    when {
+        entry.isFinished -> "✓ Finished" to colors.accentVerdigris
+        entry.isDismissed -> "✕ Dismissed" to colors.textMuted
+        entry.isUpdatedRebroadcast -> "Updated rebroadcast" to colors.accentBlue
+        entry.isRebroadcast -> "Rebroadcast" to colors.textSecondary
+        entry.hasDualAudioVideoFormat -> "Audio + Video" to colors.accentBlue
+        entry.linkedCount > 0 -> "Linked (${entry.linkedCount + 1})" to colors.textSecondary
+        entry.contentType != ContentType.AUDIO && entry.isPlayableAudio ->
+            "AUDIO" to colors.accentBlue
+        else -> null to colors.accentBlue
+    }
 
 @Composable
 private fun InboxEntryHeadlineRow(

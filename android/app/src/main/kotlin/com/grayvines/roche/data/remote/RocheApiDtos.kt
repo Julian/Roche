@@ -218,6 +218,9 @@ data class PeerSyncRequestDto(
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
     @SerialName("feed_links") val feedLinks: List<SyncFeedLinkDto> = emptyList(),
     @SerialName("entry_links") val entryLinks: List<SyncEntryLinkDto> = emptyList(),
+    @SerialName("rebroadcast_links")
+    val rebroadcastLinks: List<SyncRebroadcastLinkDto> = emptyList(),
+    @SerialName("rebroadcast_cues") val rebroadcastCues: List<SyncRebroadcastCueDto> = emptyList(),
     @SerialName("omit_unchanged_echo") val omitUnchangedEcho: Boolean = false,
 )
 
@@ -235,6 +238,8 @@ data class SyncEntityCountsDto(
     @SerialName("board_item_states") val boardItemStates: Long = 0L,
     @SerialName("feed_links") val feedLinks: Long = 0L,
     @SerialName("entry_links") val entryLinks: Long = 0L,
+    @SerialName("rebroadcast_links") val rebroadcastLinks: Long = 0L,
+    @SerialName("rebroadcast_cues") val rebroadcastCues: Long = 0L,
 )
 
 @Serializable
@@ -259,6 +264,9 @@ data class PeerSyncResponseDto(
     @SerialName("board_item_states") val boardItemStates: List<SyncBoardItemStateDto> = emptyList(),
     @SerialName("feed_links") val feedLinks: List<SyncFeedLinkDto> = emptyList(),
     @SerialName("entry_links") val entryLinks: List<SyncEntryLinkDto> = emptyList(),
+    @SerialName("rebroadcast_links")
+    val rebroadcastLinks: List<SyncRebroadcastLinkDto> = emptyList(),
+    @SerialName("rebroadcast_cues") val rebroadcastCues: List<SyncRebroadcastCueDto> = emptyList(),
     @SerialName("collection_memberships_digest") val collectionMembershipsDigest: String? = null,
     @SerialName("server_head_seq") val serverHeadSeq: Long? = null,
     @SerialName("remaining_counts") val remainingCounts: SyncEntityCountsDto? = null,

@@ -35,7 +35,9 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
+import com.grayvines.roche.ui.shell.LinkEntrySheetMode
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
@@ -49,6 +51,9 @@ internal fun LinkEntryBottomSheet(
     onLinkTarget: (String) -> Unit,
     onDismiss: () -> Unit,
     sourceEntryUrl: String? = null,
+    mode: LinkEntrySheetMode = LinkEntrySheetMode.SIMULCAST,
+    hasUpdates: Boolean = false,
+    onHasUpdatesChange: (Boolean) -> Unit = {},
     isLoading: Boolean = false,
     errorMessage: String? = null,
 ) {
@@ -57,6 +62,13 @@ internal fun LinkEntryBottomSheet(
     val cleanSourceTitle =
         remember(sourceDeArrow.displayTitle) {
             stripInlineMathDelimiters(sourceDeArrow.displayTitle)
+        }
+    val isRebroadcast = mode == LinkEntrySheetMode.REBROADCAST
+    val searchPlaceholder =
+        if (isRebroadcast) {
+            "Search episodes in this feed…"
+        } else {
+            "Search podcasts, videos, or articles…"
         }
     RocheModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -68,26 +80,16 @@ internal fun LinkEntryBottomSheet(
                     .testTag("link_entry_bottom_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Link counterpart",
-                color = colors.textPrimary,
-                fontFamily = currentHeadlineFontFamily(),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Normal,
+            LinkEntrySheetHeader(
+                isRebroadcast = isRebroadcast,
+                cleanSourceTitle = cleanSourceTitle,
+                hasUpdates = hasUpdates,
+                onHasUpdatesChange = onHasUpdatesChange,
             )
-            if (cleanSourceTitle.isNotBlank()) {
-                Text(
-                    text = cleanSourceTitle,
-                    color = colors.textMuted,
-                    fontSize = 12.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             RocheOutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Search podcasts, videos, or articles…", fontSize = 13.sp) },
+                placeholder = { Text(searchPlaceholder, fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("link_entry_search_input"),
             )
@@ -99,6 +101,41 @@ internal fun LinkEntryBottomSheet(
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
+    }
+}
+
+@Composable
+private fun LinkEntrySheetHeader(
+    isRebroadcast: Boolean,
+    cleanSourceTitle: String,
+    hasUpdates: Boolean,
+    onHasUpdatesChange: (Boolean) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = if (isRebroadcast) "Link as rebroadcast" else "Link counterpart",
+        color = colors.textPrimary,
+        fontFamily = currentHeadlineFontFamily(),
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Normal,
+    )
+    if (cleanSourceTitle.isNotBlank()) {
+        Text(
+            text = cleanSourceTitle,
+            color = colors.textMuted,
+            fontSize = 12.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (isRebroadcast) {
+        SettingToggleRow(
+            title = "Newer edition has updates",
+            subtitle = "Surface in Inbox even if the earlier edition was finished",
+            checked = hasUpdates,
+            onCheckedChange = onHasUpdatesChange,
+            modifier = Modifier.testTag("link_rebroadcast_has_updates_toggle"),
+        )
     }
 }
 

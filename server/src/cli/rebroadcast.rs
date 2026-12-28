@@ -17,7 +17,7 @@ use crate::{
 pub(super) async fn run_rebroadcast_cmd(cfg: &Config, action: RebroadcastCommand) -> Result<()> {
     match action {
         RebroadcastCommand::Scan {
-            dry_run: _,
+            dry_run,
             feed,
             all_feeds,
             min_confidence,
@@ -29,6 +29,7 @@ pub(super) async fn run_rebroadcast_cmd(cfg: &Config, action: RebroadcastCommand
             let report = scan_rebroadcasts(
                 &db,
                 RebroadcastScanOptions {
+                    dry_run,
                     feed_id: feed,
                     all_feeds,
                     min_confidence,
@@ -180,9 +181,10 @@ fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> 
         .count();
     let multi: Vec<_> = report.chains.iter().filter(|c| c.editions.len() >= 3).collect();
 
+    let mode_tag = if report.dry_run { "[dry-run] " } else { "" };
     let _ = writeln!(
         out,
-        "[dry-run] Rebroadcast scan (min_conf={:.2}): {} feed(s) / {} entries scanned | {} match(es) across {} feed(s) ({} edition chain(s), {} with 3+ editions) | {} standalone cue(s)",
+        "{mode_tag}Rebroadcast scan (min_conf={:.2}): {} feed(s) / {} entries scanned | {} match(es) across {} feed(s) ({} edition chain(s), {} with 3+ editions) | {} standalone cue(s)",
         report.min_confidence,
         report.feeds_scanned,
         report.entries_scanned,
@@ -192,6 +194,17 @@ fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> 
         multi.len(),
         report.standalone.len(),
     );
+    if !report.dry_run {
+        let _ = writeln!(
+            out,
+            "  Applied: {} link(s) created, {} updated, {} standalone cue(s), {} Up Next swapped, {} pruned",
+            report.links_created,
+            report.links_updated,
+            report.cues_created,
+            report.queue_swapped,
+            report.queue_pruned,
+        );
+    }
     if !report.matches.is_empty() {
         let _ = writeln!(
             out,
@@ -205,7 +218,9 @@ fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> 
         if !report.matches.is_empty() || !multi.is_empty() || !report.standalone.is_empty() {
             let _ = writeln!(out, "\nItem listings omitted (--limit 0).");
         }
-        let _ = writeln!(out, "\nRead-only dry run — no database changes were made.");
+        if report.dry_run {
+            let _ = writeln!(out, "\nRead-only dry run — no database changes were made.");
+        }
         return out;
     }
 
@@ -324,7 +339,9 @@ fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> 
         }
     }
 
-    let _ = writeln!(out, "\nRead-only dry run — no database changes were made.");
+    if report.dry_run {
+        let _ = writeln!(out, "\nRead-only dry run — no database changes were made.");
+    }
     out
 }
 
@@ -365,6 +382,11 @@ mod tests {
             feeds_scanned: 2,
             entries_scanned: 10,
             feeds_with_findings: 2,
+            links_created: 0,
+            links_updated: 0,
+            cues_created: 0,
+            queue_swapped: 0,
+            queue_pruned: 0,
             matches: vec![DiscoveredRebroadcastMatchView {
                 feed_id: "feed-pod".to_owned(),
                 feed_title: "Curious Minds".to_owned(),

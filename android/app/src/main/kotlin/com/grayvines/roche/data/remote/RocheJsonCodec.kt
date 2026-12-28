@@ -63,6 +63,28 @@ internal data class SimulcastScanReportDto(
 )
 
 @Serializable
+internal data class RebroadcastScanWireRequest(
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    @SerialName("feed_id") val feedId: String? = null,
+    @SerialName("all_feeds") val allFeeds: Boolean = false,
+)
+
+@Serializable
+internal data class RebroadcastScanSummaryDto(
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    @SerialName("feeds_scanned") val feedsScanned: Int = 0,
+    @SerialName("entries_scanned") val entriesScanned: Int = 0,
+    @SerialName("matches_found") val matchesFound: Int = 0,
+    @SerialName("chains_found") val chainsFound: Int = 0,
+    @SerialName("standalone_found") val standaloneFound: Int = 0,
+    @SerialName("links_created") val linksCreated: Int = 0,
+    @SerialName("links_updated") val linksUpdated: Int = 0,
+    @SerialName("cues_created") val cuesCreated: Int = 0,
+    @SerialName("queue_swapped") val queueSwapped: Int = 0,
+    @SerialName("queue_pruned") val queuePruned: Int = 0,
+)
+
+@Serializable
 internal data class WireItemDto(
     val id: String = "",
     @SerialName("feed_id") val feedId: String? = null,
@@ -215,6 +237,23 @@ internal fun buildSimulcastScanPayload(dryRun: Boolean = false, feedId: String? 
 
 internal fun parseSimulcastScanReportJson(raw: String): SimulcastScanReportDto =
     rocheJson.decodeFromString(SimulcastScanReportDto.serializer(), raw)
+
+internal fun buildRebroadcastScanPayload(
+    dryRun: Boolean = false,
+    feedId: String? = null,
+    allFeeds: Boolean = false,
+): String =
+    rocheJson.encodeToString(
+        RebroadcastScanWireRequest.serializer(),
+        RebroadcastScanWireRequest(
+            dryRun = dryRun,
+            feedId = feedId.nullIfBlank(),
+            allFeeds = allFeeds,
+        ),
+    )
+
+internal fun parseRebroadcastScanSummaryJson(raw: String): RebroadcastScanSummaryDto =
+    rocheJson.decodeFromString(RebroadcastScanSummaryDto.serializer(), raw)
 
 internal fun parseItemJson(raw: String): RemoteItemDto =
     rocheJson.decodeFromString(WireItemDto.serializer(), raw).toRemoteItemDto()

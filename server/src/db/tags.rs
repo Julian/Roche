@@ -14,6 +14,21 @@ use super::{
     },
 };
 
+const TAG_REBROADCAST_SHADOW_SQL: &str = " AND NOT EXISTS (
+    SELECT 1
+    FROM rebroadcast_links rl_sh
+    JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id
+    JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = e_rl_sh.id
+    WHERE rl_sh.original_entry_id = i.id
+      AND rl_sh.status = 'linked'
+      AND e_rl_sh.merged_into_id IS NULL
+      AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
+      AND EXISTS (
+          SELECT 1 FROM collection_entries ce_rb_t
+          WHERE ce_rb_t.collection_id = e.id AND ce_rb_t.entry_id = e_rl_sh.id
+      )
+)";
+
 fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
     let mut qb = QueryBuilder::new(
         "SELECT e.id,
@@ -51,6 +66,7 @@ fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
         .push(IS_GROUP_DISMISSED_SQL_I)
         .push(" AND NOT ")
         .push(IS_GROUP_CONSUMED_SQL_I)
+        .push(TAG_REBROADCAST_SHADOW_SQL)
         .push(" AND NOT (");
     for arm in 0..2 {
         if arm == 1 {

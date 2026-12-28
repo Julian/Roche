@@ -76,6 +76,9 @@ function makeItem(id: string, overrides: Partial<Item> = {}): Item {
     linked_count: 0,
     has_linked_audio: false,
     has_linked_video: false,
+    is_rebroadcast: false,
+    is_updated_rebroadcast: false,
+    rebroadcast_edition_count: 0,
     created_at: '2026-04-01T00:00:00Z',
     ...overrides,
   };

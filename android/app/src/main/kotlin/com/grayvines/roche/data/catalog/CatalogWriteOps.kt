@@ -38,6 +38,7 @@ import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.immutableReason
+import com.grayvines.roche.data.local.listSatisfiedRebroadcastIds
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -449,6 +450,9 @@ internal suspend fun appendConsumptionInDao(
     )
     if (status == ConsumptionStatus.CONSUMED) {
         removeFromWantQueuesInDao(dao, entryId, nowIso, nodeId)
+        for (satId in dao.listSatisfiedRebroadcastIds(entryId)) {
+            removeFromWantQueuesInDao(dao, satId, nowIso, nodeId)
+        }
         dao.getEntryStateById(entryId)?.let { st ->
             if (st.readAt == null) {
                 dao.upsertEntryState(

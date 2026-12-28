@@ -31,6 +31,8 @@ const fn peer_sync_response_is_non_trivial(res: &PeerSyncResponse) -> bool {
         || !res.board_item_states.is_empty()
         || !res.feed_links.is_empty()
         || !res.entry_links.is_empty()
+        || !res.rebroadcast_links.is_empty()
+        || !res.rebroadcast_cues.is_empty()
 }
 
 const fn memberships_snapshot_is_non_trivial(snapshot: &SyncCollectionMembershipsSnapshot) -> bool {

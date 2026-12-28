@@ -8,6 +8,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -41,6 +42,7 @@ data class ReaderUiState(
     val selectedFeedTitle: String? = feeds.firstOrNull { it.id == selectedFeedId }?.title,
     val selectedTag: String? = null,
     val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
+    val rebroadcastBundlesByEntryId: Map<String, ReaderRebroadcastBundle> = emptyMap(),
     val settings: Settings = Settings(),
 )
 
@@ -56,9 +58,16 @@ internal fun ReaderDestination(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by readerStateFlow.collectAsStateWithLifecycle()
+    val rebroadcastBundle = state.rebroadcastBundlesByEntryId[entryId]
+    val resolvedId = rebroadcastBundle?.resolvedEntryId ?: entryId
     val targetEntry =
-        state.activeReaderEntry?.takeIf { it.id == entryId } ?: state.entryById[entryId] ?: return
-    val simulcastBundle = state.simulcastBundlesByEntryId[targetEntry.id]
+        state.activeReaderEntry?.takeIf { it.id == resolvedId }
+            ?: state.entryById[resolvedId]
+            ?: state.activeReaderEntry?.takeIf { it.id == entryId }
+            ?: state.entryById[entryId]
+            ?: return
+    val simulcastBundle =
+        state.simulcastBundlesByEntryId[targetEntry.id] ?: state.simulcastBundlesByEntryId[entryId]
     val audioTargetId = simulcastBundle?.audioEntry?.id ?: targetEntry.id
     ReaderView(
         entry = targetEntry,
@@ -70,6 +79,7 @@ internal fun ReaderDestination(
         isInAudioUpNext = state.isEntryInAudioUpNext(audioTargetId),
         catalogReleaseYear = targetEntry.releaseYear,
         simulcastBundle = simulcastBundle,
+        rebroadcastBundle = rebroadcastBundle,
         playerStateFlow = playerStateFlow,
         isSmartTubeConnected = isSmartTubeConnected,
         onOpenVideo = onOpenVideo,

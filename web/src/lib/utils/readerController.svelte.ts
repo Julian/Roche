@@ -30,6 +30,7 @@ import {
   deriveReaderItemMeta,
   markReaderPayloadFinished,
   markReaderPayloadUnfinished,
+  markReaderRebroadcastEditionConsumed,
   mergeReaderDetail,
   shouldReenableAutoFinishAfterFetch,
 } from './readerItem';
@@ -101,6 +102,7 @@ export class ReaderController {
 
   readonly #autoFinish = new ReaderAutoFinishController();
   #fetchGen = 0;
+  #editionParam: string | null = null;
   #pendingProgressBeacon: Promise<void> | null = null;
 
   constructor(hooks: ReaderControllerHooks = {}) {
@@ -218,13 +220,23 @@ export class ReaderController {
     });
   };
 
-  async loadReader(itemId: string, viewParam?: string | null): Promise<void> {
+  async loadReader(
+    itemId: string,
+    viewParam?: string | null,
+    editionParam?: string | null,
+  ): Promise<void> {
     this.#autoFinish.resetForReload();
     this.#readerProgress.reset(0);
+    this.#editionParam = editionParam ?? null;
     this.abortFetchFull();
     this.#hooks.onBeforeLoad?.();
     await this.#readerFetch.run(
-      (signal) => endpoints.items.reader(itemId, { view: viewParam }, signal),
+      (signal) =>
+        endpoints.items.reader(
+          itemId,
+          { view: viewParam, edition: editionParam ?? undefined },
+          signal,
+        ),
       {
         onSuccess: async (payload, signal) => {
           this.data = payload;
@@ -262,7 +274,7 @@ export class ReaderController {
       const sp = new URLSearchParams(router.search);
       sp.set('view', mode);
       router.replaceSearch(sp);
-      await this.loadReader(this.data.detail.id, mode);
+      await this.loadReader(this.data.detail.id, mode, this.#editionParam);
       return;
     }
     this.pdfMode = mode;
@@ -336,7 +348,7 @@ export class ReaderController {
             if (!this.data.content_html && !this.data.summary_html) {
               const snapGen = this.#fetchGen;
               void endpoints.items
-                .reader(itemId)
+                .reader(itemId, { edition: this.#editionParam ?? undefined })
                 .then((refreshed) => {
                   if (
                     this.#fetchGen === snapGen &&
@@ -512,11 +524,8 @@ export class ReaderController {
         this.#autoFinish.clearTriggered();
         const rankFocusId = res.rank_entry_id ?? targetItemId;
         this.data = {
-          ...this.data,
+          ...markReaderPayloadFinished(this.data, targetItemId),
           detail: mergeReaderDetail(this.data, res.item),
-          triage_state: 'finished',
-          is_consumed: true,
-          group_progress: 1,
           rank_slug: res.rank_slug ?? this.data.rank_slug,
           rank_entry_id: res.rank_entry_id ?? this.data.rank_entry_id ?? targetItemId,
         };
@@ -561,6 +570,7 @@ export class ReaderController {
       } else {
         this.#autoFinish.clearTriggered();
         const snapReturnTo = this.returnTo;
+        const snapEdition = this.#editionParam;
         await endpoints.items.dismiss(targetItemId);
         this.#pruneAudioQueueForGroup(targetItemId);
         if (!this.#readerFetch.destroyed && this.data?.detail.id === targetItemId) {
@@ -570,8 +580,10 @@ export class ReaderController {
           onUndo: async () => {
             await endpoints.items.markNew(targetItemId);
             void audioQueue.load(true);
+            const editionPart =
+              snapEdition === 'exact' ? `&edition=${encodeURIComponent(snapEdition)}` : '';
             router.navigate(
-              `/reader/${encodeURIComponent(targetItemId)}?return_to=${encodeURIComponent(snapReturnTo)}`,
+              `/reader/${encodeURIComponent(targetItemId)}?return_to=${encodeURIComponent(snapReturnTo)}${editionPart}`,
             );
           },
         });
@@ -598,7 +610,8 @@ export class ReaderController {
     if (
       this.meta.hasLinkedSources ||
       Boolean(this.data?.detail.linked_count) ||
-      Boolean(this.data?.detail.has_linked_audio)
+      Boolean(this.data?.detail.has_linked_audio) ||
+      Boolean(this.data?.rebroadcast)
     ) {
       void audioQueue.load(true);
     }
@@ -633,10 +646,10 @@ export class ReaderController {
     }
   };
 
-  async #reloadOrInvalidate(itemId: string): Promise<boolean> {
+  async #reloadOrInvalidate(itemId: string, reloadTargetId = itemId): Promise<boolean> {
     void refresh.syncUnread();
     if (!this.#readerFetch.destroyed && this.data?.detail.id === itemId) {
-      await this.loadReader(itemId, this.pdfMode);
+      await this.loadReader(reloadTargetId, this.pdfMode, this.#editionParam);
       return true;
     }
     refresh.invalidateData();
@@ -644,8 +657,9 @@ export class ReaderController {
   }
 
   async #runLinkUndo(
-    currentId: string,
+    expectedItemId: string,
     opts: {
+      reloadTargetId?: string;
       run: (markMutated: () => void) => Promise<void>;
       successMsg: string;
       errorFallback: string;
@@ -667,7 +681,7 @@ export class ReaderController {
     } finally {
       this.linkBusy = false;
       if (mutated) {
-        await this.#reloadOrInvalidate(currentId);
+        await this.#reloadOrInvalidate(expectedItemId, opts.reloadTargetId ?? expectedItemId);
       }
     }
   }
@@ -792,6 +806,169 @@ export class ReaderController {
     }
   };
 
+  linkRebroadcast = async (
+    targetEntryId: string,
+    candidateTitle?: string,
+    hasUpdates = false,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!this.data || this.linkBusy) {
+      return { ok: false, error: 'A link update is already in progress.' };
+    }
+    const currentId = this.data.detail.id;
+    const requestedId = this.data.rebroadcast?.requested_entry_id ?? currentId;
+    const prevEditionIds = new Set<string>([
+      currentId,
+      ...(this.data.rebroadcast?.editions.map((e) => e.entry_id) ?? []),
+    ]);
+    this.linkBusy = true;
+    try {
+      const res = await endpoints.rebroadcast.linkEntries(currentId, targetEntryId, hasUpdates);
+      void audioQueue.load(true);
+      const addedEditions = (res.rebroadcast?.editions ?? []).filter(
+        (e) => !prevEditionIds.has(e.entry_id),
+      );
+      const undoIds =
+        addedEditions.length > 0 ? addedEditions.map((e) => e.entry_id) : [targetEntryId];
+      if (!(await this.#reloadOrInvalidate(currentId, requestedId))) {
+        return { ok: true };
+      }
+      const activeAfterReloadId = this.data?.detail.id ?? requestedId;
+      const label = candidateTitle?.trim();
+      const shortLabel = label && label.length > 48 ? `${label.slice(0, 47).trimEnd()}…` : label;
+      toast.show(shortLabel ? `Linked rebroadcast “${shortLabel}”` : 'Linked rebroadcast edition', {
+        onUndo: () =>
+          this.#runLinkUndo(activeAfterReloadId, {
+            reloadTargetId: requestedId,
+            run: async (markMutated) => {
+              for (const addedId of undoIds) {
+                await endpoints.rebroadcast.unlinkPair(currentId, addedId);
+                markMutated();
+              }
+              if (addedEditions.length > 1) {
+                for (let idx = 1; idx < addedEditions.length; idx += 1) {
+                  const prevEd = addedEditions[idx - 1];
+                  const nextEd = addedEditions[idx];
+                  if (prevEd && nextEd) {
+                    await endpoints.rebroadcast.linkEntries(
+                      prevEd.entry_id,
+                      nextEd.entry_id,
+                      Boolean(nextEd.has_updates),
+                    );
+                  }
+                }
+              }
+              void audioQueue.load(true);
+            },
+            successMsg: 'Unlinked rebroadcast',
+            errorFallback: 'Unable to undo rebroadcast link.',
+          }),
+      });
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof ApiError ? err.message : 'Unable to link rebroadcast edition.';
+      return { ok: false, error };
+    } finally {
+      this.linkBusy = false;
+    }
+  };
+
+  unlinkRebroadcastEntry = async (entryId?: string): Promise<void> => {
+    if (!this.data || this.linkBusy) return;
+    const currentId = this.data.detail.id;
+    const targetId = entryId ?? currentId;
+    const requestedId = this.data.rebroadcast?.requested_entry_id ?? currentId;
+    const editions = this.data.rebroadcast?.editions ?? [];
+    const targetIdx = editions.findIndex((e) => e.entry_id === targetId);
+    const restorePairs: Array<{ peerId: string; hasUpdates: boolean }> = [];
+    const targetEd = targetIdx >= 0 ? editions[targetIdx] : undefined;
+    const prevEd = targetIdx > 0 ? editions[targetIdx - 1] : undefined;
+    const nextEd = targetIdx >= 0 ? editions[targetIdx + 1] : undefined;
+    if (prevEd && targetEd) {
+      restorePairs.push({
+        peerId: prevEd.entry_id,
+        hasUpdates: Boolean(targetEd.has_updates),
+      });
+    }
+    if (nextEd) {
+      restorePairs.push({
+        peerId: nextEd.entry_id,
+        hasUpdates: Boolean(nextEd.has_updates),
+      });
+    }
+    this.linkBusy = true;
+    try {
+      await endpoints.rebroadcast.unlinkEntry(targetId);
+      void audioQueue.load(true);
+      if (!(await this.#reloadOrInvalidate(currentId, requestedId))) {
+        return;
+      }
+      const activeAfterReloadId = this.data?.detail.id ?? requestedId;
+      toast.show('Marked as not a rebroadcast', {
+        ...(restorePairs.length > 0
+          ? {
+              onUndo: () =>
+                this.#runLinkUndo(activeAfterReloadId, {
+                  reloadTargetId: requestedId,
+                  run: async (markMutated) => {
+                    for (const pair of restorePairs) {
+                      await endpoints.rebroadcast.linkEntries(
+                        targetId,
+                        pair.peerId,
+                        pair.hasUpdates,
+                      );
+                      markMutated();
+                    }
+                    void audioQueue.load(true);
+                  },
+                  successMsg: 'Restored rebroadcast link',
+                  errorFallback: 'Unable to restore rebroadcast link.',
+                }),
+            }
+          : {}),
+      });
+    } catch (err) {
+      if (!this.#readerFetch.destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to unlink rebroadcast.', {
+          isError: true,
+        });
+      }
+    } finally {
+      this.linkBusy = false;
+    }
+  };
+
+  dismissStandaloneRebroadcastCue = async (): Promise<void> => {
+    if (!this.data || this.linkBusy) return;
+    const currentId = this.data.detail.id;
+    this.linkBusy = true;
+    try {
+      await endpoints.rebroadcast.dismissCue(currentId);
+      void refresh.syncUnread();
+      if (!this.#readerFetch.destroyed && this.data?.detail.id === currentId) {
+        this.data = {
+          ...this.data,
+          standalone_rebroadcast: null,
+          detail: {
+            ...this.data.detail,
+            is_rebroadcast: false,
+            is_updated_rebroadcast: false,
+          },
+        };
+      } else {
+        refresh.invalidateData();
+      }
+      toast.show('Dismissed rebroadcast label');
+    } catch (err) {
+      if (!this.#readerFetch.destroyed) {
+        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss rebroadcast label.', {
+          isError: true,
+        });
+      }
+    } finally {
+      this.linkBusy = false;
+    }
+  };
+
   updateTags = (tags: Tag[], updatedDetail?: ItemDetail): void => {
     if (!this.data) return;
     this.data = {
@@ -835,7 +1012,11 @@ export class ReaderController {
       this.meta.audioEntryId === finishedId ||
       this.data.linked_sources.some((s) => s.entry_id === finishedId);
     if (matchesCurrentGroup) {
-      this.data = markReaderPayloadFinished(this.data);
+      this.data = markReaderPayloadFinished(this.data, this.data.detail.id);
+      return;
+    }
+    if (this.data.rebroadcast?.editions.some((ed) => ed.entry_id === finishedId)) {
+      this.data = markReaderRebroadcastEditionConsumed(this.data, finishedId);
     }
   };
 

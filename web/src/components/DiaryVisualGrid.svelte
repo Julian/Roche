@@ -141,6 +141,7 @@
             titlePlain,
             titleHtml,
             entryFeedTitles,
+            exactEdition: true,
           })}
           {@const dateLabel = formatMonthDay(log.ts)}
           {@const creatorText = log.entry.creators.join(', ')}

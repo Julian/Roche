@@ -414,8 +414,15 @@ impl ItemRepo<'_> {
 
         let dismissed_siblings =
             collect_dismissed_linked_siblings_in_conn(tx.conn(), &matched_requested).await?;
+        let reb_satisfying =
+            crate::db::RebroadcastRepo::list_satisfying_rebroadcast_ids_batch_in_tx(
+                tx.conn(),
+                &matched_requested,
+            )
+            .await?;
         let mut target_set: HashSet<String> = matched_requested.iter().cloned().collect();
         target_set.extend(dismissed_siblings);
+        target_set.extend(reb_satisfying);
         let target_ids: Vec<String> = target_set.into_iter().collect();
 
         let now = crate::util::clock::now_utc();

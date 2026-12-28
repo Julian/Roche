@@ -1,3 +1,5 @@
+@file:Suppress("StringLiteralDuplication")
+
 package com.grayvines.roche.data.local
 
 import androidx.room3.ColumnInfo
@@ -584,6 +586,75 @@ data class EntryLinkEntity(
     @ColumnInfo(name = "is_local_dirty", defaultValue = "0") val isLocalDirty: Boolean = false,
 )
 
+@Entity(
+    tableName = "rebroadcast_links",
+    primaryKeys = ["original_entry_id", "rebroadcast_entry_id"],
+    foreignKeys =
+        [
+            ForeignKey(
+                entity = EntryEntity::class,
+                parentColumns = ["id"],
+                childColumns = ["original_entry_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+            ForeignKey(
+                entity = EntryEntity::class,
+                parentColumns = ["id"],
+                childColumns = ["rebroadcast_entry_id"],
+                onDelete = ForeignKey.CASCADE,
+            ),
+        ],
+    indices =
+        [
+            Index(value = ["original_entry_id"]),
+            Index(value = ["rebroadcast_entry_id"]),
+            Index(value = ["is_local_dirty"]),
+        ],
+)
+data class RebroadcastLinkEntity(
+    @ColumnInfo(name = "original_entry_id") val originalEntryId: String,
+    @ColumnInfo(name = "rebroadcast_entry_id") val rebroadcastEntryId: String,
+    @ColumnInfo(defaultValue = "'linked'") val status: String = "linked",
+    @ColumnInfo(defaultValue = "'auto_match'") val origin: String = "auto_match",
+    val confidence: Double? = null,
+    @ColumnInfo(name = "match_tier") val matchTier: String? = null,
+    @ColumnInfo(name = "reasons_json", defaultValue = "'[]'") val reasonsJson: String = "[]",
+    @ColumnInfo(name = "has_updates", defaultValue = "0") val hasUpdates: Boolean = false,
+    @ColumnInfo(name = "update_reasons_json", defaultValue = "'[]'")
+    val updateReasonsJson: String = "[]",
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(defaultValue = "''") val hlc: String = "",
+    @ColumnInfo(name = "is_local_dirty", defaultValue = "0") val isLocalDirty: Boolean = false,
+)
+
+@Entity(
+    tableName = "rebroadcast_cues",
+    foreignKeys =
+        [
+            ForeignKey(
+                entity = EntryEntity::class,
+                parentColumns = ["id"],
+                childColumns = ["entry_id"],
+                onDelete = ForeignKey.CASCADE,
+            )
+        ],
+    indices = [Index(value = ["is_local_dirty"])],
+)
+data class RebroadcastCueEntity(
+    @PrimaryKey @ColumnInfo(name = "entry_id") val entryId: String,
+    @ColumnInfo(defaultValue = "'detected'") val status: String = "detected",
+    @ColumnInfo(name = "cues_json", defaultValue = "'[]'") val cuesJson: String = "[]",
+    @ColumnInfo(name = "has_updates", defaultValue = "0") val hasUpdates: Boolean = false,
+    @ColumnInfo(name = "update_reasons_json", defaultValue = "'[]'")
+    val updateReasonsJson: String = "[]",
+    @ColumnInfo(name = "original_air_hint") val originalAirHint: String? = null,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(defaultValue = "''") val hlc: String = "",
+    @ColumnInfo(name = "is_local_dirty", defaultValue = "0") val isLocalDirty: Boolean = false,
+)
+
 data class FeedRow(
     val id: String,
     val title: String,
@@ -658,6 +729,10 @@ data class InboxItemRow(
     val hasLinkedArticle: Boolean = false,
     val hasLinkedPaper: Boolean = false,
     val isShadowedInGlobalInbox: Boolean = false,
+    val isShadowedByNewerRebroadcast: Boolean = false,
+    val isRebroadcast: Boolean = false,
+    val isUpdatedRebroadcast: Boolean = false,
+    val rebroadcastEditionCount: Int = 0,
 )
 
 data class ItemStateRow(
@@ -821,6 +896,8 @@ data class RepositoryStampRow(
     val boardItemStatesStamp: Long = 0L,
     val feedLinksStamp: Long = 0L,
     val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+    val rebroadcastCuesStamp: Long = 0L,
 )
 
 internal fun RepositoryStampRow.toCatalogStamp(): CatalogStampRow =

@@ -78,7 +78,13 @@ export async function toggleItemQueue(
 }
 
 export async function dismissItem(
-  item: Pick<Item, 'id' | 'title'> & Partial<Pick<Item, 'linked_count' | 'has_linked_audio'>>,
+  item: Pick<Item, 'id' | 'title'> &
+    Partial<
+      Pick<
+        Item,
+        'linked_count' | 'has_linked_audio' | 'is_rebroadcast' | 'rebroadcast_edition_count'
+      >
+    >,
   callbacks: {
     titlePlain?: string;
     onRemoved?: () => void;
@@ -89,7 +95,12 @@ export async function dismissItem(
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     await endpoints.items.dismiss(item.id);
     audioQueue.pruneLocal(item.id);
-    if ((item.linked_count ?? 0) > 0 || item.has_linked_audio) {
+    if (
+      (item.linked_count ?? 0) > 0 ||
+      item.has_linked_audio ||
+      item.is_rebroadcast ||
+      (item.rebroadcast_edition_count ?? 0) > 1
+    ) {
       void audioQueue.load(true);
     }
     callbacks.onRemoved?.();
@@ -142,7 +153,12 @@ export async function finishItem(
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     const res = await endpoints.items.finish(item.id, {});
     audioQueue.pruneLocal(item.id);
-    if (item.linked_count > 0 || item.has_linked_audio) {
+    if (
+      item.linked_count > 0 ||
+      item.has_linked_audio ||
+      item.is_rebroadcast ||
+      (item.rebroadcast_edition_count ?? 0) > 1
+    ) {
       void audioQueue.load(true);
     }
     callbacks.onFinished?.();

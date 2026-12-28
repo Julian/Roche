@@ -19,6 +19,7 @@ import com.grayvines.roche.data.local.MIGRATION_22_23
 import com.grayvines.roche.data.local.MIGRATION_23_24
 import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.MIGRATION_25_26
+import com.grayvines.roche.data.local.MIGRATION_26_27
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TagRow
@@ -91,6 +92,7 @@ class FeedShowInInboxTest {
                         MIGRATION_23_24,
                         MIGRATION_24_25,
                         MIGRATION_25_26,
+                        MIGRATION_26_27,
                     )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()

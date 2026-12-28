@@ -41,6 +41,8 @@ const MAX_SYNC_COMPARISONS: usize = 25_000;
 const MAX_SYNC_BOARD_ITEM_STATES: usize = 25_000;
 const MAX_SYNC_FEED_LINKS: usize = 2_000;
 const MAX_SYNC_ENTRY_LINKS: usize = 25_000;
+const MAX_SYNC_REBROADCAST_LINKS: usize = 25_000;
+const MAX_SYNC_REBROADCAST_CUES: usize = 10_000;
 const OFFLOAD_TOMBSTONE_SANITIZE_THRESHOLD: usize = 64;
 
 struct SanitizedEntryUrls {
@@ -113,6 +115,18 @@ impl SyncService<'_> {
             self.service.spawn_background(async move {
                 let ctx = service_clone.media_ingest_context();
                 FeedIngester::ingest_items_concurrently(&ctx, &inserted_candidates).await;
+                let inserted_ids: Vec<String> =
+                    inserted_candidates.iter().map(|(id, _)| id.clone()).collect();
+                if let Ok(by_feed) =
+                    ctx.db.rebroadcast().group_podcast_entry_ids_by_feed(&inserted_ids).await
+                {
+                    for (feed_id, entry_ids) in by_feed {
+                        crate::service::auto_detect_rebroadcasts_after_feed_poll(
+                            ctx.db, &feed_id, &entry_ids,
+                        )
+                        .await;
+                    }
+                }
             });
         }
 
@@ -150,6 +164,8 @@ fn validate_peer_sync_limits(req: &PeerSyncRequest) -> Result<(), AppError> {
         ("board_item_states", req.board_item_states.len(), MAX_SYNC_BOARD_ITEM_STATES),
         ("feed_links", req.feed_links.len(), MAX_SYNC_FEED_LINKS),
         ("entry_links", req.entry_links.len(), MAX_SYNC_ENTRY_LINKS),
+        ("rebroadcast_links", req.rebroadcast_links.len(), MAX_SYNC_REBROADCAST_LINKS),
+        ("rebroadcast_cues", req.rebroadcast_cues.len(), MAX_SYNC_REBROADCAST_CUES),
     ] {
         if len > limit {
             return Err(AppError::payload_too_large(format!(
@@ -210,6 +226,11 @@ fn sanitize_peer_sync_request_entries(
             !skipped_feed_ids.contains(el.entry_a_id.trim())
                 && !skipped_feed_ids.contains(el.entry_b_id.trim())
         });
+        req.rebroadcast_links.retain(|rl| {
+            !skipped_feed_ids.contains(rl.original_entry_id.trim())
+                && !skipped_feed_ids.contains(rl.rebroadcast_entry_id.trim())
+        });
+        req.rebroadcast_cues.retain(|rc| !skipped_feed_ids.contains(rc.entry_id.trim()));
         if !orphaned_feed_items.is_empty() {
             let still_linked: HashSet<&str> =
                 req.collection_entries.iter().map(|ce| ce.entry_id.trim()).collect();
@@ -223,6 +244,11 @@ fn sanitize_peer_sync_request_entries(
                     !dropped_orphans.contains(el.entry_a_id.trim())
                         && !dropped_orphans.contains(el.entry_b_id.trim())
                 });
+                req.rebroadcast_links.retain(|rl| {
+                    !dropped_orphans.contains(rl.original_entry_id.trim())
+                        && !dropped_orphans.contains(rl.rebroadcast_entry_id.trim())
+                });
+                req.rebroadcast_cues.retain(|rc| !dropped_orphans.contains(rc.entry_id.trim()));
             }
         }
     }

@@ -28,9 +28,11 @@ struct RawRemainingCountsRow {
     board_item_states: i64,
     feed_links: i64,
     entry_links: i64,
+    rebroadcast_links: i64,
+    rebroadcast_cues: i64,
 }
 
-const REMAINING_SYNC_COUNTS_BIND_COUNT: usize = 14;
+const REMAINING_SYNC_COUNTS_BIND_COUNT: usize = 16;
 
 /// Counts remaining syncable rows above `cutoff_seq` across all 10 sync tables using pure covering
 /// `idx_*_sync_seq` index range scans on every large table.
@@ -79,7 +81,9 @@ const REMAINING_SYNC_COUNTS_SQL: &str = "
         (SELECT COUNT(*) FROM boards WHERE sync_seq > ?) AS boards,
         (SELECT COUNT(*) FROM board_item_states WHERE sync_seq > ?) AS board_item_states,
         (SELECT COUNT(*) FROM feed_links WHERE sync_seq > ?) AS feed_links,
-        (SELECT COUNT(*) FROM entry_links WHERE sync_seq > ?) AS entry_links
+        (SELECT COUNT(*) FROM entry_links WHERE sync_seq > ?) AS entry_links,
+        (SELECT COUNT(*) FROM rebroadcast_links WHERE sync_seq > ?) AS rebroadcast_links,
+        (SELECT COUNT(*) FROM rebroadcast_cues WHERE sync_seq > ?) AS rebroadcast_cues
 ";
 
 /// Pushes `ORDER BY sync_seq ASC LIMIT ?` into each `UNION ALL` arm so SQLite uses each table's
@@ -188,6 +192,24 @@ pub(in crate::db::sync) const PROBE_OUTGOING_CANDIDATES_SQL: &str = concat!(
          ORDER BY sync_seq ASC
          LIMIT ?
      )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq,
+                256 + OCTET_LENGTH(reasons_json) + OCTET_LENGTH(update_reasons_json) AS est_bytes
+         FROM rebroadcast_links
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
+     UNION ALL
+     SELECT sync_seq, est_bytes FROM (
+         SELECT sync_seq,
+                192 + OCTET_LENGTH(cues_json) + OCTET_LENGTH(update_reasons_json) AS est_bytes
+         FROM rebroadcast_cues
+         WHERE sync_seq > ?
+         ORDER BY sync_seq ASC
+         LIMIT ?
+     )
      ORDER BY sync_seq ASC
      LIMIT ?"
 );
@@ -231,6 +253,12 @@ pub(in crate::db::sync) fn bind_probe_outgoing_candidates<O>(
         .bind(effective_since)
         .bind(probe_limit)
         // entry_links
+        .bind(effective_since)
+        .bind(probe_limit)
+        // rebroadcast_links
+        .bind(effective_since)
+        .bind(probe_limit)
+        // rebroadcast_cues
         .bind(effective_since)
         .bind(probe_limit)
         // outer limit
@@ -314,6 +342,8 @@ impl SyncRepo<'_> {
             board_item_states: to_u64(row.board_item_states),
             feed_links: to_u64(row.feed_links),
             entry_links: to_u64(row.entry_links),
+            rebroadcast_links: to_u64(row.rebroadcast_links),
+            rebroadcast_cues: to_u64(row.rebroadcast_cues),
         })
     }
 
@@ -473,6 +503,8 @@ mod tests {
             "idx_board_item_states_sync_seq",
             "idx_feed_links_sync_seq",
             "idx_entry_links_sync_seq",
+            "idx_rebroadcast_links_sync_seq",
+            "idx_rebroadcast_cues_sync_seq",
         ] {
             assert!(
                 joined.contains(expected_idx),
@@ -513,6 +545,8 @@ mod tests {
             "idx_board_item_states_sync_seq",
             "idx_feed_links_sync_seq",
             "idx_entry_links_sync_seq",
+            "idx_rebroadcast_links_sync_seq",
+            "idx_rebroadcast_cues_sync_seq",
         ] {
             let covering = format!("USING COVERING INDEX {expected_idx}");
             assert!(

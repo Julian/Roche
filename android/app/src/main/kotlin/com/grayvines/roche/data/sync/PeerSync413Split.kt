@@ -38,6 +38,8 @@ internal fun has413SplittablePayload(request: PeerSyncRequestDto): Boolean =
             request.boardItemStates,
             request.feedLinks,
             request.entryLinks,
+            request.rebroadcastLinks,
+            request.rebroadcastCues,
         )
         .any { it.isNotEmpty() }
 
@@ -71,6 +73,8 @@ private enum class NonEntrySliceKind {
     BOARD_ITEM_STATES,
     FEED_LINKS,
     ENTRY_LINKS,
+    REBROADCAST_LINKS,
+    REBROADCAST_CUES,
 }
 
 private fun nonEntrySliceSize(request: PeerSyncRequestDto, kind: NonEntrySliceKind): Int =
@@ -84,6 +88,8 @@ private fun nonEntrySliceSize(request: PeerSyncRequestDto, kind: NonEntrySliceKi
         NonEntrySliceKind.BOARD_ITEM_STATES -> request.boardItemStates.size
         NonEntrySliceKind.FEED_LINKS -> request.feedLinks.size
         NonEntrySliceKind.ENTRY_LINKS -> request.entryLinks.size
+        NonEntrySliceKind.REBROADCAST_LINKS -> request.rebroadcastLinks.size
+        NonEntrySliceKind.REBROADCAST_CUES -> request.rebroadcastCues.size
     }
 
 private fun estimateNonEntrySliceKindBytes(
@@ -124,6 +130,23 @@ private fun estimateNonEntrySliceKindBytes(
         NonEntrySliceKind.FEED_LINKS -> request.feedLinks.size.toLong() * FEED_LINK_JSON_EST_BYTES
         NonEntrySliceKind.ENTRY_LINKS ->
             request.entryLinks.size.toLong() * ENTRY_LINK_JSON_EST_BYTES
+        NonEntrySliceKind.REBROADCAST_LINKS ->
+            request.rebroadcastLinks.sumOf { link ->
+                estimateRebroadcastLinkWireBytes(
+                    link.reasonsJson,
+                    link.updateReasonsJson,
+                    WIRE_ESCAPE_FACTOR.toLong(),
+                )
+            }
+        NonEntrySliceKind.REBROADCAST_CUES ->
+            request.rebroadcastCues.sumOf { cue ->
+                estimateRebroadcastCueWireBytes(
+                    cue.cuesJson,
+                    cue.updateReasonsJson,
+                    cue.originalAirHint,
+                    WIRE_ESCAPE_FACTOR.toLong(),
+                )
+            }
     }
 
 internal fun estimateNonEntrySlicesBytes(request: PeerSyncRequestDto): Int =
@@ -218,6 +241,8 @@ private fun shrinkNonEntrySlices(
         boardItemStates = shrinkListIfPlural(filteredBoardStates, ratio),
         feedLinks = shrinkListIfPlural(request.feedLinks, ratio),
         entryLinks = shrinkListIfPlural(request.entryLinks, ratio),
+        rebroadcastLinks = shrinkListIfPlural(request.rebroadcastLinks, ratio),
+        rebroadcastCues = shrinkListIfPlural(request.rebroadcastCues, ratio),
     )
 }
 
@@ -235,6 +260,8 @@ private fun dropSingleNonEntrySlice(
         NonEntrySliceKind.BOARD_ITEM_STATES -> request.copy(boardItemStates = emptyList())
         NonEntrySliceKind.FEED_LINKS -> request.copy(feedLinks = emptyList())
         NonEntrySliceKind.ENTRY_LINKS -> request.copy(entryLinks = emptyList())
+        NonEntrySliceKind.REBROADCAST_LINKS -> request.copy(rebroadcastLinks = emptyList())
+        NonEntrySliceKind.REBROADCAST_CUES -> request.copy(rebroadcastCues = emptyList())
     }
 
 private fun dropBoardsAndTheirStates(request: PeerSyncRequestDto): PeerSyncRequestDto {
@@ -259,6 +286,8 @@ private fun stripNonEntrySlicesKeepEntries(request: PeerSyncRequestDto): PeerSyn
         boardItemStates = emptyList(),
         feedLinks = emptyList(),
         entryLinks = emptyList(),
+        rebroadcastLinks = emptyList(),
+        rebroadcastCues = emptyList(),
     )
 
 private fun <T> shrinkListIfPlural(list: List<T>, ratio: Double): List<T> {
@@ -365,6 +394,11 @@ internal fun buildSubsetEntryRequest(
             request.entryLinks.filter {
                 it.entryAId !in droppedEntryIds && it.entryBId !in droppedEntryIds
             },
+        rebroadcastLinks =
+            request.rebroadcastLinks.filter {
+                it.originalEntryId !in droppedEntryIds && it.rebroadcastEntryId !in droppedEntryIds
+            },
+        rebroadcastCues = request.rebroadcastCues.filter { it.entryId !in droppedEntryIds },
     )
 }
 

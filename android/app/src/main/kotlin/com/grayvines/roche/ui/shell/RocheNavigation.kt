@@ -28,7 +28,12 @@ sealed interface RocheNavKey : NavKey {
 
     @Serializable data object Search : RocheNavKey
 
-    @Serializable data class Reader(val entryId: String) : RocheNavKey
+    @Serializable
+    data class Reader(
+        val entryId: String,
+        val exactEdition: Boolean = false,
+        val requestedEntryId: String = entryId,
+    ) : RocheNavKey
 
     @Serializable data class BoardReader(val boardId: String, val externalId: String) : RocheNavKey
 
@@ -81,6 +86,12 @@ internal val List<RocheNavKey>.isSearchOpen: Boolean
 
 internal val List<RocheNavKey>.selectedReaderEntryId: String?
     get() = filterIsInstance<RocheNavKey.Reader>().lastOrNull()?.entryId
+
+internal val List<RocheNavKey>.selectedReaderRequestedEntryId: String?
+    get() = filterIsInstance<RocheNavKey.Reader>().lastOrNull()?.requestedEntryId
+
+internal val List<RocheNavKey>.selectedReaderExactEdition: Boolean
+    get() = filterIsInstance<RocheNavKey.Reader>().lastOrNull()?.exactEdition == true
 
 internal val List<RocheNavKey>.selectedBoardReader: RocheNavKey.BoardReader?
     get() = filterIsInstance<RocheNavKey.BoardReader>().lastOrNull()
@@ -217,15 +228,53 @@ internal class RocheNavController(
         }
     }
 
-    internal fun openReader(entryId: String) {
+    internal fun openReader(
+        entryId: String,
+        exactEdition: Boolean = false,
+        requestedEntryId: String = entryId,
+    ) {
         _backStack.update { current ->
             val stripped = current.filterNot { key ->
                 key is RocheNavKey.Reader ||
                     key is RocheNavKey.BoardReader ||
                     key is RocheNavKey.FullscreenPlayer
             }
-            normalizeRocheBackStack(stripped + RocheNavKey.Reader(entryId))
+            normalizeRocheBackStack(
+                stripped + RocheNavKey.Reader(entryId, exactEdition, requestedEntryId)
+            )
         }
+    }
+
+    internal fun redirectReaderToCanonicalEdition(
+        requestedEntryId: String,
+        resolvedEntryId: String,
+    ): Boolean {
+        var redirected = false
+        _backStack.update { current ->
+            val topReader = current.filterIsInstance<RocheNavKey.Reader>().lastOrNull()
+            if (
+                topReader != null &&
+                    topReader.entryId == requestedEntryId &&
+                    !topReader.exactEdition
+            ) {
+                redirected = true
+                val updated = current.map { key ->
+                    if (key == topReader) {
+                        RocheNavKey.Reader(
+                            entryId = resolvedEntryId,
+                            exactEdition = false,
+                            requestedEntryId = topReader.requestedEntryId,
+                        )
+                    } else {
+                        key
+                    }
+                }
+                normalizeRocheBackStack(updated)
+            } else {
+                current
+            }
+        }
+        return redirected
     }
 
     internal fun closeReader() {

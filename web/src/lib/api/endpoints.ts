@@ -45,6 +45,7 @@ import type {
   EntryLogResponse,
   EntryQueueToggleOutcome,
   EntryQueueToggleRequest,
+  EntryRebroadcastResponse,
   Feed,
   FeedBackfillRequest,
   FeedBackfillResponse,
@@ -66,6 +67,7 @@ import type {
   ItemReaderQuery,
   LinkCandidatesResponse,
   LinkEntriesRequest,
+  LinkRebroadcastRequest,
   ListDetailPayload,
   ListDetailQuery,
   ListsOverviewPayload,
@@ -82,6 +84,8 @@ import type {
   RankSessionPayload,
   RankSubmitRequest,
   RankSubmitResponse,
+  RebroadcastScanRequest,
+  RebroadcastScanSummary,
   RefreshAllResponse,
   ReorderAudioQueueRequest,
   ResolveAddListEntryRequest,
@@ -215,7 +219,10 @@ export const endpoints = {
       opts?: ItemReaderQuery,
       signal?: AbortSignal,
     ): Promise<ItemReaderPayload> {
-      const qs = opts?.view ? buildQuery({ view: opts.view }) : '';
+      const qs =
+        opts?.view || opts?.edition
+          ? buildQuery({ view: opts.view, edition: opts.edition })
+          : '';
       return getJson<ItemReaderPayload>(`/api/v1/items/${enc(id)}/reader${qs}`, signal);
     },
     audioUrl(id: string): string {
@@ -295,6 +302,51 @@ export const endpoints = {
     },
     scanSimulcasts(body?: SimulcastScanRequest): Promise<SimulcastScanReport> {
       return postJson<SimulcastScanReport>('/api/v1/simulcast/scan', body);
+    },
+  },
+
+  rebroadcast: {
+    scan(body?: RebroadcastScanRequest): Promise<RebroadcastScanSummary> {
+      return postJson<RebroadcastScanSummary>('/api/v1/rebroadcast/scan', body);
+    },
+    linkEntries(
+      entryId: string,
+      targetEntryId: string,
+      hasUpdates = false,
+    ): Promise<EntryRebroadcastResponse> {
+      const body: LinkRebroadcastRequest = {
+        target_entry_id: targetEntryId,
+        has_updates: hasUpdates,
+      };
+      return api.post<EntryRebroadcastResponse>(
+        `/api/v1/entries/${enc(entryId)}/rebroadcasts`,
+        body,
+      );
+    },
+    unlinkPair(entryId: string, targetEntryId: string): Promise<EntryRebroadcastResponse> {
+      return api.delete<EntryRebroadcastResponse>(
+        `/api/v1/entries/${enc(entryId)}/rebroadcasts/${enc(targetEntryId)}`,
+      );
+    },
+    unlinkEntry(entryId: string): Promise<EntryRebroadcastResponse> {
+      return api.post<EntryRebroadcastResponse>(
+        `/api/v1/entries/${enc(entryId)}/rebroadcasts/unlink`,
+      );
+    },
+    dismissCue(entryId: string): Promise<void> {
+      return api.delete<void>(`/api/v1/entries/${enc(entryId)}/rebroadcast-cue`);
+    },
+    searchCandidates(
+      entryId: string,
+      q?: string | null,
+      limit?: number | null,
+      signal?: AbortSignal,
+    ): Promise<LinkCandidatesResponse> {
+      const qs = buildQuery({ q, limit });
+      return getJson<LinkCandidatesResponse>(
+        `/api/v1/entries/${enc(entryId)}/rebroadcast-candidates${qs}`,
+        signal,
+      );
     },
   },
 

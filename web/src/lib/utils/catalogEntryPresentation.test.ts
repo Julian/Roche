@@ -64,6 +64,19 @@ describe('resolveCatalogEntryPresentation', () => {
     expect(direct.href).toBe('/reader/ep-1?return_to=%2Fsearch%3Fq%3Dfoo');
     expect(direct.entryHref).toBe('/entries/ep-1?return_to=%2Fsearch%3Fq%3Dfoo');
 
+    // Diary exactEdition routes readerHref with edition=exact so the played edition stays open
+    const diaryExact = resolveCatalogEntryPresentation(
+      makeEntry({ id: 'ep-1', kind: 'podcast_episode' }),
+      {
+        subscribedFeedIds: subscribed,
+        readerItemIds: readers,
+        returnTo: '/diary',
+        exactEdition: true,
+      },
+    );
+    expect(diaryExact.href).toBe('/reader/ep-1?edition=exact&return_to=%2Fdiary');
+    expect(diaryExact.readerHref).toBe('/reader/ep-1?edition=exact&return_to=%2Fdiary');
+
     // Surfaces with separate Read -> badges keep primary href on /entries while preserving hasReader
     const split = resolveCatalogEntryPresentation(
       makeEntry({ id: 'art-1', kind: 'article' }),

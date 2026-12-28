@@ -26,6 +26,7 @@ import com.grayvines.roche.data.local.MIGRATION_22_23
 import com.grayvines.roche.data.local.MIGRATION_23_24
 import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.MIGRATION_25_26
+import com.grayvines.roche.data.local.MIGRATION_26_27
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
@@ -96,6 +97,7 @@ class RocheDatabaseV23AndReaderTxTest {
                         MIGRATION_23_24,
                         MIGRATION_24_25,
                         MIGRATION_25_26,
+                        MIGRATION_26_27,
                     )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
@@ -430,7 +432,9 @@ class RocheDatabaseV23AndReaderTxTest {
                     updateTriggers[stmt.getText(0)] = stmt.getText(1)
                 }
             }
-        val currentTrackedTables = ALL_TRACKED_TABLES + listOf("feed_links", "entry_links")
+        val currentTrackedTables =
+            ALL_TRACKED_TABLES +
+                listOf("feed_links", "entry_links", "rebroadcast_links", "rebroadcast_cues")
         assertEquals(currentTrackedTables.size, updateTriggers.size)
         for (table in currentTrackedTables) {
             val sql = updateTriggers["tr_rev_${table}_au"]

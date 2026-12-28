@@ -213,6 +213,7 @@ sealed interface MainAction {
     data class OpenReader(
         val entryId: String,
         val forceArticleView: Boolean = false,
+        val exactEdition: Boolean = false,
     ) : OverlayUi
 
     data object CloseReader : OverlayUi
@@ -221,11 +222,16 @@ sealed interface MainAction {
 
     data object CloseContextSheet : OverlayUi
 
-    data class OpenLinkEntrySheet(val entryId: String) : OverlayUi
+    data class OpenLinkEntrySheet(
+        val entryId: String,
+        val mode: LinkEntrySheetMode = LinkEntrySheetMode.SIMULCAST,
+    ) : OverlayUi
 
     data object CloseLinkEntrySheet : OverlayUi
 
     data class UpdateLinkEntryQuery(val query: String) : OverlayUi
+
+    data class SetLinkEntryHasUpdates(val hasUpdates: Boolean) : OverlayUi
 
     data class OpenFeedContextSheet(val feedId: String) : OverlayUi
 
@@ -436,13 +442,25 @@ sealed interface MainAction {
 
     data object ScanSimulcasts : SimulcastFeedAction
 
+    data object ScanRebroadcasts : SimulcastFeedAction
+
     data class DeleteEntry(val entryId: String) : EntryMutation
 
     data class LinkEntries(val entryId: String, val targetEntryId: String) : EntryMutation
 
+    data class LinkRebroadcastEntries(
+        val entryId: String,
+        val targetEntryId: String,
+        val hasUpdates: Boolean = false,
+    ) : EntryMutation
+
     data class UnlinkEntryPair(val entryId: String, val targetEntryId: String) : EntryMutation
 
     data class SplitEntryFromGroup(val entryId: String) : EntryMutation
+
+    data class UnlinkRebroadcastEntry(val entryId: String) : EntryMutation
+
+    data class DismissRebroadcastCue(val entryId: String) : EntryMutation
 
     data object SyncNow : SyncTriggerAction
 
@@ -872,6 +890,7 @@ internal data class TransientUiState(
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val manualRefreshingCatalogEntryIds: Set<String> = emptySet(),
     val isScanningSimulcasts: Boolean = false,
+    val isScanningRebroadcasts: Boolean = false,
     val isMutatingFeedLinks: Boolean = false,
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
@@ -883,7 +902,7 @@ internal data class TransientUiState(
     val messageSequence: Long = 0L,
 ) {
     val isFeedLinksBusy: Boolean
-        get() = isScanningSimulcasts || isMutatingFeedLinks
+        get() = isScanningSimulcasts || isScanningRebroadcasts || isMutatingFeedLinks
 
     fun effectiveInboxFilter(selectedFeedId: String?): InboxFilter =
         resolveEffectiveInboxFilter(activeFilter, scopedFeedFilter, selectedFeedId)

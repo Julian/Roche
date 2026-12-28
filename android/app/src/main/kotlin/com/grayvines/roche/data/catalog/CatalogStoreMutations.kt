@@ -18,6 +18,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
+import com.grayvines.roche.data.local.listSatisfiedRebroadcastIds
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
@@ -330,6 +331,9 @@ private suspend fun applyConsumptionLogUpdateLocked(
         )
         if (nextStatus == ConsumptionStatus.CONSUMED) {
             removeFromWantQueuesInDao(dao, existing.entryId, ctx.nowIso, ctx.nodeId)
+            for (satId in dao.listSatisfiedRebroadcastIds(existing.entryId)) {
+                removeFromWantQueuesInDao(dao, satId, ctx.nowIso, ctx.nodeId)
+            }
             dao.getEntryStateById(existing.entryId)
                 ?.takeIf { it.readAt == null }
                 ?.let { st ->

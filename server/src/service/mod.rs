@@ -8,6 +8,7 @@ mod feeds;
 mod items;
 mod link_preview;
 mod media;
+mod rebroadcast;
 pub mod rebroadcast_scan;
 mod refresh;
 mod simulcast;
@@ -55,7 +56,8 @@ pub use self::{
     link_preview::{BoardPreviewsResponse, LinkPreviewCache, LinkPreviewService},
     media::unlink_and_delete_media_rows,
     rebroadcast_scan::{
-        ProposedRebroadcastAction, RebroadcastScanOptions, RebroadcastScanReport, scan_rebroadcasts,
+        ProposedRebroadcastAction, RebroadcastScanOptions, RebroadcastScanReport,
+        RebroadcastScanSummary, auto_detect_rebroadcasts_after_feed_poll, scan_rebroadcasts,
     },
     simulcast_scan::{
         FeedLinkSuggestionView, SimulcastScanOptions, SimulcastScanReport,
@@ -84,6 +86,7 @@ use self::{
     enrich::{ArtistEnricher, EnrichService},
     items::ItemService,
     media::MediaService,
+    rebroadcast::RebroadcastService,
     simulcast::SimulcastService,
     sync::SyncService,
 };
@@ -239,6 +242,7 @@ pub struct RocheService {
     download_semaphore: Arc<Semaphore>,
     poll_semaphore: Arc<Semaphore>,
     simulcast_scan_semaphore: Arc<Semaphore>,
+    rebroadcast_scan_semaphore: Arc<Semaphore>,
     antennapod_import_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
@@ -271,6 +275,7 @@ impl RocheService {
             download_semaphore,
             poll_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_POLLS)),
             simulcast_scan_semaphore: Arc::new(Semaphore::new(1)),
+            rebroadcast_scan_semaphore: Arc::new(Semaphore::new(1)),
             antennapod_import_semaphore: Arc::new(Semaphore::new(1)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
@@ -455,6 +460,11 @@ impl RocheService {
     #[must_use]
     pub const fn simulcast(&self) -> SimulcastService<'_> {
         SimulcastService { service: self }
+    }
+
+    #[must_use]
+    pub const fn rebroadcast(&self) -> RebroadcastService<'_> {
+        RebroadcastService { service: self }
     }
 
     #[must_use]

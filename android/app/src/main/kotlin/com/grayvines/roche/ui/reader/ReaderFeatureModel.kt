@@ -51,6 +51,27 @@ internal class ReaderFeatureModel(
         }
     }
 
+    fun redirectReader(fromEntryId: String, toEntryId: String) {
+        _state.update { current ->
+            current.copy(
+                selectedReaderEntryId = toEntryId,
+                readerContent = current.readerContent?.takeIf { it.itemId == toEntryId },
+                hydratingEntryIds = current.hydratingEntryIds - fromEntryId + toEntryId,
+                sessionAutoFinishedEntryId = null,
+            )
+        }
+    }
+
+    fun clearHydrating(entryId: String) {
+        _state.update { current ->
+            if (entryId in current.hydratingEntryIds) {
+                current.copy(hydratingEntryIds = current.hydratingEntryIds - entryId)
+            } else {
+                current
+            }
+        }
+    }
+
     fun closeReader() {
         _state.update { current ->
             if (

@@ -26,7 +26,10 @@ internal fun countOutgoingRequestEntities(request: PeerSyncRequestDto): Map<Sync
         membershipsCount =
             safeAddInt(
                 safeAddInt(request.collectionEntries.size, request.collectionGenerators.size),
-                safeAddInt(request.feedLinks.size, request.entryLinks.size),
+                safeAddInt(
+                    safeAddInt(request.feedLinks.size, request.entryLinks.size),
+                    safeAddInt(request.rebroadcastLinks.size, request.rebroadcastCues.size),
+                ),
             ),
         diaryCount = request.consumptionLog.size,
         rankingsCount = request.comparisons.size,
@@ -42,7 +45,10 @@ internal fun countIncomingResponseEntities(
         membershipsCount =
             safeAddInt(
                 safeAddInt(response.collectionEntries.size, response.collectionGenerators.size),
-                safeAddInt(response.feedLinks.size, response.entryLinks.size),
+                safeAddInt(
+                    safeAddInt(response.feedLinks.size, response.entryLinks.size),
+                    safeAddInt(response.rebroadcastLinks.size, response.rebroadcastCues.size),
+                ),
             ),
         diaryCount = response.consumptionLog.size,
         rankingsCount = response.comparisons.size,
@@ -58,7 +64,10 @@ internal fun mapRemainingCounts(counts: SyncEntityCountsDto): Map<SyncEntityKind
     result[SyncEntityKind.MEMBERSHIPS] =
         safeAddInt(
             safeSumLongCounts(counts.collectionEntries, counts.collectionGenerators),
-            safeSumLongCounts(counts.feedLinks, counts.entryLinks),
+            safeAddInt(
+                safeSumLongCounts(counts.feedLinks, counts.entryLinks),
+                safeSumLongCounts(counts.rebroadcastLinks, counts.rebroadcastCues),
+            ),
         )
     result[SyncEntityKind.DIARY] = clampLongToInt(counts.consumptionLog)
     result[SyncEntityKind.RANKINGS] = clampLongToInt(counts.comparisons)
@@ -77,7 +86,9 @@ internal fun hasOutgoingSyncPayload(request: PeerSyncRequestDto): Boolean =
         request.boards.isNotEmpty() ||
         request.boardItemStates.isNotEmpty() ||
         request.feedLinks.isNotEmpty() ||
-        request.entryLinks.isNotEmpty()
+        request.entryLinks.isNotEmpty() ||
+        request.rebroadcastLinks.isNotEmpty() ||
+        request.rebroadcastCues.isNotEmpty()
 
 internal fun hasIncomingSyncRecords(response: PeerSyncResponseDto): Boolean =
     response.entries.isNotEmpty() ||
@@ -89,7 +100,9 @@ internal fun hasIncomingSyncRecords(response: PeerSyncResponseDto): Boolean =
         response.boards.isNotEmpty() ||
         response.boardItemStates.isNotEmpty() ||
         response.feedLinks.isNotEmpty() ||
-        response.entryLinks.isNotEmpty()
+        response.entryLinks.isNotEmpty() ||
+        response.rebroadcastLinks.isNotEmpty() ||
+        response.rebroadcastCues.isNotEmpty()
 
 internal class SyncProgressTracker(
     private val onUpdate: (SyncProgressState) -> Unit,

@@ -10,6 +10,7 @@ mod http_media;
 mod items;
 mod media;
 mod previews;
+mod rebroadcast;
 mod simulcast;
 mod sync;
 mod tags;
@@ -224,6 +225,7 @@ impl ApiRoutes {
                 .route("/api/v1/feeds/{id}/backfill", post(feeds::feeds_backfill))
                 .route("/api/v1/boards/{id}/refresh", post(boards::boards_refresh))
                 .route("/api/v1/simulcast/scan", post(simulcast::simulcast_scan_post))
+                .route("/api/v1/rebroadcast/scan", post(rebroadcast::rebroadcast_scan_post))
                 // Exports & sync snapshots
                 .route("/api/v1/export/feeds", get(feeds::export_feeds_opml))
                 .route(
@@ -282,6 +284,27 @@ impl ApiRoutes {
             .route(
                 "/api/v1/entries/{id}/link-candidates",
                 get(simulcast::entry_link_candidates_get),
+            )
+            // Same-Feed Rebroadcast Edition Links & Standalone Cues
+            .route(
+                "/api/v1/entries/{id}/rebroadcasts",
+                post(rebroadcast::entry_rebroadcasts_create),
+            )
+            .route(
+                "/api/v1/entries/{id}/rebroadcasts/unlink",
+                post(rebroadcast::entry_rebroadcasts_unlink_post),
+            )
+            .route(
+                "/api/v1/entries/{id}/rebroadcasts/{target_id}",
+                delete(rebroadcast::entry_rebroadcasts_delete),
+            )
+            .route(
+                "/api/v1/entries/{id}/rebroadcast-cue",
+                delete(rebroadcast::entry_rebroadcast_cue_delete),
+            )
+            .route(
+                "/api/v1/entries/{id}/rebroadcast-candidates",
+                get(rebroadcast::entry_rebroadcast_candidates_get),
             )
             // Items
             .route("/api/v1/items/inbox", get(views::inbox_page_get))

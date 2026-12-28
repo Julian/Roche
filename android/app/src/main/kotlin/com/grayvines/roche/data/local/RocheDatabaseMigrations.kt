@@ -12,6 +12,7 @@ private const val SCHEMA_VERSION_23 = 23
 private const val SCHEMA_VERSION_24 = 24
 private const val SCHEMA_VERSION_25 = 25
 private const val SCHEMA_VERSION_26 = 26
+private const val SCHEMA_VERSION_27 = 27
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -109,6 +110,78 @@ internal val MIGRATION_25_26: Migration =
             reinstallSchemaTriggers(connection)
         }
     }
+
+internal val MIGRATION_26_27: Migration =
+    object : Migration(SCHEMA_VERSION_26, SCHEMA_VERSION_27) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            createRebroadcastTablesV27(connection)
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal fun createRebroadcastTablesV27(connection: SQLiteConnection) {
+    createRebroadcastLinksTableV27(connection)
+    createRebroadcastCuesTableV27(connection)
+}
+
+private fun createRebroadcastLinksTableV27(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `rebroadcast_links` (" +
+            "`original_entry_id` TEXT NOT NULL, " +
+            "`rebroadcast_entry_id` TEXT NOT NULL, " +
+            "`status` TEXT NOT NULL DEFAULT 'linked', " +
+            "`origin` TEXT NOT NULL DEFAULT 'auto_match', " +
+            "`confidence` REAL, " +
+            "`match_tier` TEXT, " +
+            "`reasons_json` TEXT NOT NULL DEFAULT '[]', " +
+            "`has_updates` INTEGER NOT NULL DEFAULT 0, " +
+            "`update_reasons_json` TEXT NOT NULL DEFAULT '[]', " +
+            "`created_at` TEXT NOT NULL, " +
+            "`updated_at` TEXT NOT NULL, " +
+            "`hlc` TEXT NOT NULL DEFAULT '', " +
+            "`is_local_dirty` INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY(`original_entry_id`, `rebroadcast_entry_id`), " +
+            "FOREIGN KEY(`original_entry_id`) REFERENCES `entries`(`id`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE , " +
+            "FOREIGN KEY(`rebroadcast_entry_id`) REFERENCES `entries`(`id`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE )"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_rebroadcast_links_original_entry_id` " +
+            "ON `rebroadcast_links` (`original_entry_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_rebroadcast_links_rebroadcast_entry_id` " +
+            "ON `rebroadcast_links` (`rebroadcast_entry_id`)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_rebroadcast_links_is_local_dirty` " +
+            "ON `rebroadcast_links` (`is_local_dirty`)"
+    )
+}
+
+private fun createRebroadcastCuesTableV27(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `rebroadcast_cues` (" +
+            "`entry_id` TEXT NOT NULL, " +
+            "`status` TEXT NOT NULL DEFAULT 'detected', " +
+            "`cues_json` TEXT NOT NULL DEFAULT '[]', " +
+            "`has_updates` INTEGER NOT NULL DEFAULT 0, " +
+            "`update_reasons_json` TEXT NOT NULL DEFAULT '[]', " +
+            "`original_air_hint` TEXT, " +
+            "`created_at` TEXT NOT NULL, " +
+            "`updated_at` TEXT NOT NULL, " +
+            "`hlc` TEXT NOT NULL DEFAULT '', " +
+            "`is_local_dirty` INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY(`entry_id`), " +
+            "FOREIGN KEY(`entry_id`) REFERENCES `entries`(`id`) " +
+            "ON UPDATE NO ACTION ON DELETE CASCADE )"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS `index_rebroadcast_cues_is_local_dirty` " +
+            "ON `rebroadcast_cues` (`is_local_dirty`)"
+    )
+}
 
 internal fun createSimulcastLinkTablesV26(connection: SQLiteConnection) {
     createFeedLinksTableV26(connection)

@@ -309,7 +309,8 @@ internal class MainSyncFeedDelegate(
     ) {
         val dismissedItemIds = snapshots.mapTo(LinkedHashSet()) { it.itemId }
         val linkedSiblingIds =
-            host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds)
+            host.repository.simulcast.getDirectLiveLinkedSiblingIdsForEntries(dismissedItemIds) +
+                host.repository.rebroadcast.getSatisfiedRebroadcastIdsForEntries(dismissedItemIds)
         val allDismissed = dismissedItemIds + linkedSiblingIds
         patchEntryCachesForIds(host, allDismissed) { entry ->
             if (entry.isNew) {

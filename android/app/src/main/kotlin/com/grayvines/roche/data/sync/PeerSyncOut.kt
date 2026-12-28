@@ -14,6 +14,8 @@ import com.grayvines.roche.data.local.EntryLinkEntity
 import com.grayvines.roche.data.local.EntryStateEntity
 import com.grayvines.roche.data.local.FeedLinkEntity
 import com.grayvines.roche.data.local.FeedSourceEntity
+import com.grayvines.roche.data.local.RebroadcastCueEntity
+import com.grayvines.roche.data.local.RebroadcastLinkEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.remote.NetworkTier
@@ -74,6 +76,8 @@ internal data class TrackedOutgoingSyncBatch(
     val sentBoardItemStateHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val sentFeedLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val sentEntryLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val sentRebroadcastLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val sentRebroadcastCueHlcById: Map<String, String> = emptyMap(),
     val byteOverflowEntryIds: Set<String> = emptySet(),
     val countOverflowEntryIds: Set<String> = emptySet(),
     val quarantineDeferredEntryIds: Set<String> = emptySet(),
@@ -118,6 +122,8 @@ internal data class OutgoingGraphSnapshot(
     val boardItemStates: List<BoardItemStateEntity> = emptyList(),
     val feedLinks: List<FeedLinkEntity> = emptyList(),
     val entryLinks: List<EntryLinkEntity> = emptyList(),
+    val rebroadcastLinks: List<RebroadcastLinkEntity> = emptyList(),
+    val rebroadcastCues: List<RebroadcastCueEntity> = emptyList(),
     val unloadedInitialOverflow: UnloadedInitialOverflow = UnloadedInitialOverflow(),
     val hasTruncatedDirtyPages: Boolean = false,
     val clientHlc: String?,
@@ -132,6 +138,8 @@ internal data class PreparedOutgoingSlices(
     val sentTombstones: List<TombstoneEntity>,
     val sentFeedLinks: List<FeedLinkEntity> = emptyList(),
     val sentEntryLinks: List<EntryLinkEntity> = emptyList(),
+    val sentRebroadcastLinks: List<RebroadcastLinkEntity> = emptyList(),
+    val sentRebroadcastCues: List<RebroadcastCueEntity> = emptyList(),
     val eligibleEntries: List<EntryEntity>,
     val intentionallySkippedEntryIds: Set<String>,
     val skippedLocalOnly: SkippedLocalOnlyDirtyRows,
@@ -145,6 +153,8 @@ private data class FilteredOutgoingSlices(
     val comparisons: List<ComparisonEntity>,
     val feedLinks: List<FeedLinkEntity> = emptyList(),
     val entryLinks: List<EntryLinkEntity> = emptyList(),
+    val rebroadcastLinks: List<RebroadcastLinkEntity> = emptyList(),
+    val rebroadcastCues: List<RebroadcastCueEntity> = emptyList(),
     val deferredByOverflow: DeferredOverflowRows,
 )
 
@@ -394,18 +404,52 @@ private fun estimateFixedNonEntrySliceBytes(
         slices.sentEntryLinks.count {
             it.entryAId !in eligibleEntryIds && it.entryBId !in eligibleEntryIds
         }
+    val fixedRebroadcastBytes = estimateFixedRebroadcastBytes(slices, eligibleEntryIds)
     var total =
         fixedMemberships.toLong() * MEMBERSHIP_JSON_EST_BYTES +
             fixedGenerators.toLong() * GENERATOR_JSON_EST_BYTES +
             syncableBoardStates.toLong() * BOARD_ITEM_STATE_JSON_EST_BYTES +
             fixedFeedLinks.toLong() * FEED_LINK_JSON_EST_BYTES +
-            fixedEntryLinks.toLong() * ENTRY_LINK_JSON_EST_BYTES
+            fixedEntryLinks.toLong() * ENTRY_LINK_JSON_EST_BYTES +
+            fixedRebroadcastBytes
     total += estimateFixedLogsAndComparisonsBytes(slices, eligibleEntryIds, caches)
     for (tomb in slices.sentTombstones) {
         total +=
             TOMBSTONE_JSON_BASE_BYTES + tomb.naturalKey.length.toLong() * UTF8_JSON_ESCAPE_FACTOR
     }
     return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+
+private fun estimateFixedRebroadcastBytes(
+    slices: PreparedOutgoingSlices,
+    eligibleEntryIds: Set<String>,
+): Long {
+    val escape = UTF8_JSON_ESCAPE_FACTOR.toLong()
+    val linkBytes =
+        slices.sentRebroadcastLinks.sumOf { link ->
+            if (
+                link.originalEntryId !in eligibleEntryIds &&
+                    link.rebroadcastEntryId !in eligibleEntryIds
+            ) {
+                estimateRebroadcastLinkWireBytes(link.reasonsJson, link.updateReasonsJson, escape)
+            } else {
+                0L
+            }
+        }
+    val cueBytes =
+        slices.sentRebroadcastCues.sumOf { cue ->
+            if (cue.entryId !in eligibleEntryIds) {
+                estimateRebroadcastCueWireBytes(
+                    cue.cuesJson,
+                    cue.updateReasonsJson,
+                    cue.originalAirHint,
+                    escape,
+                )
+            } else {
+                0L
+            }
+        }
+    return linkBytes + cueBytes
 }
 
 private fun estimateFixedLogsAndComparisonsBytes(
@@ -511,15 +555,7 @@ private fun filterNonOverflowSlices(
     caches: OutgoingBatchCaches,
 ): FilteredOutgoingSlices {
     if (nonQuarantineOverflowIds.isEmpty() && quarantineOverflowIds.isEmpty()) {
-        return FilteredOutgoingSlices(
-            memberships = slices.sentMemberships,
-            generators = slices.sentGenerators,
-            logs = slices.sentLogs,
-            comparisons = slices.sentComparisons,
-            feedLinks = slices.sentFeedLinks,
-            entryLinks = slices.sentEntryLinks,
-            deferredByOverflow = DeferredOverflowRows(),
-        )
+        return passThroughNonOverflowSlices(slices)
     }
     val (keptMemberships, deferredMemKeys) =
         filterMembershipsByOverflow(
@@ -542,31 +578,81 @@ private fun filterNonOverflowSlices(
             quarantineOverflowIds,
             caches,
         )
-    val filteredSimulcast =
+    val sim =
         filterSimulcastLinksByOverflow(
-            feedLinks = slices.sentFeedLinks,
-            entryLinks = slices.sentEntryLinks,
-            nonQuarantineOverflowIds = nonQuarantineOverflowIds,
-            quarantineOverflowIds = quarantineOverflowIds,
+            slices.sentFeedLinks,
+            slices.sentEntryLinks,
+            nonQuarantineOverflowIds,
+            quarantineOverflowIds,
         )
-    return FilteredOutgoingSlices(
+    val reb =
+        filterRebroadcastsByOverflow(
+            slices.sentRebroadcastLinks,
+            slices.sentRebroadcastCues,
+            nonQuarantineOverflowIds,
+            quarantineOverflowIds,
+        )
+    return buildFilteredOutgoingSlices(
+        keptMemberships,
+        keptGenerators,
+        keptLogs,
+        keptComps,
+        sim,
+        reb,
+        deferredMemKeys,
+        deferredGenIds,
+        deferredLogIds,
+        deferredCompIds,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun buildFilteredOutgoingSlices(
+    keptMemberships: List<CollectionEntryEntity>,
+    keptGenerators: List<CollectionGeneratorEntity>,
+    keptLogs: List<ConsumptionLogEntity>,
+    keptComps: List<ComparisonEntity>,
+    sim: FilteredSimulcastLinks,
+    reb: FilteredRebroadcastSlices,
+    deferredMemKeys: Set<Pair<String, String>>,
+    deferredGenIds: Set<String>,
+    deferredLogIds: Set<String>,
+    deferredCompIds: Set<String>,
+): FilteredOutgoingSlices =
+    FilteredOutgoingSlices(
         memberships = keptMemberships,
         generators = keptGenerators,
         logs = keptLogs,
         comparisons = keptComps,
-        feedLinks = filteredSimulcast.feedLinks,
-        entryLinks = filteredSimulcast.entryLinks,
+        feedLinks = sim.feedLinks,
+        entryLinks = sim.entryLinks,
+        rebroadcastLinks = reb.rebroadcastLinks,
+        rebroadcastCues = reb.rebroadcastCues,
         deferredByOverflow =
             DeferredOverflowRows(
                 membershipKeys = deferredMemKeys,
                 generatorIds = deferredGenIds,
                 logIds = deferredLogIds,
                 comparisonIds = deferredCompIds,
-                feedLinkKeys = filteredSimulcast.deferredFeedLinkKeys,
-                entryLinkKeys = filteredSimulcast.deferredEntryLinkKeys,
+                feedLinkKeys = sim.deferredFeedLinkKeys,
+                entryLinkKeys = sim.deferredEntryLinkKeys,
+                rebroadcastLinkKeys = reb.deferredRebroadcastLinkKeys,
+                rebroadcastCueIds = reb.deferredRebroadcastCueIds,
             ),
     )
-}
+
+private fun passThroughNonOverflowSlices(slices: PreparedOutgoingSlices): FilteredOutgoingSlices =
+    FilteredOutgoingSlices(
+        memberships = slices.sentMemberships,
+        generators = slices.sentGenerators,
+        logs = slices.sentLogs,
+        comparisons = slices.sentComparisons,
+        feedLinks = slices.sentFeedLinks,
+        entryLinks = slices.sentEntryLinks,
+        rebroadcastLinks = slices.sentRebroadcastLinks,
+        rebroadcastCues = slices.sentRebroadcastCues,
+        deferredByOverflow = DeferredOverflowRows(),
+    )
 
 private fun filterMembershipsByOverflow(
     memberships: List<CollectionEntryEntity>,
@@ -709,6 +795,12 @@ private fun assembleTrackedBatch(
             filtered.entryLinks
                 .filter { it.isLocalDirty }
                 .associate { Pair(it.entryAId, it.entryBId) to it.hlc },
+        sentRebroadcastLinkHlcByKey =
+            filtered.rebroadcastLinks
+                .filter { it.isLocalDirty }
+                .associate { Pair(it.originalEntryId, it.rebroadcastEntryId) to it.hlc },
+        sentRebroadcastCueHlcById =
+            filtered.rebroadcastCues.filter { it.isLocalDirty }.associate { it.entryId to it.hlc },
         byteOverflowEntryIds = part.byteOverflowIds,
         countOverflowEntryIds = allCountOverflowIds,
         quarantineDeferredEntryIds = part.quarantineDeferredIds,
@@ -774,6 +866,8 @@ private fun buildPeerSyncRequestDto(
         boardItemStates = boardSlice.wireBoardItemStates,
         feedLinks = toWireFeedLinkDtos(filtered.feedLinks),
         entryLinks = toWireEntryLinkDtos(filtered.entryLinks),
+        rebroadcastLinks = toWireRebroadcastLinkDtos(filtered.rebroadcastLinks),
+        rebroadcastCues = toWireRebroadcastCueDtos(filtered.rebroadcastCues),
         omitUnchangedEcho = sinceSeq > 0L && !config.isResetRetry,
     )
 }
@@ -840,5 +934,13 @@ private fun mergeDeferredOverflowRows(
             slices.deferredFromCaps.entryLinkKeys +
                 filtered.deferredByOverflow.entryLinkKeys +
                 snap.unloadedInitialOverflow.entryLinkKeys,
+        rebroadcastLinkKeys =
+            slices.deferredFromCaps.rebroadcastLinkKeys +
+                filtered.deferredByOverflow.rebroadcastLinkKeys +
+                snap.unloadedInitialOverflow.rebroadcastLinkKeys,
+        rebroadcastCueIds =
+            slices.deferredFromCaps.rebroadcastCueIds +
+                filtered.deferredByOverflow.rebroadcastCueIds +
+                snap.unloadedInitialOverflow.rebroadcastCueIds,
         hasTruncatedDirtyPages = snap.hasTruncatedDirtyPages,
     )

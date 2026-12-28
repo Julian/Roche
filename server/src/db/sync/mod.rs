@@ -21,7 +21,8 @@ pub use models::{
     MAX_REPAIR_GENERATORS, MAX_REPAIR_PAIRS, SyncBoardItemStateRecord, SyncCollectionEntryRecord,
     SyncCollectionGeneratorRecord, SyncCollectionSpec, SyncComparisonRecord,
     SyncConsumptionLogRecord, SyncEntryContent, SyncEntryLinkRecord, SyncEntryState,
-    SyncFeedLinkRecord, SyncMembershipRepairPair, SyncResetReason,
+    SyncFeedLinkRecord, SyncMembershipRepairPair, SyncRebroadcastCueRecord,
+    SyncRebroadcastLinkRecord, SyncResetReason,
 };
 pub use models::{
     PeerSyncRequest, PeerSyncResponse, PreparedSyncBoard, PreparedSyncBoardItem, PreparedSyncEntry,

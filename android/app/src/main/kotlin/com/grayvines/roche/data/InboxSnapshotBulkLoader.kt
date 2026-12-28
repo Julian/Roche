@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.data.local.EntryRebroadcastProjectionRow
 import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
@@ -62,6 +63,7 @@ internal class BulkPreviewLookups(
     val consumedIds: Set<String>,
     val hackerNewsByEntryId: Map<String, String>,
     val simulcastByEntryId: Map<String, EntrySimulcastProjectionRow> = emptyMap(),
+    val rebroadcastByEntryId: Map<String, EntryRebroadcastProjectionRow> = emptyMap(),
 )
 
 internal fun buildFeedMembershipIndexFromLinks(
@@ -213,7 +215,13 @@ internal fun assemblePreviewRow(
 ): InboxItemRow {
     val feedMeta = resolvePreviewFeedMeta(raw, lookups.feedIndex)
     val simulcast = lookups.simulcastByEntryId[raw.id]
-    val status = resolvePreviewStatus(raw, lookups.wantIds, simulcast?.hasLinkedDismissed == true)
+    val rebroadcast = lookups.rebroadcastByEntryId[raw.id]
+    val isDismissedByLink =
+        simulcast?.hasLinkedDismissed == true || rebroadcast?.isDismissedByRebroadcast == true
+    val isFinished =
+        raw.id in lookups.consumedIds ||
+            simulcast?.hasLinkedConsumed == true ||
+            rebroadcast?.isConsumedByRebroadcast == true
     return InboxItemRow(
         id = raw.id,
         feedId = feedMeta.feedId,
@@ -225,12 +233,12 @@ internal fun assemblePreviewRow(
         contentText = raw.contentText,
         contentHtml = raw.contentHtml,
         contentType = CANONICAL_CONTENT_TYPES[raw.contentType] ?: raw.contentType,
-        status = status,
+        status = resolvePreviewStatus(raw, lookups.wantIds, isDismissedByLink),
         isFavorite = raw.id in lookups.starredIds,
         isCachedOffline = raw.isCachedOffline,
         publishedAt = raw.publishedAt,
         createdAt = raw.createdAt,
-        readProgress = raw.readProgress,
+        readProgress = resolveEffectivePreviewProgress(raw.readProgress, rebroadcast),
         thumbnailMediaId = raw.thumbnailMediaId,
         duration = raw.duration,
         readAt = raw.readAt,
@@ -241,7 +249,7 @@ internal fun assemblePreviewRow(
         videoUrl = raw.videoUrl,
         inboxState = CANONICAL_INBOX_STATES[raw.inboxState] ?: raw.inboxState,
         entryKind = CANONICAL_ENTRY_KINDS[raw.entryKind] ?: raw.entryKind,
-        isFinished = raw.id in lookups.consumedIds || simulcast?.hasLinkedConsumed == true,
+        isFinished = isFinished,
         metadataJson =
             if (raw.metadataJson == EMPTY_METADATA_JSON) EMPTY_METADATA_JSON else raw.metadataJson,
         hackerNewsId = lookups.hackerNewsByEntryId[raw.id],
@@ -256,8 +264,22 @@ internal fun assemblePreviewRow(
         hasLinkedArticle = simulcast?.hasLinkedArticle == true,
         hasLinkedPaper = simulcast?.hasLinkedPaper == true,
         isShadowedInGlobalInbox = simulcast?.isShadowedInGlobalInbox == true,
+        isShadowedByNewerRebroadcast = rebroadcast?.isShadowedByNewerRebroadcast == true,
+        isRebroadcast = rebroadcast?.isRebroadcast == true,
+        isUpdatedRebroadcast = rebroadcast?.isUpdatedRebroadcast == true,
+        rebroadcastEditionCount = rebroadcast?.rebroadcastEditionCount ?: 0,
     )
 }
+
+private fun resolveEffectivePreviewProgress(
+    rawProgress: Double,
+    rebroadcast: com.grayvines.roche.data.local.EntryRebroadcastProjectionRow?,
+): Double =
+    if (rawProgress >= 1.0) {
+        rawProgress
+    } else {
+        rebroadcast?.carryOverProgress ?: rawProgress
+    }
 
 private fun internAuthor(raw: String?, pool: HashMap<String, String>): String? {
     if (raw == null) return null

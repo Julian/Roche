@@ -8,6 +8,7 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
+import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
 
@@ -64,11 +65,11 @@ internal suspend fun loadOfflineDomainDataFromDao(
 internal suspend fun loadReaderDomainDataFromDao(
     dao: RocheDao,
     recentEntries: RecentEntryCache,
-    targetEntryIds: Set<String>,
+    targetSpec: ReaderTargetSpec,
     selectedFeedId: String?,
 ): ReaderDomainData = dao.executeInReadTransaction {
     val audioQueueIds = dao.getAudioQueueEntryIds()
-    val allIds = (targetEntryIds + audioQueueIds).distinct()
+    val allIds = (targetSpec.targetIds + audioQueueIds).distinct()
     val hydrated =
         hydratePreviewEntriesByIds(
             dao = dao,
@@ -78,21 +79,28 @@ internal suspend fun loadReaderDomainDataFromDao(
         )
     val byId = hydrated.associateByTo(HashMap(hydrated.size)) { it.id }
     val simulcastBundles = HashMap<String, ReaderSimulcastBundle>()
-    for (targetId in targetEntryIds) {
-        val base = byId[targetId] ?: continue
-        val liveDiscussions = findLiveBoardDiscussions(dao, base.id, base.url)
-        val enriched =
-            if (liveDiscussions.isNotEmpty()) {
-                base.copy(discussions = mergeDiscussionLinkLists(liveDiscussions, base.discussions))
-            } else {
-                base
-            }
-        byId[targetId] = enriched
-        loadReaderSimulcastBundleFromDao(dao, targetId, enriched)?.let { bundle ->
-            simulcastBundles[targetId] = bundle
-            bundle.audioEntry?.let { byId.putIfAbsent(it.id, it) }
-            bundle.videoEntry?.let { byId.putIfAbsent(it.id, it) }
+    val rebroadcastBundles = HashMap<String, ReaderRebroadcastBundle>()
+    val resolvedReaderId =
+        targetSpec.readerEntryId?.let { readerId ->
+            hydrateActiveReaderTarget(
+                dao = dao,
+                readerId = readerId,
+                requestedId = targetSpec.readerRequestedEntryId ?: readerId,
+                exactEdition = targetSpec.exactEdition,
+                byId = byId,
+                simulcastBundles = simulcastBundles,
+                rebroadcastBundles = rebroadcastBundles,
+            )
         }
+    val playerId = targetSpec.playerEntryId
+    if (playerId != null && playerId != targetSpec.readerEntryId && playerId != resolvedReaderId) {
+        hydrateBackgroundPlayerTarget(
+            dao = dao,
+            playerId = playerId,
+            byId = byId,
+            simulcastBundles = simulcastBundles,
+            rebroadcastBundles = rebroadcastBundles,
+        )
     }
     val referencedFeedIds =
         (byId.values.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
@@ -112,7 +120,121 @@ internal suspend fun loadReaderDomainDataFromDao(
         queueEntries = queueEntries,
         selectedFeedTitle = selectedFeedId?.let { id -> feeds.firstOrNull { it.id == id }?.title },
         simulcastBundlesByEntryId = simulcastBundles,
+        rebroadcastBundlesByEntryId = rebroadcastBundles,
     )
+}
+
+@Suppress("LongParameterList")
+private suspend fun hydrateActiveReaderTarget(
+    dao: RocheDao,
+    readerId: String,
+    requestedId: String,
+    exactEdition: Boolean,
+    byId: HashMap<String, com.grayvines.roche.model.InboxEntry>,
+    simulcastBundles: HashMap<String, ReaderSimulcastBundle>,
+    rebroadcastBundles: HashMap<String, ReaderRebroadcastBundle>,
+): String? {
+    val base = byId[readerId] ?: return null
+    val enriched = attachLiveBoardDiscussions(dao, base)
+    byId[readerId] = enriched
+    val rawProjectedReb =
+        loadReaderRebroadcastBundleFromDao(
+            dao = dao,
+            requestedEntryId = requestedId,
+            exactEdition = exactEdition,
+            openedEntryOverride = enriched,
+            openedEntryId = readerId,
+            applyFallbackProse = false,
+        )
+    val preProseEntry =
+        if (rawProjectedReb != null) {
+            if (rawProjectedReb.resolvedEntry.id != readerId) {
+                attachLiveBoardDiscussions(dao, rawProjectedReb.resolvedEntry)
+            } else {
+                rawProjectedReb.resolvedEntry
+            }
+        } else {
+            enriched
+        }
+    val simulcastBundle = loadReaderSimulcastBundleFromDao(dao, preProseEntry.id, preProseEntry)
+    val finalProjectedReb = rawProjectedReb?.let { proj ->
+        val withDiscussions = proj.copy(resolvedEntry = preProseEntry)
+        if (simulcastBundle?.richerProseHtml == null) {
+            applyRebroadcastFallbackProse(withDiscussions)
+        } else {
+            withDiscussions
+        }
+    }
+    val effectiveEntry = finalProjectedReb?.resolvedEntry ?: preProseEntry
+    byId[effectiveEntry.id] = effectiveEntry
+    if (finalProjectedReb != null) {
+        rebroadcastBundles[readerId] = finalProjectedReb.bundle
+        rebroadcastBundles[effectiveEntry.id] = finalProjectedReb.bundle
+        if (requestedId != readerId && requestedId != effectiveEntry.id) {
+            rebroadcastBundles[requestedId] = finalProjectedReb.bundle
+        }
+    }
+    if (simulcastBundle != null) {
+        simulcastBundles[effectiveEntry.id] = simulcastBundle
+        if (effectiveEntry.id != readerId) {
+            simulcastBundles[readerId] = simulcastBundle
+        }
+        simulcastBundle.audioEntry?.let { byId.putIfAbsent(it.id, it) }
+        simulcastBundle.videoEntry?.let { byId.putIfAbsent(it.id, it) }
+    }
+    return effectiveEntry.id
+}
+
+private suspend fun hydrateBackgroundPlayerTarget(
+    dao: RocheDao,
+    playerId: String,
+    byId: HashMap<String, com.grayvines.roche.model.InboxEntry>,
+    simulcastBundles: HashMap<String, ReaderSimulcastBundle>,
+    rebroadcastBundles: HashMap<String, ReaderRebroadcastBundle>,
+) {
+    val base = byId[playerId] ?: return
+    val enriched = attachLiveBoardDiscussions(dao, base)
+    byId[playerId] = enriched
+    val rawProjectedReb =
+        loadReaderRebroadcastBundleFromDao(
+            dao = dao,
+            requestedEntryId = playerId,
+            exactEdition = true,
+            openedEntryOverride = enriched,
+            openedEntryId = playerId,
+            applyFallbackProse = false,
+        )
+    val preProseEntry = rawProjectedReb?.resolvedEntry ?: enriched
+    val simulcastBundle = loadReaderSimulcastBundleFromDao(dao, preProseEntry.id, preProseEntry)
+    val finalProjectedReb = rawProjectedReb?.let { proj ->
+        if (simulcastBundle?.richerProseHtml == null) {
+            applyRebroadcastFallbackProse(proj)
+        } else {
+            proj
+        }
+    }
+    val effectiveEntry = finalProjectedReb?.resolvedEntry ?: preProseEntry
+    byId[playerId] = effectiveEntry
+    if (finalProjectedReb != null) {
+        rebroadcastBundles.putIfAbsent(playerId, finalProjectedReb.bundle)
+    }
+    if (simulcastBundle != null) {
+        simulcastBundles.putIfAbsent(playerId, simulcastBundle)
+        simulcastBundle.audioEntry?.let { byId.putIfAbsent(it.id, it) }
+        simulcastBundle.videoEntry?.let { byId.putIfAbsent(it.id, it) }
+    }
+}
+
+private suspend fun attachLiveBoardDiscussions(
+    dao: RocheDao,
+    entry: com.grayvines.roche.model.InboxEntry,
+): com.grayvines.roche.model.InboxEntry {
+    val liveDiscussions = findLiveBoardDiscussions(dao, entry.id, entry.url)
+    return if (liveDiscussions.isNotEmpty()) {
+        entry.copy(discussions = mergeDiscussionLinkLists(liveDiscussions, entry.discussions))
+    } else {
+        entry
+    }
 }
 
 internal suspend fun loadSearchDomainDataFromDao(

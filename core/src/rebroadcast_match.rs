@@ -317,6 +317,35 @@ const EPISODE_CONTEXT_WORDS: &[&str] = &[
     "vault",
 ];
 
+/// Non-episode creative-work nouns that invalidate a following `"originally published"` /
+/// `"first published"` / `"originally released"` / `"first released"` phrase when no episode
+/// context word intervenes (e.g. `"talk about that book, originally published in 2020"`).
+/// MUST stay sorted lexicographically for binary search.
+const NON_EPISODE_WORK_NOUNS: &[&str] = &[
+    "album",
+    "article",
+    "biography",
+    "book",
+    "comic",
+    "documentary",
+    "essay",
+    "film",
+    "manifesto",
+    "memoir",
+    "movie",
+    "novel",
+    "paper",
+    "play",
+    "poem",
+    "song",
+    "study",
+];
+
+/// Unambiguous trailing bare title suffixes stripped even without parentheses/delimiters
+/// (e.g. `"Kevin Barnett Re-Release"`, `"Bo Burnham #3 Re-Release"`).
+const TRAILING_BARE_REBROADCAST_SUFFIXES: &[&str] =
+    &["re-release", "rerelease", "rebroadcast", "re-run", "rerun"];
+
 /// Strong update cues scanned in the opening ~800 characters of show notes that explicitly
 /// indicate an updated rebroadcast (eligible both to corroborate a rebroadcast pair and to flag
 /// `has_updates`).
@@ -393,7 +422,11 @@ const MONTH_DOT_ABBREVS: &[&str] =
 
 /// Detection tier classifying how a rebroadcast pair was identified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "sqlx", sqlx(type_name = "TEXT", rename_all = "snake_case"))]
 pub enum RebroadcastTier {
     IdentityReuse,
     TitleAndStructure,
@@ -407,6 +440,21 @@ impl RebroadcastTier {
             Self::IdentityReuse => "identity_reuse",
             Self::TitleAndStructure => "title_and_structure",
             Self::ContentFingerprint => "content_fingerprint",
+        }
+    }
+}
+
+impl std::str::FromStr for RebroadcastTier {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "identity_reuse" => Ok(Self::IdentityReuse),
+            "title_and_structure" => Ok(Self::TitleAndStructure),
+            "content_fingerprint" => Ok(Self::ContentFingerprint),
+            other => anyhow::bail!(
+                "Invalid rebroadcast tier '{other}': expected 'identity_reuse', 'title_and_structure', or 'content_fingerprint'"
+            ),
         }
     }
 }
@@ -483,6 +531,21 @@ impl OriginalAirDateHint {
                 date_matches_year_month(candidate, year, month, MAX_EXACT_AIR_DATE_DRIFT_DAYS)
             }
             Self::Year { year } => candidate.year() == year,
+        }
+    }
+
+    /// Strict 0-day calendar match for exact air-date hints (same UTC calendar date).
+    fn matches_same_calendar_day(self, candidate: Date) -> bool {
+        match self {
+            Self::Exact { year, month, day } => {
+                make_civil_date(year, month, day).is_some_and(|hint| hint == candidate)
+            }
+            Self::Ambiguous { year, mdy_month, mdy_day, dmy_month, dmy_day } => {
+                make_civil_date(year, mdy_month, mdy_day).is_some_and(|hint| hint == candidate)
+                    || make_civil_date(year, dmy_month, dmy_day)
+                        .is_some_and(|hint| hint == candidate)
+            }
+            Self::YearMonth { .. } | Self::Year { .. } => false,
         }
     }
 }
@@ -1090,12 +1153,70 @@ fn analyze_and_strip_title_affixes(
         }
     }
 
+    strip_trailing_bare_rebroadcast_suffix(&mut kept, show_tokens, &mut analysis);
+
     if kept.is_empty() {
         analysis.cleaned_title = normalize_leading_dot_episode_number(&unbracketed);
     } else {
         analysis.cleaned_title = kept.join(" | ");
     }
     analysis
+}
+
+/// Strips unambiguous bare trailing suffixes without parentheses/delimiters
+/// (`"Kevin Barnett Re-Release"`, `"Bo Burnham #3 Re-Release"`, and
+/// `"Kevin Barnett Re-Release | You Made It Weird"` where a trailing show-name segment follows).
+fn strip_trailing_bare_rebroadcast_suffix(
+    kept: &mut [String],
+    show_tokens: &HashSet<String>,
+    analysis: &mut TitleAffixAnalysis,
+) {
+    let trailing_suffix_idx = if kept.len() >= 2
+        && kept.last().is_some_and(|seg| is_only_show_or_ep_prefix(seg, show_tokens))
+    {
+        Some(kept.len() - 2)
+    } else if !kept.is_empty() {
+        Some(kept.len() - 1)
+    } else {
+        None
+    };
+    let Some(target_idx) = trailing_suffix_idx else {
+        return;
+    };
+    let trimmed = kept[target_idx].trim_end();
+    for &suffix in TRAILING_BARE_REBROADCAST_SUFFIXES {
+        if let Some(prefix) = trimmed.strip_suffix(suffix)
+            && prefix.chars().last().is_some_and(char::is_whitespace)
+        {
+            let base = prefix.trim_end();
+            let base_words = tokenize_alnum(base);
+            let has_content_word = base_words.iter().any(|w| {
+                let s = w.as_str();
+                !is_content_stopword(s)
+                    && !show_tokens.contains(s)
+                    && !s.bytes().all(|b| b.is_ascii_digit())
+                    && !matches!(
+                        s,
+                        "a" | "an"
+                            | "the"
+                            | "ep"
+                            | "episode"
+                            | "no"
+                            | "part"
+                            | "podcast"
+                            | "pt"
+                            | "season"
+                            | "show"
+                    )
+            });
+            if has_content_word && !is_only_show_or_ep_prefix(base, show_tokens) {
+                analysis.rebroadcast_cues.push(format!("title_suffix:{suffix}"));
+                let new_seg = base.to_owned();
+                kept[target_idx] = new_seg;
+                break;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1313,55 @@ fn has_episode_context_word(sentence: &str) -> bool {
     tokenize_alnum(sentence)
         .iter()
         .any(|w| EPISODE_CONTEXT_WORDS.binary_search(&w.as_str()).is_ok())
+}
+
+/// Returns `true` when the clause immediately preceding `phrase_start` indicates either:
+/// - An inline erratum/correction on an original episode (`"when we first published this episode,
+///   we said..."`), OR
+/// - A non-episode creative work (`"his classic book Case Closed, first published in 1993"`,
+///   `"talk about that book, originally published in 2020"`) with no intervening episode noun.
+fn is_non_rebroadcast_release_mention(
+    norm: &str,
+    phrase_start: usize,
+    check_work_noun: bool,
+) -> bool {
+    let mut seg_start = 0usize;
+    for (byte_pos, ch) in norm[..phrase_start].char_indices() {
+        let is_period_boundary = ch == '.'
+            && norm[byte_pos + 1..phrase_start].chars().next().is_some_and(char::is_whitespace)
+            && {
+                let prev_word =
+                    norm[..byte_pos].rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+                MONTH_DOT_ABBREVS.binary_search(&prev_word).is_err()
+            };
+        if matches!(ch, '\n' | '!' | '?' | ';') || is_period_boundary {
+            seg_start = byte_pos + ch.len_utf8();
+        }
+    }
+    let before_tokens = tokenize_alnum(&norm[seg_start..phrase_start]);
+    let n = before_tokens.len();
+    if n >= 2
+        && before_tokens[n - 2] == "when"
+        && matches!(before_tokens[n - 1].as_str(), "we" | "i")
+    {
+        return true;
+    }
+    if before_tokens.first().is_some_and(|w| matches!(w.as_str(), "correction" | "erratum"))
+        && before_tokens.iter().any(|w| w == "when")
+    {
+        return true;
+    }
+    if check_work_noun {
+        for tok in before_tokens.iter().rev().take(6) {
+            if EPISODE_CONTEXT_WORDS.binary_search(&tok.as_str()).is_ok() {
+                return false;
+            }
+            if NON_EPISODE_WORK_NOUNS.binary_search(&tok.as_str()).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn parse_first_date_in_window(
@@ -1291,9 +1461,13 @@ fn extract_air_date_matching_phrases(
             }
             if require_episode_context {
                 let sentence = sentence_containing_span(&norm, start, end);
-                if !has_episode_context_word(sentence) {
+                if !has_episode_context_word(sentence)
+                    || is_non_rebroadcast_release_mention(&norm, start, true)
+                {
                     continue;
                 }
+            } else if is_non_rebroadcast_release_mention(&norm, start, false) {
+                continue;
             }
             let window = slice_to_sentence_end(&norm[end..], 80);
             if let Some(hint) = parse_first_date_in_window(window, entry_year) {
@@ -1382,12 +1556,34 @@ fn has_context_release_phrase(norm_600: &str) -> Option<&'static str> {
             cursor = end;
             if is_word_boundary_match(norm_600, start, end)
                 && has_episode_context_word(sentence_containing_span(norm_600, start, end))
+                && !is_non_rebroadcast_release_mention(norm_600, start, true)
             {
                 return Some(phrase);
             }
         }
     }
     None
+}
+
+fn is_only_erratum_occurrence(norm_600: &str, phrase: &str) -> bool {
+    let mut cursor = 0usize;
+    let mut saw_any = false;
+    while cursor < norm_600.len() {
+        let Some(rel) = norm_600[cursor..].find(phrase) else {
+            break;
+        };
+        let start = cursor + rel;
+        let end = start + phrase.len();
+        cursor = end;
+        if !is_word_boundary_match(norm_600, start, end) {
+            continue;
+        }
+        saw_any = true;
+        if !is_non_rebroadcast_release_mention(norm_600, start, false) {
+            return false;
+        }
+    }
+    saw_any
 }
 
 fn analyze_single_notes_opening(folded_notes: &str, entry_date: Option<Date>) -> ShowNotesAnalysis {
@@ -1427,6 +1623,17 @@ fn analyze_single_notes_opening(folded_notes: &str, entry_date: Option<Date>) ->
             if matches!(*phrase, "first broadcast" | "originally broadcast")
                 && out.air_date_hint.is_none()
                 && is_broadcast_network_credit_only(&norm_600, phrase, entry_year)
+            {
+                continue;
+            }
+            if matches!(
+                *phrase,
+                "first aired"
+                    | "originally aired"
+                    | "first broadcast"
+                    | "originally broadcast"
+                    | "originally ran"
+            ) && is_only_erratum_occurrence(&norm_600, phrase)
             {
                 continue;
             }
@@ -1872,8 +2079,51 @@ struct PairEvaluation<'a> {
     feed_size: usize,
     core_title_freq: usize,
     ep_num_is_unique_in_feed: bool,
+    exact_day_cand_count: usize,
     allow_explicit_link: bool,
     min_confidence: f64,
+}
+
+/// Checks whether two distinctive title token sets share a substantive topic word or
+/// morphological stem (requiring `>= 5` chars on standalone 1-word matches, or `>= 3` chars when
+/// corroborated by shared non-boilerplate show-notes words, so generic 3-letter question words like
+/// `"why"` / `"how"` never trigger single-token air-date matches).
+fn has_substantive_title_stem(a: &[String], b: &[String], has_notes_corroboration: bool) -> bool {
+    let min_single_len = if has_notes_corroboration { 3 } else { 5 };
+    for ta in a {
+        if ta.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let ca = ta.chars().count();
+        for tb in b {
+            if tb.bytes().all(|byte| byte.is_ascii_digit()) {
+                continue;
+            }
+            if ta == tb && ca >= min_single_len {
+                return true;
+            }
+            let cb = tb.chars().count();
+            let (short, long) =
+                if ca <= cb { (ta.as_str(), tb.as_str()) } else { (tb.as_str(), ta.as_str()) };
+            let short_len = ca.min(cb);
+            let long_len = ca.max(cb);
+            if short_len >= min_single_len
+                && long_len <= short_len + 4
+                && long.starts_with(short)
+                && (short_len >= 4 || long[short.len()..].starts_with('s'))
+            {
+                return true;
+            }
+            // Shared stem with differing inflectional suffix (`organizing` vs `organized`).
+            if short_len >= 6 {
+                let common = ta.chars().zip(tb.chars()).take_while(|(x, y)| x == y).count();
+                if common >= 6 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 struct RawScoredPair {
@@ -1933,18 +2183,79 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
         &older.distinctive_title_tokens,
         &newer.distinctive_title_tokens,
     );
+    let novel_rebroadcast_cues =
+        novel_cues_for_pair(&newer.rebroadcast_cues, &older.rebroadcast_cues);
+    let novel_strong_update_cues = novel_cues_for_pair(&newer.update_cues, &older.update_cues);
+    let novel_soft_update_cues =
+        novel_cues_for_pair(&newer.soft_update_cues, &older.soft_update_cues);
+    let has_rebroadcast_cue = !novel_rebroadcast_cues.is_empty();
+    let has_update_cue = !novel_strong_update_cues.is_empty();
+    let has_any_cue = has_rebroadcast_cue || has_update_cue;
+
+    let air_date_matches_older = matches!(
+        (newer.air_date_hint, older.published_date),
+        (Some(hint), Some(older_date)) if hint.matches_date(older_date)
+    );
+    let exact_air_date_matches_older = matches!(
+        (newer.air_date_hint, older.published_date),
+        (Some(hint), Some(older_date)) if hint.is_exact_like() && hint.matches_date(older_date)
+    );
+    let same_calendar_day_matches_older = matches!(
+        (newer.air_date_hint, older.published_date),
+        (Some(hint), Some(older_date)) if hint.matches_same_calendar_day(older_date)
+    );
+
+    // Description shingle containment (feed/seasonal boilerplate removed; unique df=1 shingles
+    // retained in the denominator so short promos cannot inflate containment to 100%).
+    let shared_shingles = sorted_u64_intersection_count(&older.shingles, &newer.shingles);
+    let min_shingles = older.shingles.len().min(newer.shingles.len());
+    #[allow(clippy::cast_precision_loss)]
+    let shingle_containment = if min_shingles >= MIN_SHARED_SHINGLES {
+        (shared_shingles as f64) / (min_shingles as f64)
+    } else {
+        0.0
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let short_shingle_containment =
+        if min_shingles >= 3 { (shared_shingles as f64) / (min_shingles as f64) } else { 0.0 };
+
+    // Non-boilerplate description content-word containment (distinguishes genuine unmarked reruns
+    // with edited blurbs from returning guests / annual specials sharing only a title).
+    let shared_notes_words =
+        sorted_u64_intersection_count(&older.notes_word_hashes, &newer.notes_word_hashes);
+    let min_notes_words = older.notes_word_hashes.len().min(newer.notes_word_hashes.len());
+    #[allow(clippy::cast_precision_loss)]
+    let notes_word_containment = if min_notes_words >= 8 {
+        (shared_notes_words as f64) / (min_notes_words as f64)
+    } else {
+        0.0
+    };
+
     // Gate single-token exact title matches on non-stopword character length (excluding stopwords
-    // so `"Into the History"` vs `"About History"` cannot masquerade as a 14-char title).
+    // so `"Into the History"` vs `"About History"` cannot masquerade as a 14-char title), unless
+    // corroborated by an explicit rebroadcast cue plus an air-date match or show-notes proof
+    // (`Criminal`'s `"Cecilia"` / `"The Manual"`, `You Are Not So Smart`'s `"Narcissism"`).
     let content_chars: usize =
         older.parsed_title.content_tokens.iter().map(|t| t.chars().count()).sum();
     let non_latin_min = older.parsed_title.content_tokens.iter().any(|t| has_non_latin_script(t))
         && content_chars >= 6;
+    let short_title_corroborated = has_rebroadcast_cue
+        && content_chars >= 3
+        && (air_date_matches_older
+            || (short_shingle_containment >= 0.25 && shared_shingles >= 3)
+            || (notes_word_containment >= 0.30 && shared_notes_words >= 5));
     let exact_core = !older.parsed_title.core_alnum.is_empty()
         && older.parsed_title.core_alnum == newer.parsed_title.core_alnum
-        && (overlap.shared >= 2 || content_chars >= 12 || non_latin_min);
+        && (overlap.shared >= 2
+            || content_chars >= 12
+            || non_latin_min
+            || short_title_corroborated);
     let exact_content = !older.parsed_title.content_tokens.is_empty()
         && older.parsed_title.content_tokens == newer.parsed_title.content_tokens
-        && (older.parsed_title.content_tokens.len() >= 2 || content_chars >= 12 || non_latin_min);
+        && (older.parsed_title.content_tokens.len() >= 2
+            || content_chars >= 12
+            || non_latin_min
+            || short_title_corroborated);
     let exact_title = exact_core || exact_content;
 
     let ep_match_raw = older.parsed_title.episode_number.is_some()
@@ -1965,47 +2276,6 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
         (older.yearless_month_day, newer.yearless_month_day),
         (Some(a), Some(b)) if a != b
     );
-
-    let novel_rebroadcast_cues =
-        novel_cues_for_pair(&newer.rebroadcast_cues, &older.rebroadcast_cues);
-    let novel_strong_update_cues = novel_cues_for_pair(&newer.update_cues, &older.update_cues);
-    let novel_soft_update_cues =
-        novel_cues_for_pair(&newer.soft_update_cues, &older.soft_update_cues);
-    let has_rebroadcast_cue = !novel_rebroadcast_cues.is_empty();
-    let has_update_cue = !novel_strong_update_cues.is_empty();
-    let has_any_cue = has_rebroadcast_cue || has_update_cue;
-
-    let air_date_matches_older = matches!(
-        (newer.air_date_hint, older.published_date),
-        (Some(hint), Some(older_date)) if hint.matches_date(older_date)
-    );
-    let exact_air_date_matches_older = matches!(
-        (newer.air_date_hint, older.published_date),
-        (Some(hint), Some(older_date)) if hint.is_exact_like() && hint.matches_date(older_date)
-    );
-
-    // Description shingle containment (feed/seasonal boilerplate removed; unique df=1 shingles
-    // retained in the denominator so short promos cannot inflate containment to 100%).
-    let shared_shingles = sorted_u64_intersection_count(&older.shingles, &newer.shingles);
-    let min_shingles = older.shingles.len().min(newer.shingles.len());
-    #[allow(clippy::cast_precision_loss)]
-    let shingle_containment = if min_shingles >= MIN_SHARED_SHINGLES {
-        (shared_shingles as f64) / (min_shingles as f64)
-    } else {
-        0.0
-    };
-
-    // Non-boilerplate description content-word containment (distinguishes genuine unmarked reruns
-    // with edited blurbs from returning guests / annual specials sharing only a title).
-    let shared_notes_words =
-        sorted_u64_intersection_count(&older.notes_word_hashes, &newer.notes_word_hashes);
-    let min_notes_words = older.notes_word_hashes.len().min(newer.notes_word_hashes.len());
-    #[allow(clippy::cast_precision_loss)]
-    let notes_word_containment = if min_notes_words >= 8 {
-        (shared_notes_words as f64) / (min_notes_words as f64)
-    } else {
-        0.0
-    };
 
     // Chapter-title overlap (non-boilerplate chapters, retaining df=1 chapters in denominator).
     let chapter_overlap = if older.chapter_keys.len() >= 3 && newer.chapter_keys.len() >= 3 {
@@ -2048,19 +2318,26 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
     let has_tier1_anchor = same_audio_url || same_permalink || same_transcript;
 
     // Episode-number conflict guardrail: allow renumbered reruns (`#412: Encore: Topic` vs
-    // `#185: Topic`, or `249 - Topic (rebroadcast)` vs `222 - Topic - Guest Name`) ONLY when
+    // `#185: Topic`, `249 - Topic (rebroadcast)` vs `222 - Topic - Guest Name`, or single-word
+    // topic `132 - Practice (rebroadcast)` vs `030 - Practice - David Epstein`) ONLY when
     // corroborated by Tier 1, exact title + cue/content proof, or explicit rebroadcast cue with
     // strictly increasing episode number + near-complete title containment + notes overlap.
     let renumbered_ep_advances = matches!(
         (older.parsed_title.episode_number, newer.parsed_title.episode_number),
         (Some(o_ep), Some(n_ep)) if n_ep > o_ep
     );
+    let single_topic_subset_corroborated = has_rebroadcast_cue
+        && distinctive_overlap.shared == 1
+        && distinctive_overlap.min_overlap >= 0.99
+        && ((short_shingle_containment >= 0.30 && shared_shingles >= 3)
+            || (notes_word_containment >= 0.42 && shared_notes_words >= 7 && duration_close));
     let renumbered_rerun_override = has_rebroadcast_cue
         && renumbered_ep_advances
-        && distinctive_overlap.shared >= 2
-        && distinctive_overlap.min_overlap >= 0.90
-        && (shingle_containment >= 0.30
-            || (notes_word_containment >= 0.35 && shared_notes_words >= 6));
+        && ((distinctive_overlap.shared >= 2
+            && distinctive_overlap.min_overlap >= 0.90
+            && (shingle_containment >= 0.30
+                || (notes_word_containment >= 0.35 && shared_notes_words >= 6)))
+            || single_topic_subset_corroborated);
     if ep_conflict
         && !has_tier1_anchor
         && !renumbered_rerun_override
@@ -2140,106 +2417,122 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
         };
 
     let mut reasons: Vec<String> = Vec::new();
-    let (tier, mut score) =
-        if same_audio_url && (!ep_conflict || pair_topic_corroboration || has_any_cue) {
-            reasons.push("same_audio_url".to_owned());
-            (RebroadcastTier::IdentityReuse, 0.98)
-        } else if same_transcript && pair_topic_corroboration {
-            reasons.push("same_transcript_url".to_owned());
-            (RebroadcastTier::IdentityReuse, 0.96)
-        } else if same_permalink && pair_topic_corroboration {
-            reasons.push("same_permalink_url".to_owned());
-            (RebroadcastTier::IdentityReuse, 0.95)
-        } else if explicit_link_to_older
-            && pair_topic_corroboration
-            && (exact_title
-                || strong_content_proof
-                || (has_any_cue
-                    && (exact_air_date_matches_older
-                        || (distinctive_overlap.shared >= 2
-                            && distinctive_overlap.min_overlap >= 0.50
-                            && gap_secs >= MIN_TITLE_ONLY_GAP_SECS))))
-        {
-            // Require BOTH topic/content corroboration for the linked older entry AND explicit
-            // rerun/update/exact-title/content proof so Encores linking to unrelated earlier
-            // episodes and ordinary sequel posts never falsely match as IdentityReuse.
-            reasons.push("explicit_link_to_original".to_owned());
-            (RebroadcastTier::IdentityReuse, 0.94)
-        } else if exact_title
-            && !recurring_title
-            && (gap_secs >= MIN_TITLE_ONLY_GAP_SECS
-                || has_any_cue
-                || (shingle_containment >= 0.55 && shared_shingles >= MIN_SHARED_SHINGLES))
-        {
-            reasons.push("exact_core_title".to_owned());
-            let base = if exact_title_corroborated { 0.84 } else { 0.74 };
-            (RebroadcastTier::TitleAndStructure, base)
-        } else if exact_title && recurring_title && strong_content_proof {
-            reasons.push("recurring_title_with_content_proof".to_owned());
-            (RebroadcastTier::TitleAndStructure, 0.85)
-        } else if !recurring_title
-            && distinctive_overlap.shared >= 2
+    let (tier, mut score) = if same_audio_url
+        && (!ep_conflict || pair_topic_corroboration || has_any_cue)
+    {
+        reasons.push("same_audio_url".to_owned());
+        (RebroadcastTier::IdentityReuse, 0.98)
+    } else if same_transcript && pair_topic_corroboration {
+        reasons.push("same_transcript_url".to_owned());
+        (RebroadcastTier::IdentityReuse, 0.96)
+    } else if same_permalink && pair_topic_corroboration {
+        reasons.push("same_permalink_url".to_owned());
+        (RebroadcastTier::IdentityReuse, 0.95)
+    } else if explicit_link_to_older
+        && pair_topic_corroboration
+        && (exact_title
+            || strong_content_proof
+            || (has_any_cue
+                && (exact_air_date_matches_older
+                    || (distinctive_overlap.shared >= 2
+                        && distinctive_overlap.min_overlap >= 0.50
+                        && gap_secs >= MIN_TITLE_ONLY_GAP_SECS))))
+    {
+        // Require BOTH topic/content corroboration for the linked older entry AND explicit
+        // rerun/update/exact-title/content proof so Encores linking to unrelated earlier
+        // episodes and ordinary sequel posts never falsely match as IdentityReuse.
+        reasons.push("explicit_link_to_original".to_owned());
+        (RebroadcastTier::IdentityReuse, 0.94)
+    } else if exact_title
+        && !recurring_title
+        && (gap_secs >= MIN_TITLE_ONLY_GAP_SECS
+            || has_any_cue
+            || (shingle_containment >= 0.55 && shared_shingles >= MIN_SHARED_SHINGLES))
+    {
+        reasons.push("exact_core_title".to_owned());
+        let base = if exact_title_corroborated { 0.84 } else { 0.74 };
+        (RebroadcastTier::TitleAndStructure, base)
+    } else if exact_title && recurring_title && strong_content_proof {
+        reasons.push("recurring_title_with_content_proof".to_owned());
+        (RebroadcastTier::TitleAndStructure, 0.85)
+    } else if !recurring_title
+        && ((distinctive_overlap.shared >= 2
             && ((distinctive_overlap.jaccard >= 0.65 && distinctive_overlap.min_overlap >= 0.78)
                 || (has_rebroadcast_cue
                     && distinctive_overlap.min_overlap >= 0.90
                     && distinctive_overlap.jaccard >= 0.40
                     && (shingle_containment >= 0.30
                         || (notes_word_containment >= 0.35 && shared_notes_words >= 5)
-                        || air_date_matches_older)))
-            && (gap_secs >= MIN_TITLE_ONLY_GAP_SECS
-                || has_any_cue
-                || exact_air_date_matches_older
-                || (shingle_containment >= 0.55 && shared_shingles >= MIN_SHARED_SHINGLES))
-            && (has_any_cue
-                || ep_match
-                || air_date_matches_older
-                || (shingle_containment >= 0.45 && shared_shingles >= MIN_SHARED_SHINGLES)
-                || (chapter_overlap.shared >= 3 && chapter_overlap.min_overlap >= 0.65))
-        {
-            reasons.push("strong_title_overlap".to_owned());
-            #[allow(clippy::suboptimal_flops)]
-            let base = 0.78 + 0.08 * distinctive_overlap.jaccard.max(0.50);
-            (RebroadcastTier::TitleAndStructure, base)
-        } else if ep_match
-            && (older.parsed_title.is_show_episode_only && newer.parsed_title.is_show_episode_only
-                || has_any_cue)
-            && ((shingle_containment >= 0.35 && shared_shingles >= MIN_SHARED_SHINGLES)
-                || air_date_matches_older
-                || (has_any_cue
-                    && older.distinctive_title_tokens.iter().any(|tok| {
-                        !tok.bytes().all(|b| b.is_ascii_digit())
-                            && newer.distinctive_title_tokens.contains(tok)
-                    })))
-        {
-            reasons.push("same_episode_number".to_owned());
-            (RebroadcastTier::TitleAndStructure, 0.83)
-        } else if chapter_fingerprint_eligible {
-            reasons.push("chapter_title_fingerprint".to_owned());
-            (RebroadcastTier::ContentFingerprint, 0.88)
-        } else if shingle_only_eligible {
-            reasons.push("description_shingles".to_owned());
-            let base = if shingle_containment >= 0.78 { 0.88 } else { 0.84 };
-            (RebroadcastTier::ContentFingerprint, base)
-        } else if exact_air_date_matches_older
-            && ((distinctive_overlap.shared >= 2
-                && (distinctive_overlap.min_overlap >= 0.45
-                    || (distinctive_overlap.min_overlap >= 0.25
-                        && (min_notes_words < 8 || notes_word_containment >= 0.20))))
-                || (has_rebroadcast_cue
-                    && distinctive_overlap.shared >= 1
-                    && notes_word_containment >= 0.30
-                    && shared_notes_words >= 5)
-                || (shingle_containment >= 0.35 && shared_shingles >= MIN_SHARED_SHINGLES)
-                || (has_rebroadcast_cue
-                    && notes_word_containment >= 0.42
-                    && shared_notes_words >= 8
-                    && duration_close))
-        {
-            reasons.push("air_date_and_topic_match".to_owned());
-            (RebroadcastTier::ContentFingerprint, 0.86)
-        } else {
-            return None;
-        };
+                        || air_date_matches_older))))
+            || single_topic_subset_corroborated)
+        && (gap_secs >= MIN_TITLE_ONLY_GAP_SECS
+            || has_any_cue
+            || exact_air_date_matches_older
+            || (shingle_containment >= 0.55 && shared_shingles >= MIN_SHARED_SHINGLES))
+        && (has_any_cue
+            || ep_match
+            || air_date_matches_older
+            || (shingle_containment >= 0.45 && shared_shingles >= MIN_SHARED_SHINGLES)
+            || (chapter_overlap.shared >= 3 && chapter_overlap.min_overlap >= 0.65))
+    {
+        reasons.push("strong_title_overlap".to_owned());
+        #[allow(clippy::suboptimal_flops)]
+        let base = 0.78 + 0.08 * distinctive_overlap.jaccard.max(0.50);
+        (RebroadcastTier::TitleAndStructure, base)
+    } else if ep_match
+        && (older.parsed_title.is_show_episode_only && newer.parsed_title.is_show_episode_only
+            || has_any_cue)
+        && ((shingle_containment >= 0.35 && shared_shingles >= MIN_SHARED_SHINGLES)
+            || air_date_matches_older
+            || (has_any_cue
+                && older.distinctive_title_tokens.iter().any(|tok| {
+                    !tok.bytes().all(|b| b.is_ascii_digit())
+                        && newer.distinctive_title_tokens.contains(tok)
+                })))
+    {
+        reasons.push("same_episode_number".to_owned());
+        (RebroadcastTier::TitleAndStructure, 0.83)
+    } else if chapter_fingerprint_eligible {
+        reasons.push("chapter_title_fingerprint".to_owned());
+        (RebroadcastTier::ContentFingerprint, 0.88)
+    } else if shingle_only_eligible {
+        reasons.push("description_shingles".to_owned());
+        let base = if shingle_containment >= 0.78 { 0.88 } else { 0.84 };
+        (RebroadcastTier::ContentFingerprint, base)
+    } else if exact_air_date_matches_older
+        && ((distinctive_overlap.shared >= 2
+            && (distinctive_overlap.min_overlap >= 0.45
+                || (distinctive_overlap.min_overlap >= 0.25
+                    && (min_notes_words < 8 || notes_word_containment >= 0.20))))
+            || (has_rebroadcast_cue
+                && distinctive_overlap.shared >= 1
+                && notes_word_containment >= 0.30
+                && shared_notes_words >= 5)
+            || (shingle_containment >= 0.35 && shared_shingles >= MIN_SHARED_SHINGLES)
+            || (has_rebroadcast_cue
+                && notes_word_containment >= 0.42
+                && shared_notes_words >= 8
+                && duration_close)
+            || (same_calendar_day_matches_older
+                && has_rebroadcast_cue
+                && duration_close
+                && ((has_substantive_title_stem(
+                    &older.distinctive_title_tokens,
+                    &newer.distinctive_title_tokens,
+                    notes_word_containment >= 0.15 && shared_notes_words >= 3,
+                ) && (min_notes_words < 8
+                    || (notes_word_containment >= 0.12 && shared_notes_words >= 2)))
+                    || (notes_word_containment >= 0.22 && shared_notes_words >= 4)
+                    || (ctx.exact_day_cand_count == 1
+                        && tight_duration_close
+                        && notes_word_containment >= 0.15
+                        && shared_notes_words >= 3))))
+    {
+        reasons.push("air_date_and_topic_match".to_owned());
+        (RebroadcastTier::ContentFingerprint, 0.86)
+    } else {
+        return None;
+    };
 
     // Corroborating boosts and transparent audit reasons.
     if has_rebroadcast_cue {
@@ -2850,6 +3143,14 @@ pub fn detect_feed_rebroadcasts<S: BuildHasher>(
             <= MAX_SAME_FEED_OUTBOUND_LINKS;
         let newer_freq =
             core_title_freq.get(&prepared[newer_idx].parsed_title.core_alnum).copied().unwrap_or(0);
+        let exact_day_cand_count = prepared[newer_idx].air_date_hint.map_or(0, |hint| {
+            candidate_buf
+                .iter()
+                .filter(|&&oidx| {
+                    prepared[oidx].published_date.is_some_and(|d| hint.matches_same_calendar_day(d))
+                })
+                .count()
+        });
 
         let mut best: Option<RawScoredPair> = None;
         for &older_idx in &candidate_buf {
@@ -2867,6 +3168,7 @@ pub fn detect_feed_rebroadcasts<S: BuildHasher>(
                 feed_size: n,
                 core_title_freq: older_freq.max(newer_freq),
                 ep_num_is_unique_in_feed,
+                exact_day_cand_count,
                 allow_explicit_link,
                 min_confidence,
             }) {
@@ -3056,6 +3358,7 @@ mod tests {
         assert!(REBROADCAST_TITLE_WORDS.is_sorted());
         assert!(UPDATE_TITLE_WORDS.is_sorted());
         assert!(EPISODE_CONTEXT_WORDS.is_sorted());
+        assert!(NON_EPISODE_WORK_NOUNS.is_sorted());
         assert!(MONTH_DOT_ABBREVS.is_sorted());
 
         // Invariant: every phrase in REBROADCAST_TITLE_PHRASES / UPDATE_TITLE_PHRASES must qualify
@@ -3850,6 +4153,154 @@ mod tests {
         );
         assert!(
             res.matches.iter().any(|m| m.original_id == "y-orig" && m.rebroadcast_id == "y-rerun")
+        );
+    }
+
+    #[test]
+    fn standalone_recall_and_false_cue_guards_handle_short_titles_exact_day_bare_suffix_and_books()
+    {
+        // 1. Short 1-word corroborated title (`Criminal`: `Cecilia` with air-date year + cue).
+        let mut cec_orig = pod_entry("cec1", "Cecilia", 0, Some(2_041));
+        cec_orig.published_at_secs = Some(1_558_700_000); // 2019-05-24
+        cec_orig.created_at_secs = 1_558_700_000;
+        cec_orig.summary = Some(
+            "When Cecilia Gentili was growing up in Argentina she felt different from everyone around her."
+                .to_owned(),
+        );
+        let mut cec_rerun = pod_entry("cec2", "Cecilia", 2_485, Some(2_125));
+        cec_rerun.published_at_secs = Some(1_773_400_000); // 2026-03-13
+        cec_rerun.created_at_secs = 1_773_400_000;
+        cec_rerun.summary = Some(
+            "When Cecilia Gentili was growing up in Argentina she felt different. This episode was originally released in 2019."
+                .to_owned(),
+        );
+
+        // 2. Single-word renumbered guest-dropped rerun (`030 - Practice - David Epstein` ->
+        //    `132 - Practice (rebroadcast)`).
+        let mut prac_orig = pod_entry("p1", "030 - Practice - David Epstein", 0, Some(3_000));
+        prac_orig.summary = Some(
+            "David Epstein explores deliberate practice, sports science, cognitive mastery, violin performance, and genetic talent."
+                .to_owned(),
+        );
+        let mut prac_rerun = pod_entry("p2", "132 - Practice (rebroadcast)", 1_400, Some(3_010));
+        prac_rerun.summary = Some(
+            "David Epstein explores deliberate practice, sports science, cognitive mastery, violin performance, and genetic talent."
+                .to_owned(),
+        );
+
+        // 3. Exact-day heavily retitled rerun (unique episode published on 2024-12-09 + stem match).
+        let mut lk_orig =
+            pod_entry("lk1", "How to thrive, not just survive in winter", 0, Some(1_406));
+        lk_orig.published_at_secs = Some(1_733_745_600); // 2024-12-09
+        lk_orig.created_at_secs = 1_733_745_600;
+        let mut lk_rerun =
+            pod_entry("lk2", "How to actually look forward to winter", 350, Some(1_377));
+        lk_rerun.published_at_secs = Some(1_763_985_600); // 2025-11-24
+        lk_rerun.created_at_secs = 1_763_985_600;
+        lk_rerun.summary = Some(
+            "Psychologist Kari Leibowitz explains mindset shifts. This episode was originally published on December 9, 2024."
+                .to_owned(),
+        );
+
+        // 4. Bare trailing `Re-Release` without parens.
+        let mut kb_orig = pod_entry("kb1", "Kevin Barnett", 0, Some(5_700));
+        kb_orig.summary = Some("Kevin Barnett makes it weird!".to_owned());
+        let mut kb_rerun = pod_entry("kb2", "Kevin Barnett Re-Release", 938, Some(5_720));
+        kb_rerun.summary =
+            Some("In memory of Kevin Barnett, we are re-releasing his episode.".to_owned());
+
+        // 5. Adjacent-day (1-day-off) episode sharing only a generic word (`"season"`) must NOT
+        //    match when the hinted exact date (`2023-10-31`) is missing from the DB.
+        let mut soup = pod_entry(
+            "soup1",
+            "It's soup season! Get cooking with these tips from Sohla El-Waylly",
+            0,
+            Some(1_109),
+        );
+        soup.published_at_secs = Some(1_698_649_259); // 2023-10-30
+        soup.created_at_secs = 1_698_649_259;
+        soup.summary =
+            Some("Learn how to season broth, saute aromatics, and make hearty soups.".to_owned());
+        let mut open_enr = pod_entry(
+            "enr1",
+            "It's open enrollment season. Here's how to make the best decision for you",
+            1_071,
+            Some(982),
+        );
+        open_enr.published_at_secs = Some(1_791_270_001); // 2026-10-06
+        open_enr.created_at_secs = 1_791_270_001;
+        open_enr.summary = Some(
+            "Compare deductibles, premiums, and health insurance plans. This episode was originally published on October 31, 2023."
+                .to_owned(),
+        );
+
+        // 6. Non-rebroadcast book mention & inline erratum must NOT produce standalone cues.
+        let mut book_ep =
+            pod_entry("book1", "Ideological Exclusions with Julia Kraut", 500, Some(3_100));
+        book_ep.summary = Some(
+            "On today's episode, Julia Kraut joins us to talk about that book, originally published in 2020, and immigration law."
+                .to_owned(),
+        );
+        let mut erratum_ep = pod_entry("err1", "The Malone Interview", 600, Some(2_600));
+        erratum_ep.summary = Some(
+            "UPDATE 2/11/22: When we first published this episode, we said one case instead of two."
+                .to_owned(),
+        );
+
+        let res = detect_feed_rebroadcasts(
+            &[
+                cec_orig, cec_rerun, prac_orig, prac_rerun, lk_orig, lk_rerun, kb_orig, kb_rerun,
+                soup, open_enr, book_ep, erratum_ep,
+            ],
+            &HashSet::new(),
+            RebroadcastMatchConfig::default(),
+        );
+        assert_eq!(res.matches.len(), 4, "matches={:?}", res.matches);
+        assert!(res.matches.iter().any(|m| m.original_id == "cec1" && m.rebroadcast_id == "cec2"));
+        assert!(res.matches.iter().any(|m| m.original_id == "p1" && m.rebroadcast_id == "p2"));
+        assert!(res.matches.iter().any(|m| m.original_id == "lk1" && m.rebroadcast_id == "lk2"));
+        assert!(res.matches.iter().any(|m| m.original_id == "kb1" && m.rebroadcast_id == "kb2"));
+        let solo_ids: Vec<&str> = res.standalone.iter().map(|s| s.entry_id.as_str()).collect();
+        assert_eq!(
+            solo_ids,
+            vec!["enr1"],
+            "only missing-original open enrollment episode should emit a standalone cue"
+        );
+    }
+
+    #[test]
+    fn bare_suffix_before_show_segment_stopword_titles_and_broadcast_erratum_guards() {
+        // Trailing bare suffix before trailing show segment (`Topic Re-Release | Show Name`),
+        // non-stripping of stopword-only titles (`The Rebroadcast` / `A Rerun`), and
+        // `originally broadcast` inline erratum guard.
+        let mut pipe_orig =
+            pod_entry("pipe1", "Kevin Barnett | You Made It Weird", 10, Some(3_000));
+        pipe_orig.feed_title = "You Made It Weird".to_owned();
+        pipe_orig.summary = Some("Pete talks with Kevin Barnett about comedy and life.".to_owned());
+        let mut pipe_rerun =
+            pod_entry("pipe2", "Kevin Barnett Re-Release | You Made It Weird", 400, Some(3_000));
+        pipe_rerun.feed_title = "You Made It Weird".to_owned();
+        pipe_rerun.summary =
+            Some("Pete talks with Kevin Barnett about comedy and life.".to_owned());
+        let literal_title_1 = pod_entry("lit1", "The Rebroadcast", 100, Some(1_800));
+        let literal_title_2 = pod_entry("lit2", "A Rerun", 120, Some(1_800));
+        let mut erratum_broadcast = pod_entry("err2", "Historical Review", 200, Some(2_400));
+        erratum_broadcast.summary = Some(
+            "Correction: when this segment was originally broadcast, we misstated the date of the treaty."
+                .to_owned(),
+        );
+        let edge_res = detect_feed_rebroadcasts(
+            &[pipe_orig, pipe_rerun, literal_title_1, literal_title_2, erratum_broadcast],
+            &HashSet::new(),
+            RebroadcastMatchConfig::default(),
+        );
+        assert_eq!(edge_res.matches.len(), 1);
+        assert_eq!(edge_res.matches[0].original_id, "pipe1");
+        assert_eq!(edge_res.matches[0].rebroadcast_id, "pipe2");
+        assert!(
+            edge_res.standalone.is_empty(),
+            "stopword-only titles and broadcast errata must not emit standalone cues: {:?}",
+            edge_res.standalone
         );
     }
 }

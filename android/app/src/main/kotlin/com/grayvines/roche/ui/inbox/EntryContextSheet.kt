@@ -54,6 +54,7 @@ import com.grayvines.roche.ui.components.TagChipsEditor
 import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.shell.LinkEntrySheetMode
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
@@ -516,6 +517,22 @@ private fun MutableList<RocheSheetActionSpec>.addSimulcastContextActions(
                 modifier = Modifier.testTag("context_link_counterpart_btn"),
             )
         )
+        if (entry.feedId != null) {
+            add(
+                RocheSheetActionSpec(
+                    label = "Link as rebroadcast…",
+                    onClick = {
+                        onAction(
+                            MainAction.OpenLinkEntrySheet(
+                                entryId = entry.id,
+                                mode = LinkEntrySheetMode.REBROADCAST,
+                            )
+                        )
+                    },
+                    modifier = Modifier.testTag("context_link_rebroadcast_btn"),
+                )
+            )
+        }
     }
     if (entry.linkedCount > 0) {
         add(

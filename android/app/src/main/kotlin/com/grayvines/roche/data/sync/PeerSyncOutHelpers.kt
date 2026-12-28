@@ -80,6 +80,8 @@ internal data class SkippedLocalOnlyDirtyRows(
     val boardItemStateHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val feedLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
     val entryLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val rebroadcastLinkHlcByKey: Map<Pair<String, String>, String> = emptyMap(),
+    val rebroadcastCueHlcById: Map<String, String> = emptyMap(),
 ) {
     val hasAny: Boolean
         get() =
@@ -97,6 +99,8 @@ internal data class SkippedLocalOnlyDirtyRows(
                     boardItemStateHlcByKey,
                     feedLinkHlcByKey,
                     entryLinkHlcByKey,
+                    rebroadcastLinkHlcByKey,
+                    rebroadcastCueHlcById,
                 )
                 .any { it.isNotEmpty() }
 }
@@ -112,6 +116,8 @@ internal data class DeferredOverflowRows(
     val boardItemStateKeys: Set<Pair<String, String>> = emptySet(),
     val feedLinkKeys: Set<Pair<String, String>> = emptySet(),
     val entryLinkKeys: Set<Pair<String, String>> = emptySet(),
+    val rebroadcastLinkKeys: Set<Pair<String, String>> = emptySet(),
+    val rebroadcastCueIds: Set<String> = emptySet(),
     val hasTruncatedDirtyPages: Boolean = false,
 ) {
     val hasNonBoardSnapshotOverflow: Boolean
@@ -127,6 +133,8 @@ internal data class DeferredOverflowRows(
                         boardItemStateKeys,
                         feedLinkKeys,
                         entryLinkKeys,
+                        rebroadcastLinkKeys,
+                        rebroadcastCueIds,
                     )
                     .any { it.isNotEmpty() }
 }
@@ -138,6 +146,8 @@ internal data class UnloadedInitialOverflow(
     val comparisonIds: Set<String> = emptySet(),
     val feedLinkKeys: Set<Pair<String, String>> = emptySet(),
     val entryLinkKeys: Set<Pair<String, String>> = emptySet(),
+    val rebroadcastLinkKeys: Set<Pair<String, String>> = emptySet(),
+    val rebroadcastCueIds: Set<String> = emptySet(),
 )
 
 internal data class CleanSliceLoadMeta<K>(
@@ -606,6 +616,14 @@ internal suspend fun acknowledgeSentAndDeferredRows(
         dao,
         mergeAckMaps(sentBatch.sentEntryLinkHlcByKey, skipped.entryLinkHlcByKey),
     )
+    batchClearRebroadcastLinksDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentRebroadcastLinkHlcByKey, skipped.rebroadcastLinkHlcByKey),
+    )
+    batchClearRebroadcastCuesDirty(
+        dao,
+        mergeAckMaps(sentBatch.sentRebroadcastCueHlcById, skipped.rebroadcastCueHlcById),
+    )
     markDeferredOverflowDirty(dao, sentBatch)
 }
 
@@ -872,6 +890,8 @@ private suspend fun markEntriesAndChildrenDirty(
         dao.markGeneratorsDirtyByCurrent(chunk)
         dao.markFeedLinksDirtyForFeeds(chunk)
         dao.markEntryLinksDirtyForEntries(chunk)
+        dao.markRebroadcastLinksDirtyForEntries(chunk)
+        dao.markRebroadcastCuesDirtyByEntryIds(chunk)
     }
 }
 
@@ -902,4 +922,5 @@ private suspend fun markDeferredSliceRowsDirty(
     }
     batchGroupedKeyOp(deferred.boardItemStateKeys, dao::markBoardItemStatesDirtyForBoard)
     markDeferredSimulcastLinksDirty(dao, deferred.feedLinkKeys, deferred.entryLinkKeys)
+    markDeferredRebroadcastsDirty(dao, deferred.rebroadcastLinkKeys, deferred.rebroadcastCueIds)
 }

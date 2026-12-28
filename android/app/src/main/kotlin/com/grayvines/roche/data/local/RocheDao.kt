@@ -17,4 +17,5 @@ interface RocheDao :
     SyncDao,
     BoardDao,
     ListStatusDao,
-    SimulcastDao
+    SimulcastDao,
+    RebroadcastDao

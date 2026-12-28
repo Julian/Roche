@@ -299,7 +299,7 @@
       {#if player.track}
         <a
           class="btn btn-small btn-ghost player-open-link"
-          href={`/reader/${encodeURIComponent(player.track.itemId)}`}
+          href={`/reader/${encodeURIComponent(player.track.itemId)}?edition=exact`}
         >
           Open
         </a>

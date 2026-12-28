@@ -9,6 +9,9 @@ import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
+import com.grayvines.roche.data.local.listSatisfiedRebroadcastIds
+import com.grayvines.roche.data.local.listSatisfyingRebroadcastIds
+import com.grayvines.roche.data.local.removeEntryFromUpNextInTx
 
 private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val INBOX_STATE_UNREAD = "unread"
@@ -23,20 +26,43 @@ internal suspend fun logGroupAwareCompletionInTx(
 ): String? {
     val resolvedId = followMergedIdInDao(dao, itemId) ?: itemId
     val siblingIds = dao.getLiveLinkedComponentSiblingIds(resolvedId)
-    val siblingConsumed = siblingIds.any { dao.hasConsumedLogForEntry(it) }
+    val satisfyingRebIds = dao.listSatisfyingRebroadcastIds(resolvedId)
+    val groupAlreadyConsumed =
+        siblingIds.any { dao.hasConsumedLogForEntry(it) } ||
+            satisfyingRebIds.any { dao.hasConsumedLogForEntry(it) }
     val completedId =
         when {
-            siblingConsumed -> completeAlreadyConsumedSiblingInTx(dao, resolvedId, nowIso, nodeId)
+            groupAlreadyConsumed ->
+                completeAlreadyConsumedSiblingInTx(dao, resolvedId, nowIso, nodeId)
             skipIfDirectTerminalLog ->
                 catalog.logCompletionIfUnloggedInTx(resolvedId, nowIso, nodeId)
             else -> catalog.logFeedItemCompletionInTx(resolvedId, nowIso, nodeId)
         }
     if (completedId != null) {
+        val satisfiedRebIds = dao.listSatisfiedRebroadcastIds(resolvedId)
         for (sibId in siblingIds) {
             removeFromWantQueuesInDao(dao, sibId, nowIso, nodeId)
+            dao.removeEntryFromUpNextInTx(sibId, nowIso, nodeId)
+        }
+        for (rebId in satisfiedRebIds) {
+            removeFromWantQueuesInDao(dao, rebId, nowIso, nodeId)
+            dao.removeEntryFromUpNextInTx(rebId, nowIso, nodeId)
         }
     }
     return completedId
+}
+
+internal suspend fun pruneSatisfiedRebroadcastQueuesInTx(
+    dao: RocheDao,
+    itemId: String,
+    nowIso: String,
+    nodeId: String,
+) {
+    val resolvedId = followMergedIdInDao(dao, itemId) ?: itemId
+    for (rebId in dao.listSatisfiedRebroadcastIds(resolvedId)) {
+        removeFromWantQueuesInDao(dao, rebId, nowIso, nodeId)
+        dao.removeEntryFromUpNextInTx(rebId, nowIso, nodeId)
+    }
 }
 
 private suspend fun completeAlreadyConsumedSiblingInTx(
@@ -46,6 +72,7 @@ private suspend fun completeAlreadyConsumedSiblingInTx(
     nodeId: String,
 ): String {
     removeFromWantQueuesInDao(dao, resolvedId, nowIso, nodeId)
+    dao.removeEntryFromUpNextInTx(resolvedId, nowIso, nodeId)
     return resolvedId
 }
 
@@ -76,7 +103,10 @@ internal suspend fun restoreDismissedLinkedSiblingsInTx(
     nodeId: String,
 ) {
     val resolvedId = followMergedIdInDao(dao, itemId) ?: itemId
-    for (sibId in dao.getLiveLinkedComponentSiblingIds(resolvedId)) {
+    val targets = LinkedHashSet<String>()
+    targets.addAll(dao.getLiveLinkedComponentSiblingIds(resolvedId))
+    targets.addAll(dao.listSatisfyingRebroadcastIds(resolvedId))
+    for (sibId in targets) {
         restoreSingleLinkedSiblingInTx(
             dao = dao,
             sibId = sibId,

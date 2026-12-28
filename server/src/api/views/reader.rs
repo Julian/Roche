@@ -11,6 +11,7 @@ use roche_core::{
     identity::canonicalize_sync_url,
     math::{render_inline_math_html, strip_inline_math_delimiters},
     media_urls::{resolve_and_validate_thumbnail_url, youtube_thumbnail_url},
+    rebroadcast::{RebroadcastLinkOrigin, parse_rebroadcast_reason_json},
     simulcast::{EntryLinkOrigin, simulcast_primary_rank},
     url_guard::parse_public_url,
 };
@@ -29,7 +30,7 @@ use crate::{
         http_media,
     },
     content::{estimate_html_reading_minutes, render_summary_paragraphs_html},
-    db::{Feed, Item, LinkedEntrySummary, LiveBoardDiscussion, compute_group_progress},
+    db::{Feed, Item, LinkedEntrySummary, LiveBoardDiscussion, RebroadcastChainView},
     domain::{ContentType, EntryKind, EntryTriageState, FeedType, MediaType},
     feeds::{
         PodcastChapter, extract_podcast_metadata_from_value, parse_chapters_from_episode_notes,
@@ -44,6 +45,11 @@ pub(in crate::api) struct ItemReaderQuery {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     view: Option<String>,
+    /// Set to `"exact"` (e.g. from Diary links or the Reader Editions switcher) to open the
+    /// specifically requested edition instead of resolving to the canonical latest edition.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    edition: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +116,61 @@ pub(in crate::api) struct ReaderVideoSource {
     pub(in crate::api) is_static_video: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[allow(clippy::struct_excessive_bools)]
+pub(in crate::api) struct ReaderRebroadcastEdition {
+    pub(in crate::api) entry_id: String,
+    pub(in crate::api) title: String,
+    pub(in crate::api) published_at: Option<roche_core::UtcDateTime>,
+    pub(in crate::api) duration: Option<i64>,
+    pub(in crate::api) is_current: bool,
+    pub(in crate::api) is_latest: bool,
+    pub(in crate::api) is_consumed: bool,
+    pub(in crate::api) has_updates: bool,
+    pub(in crate::api) update_reasons: Vec<String>,
+    pub(in crate::api) link_origin: Option<RebroadcastLinkOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderNewerEditionHint {
+    pub(in crate::api) entry_id: String,
+    pub(in crate::api) title: String,
+    pub(in crate::api) published_at: Option<roche_core::UtcDateTime>,
+    pub(in crate::api) has_updates: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderRebroadcastInfo {
+    pub(in crate::api) requested_entry_id: String,
+    pub(in crate::api) resolved_entry_id: String,
+    pub(in crate::api) redirected_to_latest: bool,
+    pub(in crate::api) original_published_at: Option<roche_core::UtcDateTime>,
+    pub(in crate::api) editions: Vec<ReaderRebroadcastEdition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(in crate::api) newer_unconsumed_edition: Option<ReaderNewerEditionHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(in crate::api) notes_fallback_entry_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(in crate::api) notes_fallback_published_at: Option<roche_core::UtcDateTime>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct ReaderStandaloneRebroadcast {
+    pub(in crate::api) cues: Vec<String>,
+    pub(in crate::api) has_updates: bool,
+    pub(in crate::api) update_reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(in crate::api) original_air_hint: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct ItemReaderPayload {
@@ -152,6 +213,12 @@ pub(in crate::api) struct ItemReaderPayload {
     audio_source: Option<ReaderAudioSource>,
     video_source: Option<ReaderVideoSource>,
     group_progress: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    rebroadcast: Option<ReaderRebroadcastInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    standalone_rebroadcast: Option<ReaderStandaloneRebroadcast>,
 }
 
 const SPARSE_HTML_PLAIN_CHARS: usize = 300;
@@ -590,14 +657,220 @@ fn merge_item_discussions(
     out
 }
 
+pub(in crate::api) fn build_reader_rebroadcast_info(
+    chain: &RebroadcastChainView,
+    requested_entry_id: &str,
+    resolved_entry_id: &str,
+    redirected_to_latest: bool,
+    notes_fallback: Option<(String, Option<roche_core::UtcDateTime>)>,
+) -> ReaderRebroadcastInfo {
+    let original_published_at = chain.editions.first().and_then(|e| e.published_at);
+    let editions: Vec<ReaderRebroadcastEdition> = chain
+        .editions
+        .iter()
+        .map(|ed| ReaderRebroadcastEdition {
+            entry_id: ed.entry_id.clone(),
+            title: strip_inline_math_delimiters(&ed.title),
+            published_at: ed.published_at,
+            duration: ed.duration,
+            is_current: ed.entry_id == resolved_entry_id,
+            is_latest: ed.entry_id == chain.canonical_latest_id,
+            is_consumed: ed.is_consumed,
+            has_updates: ed.has_updates,
+            update_reasons: ed.update_reasons.clone(),
+            link_origin: ed.link_origin,
+        })
+        .collect();
+
+    // When viewing an older edition directly (e.g. from Diary or Editions switcher), subtly hint
+    // about the latest edition ONLY if that newer edition has not been consumed yet.
+    let newer_unconsumed_edition = if resolved_entry_id == chain.canonical_latest_id {
+        None
+    } else {
+        chain.editions.last().filter(|latest| !latest.is_consumed).map(|latest| {
+            let has_updates_since_current =
+                !chain.can_carry_playback_progress(resolved_entry_id, &latest.entry_id);
+            ReaderNewerEditionHint {
+                entry_id: latest.entry_id.clone(),
+                title: strip_inline_math_delimiters(&latest.title),
+                published_at: latest.published_at,
+                has_updates: has_updates_since_current || latest.has_updates,
+            }
+        })
+    };
+
+    let (notes_fallback_entry_id, notes_fallback_published_at) = match notes_fallback {
+        Some((entry_id, published_at)) => (Some(entry_id), published_at),
+        None => (None, None),
+    };
+
+    ReaderRebroadcastInfo {
+        requested_entry_id: requested_entry_id.to_owned(),
+        resolved_entry_id: resolved_entry_id.to_owned(),
+        redirected_to_latest,
+        original_published_at,
+        editions,
+        newer_unconsumed_edition,
+        notes_fallback_entry_id,
+        notes_fallback_published_at,
+    }
+}
+
+struct EditionProseSelection {
+    html: Option<String>,
+    base_url: Option<Url>,
+    fallback_source: Option<(String, Option<roche_core::UtcDateTime>)>,
+}
+
+fn select_richer_edition_prose_html(
+    current_id: &str,
+    current_html: Option<String>,
+    current_base_url: Option<Url>,
+    chain: &RebroadcastChainView,
+) -> EditionProseSelection {
+    let cur_len = plain_html_char_len(current_html.as_deref());
+    if cur_len >= SPARSE_HTML_PLAIN_CHARS {
+        return EditionProseSelection {
+            html: current_html,
+            base_url: current_base_url,
+            fallback_source: None,
+        };
+    }
+    let best_other = chain
+        .editions
+        .iter()
+        .filter(|ed| ed.entry_id != current_id)
+        .filter_map(|ed| {
+            let html = ed.content_html.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let len = plain_html_char_len(Some(html));
+            (len > cur_len.saturating_mul(2) || (cur_len == 0 && len > 0))
+                .then_some((len, ed, html))
+        })
+        .max_by(|(la, ea, _), (lb, eb, _)| {
+            la.cmp(lb)
+                .then_with(|| ea.published_at.cmp(&eb.published_at))
+                .then_with(|| ea.entry_id.as_bytes().cmp(eb.entry_id.as_bytes()))
+        });
+    if let Some((_, ed, html)) = best_other {
+        let base_url = ed
+            .url
+            .as_deref()
+            .and_then(sanitize_non_local_href)
+            .and_then(|u| Url::parse(u).ok())
+            .or(current_base_url);
+        return EditionProseSelection {
+            html: Some(html.to_owned()),
+            base_url,
+            fallback_source: Some((ed.entry_id.clone(), ed.published_at)),
+        };
+    }
+    EditionProseSelection { html: current_html, base_url: current_base_url, fallback_source: None }
+}
+
+/// Resolves playback/reading progress by recency (`interaction_updated_at`) across the active
+/// edition's own raw progress, its simulcast siblings, and un-updated (`has_updates = false`)
+/// rebroadcast editions so seeking backwards, restarting, or unfinishing is never snapped back by
+/// an older edition.
+fn compute_reader_group_progress(
+    item: &Item,
+    linked_siblings: &[crate::db::LinkedEntrySummary],
+    chain: Option<&RebroadcastChainView>,
+    resolved_id: &str,
+    partial_only: bool,
+) -> f64 {
+    let own_edition = chain.and_then(|c| c.editions.iter().find(|ed| ed.entry_id == resolved_id));
+    let own_raw_progress = own_edition.map_or(item.read_progress, |ed| ed.read_progress);
+    let own_ts = own_edition.map_or(item.interaction_updated_at, |ed| ed.interaction_updated_at);
+    let clamped_own =
+        if own_raw_progress.is_finite() { own_raw_progress.clamp(0.0, 1.0) } else { 0.0 };
+    if clamped_own >= 1.0 && !partial_only {
+        return clamped_own;
+    }
+
+    // Seed with `resolved_id`'s own positive progress so seeking backwards on the active edition
+    // is never snapped back by an older edition, while merely opening/starring an untouched `0.0`
+    // edition still allows carry-over from an un-updated peer (matching `compute_group_progress`).
+    let mut best: Option<(Option<roche_core::UtcDateTime>, f64, &str)> =
+        if clamped_own > 0.0 && (!partial_only || clamped_own < 1.0) {
+            Some((own_ts, clamped_own, resolved_id))
+        } else {
+            None
+        };
+
+    let candidates = linked_siblings
+        .iter()
+        .map(|sib| (sib.read_progress, sib.interaction_updated_at, sib.entry_id.as_str()))
+        .chain(chain.into_iter().flat_map(|c| {
+            c.editions.iter().filter_map(move |ed| {
+                (ed.entry_id != resolved_id
+                    && ed.read_progress > 0.0
+                    && ed.read_progress < 1.0
+                    && c.can_carry_playback_progress(&ed.entry_id, resolved_id))
+                .then_some((ed.read_progress, ed.interaction_updated_at, ed.entry_id.as_str()))
+            })
+        }));
+
+    for (progress, ts, entry_id) in candidates {
+        if !progress.is_finite() || progress <= 0.0 {
+            continue;
+        }
+        let clamped = progress.clamp(0.0, 1.0);
+        if partial_only && clamped >= 1.0 {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_ts, best_p, best_id)) => {
+                ts > best_ts
+                    || (ts == best_ts
+                        && (clamped > best_p
+                            || ((clamped - best_p).abs() <= f64::EPSILON
+                                && entry_id.as_bytes() < best_id.as_bytes())))
+            }
+        };
+        if replace {
+            best = Some((ts, clamped, entry_id));
+        }
+    }
+
+    best.map_or(0.0, |(_, p, _)| p)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn build_item_reader_payload(
     service: &Arc<RocheService>,
     id: &str,
     requested_view: Option<&str>,
+    requested_edition: Option<&str>,
     https_only: bool,
 ) -> Result<ItemReaderPayload, ApiError> {
-    let mut detail = service.items().get(id).await?;
+    let exact_edition = requested_edition.is_some_and(|e| e.eq_ignore_ascii_case("exact"));
+    let canonical_requested_id = service
+        .db()
+        .rebroadcast()
+        .resolve_canonical_entry_id(id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| id.to_owned());
+    let chain =
+        service.db().rebroadcast().get_edition_chain(&canonical_requested_id).await.ok().flatten();
+    let (active_id, mut redirected_to_latest) = match chain.as_ref() {
+        Some(c) if !exact_edition && c.canonical_latest_id != canonical_requested_id => {
+            (c.canonical_latest_id.clone(), true)
+        }
+        _ => (canonical_requested_id.clone(), false),
+    };
+
+    let mut detail = match service.items().get(&active_id).await {
+        Ok(d) => d,
+        Err(_) if redirected_to_latest => {
+            redirected_to_latest = false;
+            service.items().get(&canonical_requested_id).await?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let resolved_id = detail.item.id.clone();
     let feed_fut = async {
         match detail.item.feed_id.as_deref() {
             Some(fid) => service.feeds().get(fid).await.ok(),
@@ -607,20 +880,30 @@ async fn build_item_reader_payload(
     let live_discussions_fut = async {
         service
             .boards()
-            .find_live_discussions_for_entry(id, Some(detail.item.url.as_str()))
+            .find_live_discussions_for_entry(&resolved_id, Some(detail.item.url.as_str()))
             .await
             .unwrap_or_default()
     };
-    let linked_siblings_fut =
-        async { service.db().simulcast().list_linked_entries(id).await.unwrap_or_default() };
-    let self_in_audio_queue_fut =
-        async { service.db().audio_queue().is_entry_in_audio_queue(id).await.unwrap_or(false) };
-    let (feed, rank_info, live_discussions, linked_siblings, self_in_audio_queue) = tokio::join!(
+    let linked_siblings_fut = async {
+        service.db().simulcast().list_linked_entries(&resolved_id).await.unwrap_or_default()
+    };
+    let self_in_audio_queue_fut = async {
+        service.db().audio_queue().is_entry_in_audio_queue(&resolved_id).await.unwrap_or(false)
+    };
+    let standalone_cue_fut = async {
+        if chain.is_none() {
+            service.db().rebroadcast().get_standalone_cue(&resolved_id).await.ok().flatten()
+        } else {
+            None
+        }
+    };
+    let (feed, rank_info, live_discussions, linked_siblings, self_in_audio_queue, standalone_cue) = tokio::join!(
         feed_fut,
         resolve_entry_reader_rank_info(service, &detail.item, false),
         live_discussions_fut,
         linked_siblings_fut,
         self_in_audio_queue_fut,
+        standalone_cue_fut,
     );
 
     let triage_state = detail.item.triage_state();
@@ -642,7 +925,11 @@ async fn build_item_reader_payload(
         && !pdf_unextracted
         && let Some(extracted) = service
             .enrich()
-            .ensure_paper_reader_html(id, rank_info.arxiv_id.as_deref(), Some(&detail.item.title))
+            .ensure_paper_reader_html(
+                &resolved_id,
+                rank_info.arxiv_id.as_deref(),
+                Some(&detail.item.title),
+            )
             .await
     {
         raw_content_html = Some(extracted);
@@ -654,6 +941,13 @@ async fn build_item_reader_payload(
         &detail.item.url,
         &linked_siblings,
     );
+    let (selected_raw_html, prose_base_url, notes_fallback) = if let Some(ref c) = chain {
+        let sel =
+            select_richer_edition_prose_html(&resolved_id, selected_raw_html, prose_base_url, c);
+        (sel.html, sel.base_url, sel.fallback_source)
+    } else {
+        (selected_raw_html, prose_base_url, None)
+    };
 
     let reading_minutes = selected_raw_html
         .as_deref()
@@ -705,13 +999,26 @@ async fn build_item_reader_payload(
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
     let linked_sources =
         build_reader_linked_sources(&detail.item, feed.as_ref(), &linked_siblings, https_only);
-    let group_progress = compute_group_progress(&detail.item, &linked_siblings);
+    let group_progress = compute_reader_group_progress(
+        &detail.item,
+        &linked_siblings,
+        chain.as_ref(),
+        &resolved_id,
+        false,
+    );
+    let audio_resume_progress = compute_reader_group_progress(
+        &detail.item,
+        &linked_siblings,
+        chain.as_ref(),
+        &resolved_id,
+        true,
+    );
 
     sanitize_item_detail_for_web(&mut detail);
     let metadata = detail.metadata.clone();
     let podcast_meta = extract_podcast_metadata_from_value(metadata.as_ref());
     let video_url = detail.item.video_url.clone().or(podcast_meta.video_url);
-    let audio_source = resolve_audio_source(
+    let mut audio_source = resolve_audio_source(
         &detail.item,
         feed.as_ref(),
         audio_media_id.as_deref(),
@@ -720,6 +1027,11 @@ async fn build_item_reader_payload(
         self_in_audio_queue,
         &linked_siblings,
     );
+    if let Some(ref mut audio_src) = audio_source
+        && audio_src.read_progress < 1.0
+    {
+        audio_src.read_progress = audio_resume_progress;
+    }
     let mut video_source = resolve_video_source_candidate(
         &detail.item,
         feed.as_ref(),
@@ -799,6 +1111,16 @@ async fn build_item_reader_payload(
         .then(|| roche_core::fetch_error::extract_fetch_error_from_value(metadata.as_ref()))
         .flatten();
 
+    let rebroadcast = chain.as_ref().map(|c| {
+        build_reader_rebroadcast_info(c, id, &resolved_id, redirected_to_latest, notes_fallback)
+    });
+    let standalone_rebroadcast = standalone_cue.map(|cue| ReaderStandaloneRebroadcast {
+        cues: parse_rebroadcast_reason_json(&cue.cues_json),
+        has_updates: cue.has_updates,
+        update_reasons: parse_rebroadcast_reason_json(&cue.update_reasons_json),
+        original_air_hint: cue.original_air_hint,
+    });
+
     Ok(ItemReaderPayload {
         detail,
         feed,
@@ -829,6 +1151,8 @@ async fn build_item_reader_payload(
         audio_source,
         video_source,
         group_progress,
+        rebroadcast,
+        standalone_rebroadcast,
     })
 }
 
@@ -839,7 +1163,17 @@ pub(in crate::api) async fn item_reader_get(
     ProblemQuery(q): ProblemQuery<ItemReaderQuery>,
 ) -> Result<Json<ItemReaderPayload>, ApiError> {
     let requested_view = q.view.as_deref().map(str::trim);
-    Ok(Json(build_item_reader_payload(&service, &id, requested_view, sec.forwarded_https).await?))
+    let requested_edition = q.edition.as_deref().map(str::trim);
+    Ok(Json(
+        build_item_reader_payload(
+            &service,
+            &id,
+            requested_view,
+            requested_edition,
+            sec.forwarded_https,
+        )
+        .await?,
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -863,7 +1197,9 @@ pub(in crate::api) async fn item_fetch_full_content_post(
         .items()
         .fetch_full_content_with_options(&id, req.undo_auto_finish, req.requeue_non_feed)
         .await?;
-    Ok(Json(build_item_reader_payload(&service, &id, None, sec.forwarded_https).await?))
+    Ok(Json(
+        build_item_reader_payload(&service, &id, None, Some("exact"), sec.forwarded_https).await?,
+    ))
 }
 
 fn see_other_no_referrer(url: &str) -> Option<Response> {

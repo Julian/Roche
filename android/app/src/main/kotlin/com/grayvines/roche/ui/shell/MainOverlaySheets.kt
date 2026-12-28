@@ -135,11 +135,30 @@ private fun LinkEntrySheetSlot(
         sourceEntryUrl = sourceEntry?.url,
         query = linkModal.query,
         candidates = state.linkEntryCandidates,
+        mode = linkModal.mode,
+        hasUpdates = linkModal.hasUpdates,
+        onHasUpdatesChange = { onAction(MainAction.SetLinkEntryHasUpdates(it)) },
         isLoading = state.isLinkEntrySearching,
         errorMessage = state.linkEntryErrorMessage,
         onQueryChange = { onAction(MainAction.UpdateLinkEntryQuery(it)) },
         onLinkTarget = { targetId ->
-            onAction(MainAction.LinkEntries(entryId = linkModal.entryId, targetEntryId = targetId))
+            when (linkModal.mode) {
+                LinkEntrySheetMode.SIMULCAST ->
+                    onAction(
+                        MainAction.LinkEntries(
+                            entryId = linkModal.entryId,
+                            targetEntryId = targetId,
+                        )
+                    )
+                LinkEntrySheetMode.REBROADCAST ->
+                    onAction(
+                        MainAction.LinkRebroadcastEntries(
+                            entryId = linkModal.entryId,
+                            targetEntryId = targetId,
+                            hasUpdates = linkModal.hasUpdates,
+                        )
+                    )
+            }
         },
         onDismiss = { onAction(MainAction.CloseLinkEntrySheet) },
     )
@@ -183,6 +202,7 @@ private fun FeedLinksSheetSlot(
         preselectedFeedId = feedLinksModal.preselectedFeedId,
         isLoading = state.isFeedLinksLoading,
         isScanning = state.isScanningSimulcasts,
+        isScanningRebroadcasts = state.isScanningRebroadcasts,
         isBusy = state.isFeedLinksBusy,
         errorMessage = state.feedLinksErrorMessage,
         onLinkFeeds = { feedAId, feedBId, staticVideoFeedId ->
@@ -213,6 +233,7 @@ private fun FeedLinksSheetSlot(
             )
         },
         onScanSimulcasts = { onAction(MainAction.ScanSimulcasts) },
+        onScanRebroadcasts = { onAction(MainAction.ScanRebroadcasts) },
         onRetryLoad = { onAction(MainAction.RetryLoadFeedLinks) },
         onDismiss = { onAction(MainAction.CloseFeedLinksSheet) },
     )

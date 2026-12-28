@@ -149,7 +149,7 @@ internal fun resolveInboxBatchDismissSummary(
     var dismissible = 0
     var protectedCount = 0
     for (entry in entries) {
-        if (!isFallbackSummaryCandidate(entry, isUnscoped)) continue
+        if (!isFallbackSummaryCandidate(entry, isUnscoped, state.activeFilter)) continue
         if (entry.isInProgress || entry.id in queueIds) {
             protectedCount++
         } else {
@@ -162,9 +162,16 @@ internal fun resolveInboxBatchDismissSummary(
     )
 }
 
-private fun isFallbackSummaryCandidate(entry: InboxEntry, isUnscoped: Boolean): Boolean =
+private fun isFallbackSummaryCandidate(
+    entry: InboxEntry,
+    isUnscoped: Boolean,
+    activeFilter: InboxFilter,
+): Boolean =
     entry.isNew &&
         entry.inFeedInbox &&
+        (activeFilter == InboxFilter.STARRED ||
+            !isUnscoped ||
+            !entry.isShadowedByNewerRebroadcast) &&
         (!isUnscoped || entry.visibleInFeedInbox && !entry.isShadowedInGlobalInbox)
 
 internal fun formatBatchDismissProtectedNote(protectedCount: Int): String =

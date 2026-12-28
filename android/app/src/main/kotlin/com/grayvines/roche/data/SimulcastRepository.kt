@@ -593,7 +593,7 @@ private suspend fun resolveCanonicalEntryIdsBatchInTx(
     return resolved
 }
 
-private fun toLinkCandidate(row: LinkCandidateRow): LinkCandidate =
+internal fun toLinkCandidate(row: LinkCandidateRow): LinkCandidate =
     LinkCandidate(
         entryId = row.entryId,
         title = row.title,

@@ -16,14 +16,17 @@ mod queries;
 mod tests;
 
 pub use super::entries_core::{
-    ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DURATION_SUBQUERY_SQL_I, ENTRY_PRIMARY_FEED_JOIN_SQL_I,
-    ENTRY_VIDEO_URL_SUBQUERY_SQL_I, HAS_AUDIO_SELF_SQL_I, HAS_LINKED_AUDIO_SQL_I,
-    HAS_LINKED_PODCAST_SQL_I, HAS_LINKED_VIDEO_SQL_I, IS_ANY_FEED_ITEM_SQL, IS_FEED_INBOX_ITEM_SQL,
-    IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I, IS_GROUP_DISMISSED_SQL_E,
-    IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_SIB,
-    IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
-    IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I, LINKED_SIBLING_COUNT_SQL_I, SIBLING_HIGHER_PRIORITY_SQL_I,
-    SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL, has_linked_content_type_sql_i,
+    EFFECTIVE_READ_PROGRESS_SQL_I, ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DURATION_SUBQUERY_SQL_I,
+    ENTRY_PRIMARY_FEED_JOIN_SQL_I, ENTRY_VIDEO_URL_SUBQUERY_SQL_I, HAS_AUDIO_SELF_SQL_I,
+    HAS_LINKED_AUDIO_SQL_I, HAS_LINKED_PODCAST_SQL_I, HAS_LINKED_VIDEO_SQL_I, IS_ANY_FEED_ITEM_SQL,
+    IS_FEED_INBOX_ITEM_SQL, IS_GROUP_CONSUMED_SQL_E, IS_GROUP_CONSUMED_SQL_I,
+    IS_GROUP_DISMISSED_SQL_E, IS_GROUP_DISMISSED_SQL_I, IS_IN_ANY_WANT_QUEUE_SQL_I,
+    IS_IN_ANY_WANT_QUEUE_SQL_SIB, IS_LIVE_ITEM_SQL, IS_LIVE_SIBLING_SQL, IS_REBROADCAST_SQL_I,
+    IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E, IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I,
+    IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I,
+    IS_UPDATED_REBROADCAST_SQL_I, LINKED_SIBLING_COUNT_SQL_I, REBROADCAST_EDITION_COUNT_SQL_I,
+    SIBLING_HIGHER_PRIORITY_SQL_I, SIBLING_IS_FEED_INBOX_SQL, SIBLING_IS_HIDDEN_FEED_SQL,
+    has_linked_content_type_sql_i,
 };
 use super::{
     ContentType, EntryKind, EntryTriageState, InboxState, ItemSortField, ItemStatus,
@@ -112,8 +115,11 @@ pub fn push_item_select_projection(
     .push(IS_GROUP_CONSUMED_SQL_I)
     .push(
         " AS is_finished,
-       es.read_at,
-       COALESCE(es.progress, 0.0) AS read_progress,
+       es.read_at, ",
+    )
+    .push(EFFECTIVE_READ_PROGRESS_SQL_I)
+    .push(
+        " AS read_progress,
        es.interaction_updated_at,
        (SELECT m.id
         FROM entry_media m
@@ -154,8 +160,14 @@ pub fn push_item_select_projection(
     .push(HAS_LINKED_AUDIO_SQL_I)
     .push(" AS has_linked_audio, ")
     .push(HAS_LINKED_VIDEO_SQL_I)
+    .push(" AS has_linked_video, ")
+    .push(IS_REBROADCAST_SQL_I)
+    .push(" AS is_rebroadcast, ")
+    .push(IS_UPDATED_REBROADCAST_SQL_I)
+    .push(" AS is_updated_rebroadcast, ")
+    .push(REBROADCAST_EDITION_COUNT_SQL_I)
     .push(
-        " AS has_linked_video
+        " AS rebroadcast_edition_count
 ",
     )
     .push(from_clause)
@@ -278,6 +290,12 @@ pub struct Item {
     pub has_linked_audio: bool,
     #[serde(default)]
     pub has_linked_video: bool,
+    #[serde(default)]
+    pub is_rebroadcast: bool,
+    #[serde(default)]
+    pub is_updated_rebroadcast: bool,
+    #[serde(default)]
+    pub rebroadcast_edition_count: i64,
 }
 
 impl Item {

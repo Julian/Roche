@@ -367,22 +367,292 @@ internal const val LINKED_COUNT_EXPR =
         "WHERE el_cb.entry_b_id = e.id AND el_cb.status = 'linked' " +
         "AND e_cb.mergedIntoId IS NULL AND COALESCE(es_cb.inboxState, 'none') != 'deleted'))"
 
+internal const val IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR =
+    "EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
+        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
+        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
+        "AND e_rl_sh.mergedIntoId IS NULL " +
+        "AND es_rl_sh.inboxState IN ('unread', 'dismissed'))"
+
+internal const val IS_REBROADCAST_EXPR =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_ir " +
+        "INNER JOIN entries e_rl_ir ON e_rl_ir.id = rl_ir.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_ir ON es_rl_ir.entryId = e_rl_ir.id " +
+        "WHERE rl_ir.rebroadcast_entry_id = e.id AND rl_ir.status = 'linked' " +
+        "AND e_rl_ir.mergedIntoId IS NULL AND COALESCE(es_rl_ir.inboxState, 'none') != 'deleted') " +
+        "OR (EXISTS (SELECT 1 FROM rebroadcast_cues rc_ir " +
+        "WHERE rc_ir.entry_id = e.id AND rc_ir.status = 'detected') " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_irg1 " +
+        "INNER JOIN entries e_rl_irg1 ON e_rl_irg1.id = rl_irg1.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_irg1 ON es_rl_irg1.entryId = e_rl_irg1.id " +
+        "WHERE rl_irg1.original_entry_id = e.id AND rl_irg1.status = 'linked' " +
+        "AND e_rl_irg1.mergedIntoId IS NULL AND COALESCE(es_rl_irg1.inboxState, 'none') != 'deleted') " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_irg2 " +
+        "INNER JOIN entries e_rl_irg2 ON e_rl_irg2.id = rl_irg2.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_irg2 ON es_rl_irg2.entryId = e_rl_irg2.id " +
+        "WHERE rl_irg2.rebroadcast_entry_id = e.id AND rl_irg2.status = 'linked' " +
+        "AND e_rl_irg2.mergedIntoId IS NULL AND COALESCE(es_rl_irg2.inboxState, 'none') != 'deleted')))"
+
+internal const val IS_UPDATED_REBROADCAST_EXPR =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_iu " +
+        "INNER JOIN entries e_rl_iu ON e_rl_iu.id = rl_iu.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_iu ON es_rl_iu.entryId = e_rl_iu.id " +
+        "WHERE rl_iu.rebroadcast_entry_id = e.id AND rl_iu.status = 'linked' " +
+        "AND rl_iu.has_updates != 0 AND e_rl_iu.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rl_iu.inboxState, 'none') != 'deleted') " +
+        "OR (EXISTS (SELECT 1 FROM rebroadcast_cues rc_iu " +
+        "WHERE rc_iu.entry_id = e.id AND rc_iu.status = 'detected' AND rc_iu.has_updates != 0) " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_iug1 " +
+        "INNER JOIN entries e_rl_iug1 ON e_rl_iug1.id = rl_iug1.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_iug1 ON es_rl_iug1.entryId = e_rl_iug1.id " +
+        "WHERE rl_iug1.original_entry_id = e.id AND rl_iug1.status = 'linked' " +
+        "AND e_rl_iug1.mergedIntoId IS NULL AND COALESCE(es_rl_iug1.inboxState, 'none') != 'deleted') " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_iug2 " +
+        "INNER JOIN entries e_rl_iug2 ON e_rl_iug2.id = rl_iug2.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_iug2 ON es_rl_iug2.entryId = e_rl_iug2.id " +
+        "WHERE rl_iug2.rebroadcast_entry_id = e.id AND rl_iug2.status = 'linked' " +
+        "AND e_rl_iug2.mergedIntoId IS NULL AND COALESCE(es_rl_iug2.inboxState, 'none') != 'deleted')))"
+
+internal const val EFFECTIVE_READ_PROGRESS_EXPR =
+    "(CASE WHEN COALESCE(es.progress, 0.0) >= 1.0 THEN COALESCE(es.progress, 0.0) " +
+        "ELSE COALESCE((SELECT rp.progress FROM (" +
+        "SELECT COALESCE(es_rp1.progress, 0.0) AS progress, " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(es_rp1.interactionUpdatedAt), '')) AS ts, " +
+        "e_rp1.id AS id FROM rebroadcast_links rl_rp1 " +
+        "INNER JOIN entries e_rp1 ON e_rp1.id = rl_rp1.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rp1 ON es_rp1.entryId = e_rp1.id " +
+        "WHERE rl_rp1.original_entry_id = e.id AND rl_rp1.status = 'linked' " +
+        "AND rl_rp1.has_updates = 0 AND e_rp1.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rp1.inboxState, 'none') != 'deleted' " +
+        "AND COALESCE(es_rp1.progress, 0.0) > 0.0 AND COALESCE(es_rp1.progress, 0.0) < 1.0 " +
+        "UNION ALL " +
+        "SELECT COALESCE(es_rp2.progress, 0.0) AS progress, " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(es_rp2.interactionUpdatedAt), '')) AS ts, " +
+        "e_rp2.id AS id FROM rebroadcast_links rl_rp2 " +
+        "INNER JOIN entries e_rp2 ON e_rp2.id = rl_rp2.original_entry_id " +
+        "INNER JOIN entry_state es_rp2 ON es_rp2.entryId = e_rp2.id " +
+        "WHERE rl_rp2.rebroadcast_entry_id = e.id AND rl_rp2.status = 'linked' " +
+        "AND rl_rp2.has_updates = 0 AND e_rp2.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rp2.inboxState, 'none') != 'deleted' " +
+        "AND COALESCE(es_rp2.progress, 0.0) > 0.0 AND COALESCE(es_rp2.progress, 0.0) < 1.0" +
+        ") rp WHERE COALESCE(es.progress, 0.0) <= 0.0 OR (" +
+        "(es.interactionUpdatedAt IS NULL OR TRIM(es.interactionUpdatedAt) = '') " +
+        "AND (rp.ts IS NOT NULL OR rp.progress > COALESCE(es.progress, 0.0))" +
+        ") OR (" +
+        "es.interactionUpdatedAt IS NOT NULL AND TRIM(es.interactionUpdatedAt) != '' " +
+        "AND rp.ts IS NOT NULL AND (" +
+        "rp.ts > strftime('%Y-%m-%dT%H:%M:%fZ', es.interactionUpdatedAt) " +
+        "OR (rp.ts = strftime('%Y-%m-%dT%H:%M:%fZ', es.interactionUpdatedAt) " +
+        "AND rp.progress > COALESCE(es.progress, 0.0)))) " +
+        "ORDER BY rp.ts DESC NULLS LAST, rp.progress DESC, rp.id ASC LIMIT 1), " +
+        "COALESCE(es.progress, 0.0)) END)"
+
+internal const val REBROADCAST_EDITION_COUNT_EXPR =
+    "(CASE WHEN (" +
+        "(SELECT COUNT(*) FROM rebroadcast_links rl_c1 " +
+        "INNER JOIN entries e_rc1 ON e_rc1.id = rl_c1.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rc1 ON es_rc1.entryId = e_rc1.id " +
+        "WHERE rl_c1.original_entry_id = e.id AND rl_c1.status = 'linked' " +
+        "AND e_rc1.mergedIntoId IS NULL AND COALESCE(es_rc1.inboxState, 'none') != 'deleted') " +
+        "+ (SELECT COUNT(*) FROM rebroadcast_links rl_c2 " +
+        "INNER JOIN entries e_rc2 ON e_rc2.id = rl_c2.original_entry_id " +
+        "LEFT JOIN entry_state es_rc2 ON es_rc2.entryId = e_rc2.id " +
+        "WHERE rl_c2.rebroadcast_entry_id = e.id AND rl_c2.status = 'linked' " +
+        "AND e_rc2.mergedIntoId IS NULL AND COALESCE(es_rc2.inboxState, 'none') != 'deleted')" +
+        ") > 0 THEN (" +
+        "(SELECT COUNT(*) FROM rebroadcast_links rl_c3 " +
+        "INNER JOIN entries e_rc3 ON e_rc3.id = rl_c3.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rc3 ON es_rc3.entryId = e_rc3.id " +
+        "WHERE rl_c3.original_entry_id = e.id AND rl_c3.status = 'linked' " +
+        "AND e_rc3.mergedIntoId IS NULL AND COALESCE(es_rc3.inboxState, 'none') != 'deleted') " +
+        "+ (SELECT COUNT(*) FROM rebroadcast_links rl_c4 " +
+        "INNER JOIN entries e_rc4 ON e_rc4.id = rl_c4.original_entry_id " +
+        "LEFT JOIN entry_state es_rc4 ON es_rc4.entryId = e_rc4.id " +
+        "WHERE rl_c4.rebroadcast_entry_id = e.id AND rl_c4.status = 'linked' " +
+        "AND e_rc4.mergedIntoId IS NULL AND COALESCE(es_rc4.inboxState, 'none') != 'deleted') + 1" +
+        ") ELSE 0 END)"
+
+private const val REBROADCAST_DISMISSED_FOR_E =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_nd " +
+        "INNER JOIN entries e_rl_nd ON e_rl_nd.id = rl_nd.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_nd ON es_rl_nd.entryId = e_rl_nd.id " +
+        "WHERE rl_nd.original_entry_id = e.id AND rl_nd.status = 'linked' " +
+        "AND e_rl_nd.mergedIntoId IS NULL AND COALESCE(es_rl_nd.inboxState, 'none') != 'deleted' " +
+        "AND (COALESCE(es_rl_nd.inboxState, 'none') = 'dismissed' " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_nda " +
+        "INNER JOIN entries e_nds ON e_nds.id = el_nda.entry_b_id " +
+        "LEFT JOIN entry_state es_nds ON es_nds.entryId = e_nds.id " +
+        "WHERE el_nda.entry_a_id = e_rl_nd.id AND el_nda.status = 'linked' " +
+        "AND e_nds.mergedIntoId IS NULL AND es_nds.inboxState = 'dismissed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_ndb " +
+        "INNER JOIN entries e_nds ON e_nds.id = el_ndb.entry_a_id " +
+        "LEFT JOIN entry_state es_nds ON es_nds.entryId = e_nds.id " +
+        "WHERE el_ndb.entry_b_id = e_rl_nd.id AND el_ndb.status = 'linked' " +
+        "AND e_nds.mergedIntoId IS NULL AND es_nds.inboxState = 'dismissed'))) " +
+        "OR EXISTS (SELECT 1 FROM rebroadcast_links rl_od " +
+        "INNER JOIN entries e_rl_od ON e_rl_od.id = rl_od.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_od ON es_rl_od.entryId = e_rl_od.id " +
+        "WHERE rl_od.rebroadcast_entry_id = e.id AND rl_od.status = 'linked' " +
+        "AND rl_od.has_updates = 0 AND e_rl_od.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rl_od.inboxState, 'none') != 'deleted' " +
+        "AND (COALESCE(es_rl_od.inboxState, 'none') = 'dismissed' " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_oda " +
+        "INNER JOIN entries e_ods ON e_ods.id = el_oda.entry_b_id " +
+        "LEFT JOIN entry_state es_ods ON es_ods.entryId = e_ods.id " +
+        "WHERE el_oda.entry_a_id = e_rl_od.id AND el_oda.status = 'linked' " +
+        "AND e_ods.mergedIntoId IS NULL AND es_ods.inboxState = 'dismissed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_odb " +
+        "INNER JOIN entries e_ods ON e_ods.id = el_odb.entry_a_id " +
+        "LEFT JOIN entry_state es_ods ON es_ods.entryId = e_ods.id " +
+        "WHERE el_odb.entry_b_id = e_rl_od.id AND el_odb.status = 'linked' " +
+        "AND e_ods.mergedIntoId IS NULL AND es_ods.inboxState = 'dismissed'))))"
+
+private const val REBROADCAST_DISMISSED_FOR_SIB =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_nd " +
+        "INNER JOIN entries e_rl_nd ON e_rl_nd.id = rl_nd.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_nd ON es_rl_nd.entryId = e_rl_nd.id " +
+        "WHERE rl_nd.original_entry_id = e_sib.id AND rl_nd.status = 'linked' " +
+        "AND e_rl_nd.mergedIntoId IS NULL AND COALESCE(es_rl_nd.inboxState, 'none') != 'deleted' " +
+        "AND (COALESCE(es_rl_nd.inboxState, 'none') = 'dismissed' " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_nda " +
+        "INNER JOIN entries e_nds ON e_nds.id = el_nda.entry_b_id " +
+        "LEFT JOIN entry_state es_nds ON es_nds.entryId = e_nds.id " +
+        "WHERE el_nda.entry_a_id = e_rl_nd.id AND el_nda.status = 'linked' " +
+        "AND e_nds.mergedIntoId IS NULL AND es_nds.inboxState = 'dismissed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_ndb " +
+        "INNER JOIN entries e_nds ON e_nds.id = el_ndb.entry_a_id " +
+        "LEFT JOIN entry_state es_nds ON es_nds.entryId = e_nds.id " +
+        "WHERE el_ndb.entry_b_id = e_rl_nd.id AND el_ndb.status = 'linked' " +
+        "AND e_nds.mergedIntoId IS NULL AND es_nds.inboxState = 'dismissed'))) " +
+        "OR EXISTS (SELECT 1 FROM rebroadcast_links rl_od " +
+        "INNER JOIN entries e_rl_od ON e_rl_od.id = rl_od.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_od ON es_rl_od.entryId = e_rl_od.id " +
+        "WHERE rl_od.rebroadcast_entry_id = e_sib.id AND rl_od.status = 'linked' " +
+        "AND rl_od.has_updates = 0 AND e_rl_od.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rl_od.inboxState, 'none') != 'deleted' " +
+        "AND (COALESCE(es_rl_od.inboxState, 'none') = 'dismissed' " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_oda " +
+        "INNER JOIN entries e_ods ON e_ods.id = el_oda.entry_b_id " +
+        "LEFT JOIN entry_state es_ods ON es_ods.entryId = e_ods.id " +
+        "WHERE el_oda.entry_a_id = e_rl_od.id AND el_oda.status = 'linked' " +
+        "AND e_ods.mergedIntoId IS NULL AND es_ods.inboxState = 'dismissed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_odb " +
+        "INNER JOIN entries e_ods ON e_ods.id = el_odb.entry_a_id " +
+        "LEFT JOIN entry_state es_ods ON es_ods.entryId = e_ods.id " +
+        "WHERE el_odb.entry_b_id = e_rl_od.id AND el_odb.status = 'linked' " +
+        "AND e_ods.mergedIntoId IS NULL AND es_ods.inboxState = 'dismissed'))))"
+
 internal const val IS_GROUP_DISMISSED_ES_EXPR =
     "(COALESCE(es.inboxState, 'none') = 'dismissed' " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
-        "AND es_sib.inboxState = 'dismissed') " +
+        "AND (es_sib.inboxState = 'dismissed' OR $REBROADCAST_DISMISSED_FOR_SIB)) " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
-        "AND es_sib.inboxState = 'dismissed'))"
+        "AND (es_sib.inboxState = 'dismissed' OR $REBROADCAST_DISMISSED_FOR_SIB)) " +
+        "OR $REBROADCAST_DISMISSED_FOR_E)"
+
+private const val REBROADCAST_CONSUMED_FOR_E =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_nc " +
+        "INNER JOIN entries e_rl_nc ON e_rl_nc.id = rl_nc.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_nc ON es_rl_nc.entryId = e_rl_nc.id " +
+        "WHERE rl_nc.original_entry_id = e.id AND rl_nc.status = 'linked' " +
+        "AND e_rl_nc.mergedIntoId IS NULL AND COALESCE(es_rl_nc.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_rnc " +
+        "WHERE cl_rnc.entryId = e_rl_nc.id AND cl_rnc.status = 'consumed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rnca " +
+        "INNER JOIN entries e_rncs ON e_rncs.id = el_rnca.entry_b_id " +
+        "LEFT JOIN entry_state es_rncs ON es_rncs.entryId = e_rncs.id " +
+        "WHERE el_rnca.entry_a_id = e_rl_nc.id AND el_rnca.status = 'linked' " +
+        "AND e_rncs.mergedIntoId IS NULL AND COALESCE(es_rncs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rncs " +
+        "WHERE cl_rncs.entryId = e_rncs.id AND cl_rncs.status = 'consumed')) " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rncb " +
+        "INNER JOIN entries e_rncs ON e_rncs.id = el_rncb.entry_a_id " +
+        "LEFT JOIN entry_state es_rncs ON es_rncs.entryId = e_rncs.id " +
+        "WHERE el_rncb.entry_b_id = e_rl_nc.id AND el_rncb.status = 'linked' " +
+        "AND e_rncs.mergedIntoId IS NULL AND COALESCE(es_rncs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rncs " +
+        "WHERE cl_rncs.entryId = e_rncs.id AND cl_rncs.status = 'consumed')))) " +
+        "OR EXISTS (SELECT 1 FROM rebroadcast_links rl_oc " +
+        "INNER JOIN entries e_rl_oc ON e_rl_oc.id = rl_oc.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_oc ON es_rl_oc.entryId = e_rl_oc.id " +
+        "WHERE rl_oc.rebroadcast_entry_id = e.id AND rl_oc.status = 'linked' " +
+        "AND rl_oc.has_updates = 0 AND e_rl_oc.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rl_oc.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_roc " +
+        "WHERE cl_roc.entryId = e_rl_oc.id AND cl_roc.status = 'consumed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_roca " +
+        "INNER JOIN entries e_rocs ON e_rocs.id = el_roca.entry_b_id " +
+        "LEFT JOIN entry_state es_rocs ON es_rocs.entryId = e_rocs.id " +
+        "WHERE el_roca.entry_a_id = e_rl_oc.id AND el_roca.status = 'linked' " +
+        "AND e_rocs.mergedIntoId IS NULL AND COALESCE(es_rocs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rocs " +
+        "WHERE cl_rocs.entryId = e_rocs.id AND cl_rocs.status = 'consumed')) " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rocb " +
+        "INNER JOIN entries e_rocs ON e_rocs.id = el_rocb.entry_a_id " +
+        "LEFT JOIN entry_state es_rocs ON es_rocs.entryId = e_rocs.id " +
+        "WHERE el_rocb.entry_b_id = e_rl_oc.id AND el_rocb.status = 'linked' " +
+        "AND e_rocs.mergedIntoId IS NULL AND COALESCE(es_rocs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rocs " +
+        "WHERE cl_rocs.entryId = e_rocs.id AND cl_rocs.status = 'consumed')))))"
+
+private const val REBROADCAST_CONSUMED_FOR_SIB =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_nc " +
+        "INNER JOIN entries e_rl_nc ON e_rl_nc.id = rl_nc.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_rl_nc ON es_rl_nc.entryId = e_rl_nc.id " +
+        "WHERE rl_nc.original_entry_id = e_sib.id AND rl_nc.status = 'linked' " +
+        "AND e_rl_nc.mergedIntoId IS NULL AND COALESCE(es_rl_nc.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_rnc " +
+        "WHERE cl_rnc.entryId = e_rl_nc.id AND cl_rnc.status = 'consumed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rnca " +
+        "INNER JOIN entries e_rncs ON e_rncs.id = el_rnca.entry_b_id " +
+        "LEFT JOIN entry_state es_rncs ON es_rncs.entryId = e_rncs.id " +
+        "WHERE el_rnca.entry_a_id = e_rl_nc.id AND el_rnca.status = 'linked' " +
+        "AND e_rncs.mergedIntoId IS NULL AND COALESCE(es_rncs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rncs " +
+        "WHERE cl_rncs.entryId = e_rncs.id AND cl_rncs.status = 'consumed')) " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rncb " +
+        "INNER JOIN entries e_rncs ON e_rncs.id = el_rncb.entry_a_id " +
+        "LEFT JOIN entry_state es_rncs ON es_rncs.entryId = e_rncs.id " +
+        "WHERE el_rncb.entry_b_id = e_rl_nc.id AND el_rncb.status = 'linked' " +
+        "AND e_rncs.mergedIntoId IS NULL AND COALESCE(es_rncs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rncs " +
+        "WHERE cl_rncs.entryId = e_rncs.id AND cl_rncs.status = 'consumed')))) " +
+        "OR EXISTS (SELECT 1 FROM rebroadcast_links rl_oc " +
+        "INNER JOIN entries e_rl_oc ON e_rl_oc.id = rl_oc.original_entry_id " +
+        "LEFT JOIN entry_state es_rl_oc ON es_rl_oc.entryId = e_rl_oc.id " +
+        "WHERE rl_oc.rebroadcast_entry_id = e_sib.id AND rl_oc.status = 'linked' " +
+        "AND rl_oc.has_updates = 0 AND e_rl_oc.mergedIntoId IS NULL " +
+        "AND COALESCE(es_rl_oc.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_roc " +
+        "WHERE cl_roc.entryId = e_rl_oc.id AND cl_roc.status = 'consumed') " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_roca " +
+        "INNER JOIN entries e_rocs ON e_rocs.id = el_roca.entry_b_id " +
+        "LEFT JOIN entry_state es_rocs ON es_rocs.entryId = e_rocs.id " +
+        "WHERE el_roca.entry_a_id = e_rl_oc.id AND el_roca.status = 'linked' " +
+        "AND e_rocs.mergedIntoId IS NULL AND COALESCE(es_rocs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rocs " +
+        "WHERE cl_rocs.entryId = e_rocs.id AND cl_rocs.status = 'consumed')) " +
+        "OR EXISTS (SELECT 1 FROM entry_links el_rocb " +
+        "INNER JOIN entries e_rocs ON e_rocs.id = el_rocb.entry_a_id " +
+        "LEFT JOIN entry_state es_rocs ON es_rocs.entryId = e_rocs.id " +
+        "WHERE el_rocb.entry_b_id = e_rl_oc.id AND el_rocb.status = 'linked' " +
+        "AND e_rocs.mergedIntoId IS NULL AND COALESCE(es_rocs.inboxState, 'none') != 'deleted' " +
+        "AND EXISTS (SELECT 1 FROM consumption_log cl_rocs " +
+        "WHERE cl_rocs.entryId = e_rocs.id AND cl_rocs.status = 'consumed')))))"
 
 internal const val IS_FINISHED_EXPR =
     "(EXISTS (SELECT 1 FROM consumption_log cl_fin " +
         "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed') " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
-        "AND EXISTS (SELECT 1 FROM consumption_log cl_fins " +
-        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed')) " +
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_fins " +
+        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed') " +
+        "OR $REBROADCAST_CONSUMED_FOR_SIB)) " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
-        "AND EXISTS (SELECT 1 FROM consumption_log cl_fins " +
-        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed')))"
+        "AND (EXISTS (SELECT 1 FROM consumption_log cl_fins " +
+        "WHERE cl_fins.entryId = e_sib.id AND cl_fins.status = 'consumed') " +
+        "OR $REBROADCAST_CONSUMED_FOR_SIB)) " +
+        "OR $REBROADCAST_CONSUMED_FOR_E)"
 
 private const val ACTIVE_STARTED_LOG_FOR_E_EXPR =
     "EXISTS (SELECT 1 FROM consumption_log cl_st " +
@@ -418,12 +688,47 @@ private const val IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR =
         "OR EXISTS (SELECT 1 FROM collection_entries ce_up " +
         "WHERE ce_up.collectionId = '$UP_NEXT_COLLECTION_ID' AND ce_up.entryId = e_sib.id))"
 
+private const val IS_REBROADCAST_PEER_PROTECTED_ES_EXPR =
+    "(EXISTS (SELECT 1 FROM rebroadcast_links rl_pr1 " +
+        "INNER JOIN entries e_pr1 ON e_pr1.id = rl_pr1.original_entry_id " +
+        "LEFT JOIN entry_state es_pr1 ON es_pr1.entryId = e_pr1.id " +
+        "WHERE rl_pr1.rebroadcast_entry_id = e.id AND rl_pr1.status = 'linked' " +
+        "AND e_pr1.mergedIntoId IS NULL AND COALESCE(es_pr1.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM collection_entries ce_up1 " +
+        "WHERE ce_up1.collectionId = '$UP_NEXT_COLLECTION_ID' AND ce_up1.entryId = e_pr1.id) " +
+        "OR (COALESCE(es_pr1.inboxState, 'none') != 'dismissed' AND (" +
+        "(COALESCE(es_pr1.progress, 0.0) >= $IN_PROGRESS_MIN_PROGRESS " +
+        "AND COALESCE(es_pr1.progress, 0.0) < $IN_PROGRESS_MAX_PROGRESS) " +
+        "OR EXISTS (SELECT 1 FROM consumption_log cl_st1 " +
+        "WHERE cl_st1.entryId = e_pr1.id AND cl_st1.status = 'started' " +
+        "AND NOT EXISTS (SELECT 1 FROM consumption_log cl_t1 " +
+        "WHERE cl_t1.entryId = cl_st1.entryId AND cl_t1.status IN ('consumed', 'abandoned') " +
+        "AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_t1.ts), cl_t1.ts) >= " +
+        "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_st1.ts), cl_st1.ts))))))) " +
+        "OR EXISTS (SELECT 1 FROM rebroadcast_links rl_pr2 " +
+        "INNER JOIN entries e_pr2 ON e_pr2.id = rl_pr2.rebroadcast_entry_id " +
+        "LEFT JOIN entry_state es_pr2 ON es_pr2.entryId = e_pr2.id " +
+        "WHERE rl_pr2.original_entry_id = e.id AND rl_pr2.status = 'linked' " +
+        "AND rl_pr2.has_updates = 0 AND e_pr2.mergedIntoId IS NULL " +
+        "AND COALESCE(es_pr2.inboxState, 'none') != 'deleted' " +
+        "AND (EXISTS (SELECT 1 FROM collection_entries ce_up2 " +
+        "WHERE ce_up2.collectionId = '$UP_NEXT_COLLECTION_ID' AND ce_up2.entryId = e_pr2.id) " +
+        "OR (COALESCE(es_pr2.progress, 0.0) >= $IN_PROGRESS_MIN_PROGRESS " +
+        "AND COALESCE(es_pr2.progress, 0.0) < $IN_PROGRESS_MAX_PROGRESS) " +
+        "OR EXISTS (SELECT 1 FROM consumption_log cl_st2 " +
+        "WHERE cl_st2.entryId = e_pr2.id AND cl_st2.status = 'started' " +
+        "AND NOT EXISTS (SELECT 1 FROM consumption_log cl_t2 " +
+        "WHERE cl_t2.entryId = cl_st2.entryId AND cl_t2.status IN ('consumed', 'abandoned') " +
+        "AND COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_t2.ts), cl_t2.ts) >= " +
+        "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', cl_st2.ts), cl_st2.ts))))))"
+
 internal const val IS_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR =
     "($IS_SELF_PROTECTED_FROM_BATCH_DISMISS_ES_EXPR " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_A_JOIN$LINKED_LIVE_SIBLING_A_WHERE" +
         "AND $IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR) " +
         "OR EXISTS ($LINKED_LIVE_SIBLING_B_JOIN$LINKED_LIVE_SIBLING_B_WHERE" +
-        "AND $IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR))"
+        "AND $IS_SIB_PROTECTED_FROM_BATCH_DISMISS_EXPR) " +
+        "OR $IS_REBROADCAST_PEER_PROTECTED_ES_EXPR)"
 
 internal const val ENTRY_EFFECTIVE_TS_NORM_EXPR =
     "COALESCE(" +
@@ -493,7 +798,8 @@ internal const val INBOX_FORMAT_FILTER_PREDICATE =
 
 internal const val INBOX_STATUS_FILTER_PREDICATE =
     "(:statusMode = 'all' " +
-        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR) " +
         "OR (:statusMode = 'archived' AND $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
         "OR (:statusMode = 'finished' AND $IS_FINISHED_EXPR) " +
         "OR (:statusMode = 'starred' AND $IS_FAVORITE_EXPR))"
@@ -553,7 +859,7 @@ private const val INBOX_COMMON_TAIL_COLUMNS =
         "COALESCE(es.isCachedOffline, 0) AS isCachedOffline, " +
         "e.publishedAt AS publishedAt, " +
         "e.createdAt AS createdAt, " +
-        "COALESCE(es.progress, 0.0) AS readProgress, " +
+        "$EFFECTIVE_READ_PROGRESS_EXPR AS readProgress, " +
         "ec.thumbnailMediaId AS thumbnailMediaId, " +
         "ec.duration AS duration, " +
         "es.readAt AS readAt, " +
@@ -577,7 +883,11 @@ private const val INBOX_COMMON_TAIL_COLUMNS =
         "$HAS_LINKED_PODCAST_EXPR AS hasLinkedPodcast, " +
         "$HAS_LINKED_ARTICLE_EXPR AS hasLinkedArticle, " +
         "$HAS_LINKED_PAPER_EXPR AS hasLinkedPaper, " +
-        "$IS_SHADOWED_IN_GLOBAL_INBOX_EXPR AS isShadowedInGlobalInbox "
+        "$IS_SHADOWED_IN_GLOBAL_INBOX_EXPR AS isShadowedInGlobalInbox, " +
+        "$IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR AS isShadowedByNewerRebroadcast, " +
+        "$IS_REBROADCAST_EXPR AS isRebroadcast, " +
+        "$IS_UPDATED_REBROADCAST_EXPR AS isUpdatedRebroadcast, " +
+        "$REBROADCAST_EDITION_COUNT_EXPR AS rebroadcastEditionCount "
 
 internal const val INBOX_LIST_COLUMNS =
     INBOX_COMMON_LEAD_COLUMNS +
@@ -656,6 +966,7 @@ private const val COUNT_VISIBLE_UNREAD_INBOX_BODY =
         "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
         "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
@@ -676,6 +987,7 @@ internal const val VISIBLE_UNREAD_INBOX_IDS_SQL =
         "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
         "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_fi " +
         "INNER JOIN feed_sources fs_fi ON fs_fi.collectionId = ce_fi.collectionId " +
         "INNER JOIN entries fe_fi ON fe_fi.id = fs_fi.collectionId " +
@@ -722,17 +1034,49 @@ internal const val VISIBLE_FINISHED_INBOX_IDS_SQL =
         "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
         "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
         "INNER JOIN entry_links el ON el.entry_a_id = cl.entryId AND el.status = 'linked' " +
+        "INNER JOIN entries e_hop ON e_hop.id = el.entry_b_id " +
+        "LEFT JOIN entry_state es_hop ON es_hop.entryId = e_hop.id " +
         "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
         "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
+        "AND e_hop.mergedIntoId IS NULL AND COALESCE(es_hop.inboxState, 'none') != 'deleted' " +
         "UNION " +
         "SELECT el.entry_a_id FROM consumption_log cl " +
         "INNER JOIN entries e_src ON e_src.id = cl.entryId " +
         "LEFT JOIN entry_state es_src ON es_src.entryId = e_src.id " +
         "INNER JOIN entry_links el ON el.entry_b_id = cl.entryId AND el.status = 'linked' " +
+        "INNER JOIN entries e_hop ON e_hop.id = el.entry_a_id " +
+        "LEFT JOIN entry_state es_hop ON es_hop.entryId = e_hop.id " +
         "WHERE cl.status = 'consumed' AND e_src.mergedIntoId IS NULL " +
-        "AND COALESCE(es_src.inboxState, 'none') != 'deleted'" +
+        "AND COALESCE(es_src.inboxState, 'none') != 'deleted' " +
+        "AND e_hop.mergedIntoId IS NULL AND COALESCE(es_hop.inboxState, 'none') != 'deleted'" +
+        "), " +
+        "rebroadcast_consumed_ids(entryId) AS (" +
+        "SELECT entryId FROM group_consumed_ids " +
+        "UNION " +
+        "SELECT rl.original_entry_id FROM group_consumed_ids c " +
+        "INNER JOIN rebroadcast_links rl " +
+        "ON rl.rebroadcast_entry_id = c.entryId AND rl.status = 'linked' " +
+        "UNION " +
+        "SELECT rl.rebroadcast_entry_id FROM group_consumed_ids c " +
+        "INNER JOIN rebroadcast_links rl " +
+        "ON rl.original_entry_id = c.entryId AND rl.status = 'linked' AND rl.has_updates = 0" +
+        "), " +
+        "all_consumed_ids(entryId) AS (" +
+        "SELECT entryId FROM rebroadcast_consumed_ids " +
+        "UNION " +
+        "SELECT el.entry_b_id FROM rebroadcast_consumed_ids rc " +
+        "INNER JOIN entries e_rc ON e_rc.id = rc.entryId " +
+        "LEFT JOIN entry_state es_rc ON es_rc.entryId = e_rc.id " +
+        "INNER JOIN entry_links el ON el.entry_a_id = rc.entryId AND el.status = 'linked' " +
+        "WHERE e_rc.mergedIntoId IS NULL AND COALESCE(es_rc.inboxState, 'none') != 'deleted' " +
+        "UNION " +
+        "SELECT el.entry_a_id FROM rebroadcast_consumed_ids rc " +
+        "INNER JOIN entries e_rc ON e_rc.id = rc.entryId " +
+        "LEFT JOIN entry_state es_rc ON es_rc.entryId = e_rc.id " +
+        "INNER JOIN entry_links el ON el.entry_b_id = rc.entryId AND el.status = 'linked' " +
+        "WHERE e_rc.mergedIntoId IS NULL AND COALESCE(es_rc.inboxState, 'none') != 'deleted'" +
         ") " +
-        "SELECT e.id FROM group_consumed_ids c " +
+        "SELECT e.id FROM all_consumed_ids c " +
         "INNER JOIN entries e ON e.id = c.entryId " +
         "INNER JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
@@ -754,6 +1098,21 @@ internal const val FEED_SCOPED_INBOX_IDS_SQL =
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
+private const val TAG_SCOPED_STATUS_FILTER_PREDICATE =
+    "(:statusMode = 'all' " +
+        "OR (:statusMode = 'unread' AND NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
+        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
+        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
+        "AND e_rl_sh.mergedIntoId IS NULL " +
+        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_tg " +
+        "WHERE ce_rb_tg.collectionId = cs_tg.collectionId AND ce_rb_tg.entryId = e_rl_sh.id))) " +
+        "OR (:statusMode = 'archived' AND $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'finished' AND $IS_FINISHED_EXPR) " +
+        "OR (:statusMode = 'starred' AND $IS_FAVORITE_EXPR))"
+
 internal const val TAG_SCOPED_INBOX_IDS_SQL =
     "SELECT DISTINCT e.id FROM collection_specs cs_tg " +
         "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
@@ -764,7 +1123,7 @@ internal const val TAG_SCOPED_INBOX_IDS_SQL =
         "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
         "AND LOWER(te_tg.title) = LOWER(:tagName) " +
         "AND $IS_LIVE_ITEM_WHERE " +
-        "AND $INBOX_STATUS_FILTER_PREDICATE " +
+        "AND $TAG_SCOPED_STATUS_FILTER_PREDICATE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE " +
         "$INBOX_ORDER_BY_DESC LIMIT :limit"
 
@@ -800,6 +1159,7 @@ private const val VISIBLE_UNREAD_BATCH_DISMISS_FROM_WHERE =
         "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
         "AND NOT $IS_SHADOWED_IN_GLOBAL_INBOX_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
         "AND $VISIBLE_IN_FEED_INBOX_WHERE " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
@@ -828,6 +1188,7 @@ private const val FEED_SCOPED_BATCH_DISMISS_FROM_WHERE =
         "AND $FEED_ID_SUBQUERY = :feedId " +
         "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 private const val TAG_SCOPED_BATCH_DISMISS_FROM_WHERE =
@@ -843,6 +1204,14 @@ private const val TAG_SCOPED_BATCH_DISMISS_FROM_WHERE =
         "AND es.inboxState = 'unread' " +
         "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
+        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
+        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
+        "AND e_rl_sh.mergedIntoId IS NULL " +
+        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_tg " +
+        "WHERE ce_rb_tg.collectionId = cs_tg.collectionId AND ce_rb_tg.entryId = e_rl_sh.id)) " +
         "AND $INBOX_FORMAT_FILTER_PREDICATE "
 
 internal const val VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL =
@@ -892,10 +1261,24 @@ internal const val IN_PROGRESS_READER_ENTRY_IDS_SQL =
         "INNER JOIN entries e ON e.id = es.entryId " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE $IS_LIVE_ITEM_WHERE " +
-        "AND es.progress >= 0.02 AND es.progress < 0.98 " +
+        "AND $EFFECTIVE_READ_PROGRESS_EXPR >= 0.02 AND $EFFECTIVE_READ_PROGRESS_EXPR < 0.98 " +
         "AND NOT $IS_ARCHIVED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
         "AND NOT $IS_SHADOWED_IN_PROGRESS_EXPR " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
+        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
+        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
+        "AND e_rl_sh.mergedIntoId IS NULL " +
+        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
+        "AND ((COALESCE(es_rl_sh.progress, 0.0) >= 0.02 AND COALESCE(es_rl_sh.progress, 0.0) < 0.98) " +
+        "OR (rl_sh.has_updates = 0 AND COALESCE(es_rl_sh.progress, 0.0) < 1.0 " +
+        "AND COALESCE(es.progress, 0.0) >= 0.02 AND COALESCE(es.progress, 0.0) < 0.98 " +
+        "AND (COALESCE(es_rl_sh.progress, 0.0) <= 0.0 " +
+        "OR (es_rl_sh.interactionUpdatedAt IS NULL OR TRIM(es_rl_sh.interactionUpdatedAt) = '') " +
+        "OR (es.interactionUpdatedAt IS NOT NULL AND TRIM(es.interactionUpdatedAt) != '' " +
+        "AND strftime('%Y-%m-%dT%H:%M:%fZ', es.interactionUpdatedAt) > " +
+        "strftime('%Y-%m-%dT%H:%M:%fZ', es_rl_sh.interactionUpdatedAt)))))) " +
         "ORDER BY COALESCE(es.interactionUpdatedAt, es.readAt, e.publishedAt, e.createdAt) DESC, " +
         "e.id DESC LIMIT :limit"
 
@@ -924,6 +1307,7 @@ internal const val STARRED_LIVE_ENTRY_IDS_SQL =
 private const val FEED_STATS_SELECT_FROM =
     "SELECT ce.collectionId AS id, " +
         "COALESCE(SUM(CASE WHEN NOT $IS_ARCHIVED_ES_EXPR AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
         "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
         "COALESCE(SUM(CASE WHEN $IS_FINISHED_EXPR THEN 1 ELSE 0 END), 0) AS consumedCount, " +
         "COUNT(*) AS entryCount, " +
@@ -960,6 +1344,14 @@ internal const val TAG_UNREAD_COUNTS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         "AND NOT $IS_ARCHIVED_ES_EXPR " +
         "AND NOT $IS_FINISHED_EXPR " +
+        "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_sh " +
+        "INNER JOIN entries e_rl_sh ON e_rl_sh.id = rl_sh.rebroadcast_entry_id " +
+        "INNER JOIN entry_state es_rl_sh ON es_rl_sh.entryId = e_rl_sh.id " +
+        "WHERE rl_sh.original_entry_id = e.id AND rl_sh.status = 'linked' " +
+        "AND e_rl_sh.mergedIntoId IS NULL " +
+        "AND es_rl_sh.inboxState IN ('unread', 'dismissed') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_rb_t " +
+        "WHERE ce_rb_t.collectionId = ce.collectionId AND ce_rb_t.entryId = e_rl_sh.id)) " +
         "GROUP BY ce.collectionId"
 
 internal const val LEGACY_FEED_LINKS_FOR_ENTRIES_SQL =
@@ -1001,7 +1393,9 @@ internal const val REPOSITORY_STAMP_SELECT =
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_items'), 0) AS boardItemsStamp, " +
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'board_item_states'), 0) AS boardItemStatesStamp, " +
         "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'feed_links'), 0) AS feedLinksStamp, " +
-        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_links'), 0) AS entryLinksStamp"
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'entry_links'), 0) AS entryLinksStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'rebroadcast_links'), 0) AS rebroadcastLinksStamp, " +
+        "COALESCE((SELECT revision FROM table_revisions WHERE tableName = 'rebroadcast_cues'), 0) AS rebroadcastCuesStamp"
 
 internal const val DIARY_ACTIVE_ENTRY_WHERE = "(e.mergedIntoId IS NULL OR e.mergedIntoId = '')"
 

@@ -1,3 +1,4 @@
+import { buildQuery } from '../api/client';
 import type { CatalogEntry } from '../api/types';
 import { smartTube, type ResolvedCastableLink } from '../cast/smarttube.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
@@ -22,6 +23,11 @@ export interface CatalogEntryPresentationOptions {
    * episodes) and render a separate `Read →` badge (e.g. `CatalogVisualGrid`, `RankedTable`).
    */
   openReaderOnPrimary?: boolean;
+  /**
+   * When `true` (e.g. Diary history), appends `edition=exact` to Reader links so opening a
+   * previously consumed episode shows the exact edition played rather than redirecting to latest.
+   */
+  exactEdition?: boolean;
 }
 
 export interface CatalogEntryPresentation {
@@ -55,9 +61,13 @@ export function resolveCatalogEntryPresentation(
   const hasReader = !isPodcastFeed && Boolean(opts.readerItemIds?.has(entry.id));
   const encodedId = encodeURIComponent(entry.id);
   const returnSuffix = opts.returnTo ? `?return_to=${encodeURIComponent(opts.returnTo)}` : '';
+  const readerQuery = buildQuery({
+    edition: opts.exactEdition ? 'exact' : undefined,
+    return_to: opts.returnTo || undefined,
+  });
 
   const entryHref = `/entries/${encodedId}${returnSuffix}`;
-  const readerHref = `/reader/${encodedId}${returnSuffix}`;
+  const readerHref = `/reader/${encodedId}${readerQuery}`;
   const href = isPodcastFeed
     ? feedAllItemsHref(entry.id)
     : (opts.openReaderOnPrimary ?? true) && hasReader

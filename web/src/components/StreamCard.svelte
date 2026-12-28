@@ -6,6 +6,10 @@
   import { createStreamItemController } from '../lib/utils/streamItem.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import FeedFavicon from './FeedFavicon.svelte';
+  import {
+    rebroadcastBadgeLabel,
+    rebroadcastBadgeTitle,
+  } from '../lib/utils/rebroadcast';
   import Icons from './Icons.svelte';
   import VisualGridTile from './VisualGridTile.svelte';
 
@@ -93,6 +97,7 @@
   let feedLinkTitle = $derived(feedAffinity?.summary ?? undefined);
 
   let dateLabel = $derived(formatRelativeAge(item.published_at ?? item.created_at));
+  let rebBadge = $derived(rebroadcastBadgeLabel(item));
   let sleeveKicker = $derived(
     [ctrl.feedTitleText, dateLabel].filter(Boolean).join(' · ') || 'Item',
   );
@@ -112,6 +117,7 @@
     if (dateLabel) parts.push(dateLabel);
     if (ctrl.durationText) parts.push(ctrl.durationText);
     if (ctrl.linkedBadge) parts.push(ctrl.linkedBadge);
+    if (rebBadge) parts.push(rebBadge);
     if (ctrl.canCastYouTube) {
       parts.push(`casts to ${smartTube.activeDeviceLabel}`);
     } else if (ctrl.opensExternally) {
@@ -311,6 +317,16 @@
             {ctrl.linkedBadge}
           </span>
         {/if}
+        {#if rebBadge}
+          <span
+            class={item.is_updated_rebroadcast
+              ? 'badge badge-rebroadcast-updated'
+              : 'badge badge-rebroadcast'}
+            title={rebroadcastBadgeTitle(item)}
+          >
+            {rebBadge}
+          </span>
+        {/if}
       </div>
 
       <div class="stream-card-actions">
@@ -341,6 +357,9 @@
     {/if}
     {#if ctrl.linkedBadge}
       <span>· {ctrl.linkedBadge}</span>
+    {/if}
+    {#if rebBadge}
+      <span>· {rebBadge}</span>
     {/if}
     {#if ctrl.isFinished}
       <span>· {ctrl.isVideo ? 'Watched' : 'Finished'}</span>

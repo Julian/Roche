@@ -327,7 +327,12 @@ impl CatalogRepo<'_> {
     ) -> std::result::Result<(), sqlx::Error> {
         let sibling_ids =
             crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), entry_id).await?;
-        let all_ids = std::iter::once(entry_id).chain(sibling_ids.iter().map(String::as_str));
+        let rebroadcast_ids =
+            crate::db::RebroadcastRepo::list_satisfied_rebroadcast_ids_in_tx(tx.conn(), entry_id)
+                .await?;
+        let all_ids = std::iter::once(entry_id)
+            .chain(sibling_ids.iter().map(String::as_str))
+            .chain(rebroadcast_ids.iter().map(String::as_str));
         if let Some(clean_hlc) = synced_hlc.map(str::trim).filter(|s| !s.is_empty()) {
             for target_id in all_ids {
                 let _ =

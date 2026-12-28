@@ -3,6 +3,8 @@ use roche_core::{
     boards::{BoardOrderMode, BoardSourceSpec, BoardType},
     hrw::{NetworkTier, PeerNode},
     identity::canonicalize_sync_url,
+    rebroadcast::{RebroadcastCueStatus, RebroadcastLinkOrigin},
+    rebroadcast_match::RebroadcastTier,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
 };
 use serde::{Deserialize, Serialize};
@@ -453,6 +455,50 @@ pub struct SyncEntryLinkRecord {
     pub hlc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SyncRebroadcastLinkRecord {
+    pub original_entry_id: String,
+    pub rebroadcast_entry_id: String,
+    pub status: LinkStatus,
+    pub origin: RebroadcastLinkOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_tier: Option<RebroadcastTier>,
+    #[serde(default = "default_empty_json_array")]
+    pub reasons_json: String,
+    #[serde(default)]
+    pub has_updates: bool,
+    #[serde(default = "default_empty_json_array")]
+    pub update_reasons_json: String,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
+    #[serde(default)]
+    pub hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SyncRebroadcastCueRecord {
+    pub entry_id: String,
+    pub status: RebroadcastCueStatus,
+    #[serde(default = "default_empty_json_array")]
+    pub cues_json: String,
+    #[serde(default)]
+    pub has_updates: bool,
+    #[serde(default = "default_empty_json_array")]
+    pub update_reasons_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_air_hint: Option<String>,
+    pub created_at: UtcDateTime,
+    pub updated_at: UtcDateTime,
+    #[serde(default)]
+    pub hlc: String,
+}
+
+fn default_empty_json_array() -> String {
+    "[]".to_owned()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PeerSyncRequest {
     pub peer_id: String,
@@ -488,6 +534,10 @@ pub struct PeerSyncRequest {
     pub feed_links: Vec<SyncFeedLinkRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_links: Vec<SyncEntryLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebroadcast_links: Vec<SyncRebroadcastLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebroadcast_cues: Vec<SyncRebroadcastCueRecord>,
 }
 
 /// Machine-readable cause explaining why the server signaled `reset_required = true`.
@@ -525,6 +575,10 @@ pub struct SyncEntityCounts {
     pub feed_links: u64,
     #[serde(default)]
     pub entry_links: u64,
+    #[serde(default)]
+    pub rebroadcast_links: u64,
+    #[serde(default)]
+    pub rebroadcast_cues: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -560,6 +614,10 @@ pub struct PeerSyncResponse {
     pub feed_links: Vec<SyncFeedLinkRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_links: Vec<SyncEntryLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebroadcast_links: Vec<SyncRebroadcastLinkRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebroadcast_cues: Vec<SyncRebroadcastCueRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_memberships_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

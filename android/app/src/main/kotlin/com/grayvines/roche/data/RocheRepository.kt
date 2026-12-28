@@ -83,6 +83,7 @@ internal constructor(
     val boards: BoardRepository,
     val audioQueue: AudioQueueStore,
     val simulcast: SimulcastRepository,
+    val rebroadcast: RebroadcastRepository,
     internal val dispatchers: RocheDispatchers = RocheDispatchers.Default,
     private val albumStreamingResolver: AlbumStreamingResolver? = null,
 ) {
@@ -298,6 +299,16 @@ internal constructor(
                     syncManager = core.sync,
                     dispatchers = inputs.dispatchers,
                 )
+            val rebroadcast =
+                RebroadcastRepository(
+                    database = inputs.database,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                    serverApi = inputs.serverApi,
+                    settings = inputs.settings,
+                    syncManager = core.sync,
+                    dispatchers = inputs.dispatchers,
+                )
             return RocheRepository(
                 sync = core.sync,
                 catalog = core.catalog,
@@ -307,6 +318,7 @@ internal constructor(
                 boards = boards,
                 audioQueue = audioQueue,
                 simulcast = simulcast,
+                rebroadcast = rebroadcast,
                 dispatchers = inputs.dispatchers,
                 albumStreamingResolver = inputs.albumStreamingResolver,
             )

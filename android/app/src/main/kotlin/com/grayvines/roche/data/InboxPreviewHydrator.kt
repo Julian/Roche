@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.data.local.EntryHackerNewsIdRow
+import com.grayvines.roche.data.local.EntryRebroadcastProjectionRow
 import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
@@ -244,6 +245,7 @@ private suspend fun loadScopedPreviewLookups(
     val consumedIds = HashSet<String>()
     val hnRows = ArrayList<EntryHackerNewsIdRow>()
     val simulcastRows = ArrayList<EntrySimulcastProjectionRow>()
+    val rebroadcastRows = ArrayList<EntryRebroadcastProjectionRow>()
     for (chunk in ids.chunked(HYDRATE_ID_CHUNK_SIZE)) {
         sourceLinks.addAll(dao.getFeedSourceLinksForEntries(chunk))
         legacyLinks.addAll(dao.getLegacyFeedLinksForEntries(chunk))
@@ -252,6 +254,7 @@ private suspend fun loadScopedPreviewLookups(
         consumedIds.addAll(dao.getConsumedEntryIdsIn(chunk))
         hnRows.addAll(dao.getHackerNewsIdsForEntries(chunk))
         simulcastRows.addAll(dao.getEntrySimulcastProjections(chunk))
+        rebroadcastRows.addAll(dao.getEntryRebroadcastProjections(chunk))
     }
     val feedsById = resolveReferencedFeeds(dao, sourceLinks, legacyLinks, knownFeedsById)
     val hnMap = HashMap<String, String>(hashCollectionCapacity(hnRows.size))
@@ -263,6 +266,11 @@ private suspend fun loadScopedPreviewLookups(
     for (row in simulcastRows) {
         simulcastMap[row.entryId] = row
     }
+    val rebroadcastMap =
+        HashMap<String, EntryRebroadcastProjectionRow>(hashCollectionCapacity(rebroadcastRows.size))
+    for (row in rebroadcastRows) {
+        rebroadcastMap[row.entryId] = row
+    }
     return BulkPreviewLookups(
         feedIndex = buildFeedMembershipIndexFromLinks(sourceLinks, legacyLinks, feedsById),
         starredIds = starredIds,
@@ -270,6 +278,7 @@ private suspend fun loadScopedPreviewLookups(
         consumedIds = consumedIds,
         hackerNewsByEntryId = hnMap,
         simulcastByEntryId = simulcastMap,
+        rebroadcastByEntryId = rebroadcastMap,
     )
 }
 

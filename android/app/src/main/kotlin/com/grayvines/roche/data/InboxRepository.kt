@@ -48,6 +48,7 @@ import com.grayvines.roche.data.local.extractFtsTokenQueries
 import com.grayvines.roche.data.local.getLiveLinkedComponentSiblingIds
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.insertItemTag
+import com.grayvines.roche.data.local.listSatisfyingRebroadcastIds
 import com.grayvines.roche.data.local.removeItemTag
 import com.grayvines.roche.data.local.setItemFavorite
 import com.grayvines.roche.data.local.setItemReadAt
@@ -645,8 +646,9 @@ internal constructor(
                     false
                 } else {
                     val nowIso = nowUtcIso()
-                    val (_, clearedSiblings) =
+                    val (deletedLogs, clearedSiblings) =
                         clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
+                    guardInheritedRebroadcastFinishedInTx(dao, itemId, deletedLogs, clearedSiblings)
                     dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
                     dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
                     restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
@@ -812,7 +814,8 @@ internal suspend fun archiveWithSnapshotInTx(
     val current = dao.getItemStateById(itemId) ?: return null to false
     val nowIso = nowUtcIso()
     val (deletedLogs, clearedSiblings) = clearGroupConsumedLogsInTx(dao, itemId, nowIso, nodeId)
-    val wasFinished = current.isFinished || deletedLogs > 0
+    guardInheritedRebroadcastFinishedInTx(dao, itemId, deletedLogs, clearedSiblings)
+    val wasFinished = deletedLogs > 0
     val transition =
         buildArchiveTransition(
             current = current,
@@ -832,11 +835,30 @@ internal suspend fun archiveWithSnapshotInTx(
     if (wasFinished) {
         dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
     }
-    if (!archived) {
+    if (archived) {
+        pruneSatisfiedRebroadcastQueuesInTx(dao, itemId, nowIso, nodeId)
+    } else {
         restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
     }
     clearDirtyStateIfLocalOnlyInTx(dao, itemId)
     return transition.snapshot to transition.shouldEvictAudio
+}
+
+private const val INHERITED_REBROADCAST_FINISHED_MSG =
+    "Finished status is inherited from another linked rebroadcast edition; " +
+        "open that edition or unlink this rebroadcast to change it."
+
+internal suspend fun guardInheritedRebroadcastFinishedInTx(
+    dao: RocheDao,
+    itemId: String,
+    deletedLogs: Int,
+    clearedSiblings: Set<String>,
+) {
+    if (deletedLogs > 0 || clearedSiblings.isNotEmpty()) return
+    val satisfyingIds = dao.listSatisfyingRebroadcastIds(itemId)
+    if (satisfyingIds.any { dao.hasConsumedLogForEntry(it) }) {
+        throw IllegalStateException(INHERITED_REBROADCAST_FINISHED_MSG)
+    }
 }
 
 private suspend fun maybeAutoFinishInTx(
@@ -950,7 +972,10 @@ internal suspend fun restoreStatusInTx(
     if (wasFinished) {
         val groupAlreadyConsumed =
             dao.hasConsumedLogForEntry(itemId) ||
-                dao.getLiveLinkedComponentSiblingIds(itemId).any { dao.hasConsumedLogForEntry(it) }
+                dao.getLiveLinkedComponentSiblingIds(itemId).any {
+                    dao.hasConsumedLogForEntry(it)
+                } ||
+                dao.listSatisfyingRebroadcastIds(itemId).any { dao.hasConsumedLogForEntry(it) }
         if (!groupAlreadyConsumed) {
             logFeedItemConsumedInDao(dao, itemId, nowIso, nodeId)
         }
@@ -1200,8 +1225,13 @@ private suspend fun buildDismissedSiblingRestoresInTx(
     nowIso: String,
     hlc: String,
 ): List<EntryStateEntity> {
-    val sibList = collectDirectLinkedSiblingIdsInTx(dao, primaryIds)
-    return loadDismissedLiveEntriesInTx(dao, sibList).map { item ->
+    val sibIds = LinkedHashSet(collectDirectLinkedSiblingIdsInTx(dao, primaryIds))
+    for (id in primaryIds) {
+        for (satId in dao.listSatisfyingRebroadcastIds(id)) {
+            if (satId !in primaryIds) sibIds.add(satId)
+        }
+    }
+    return loadDismissedLiveEntriesInTx(dao, sibIds.toList()).map { item ->
         item.state.copy(
             inboxState = INBOX_STATE_UNREAD,
             readAt = null,

@@ -13,7 +13,8 @@ use super::{
         models::{
             SyncBoardItemStateRecord, SyncBoardRecord, SyncCollectionEntryRecord,
             SyncCollectionGeneratorRecord, SyncComparisonRecord, SyncConsumptionLogRecord,
-            SyncEntryLinkRecord, SyncEntryRecord, SyncFeedLinkRecord,
+            SyncEntryLinkRecord, SyncEntryRecord, SyncFeedLinkRecord, SyncRebroadcastCueRecord,
+            SyncRebroadcastLinkRecord,
         },
         tombstones::SyncTombstone,
     },
@@ -53,6 +54,8 @@ struct RawSyncPageDelta {
     tombstones: Vec<SyncTombstone>,
     feed_links: Vec<SyncFeedLinkRecord>,
     entry_links: Vec<SyncEntryLinkRecord>,
+    rebroadcast_links: Vec<SyncRebroadcastLinkRecord>,
+    rebroadcast_cues: Vec<SyncRebroadcastCueRecord>,
 }
 
 impl RawSyncPageDelta {
@@ -81,6 +84,11 @@ impl RawSyncPageDelta {
             !non_public_feed_ids.contains(&el.entry_a_id)
                 && !non_public_feed_ids.contains(&el.entry_b_id)
         });
+        self.rebroadcast_links.retain(|rl| {
+            !non_public_feed_ids.contains(&rl.original_entry_id)
+                && !non_public_feed_ids.contains(&rl.rebroadcast_entry_id)
+        });
+        self.rebroadcast_cues.retain(|rc| !non_public_feed_ids.contains(&rc.entry_id));
         self.raw_entries.retain(|row| !non_public_feed_ids.contains(&row.id));
     }
 
@@ -97,6 +105,11 @@ impl RawSyncPageDelta {
         self.entry_links.retain(|el| {
             !skipped_ids.contains(&el.entry_a_id) && !skipped_ids.contains(&el.entry_b_id)
         });
+        self.rebroadcast_links.retain(|rl| {
+            !skipped_ids.contains(&rl.original_entry_id)
+                && !skipped_ids.contains(&rl.rebroadcast_entry_id)
+        });
+        self.rebroadcast_cues.retain(|rc| !skipped_ids.contains(&rc.entry_id));
     }
 
     fn collect_missing_referenced_entry_ids(&self, state: &RefEntryBundleState<'_>) -> Vec<String> {
@@ -143,6 +156,13 @@ impl RawSyncPageDelta {
             push_ref(&el.entry_a_id);
             push_ref(&el.entry_b_id);
         }
+        for rl in &self.rebroadcast_links {
+            push_ref(&rl.original_entry_id);
+            push_ref(&rl.rebroadcast_entry_id);
+        }
+        for rc in &self.rebroadcast_cues {
+            push_ref(&rc.entry_id);
+        }
         missing.into_iter().collect()
     }
 
@@ -163,6 +183,8 @@ impl RawSyncPageDelta {
             board_item_states,
             feed_links: self.feed_links,
             entry_links: self.entry_links,
+            rebroadcast_links: self.rebroadcast_links,
+            rebroadcast_cues: self.rebroadcast_cues,
         }
     }
 }
@@ -256,6 +278,20 @@ impl SyncRepo<'_> {
             window.echo_filter,
         )
         .await?;
+        let rebroadcast_links = Self::load_outgoing_rebroadcast_links_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
+        let rebroadcast_cues = Self::load_outgoing_rebroadcast_cues_in_tx(
+            conn,
+            window.effective_since,
+            window.cutoff_seq,
+            window.echo_filter,
+        )
+        .await?;
         let raw_entries = Self::load_outgoing_raw_entries_in_tx(
             conn,
             window.effective_since,
@@ -273,6 +309,8 @@ impl SyncRepo<'_> {
             tombstones,
             feed_links,
             entry_links,
+            rebroadcast_links,
+            rebroadcast_cues,
         })
     }
 
@@ -287,6 +325,8 @@ impl SyncRepo<'_> {
                 conn,
                 &mut draft.raw_entries,
                 &mut draft.entry_links,
+                &mut draft.rebroadcast_links,
+                &mut draft.rebroadcast_cues,
                 window.non_public_feed_ids,
             )
             .await?;
@@ -397,6 +437,59 @@ impl SyncRepo<'_> {
                         |c| &c.entry_links,
                         || (row.entry_a_id.clone(), row.entry_b_id.clone()),
                     )
+                })
+            },
+        )
+        .await
+    }
+
+    async fn load_outgoing_rebroadcast_links_in_tx(
+        conn: &mut SqliteConnection,
+        effective_since: i64,
+        cutoff_seq: i64,
+        echo_filter: Option<&EchoSkipFilter>,
+    ) -> Result<Vec<SyncRebroadcastLinkRecord>> {
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
+            "SELECT original_entry_id, rebroadcast_entry_id, status, origin, confidence,
+                    match_tier, reasons_json, has_updates, update_reasons_json,
+                    created_at, updated_at, hlc, sync_seq
+             FROM rebroadcast_links
+             WHERE sync_seq > ? AND sync_seq <= ?
+             ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |row: &SyncRebroadcastLinkRecord, sync_seq| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_lazy(
+                        sync_seq,
+                        |c| &c.rebroadcast_links,
+                        || (row.original_entry_id.clone(), row.rebroadcast_entry_id.clone()),
+                    )
+                })
+            },
+        )
+        .await
+    }
+
+    async fn load_outgoing_rebroadcast_cues_in_tx(
+        conn: &mut SqliteConnection,
+        effective_since: i64,
+        cutoff_seq: i64,
+        echo_filter: Option<&EchoSkipFilter>,
+    ) -> Result<Vec<SyncRebroadcastCueRecord>> {
+        Self::load_sequenced_outgoing_in_tx(
+            conn,
+            "SELECT entry_id, status, cues_json, has_updates, update_reasons_json,
+                    original_air_hint, created_at, updated_at, hlc, sync_seq
+             FROM rebroadcast_cues
+             WHERE sync_seq > ? AND sync_seq <= ?
+             ORDER BY sync_seq ASC",
+            effective_since,
+            cutoff_seq,
+            |row: &SyncRebroadcastCueRecord, sync_seq| {
+                !echo_filter.is_some_and(|f| {
+                    f.skip_lazy(sync_seq, |c| &c.rebroadcast_cues, || row.entry_id.clone())
                 })
             },
         )
@@ -646,15 +739,24 @@ impl SyncRepo<'_> {
         conn: &mut SqliteConnection,
         raw_entries: &mut Vec<RawSyncEntryRow>,
         entry_links: &mut Vec<SyncEntryLinkRecord>,
+        rebroadcast_links: &mut Vec<SyncRebroadcastLinkRecord>,
+        rebroadcast_cues: &mut Vec<SyncRebroadcastCueRecord>,
         non_public_feed_ids: &HashSet<String>,
     ) -> Result<(HashSet<String>, HashSet<String>)> {
-        if non_public_feed_ids.is_empty() || (raw_entries.is_empty() && entry_links.is_empty()) {
+        if non_public_feed_ids.is_empty()
+            || (raw_entries.is_empty()
+                && entry_links.is_empty()
+                && rebroadcast_links.is_empty()
+                && rebroadcast_cues.is_empty())
+        {
             return Ok((HashSet::new(), HashSet::new()));
         }
-        let mut seen: HashSet<String> =
-            HashSet::with_capacity(raw_entries.len() + entry_links.len() * 2);
-        let mut candidate_ids: Vec<String> =
-            Vec::with_capacity(raw_entries.len() + entry_links.len() * 2);
+        let cap = raw_entries.len()
+            + entry_links.len() * 2
+            + rebroadcast_links.len() * 2
+            + rebroadcast_cues.len();
+        let mut seen: HashSet<String> = HashSet::with_capacity(cap);
+        let mut candidate_ids: Vec<String> = Vec::with_capacity(cap);
         for row in raw_entries.iter() {
             if seen.insert(row.id.clone()) {
                 candidate_ids.push(row.id.clone());
@@ -668,6 +770,19 @@ impl SyncRepo<'_> {
                 candidate_ids.push(link.entry_b_id.clone());
             }
         }
+        for link in rebroadcast_links.iter() {
+            if seen.insert(link.original_entry_id.clone()) {
+                candidate_ids.push(link.original_entry_id.clone());
+            }
+            if seen.insert(link.rebroadcast_entry_id.clone()) {
+                candidate_ids.push(link.rebroadcast_entry_id.clone());
+            }
+        }
+        for cue in rebroadcast_cues.iter() {
+            if seen.insert(cue.entry_id.clone()) {
+                candidate_ids.push(cue.entry_id.clone());
+            }
+        }
         let (drop_ids, surviving_private_members) =
             Self::classify_private_feed_entries_in_tx(conn, &candidate_ids, non_public_feed_ids)
                 .await?;
@@ -676,6 +791,11 @@ impl SyncRepo<'_> {
             entry_links.retain(|el| {
                 !drop_ids.contains(&el.entry_a_id) && !drop_ids.contains(&el.entry_b_id)
             });
+            rebroadcast_links.retain(|rl| {
+                !drop_ids.contains(&rl.original_entry_id)
+                    && !drop_ids.contains(&rl.rebroadcast_entry_id)
+            });
+            rebroadcast_cues.retain(|rc| !drop_ids.contains(&rc.entry_id));
         }
         Ok((drop_ids, surviving_private_members))
     }

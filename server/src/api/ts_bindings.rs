@@ -18,6 +18,8 @@ use roche_core::{
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
     ranking::Score,
+    rebroadcast::RebroadcastLinkOrigin,
+    rebroadcast_match::RebroadcastTier,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
     simulcast_match::FeedMatchReason,
 };
@@ -40,6 +42,7 @@ use super::{
         RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UpdateItemRequest,
     },
     previews::BoardPreviewsRequest,
+    rebroadcast::{EntryRebroadcastResponse, LinkRebroadcastRequest, RebroadcastScanRequest},
     simulcast::{
         EntryLinksResponse, FeedLinkMutationRequest, FeedLinksResponse, LinkCandidateItem,
         LinkCandidatesResponse, LinkEntriesRequest, SimulcastScanRequest,
@@ -59,9 +62,10 @@ use super::{
         ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode, QueuesPayload,
         QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload, RankSubmitRequest,
         RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink, ReaderLinkedSource,
-        ReaderVideoSource, RefreshAllResponse, ResolveAddListEntryRequest,
-        ResolveAddListEntryResponse, RichSearchPayload, UnfinishItemRequest, WantCompleteRequest,
-        WantCompleteResponse,
+        ReaderNewerEditionHint, ReaderRebroadcastEdition, ReaderRebroadcastInfo,
+        ReaderStandaloneRebroadcast, ReaderVideoSource, RefreshAllResponse,
+        ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
+        UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
     },
 };
@@ -77,9 +81,9 @@ use crate::{
         BoardReaderView, CreateBoardInput, DeArrowBrandingResponse, DiscoveredEntryLinkView,
         EntryListAppearance, EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView,
         InProgressRow, ItemDetail, MAX_BOARD_PREVIEW_BATCH_URLS, QuickLogInput,
-        RankedCollectionView, RankedEntryRow, SimulcastScanReport, SyncStatus, TvControlAction,
-        TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult, UpdateEntryPatch,
-        UpdateFeedInput, WorkspaceSearchResults,
+        RankedCollectionView, RankedEntryRow, RebroadcastScanSummary, SimulcastScanReport,
+        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
+        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -134,6 +138,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const FOCUSED_REFINE_MIN_EXTRA_ROUNDS = {focused_refine_min};\n\
          export const MAX_FOCUSED_CUSTOM_ROUNDS = {max_focused_custom_rounds};\n\
          export const MAX_SIMULCAST_GROUP_SIZE = {max_simulcast};\n\
+         export const MAX_REBROADCAST_CHAIN_SIZE = {max_rebroadcast};\n\
          export const MAX_DEARROW_BATCH_VIDEO_IDS = {max_dearrow_batch};\n\
          export const MAX_BOARD_PREVIEW_BATCH_URLS = {max_board_preview_batch};\n\
          export const MAX_BATCH_DISMISS_IDS = {max_batch_dismiss_ids};\n",
@@ -148,6 +153,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         focused_refine_min = roche_core::ranking::FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
         max_focused_custom_rounds = roche_core::ranking::MAX_FOCUSED_CUSTOM_ROUNDS,
         max_simulcast = roche_core::simulcast::MAX_SIMULCAST_GROUP_SIZE,
+        max_rebroadcast = roche_core::rebroadcast::MAX_REBROADCAST_CHAIN_SIZE,
         max_dearrow_batch = roche_core::dearrow::MAX_DEARROW_BATCH_VIDEO_IDS,
         max_board_preview_batch = MAX_BOARD_PREVIEW_BATCH_URLS,
         max_batch_dismiss_ids = roche_core::domain::MAX_BATCH_DISMISS_IDS,
@@ -296,11 +302,21 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<RichSearchPayload>(&cfg, &mut bundle);
     push_decl::<ReaderDiscussionLink>(&cfg, &mut bundle);
     push_decl::<ReaderLinkedSource>(&cfg, &mut bundle);
+    push_decl::<RebroadcastLinkOrigin>(&cfg, &mut bundle);
+    push_decl::<RebroadcastTier>(&cfg, &mut bundle);
+    push_decl::<ReaderRebroadcastEdition>(&cfg, &mut bundle);
+    push_decl::<ReaderNewerEditionHint>(&cfg, &mut bundle);
+    push_decl::<ReaderRebroadcastInfo>(&cfg, &mut bundle);
+    push_decl::<ReaderStandaloneRebroadcast>(&cfg, &mut bundle);
     push_decl::<ReaderAudioSource>(&cfg, &mut bundle);
     push_decl::<ReaderVideoSource>(&cfg, &mut bundle);
     push_decl::<ItemReaderPayload>(&cfg, &mut bundle);
     push_decl::<LinkEntriesRequest>(&cfg, &mut bundle);
     push_decl::<EntryLinksResponse>(&cfg, &mut bundle);
+    push_decl::<LinkRebroadcastRequest>(&cfg, &mut bundle);
+    push_decl::<EntryRebroadcastResponse>(&cfg, &mut bundle);
+    push_decl::<RebroadcastScanRequest>(&cfg, &mut bundle);
+    push_decl::<RebroadcastScanSummary>(&cfg, &mut bundle);
     push_decl::<LinkCandidateItem>(&cfg, &mut bundle);
     push_decl::<LinkCandidatesResponse>(&cfg, &mut bundle);
     push_decl::<FeedLinkView>(&cfg, &mut bundle);
