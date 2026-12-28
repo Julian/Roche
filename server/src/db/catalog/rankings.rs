@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use jiff::SignedDuration;
 use roche_core::UtcDateTime;
 use roche_core::{
     domain::{ListStatusFilter, default_list_status_filter, parse_dynamic_collection_rule},
@@ -35,7 +36,7 @@ impl CatalogRepo<'_> {
         ts: Option<UtcDateTime>,
     ) -> DbResult<ComparisonRecord> {
         let now = now_utc();
-        let event_ts = ts.unwrap_or(now);
+        let mut event_ts = ts.unwrap_or(now);
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
         let mut resolved_ordering: Vec<Vec<String>> = Vec::with_capacity(ordering.len());
@@ -59,9 +60,26 @@ impl CatalogRepo<'_> {
             None => None,
         };
 
-        let (record, _) =
+        let (mut record, mut inserted) =
             Self::append_comparison_in_tx(&mut tx, clean_scope, resolved_ordering, event_ts, now)
                 .await?;
+        // Live calls (`ts == None`) record distinct new comparisons; if an identical ordering is
+        // submitted within the same millisecond, bump `event_ts` by 1 ms so the deterministic ID
+        // stays consistent with `record.ts` instead of silently collapsing via `INSERT OR IGNORE`.
+        while !inserted && ts.is_none() {
+            let Some(next_ts) = event_ts.checked_add(SignedDuration::from_millis(1)) else {
+                break;
+            };
+            event_ts = next_ts;
+            (record, inserted) = Self::append_comparison_in_tx(
+                &mut tx,
+                record.scope_collection_id,
+                record.ordering,
+                event_ts,
+                now,
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(record)
     }

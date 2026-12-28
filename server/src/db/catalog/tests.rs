@@ -2400,3 +2400,56 @@ async fn test_merge_entries_and_url_update_clear_stale_fetch_error() {
         "changing an entry's URL must clear stale fetch_error"
     );
 }
+
+#[tokio::test]
+async fn test_append_comparison_preserves_rapid_live_calls_and_explicit_ts_idempotency() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let catalog = db.catalog();
+
+    let a = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Rapid Book A".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b = catalog
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Rapid Book B".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let ordering = vec![vec![a.id.clone()], vec![b.id.clone()]];
+
+    // Rapid live calls (`ts == None`) with the same ordering must never silently collapse when
+    // multiple writes land in the same millisecond, and each ID must still match its `ts`.
+    let mut seen_ids = std::collections::HashSet::new();
+    for _ in 0..8 {
+        let rec = catalog.append_comparison(None, &ordering, None).await.unwrap();
+        assert_eq!(
+            rec.id,
+            roche_core::identity::deterministic_comparison_id(
+                None,
+                rec.ts.timestamp_millis(),
+                &rec.ordering,
+            )
+        );
+        assert!(seen_ids.insert(rec.id), "live append_comparison must produce distinct IDs");
+    }
+    let live_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM comparisons").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(live_count, 8);
+
+    // Explicit `ts == Some(...)` remains strictly idempotent for replay/import deduplication.
+    let explicit_ts = roche_core::UtcDateTime::from_unix_millis(1_700_000_000_000).unwrap();
+    let first = catalog.append_comparison(None, &ordering, Some(explicit_ts)).await.unwrap();
+    let second = catalog.append_comparison(None, &ordering, Some(explicit_ts)).await.unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.ts, explicit_ts);
+    let total_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM comparisons").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(total_count, 9);
+}
