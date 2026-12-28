@@ -46,6 +46,7 @@ internal suspend fun applyBoardTombstoneInTx(
     if (match != null) {
         if (!crdtTombstoneBeatsRecord(tombHlc, match.hlc)) return
         txCtx.dao.deleteBoardById(match.id)
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_TYPE_BOARD, match.id)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_TYPE_BOARD, canonKey, deletedAt, tombHlc)
 }
@@ -209,6 +210,9 @@ private suspend fun mergeSingleIncomingBoardInTx(
             pendingSnapshotItemCount = batch.pendingSnapshots[targetId]?.items?.size,
         )
     val mergedBoard = buildMergedBoardEntity(existing, mergeInput)
+    if (isUserVisibleBoardChange(existing, mergedBoard, mergeInput.shouldReplaceSnapshot)) {
+        txCtx.pullAppliedChanges?.recordBoard(targetId)
+    }
     batch.recordMergedBoard(
         targetId = targetId,
         mergedBoard = mergedBoard,
@@ -543,7 +547,13 @@ private suspend fun mergeBoardItemStatesInTx(
             }
         }
     }
-    flushBoardItemStateChanges(dao, touchedKeys, cache.originalByKey, cache.workingByKey)
+    flushBoardItemStateChanges(
+        dao = dao,
+        touchedKeys = touchedKeys,
+        originalByKey = cache.originalByKey,
+        workingByKey = cache.workingByKey,
+        appliedChanges = txCtx.pullAppliedChanges,
+    )
 }
 
 private suspend fun flushBoardItemStateChanges(
@@ -551,6 +561,7 @@ private suspend fun flushBoardItemStateChanges(
     touchedKeys: Set<Pair<String, String>>,
     originalByKey: Map<Pair<String, String>, BoardItemStateEntity>,
     workingByKey: Map<Pair<String, String>, BoardItemStateEntity>,
+    appliedChanges: SyncPullAppliedChanges?,
 ) {
     if (touchedKeys.isEmpty()) return
     val (toInsert, toUpdate) = partitionChangedRows(touchedKeys, originalByKey, workingByKey)
@@ -559,6 +570,17 @@ private suspend fun flushBoardItemStateChanges(
     }
     for (chunk in toUpdate.chunked(SYNC_BIND_CHUNK_SIZE)) {
         dao.updateBoardItemStates(chunk)
+    }
+    appliedChanges?.let { applied ->
+        for (row in toInsert) {
+            applied.recordBoardItemState(row.boardId, row.externalId)
+        }
+        for (row in toUpdate) {
+            val prev = originalByKey[row.boardId to row.externalId]
+            if (isUserVisibleBoardItemStateChange(prev, row)) {
+                applied.recordBoardItemState(row.boardId, row.externalId)
+            }
+        }
     }
 }
 

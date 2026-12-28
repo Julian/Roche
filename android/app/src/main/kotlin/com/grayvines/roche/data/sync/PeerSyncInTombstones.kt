@@ -428,6 +428,7 @@ private suspend fun applyFeedTombstone(
             }
         }
         cache.onFeedDeleted(match.collectionId, canonKey, match.feedUrl)
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_FEED, match.collectionId)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_FEED, canonKey, deletedAt, tombHlc)
 }
@@ -491,6 +492,9 @@ private suspend fun evictItemTombstoneCandidates(
                 deletedAtIso = deletedAt,
                 historyLookup = historyLookup,
             )
+        if (outcome.evicted) {
+            txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_ITEM, cand.id)
+        }
         if (outcome.evicted && outcome.entryPreserved) {
             deferredItems.add(
                 DeferredItemCleanup(
@@ -533,6 +537,7 @@ private suspend fun applyTagTombstone(
     for (entry in matched) {
         txCtx.dao.deleteEntryCascade(entry.id)
         cache.onTagDeleted(entry.id)
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_TAG, entry.id)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_TAG, canonKey, deletedAt, tombHlc)
 }
@@ -554,14 +559,19 @@ private suspend fun applyCollectionEntryTombstone(
     val dao = txCtx.dao
     val existing = dao.getCollectionEntry(colId, entryId)
     if (existing == null || crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) {
+        var deletedAny = existing != null
         dao.deleteCollectionEntry(colId, entryId)
         if (rawCol != colId || rawEntry != entryId) {
             val rawExisting = dao.getCollectionEntry(rawCol, rawEntry)
             if (rawExisting == null || crdtTombstoneBeatsRecord(tombHlc, rawExisting.hlc)) {
+                deletedAny = deletedAny || rawExisting != null
                 dao.deleteCollectionEntry(rawCol, rawEntry)
             }
         }
         val canonKey = collectionEntryNaturalKey(colId, entryId)
+        if (deletedAny) {
+            txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_COLLECTION_ENTRY, canonKey)
+        }
         txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, canonKey, deletedAt, tombHlc)
     }
 }
@@ -579,12 +589,17 @@ private suspend fun applyGeneratorTombstone(
     if (colId.isEmpty()) return
     val existing = dao.getCollectionGenerator(colId)
     if (existing != null && !crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) return
+    var deletedAny = existing != null
     dao.deleteCollectionGenerator(colId)
     if (cleanRaw != colId) {
         val rawExisting = dao.getCollectionGenerator(cleanRaw)
         if (rawExisting == null || crdtTombstoneBeatsRecord(tombHlc, rawExisting.hlc)) {
+            deletedAny = deletedAny || rawExisting != null
             dao.deleteCollectionGenerator(cleanRaw)
         }
+    }
+    if (deletedAny) {
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, colId)
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COLLECTION_GENERATOR, colId, deletedAt, tombHlc)
 }
@@ -600,6 +615,9 @@ private suspend fun applyConsumptionLogTombstone(
     val existing = txCtx.dao.getConsumptionLogById(logId)
     if (existing != null && !crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) return
     txCtx.dao.deleteConsumptionLogById(logId)
+    if (existing != null) {
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_CONSUMPTION_LOG, logId)
+    }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_CONSUMPTION_LOG, logId, deletedAt, tombHlc)
 }
 
@@ -615,6 +633,7 @@ private suspend fun applyComparisonTombstone(
     if (existing != null && !crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) return
     txCtx.dao.deleteComparisonById(compId)
     if (existing != null) {
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_COMPARISON, compId)
         txCtx.invalidateComparisonOrderingRefIndex()
     }
     txCtx.upsertCleanTombstone(TOMBSTONE_ENTITY_COMPARISON, compId, deletedAt, tombHlc)
@@ -659,6 +678,7 @@ private suspend fun applyEntryTombstone(
                 val hadSpec = rawKey in txCtx.specsById()
                 dao.deleteEntryCascade(rawKey)
                 cache.onEntryDeleted(rawKey, hadSpec = hadSpec)
+                txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_ENTRY, rawKey)
                 true
             }
         }
@@ -686,16 +706,20 @@ private suspend fun finalizeDeferredItemCleanups(
             !item.detachWantQueues && memberships.any { it.collectionId in liveFeedIds }
         val beatsLive = liveHlc != null && crdtTombstoneBeatsRecord(item.tombHlc, liveHlc)
         if (isLive && !keptInLiveFeed && beatsLive) {
-            deleteSyncedItemPreservingHistoryBulk(
-                txCtx = txCtx,
-                entry = entry,
-                prevState = state,
-                initialMemberships = memberships,
-                detachWantQueues = item.detachWantQueues,
-                syncHlc = item.tombHlc,
-                deletedAtIso = item.deletedAt,
-                historyLookup = historyLookup,
-            )
+            val outcome =
+                deleteSyncedItemPreservingHistoryBulk(
+                    txCtx = txCtx,
+                    entry = entry,
+                    prevState = state,
+                    initialMemberships = memberships,
+                    detachWantQueues = item.detachWantQueues,
+                    syncHlc = item.tombHlc,
+                    deletedAtIso = item.deletedAt,
+                    historyLookup = historyLookup,
+                )
+            if (outcome.evicted) {
+                txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_ITEM, item.entryId)
+            }
             txCtx.invalidateKnownEntry(item.entryId)
         }
     }
@@ -723,24 +747,37 @@ internal suspend fun finalizeDeferredEntryDeletes(
         val hlcBeats = existing == null || crdtTombstoneBeatsRecord(item.tombHlc, existing.hlc)
         if (!canDelete || !hlcBeats) continue
         if (!hasCatalogHistoryInTx(txCtx, key, historyLookup)) {
-            if (key in txCtx.specsById()) {
-                historyLookup.markGeneratorsMutated()
-            }
-            dao.deleteEntryCascade(key)
-            historyLookup.markMembershipsMutated()
-            txCtx.onSpecDeleted(key)
-            txCtx.invalidateKnownEntry(key)
-            txCtx.upsertCleanTombstone(
-                TOMBSTONE_ENTITY_ENTRY,
-                key,
-                item.deletedAt,
-                item.tombHlc,
-            )
+            applyDeferredEntryDeleteInTx(txCtx, key, existing != null, item, historyLookup)
         } else {
             stillDeferred.add(item)
         }
     }
     return stillDeferred
+}
+
+private suspend fun applyDeferredEntryDeleteInTx(
+    txCtx: SyncTransactionContext,
+    key: String,
+    existedLocally: Boolean,
+    item: DeferredEntryDelete,
+    historyLookup: BulkCatalogHistoryLookup,
+) {
+    if (key in txCtx.specsById()) {
+        historyLookup.markGeneratorsMutated()
+    }
+    txCtx.dao.deleteEntryCascade(key)
+    if (existedLocally) {
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_ENTRY, key)
+    }
+    historyLookup.markMembershipsMutated()
+    txCtx.onSpecDeleted(key)
+    txCtx.invalidateKnownEntry(key)
+    txCtx.upsertCleanTombstone(
+        TOMBSTONE_ENTITY_ENTRY,
+        key,
+        item.deletedAt,
+        item.tombHlc,
+    )
 }
 
 internal suspend fun resolveEntrySuppression(

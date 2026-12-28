@@ -135,6 +135,9 @@ private suspend fun persistMergedFeedAndEntry(
     if (existing == null || merged != existing) {
         dao.upsertFeedSource(merged)
     }
+    if (isUserVisibleFeedChange(existingEntry, alignedEntry, existing, merged)) {
+        ctx.txCtx.pullAppliedChanges?.recordFeed(targetId)
+    }
     updateFeedUrlIndexesAfterMerge(dao, targetId, existing, merged, urlChanged, ctx)
     ctx.syncedFeedIds.add(targetId)
     if (!mergeResult.deferredUrlCollision) {

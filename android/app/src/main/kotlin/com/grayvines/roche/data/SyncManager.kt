@@ -35,6 +35,7 @@ import com.grayvines.roche.data.sync.PeerSyncCoordinator
 import com.grayvines.roche.data.sync.SYNC_DETAIL_CANCELLING
 import com.grayvines.roche.data.sync.SYNC_HEADLINE_CANCELLING
 import com.grayvines.roche.data.sync.ServerConnectivityState
+import com.grayvines.roche.data.sync.SyncDelta
 import com.grayvines.roche.data.sync.SyncPhase
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.data.sync.SyncProgressTracker
@@ -69,7 +70,7 @@ internal data class AuthorizedServerEndpoint(
 )
 
 sealed interface SyncFallbackOutcome {
-    data class SyncedWithServer(val syncedEntryCount: Int) : SyncFallbackOutcome
+    data class SyncedWithServer(val delta: SyncDelta) : SyncFallbackOutcome
 
     data class PolledLocally(val polledSourceCount: Int) : SyncFallbackOutcome
 
@@ -130,8 +131,8 @@ internal constructor(
             if (canRunBackgroundSync()) {
                 syncWithServerInternal(
                     includeCooperativePoll = false,
-                    includeItemCount = false,
                     allowActiveFeedSweepOnWifi = false,
+                    trackDelta = false,
                 )
                 true
             } else {
@@ -244,12 +245,34 @@ internal constructor(
             }
         }
 
+    private sealed interface SyncRunResult {
+        data class Server(val delta: SyncDelta, val hasAutoDownloadChanges: Boolean) : SyncRunResult
+
+        data class Local(val polledSourceCount: Int) : SyncRunResult
+    }
+
     suspend fun syncWithServer(): Result<Int> =
         syncWithServerInternal(
             includeCooperativePoll = true,
-            includeItemCount = true,
             allowActiveFeedSweepOnWifi = true,
+            trackDelta = true,
         )
+
+    internal suspend fun syncWithServerDelta(): Result<SyncDelta> =
+        runCancellableLocked { runToken ->
+            executeSyncRunLocked(
+                includeCooperativePoll = true,
+                allowActiveFeedSweepOnWifi = true,
+                trackDelta = true,
+                runToken = runToken,
+            )
+        }
+        .map { run ->
+            when (run) {
+                is SyncRunResult.Server -> run.delta
+                is SyncRunResult.Local -> SyncDelta.Empty
+            }
+        }
 
     /**
      * Fast peer-state-only sync that exchanges local/server delta rows without triggering
@@ -258,59 +281,65 @@ internal constructor(
     internal suspend fun syncPeerStateOnly(): Result<Int> =
         syncWithServerInternal(
             includeCooperativePoll = false,
-            includeItemCount = false,
             allowActiveFeedSweepOnWifi = false,
+            trackDelta = false,
         )
 
     private suspend fun syncWithServerInternal(
         includeCooperativePoll: Boolean,
-        includeItemCount: Boolean,
         allowActiveFeedSweepOnWifi: Boolean,
+        trackDelta: Boolean,
     ): Result<Int> = runCancellableLocked { runToken ->
-        executeSyncWithServerLocked(
+        executeSyncRunLocked(
             includeCooperativePoll = includeCooperativePoll,
-            includeItemCount = includeItemCount,
             allowActiveFeedSweepOnWifi = allowActiveFeedSweepOnWifi,
+            trackDelta = trackDelta,
             runToken = runToken,
         )
     }
+        .map { run ->
+            when (run) {
+                is SyncRunResult.Server -> run.delta.reportedCount
+                is SyncRunResult.Local -> run.polledSourceCount
+            }
+        }
 
-    private suspend fun executeSyncWithServerLocked(
+    private suspend fun executeSyncRunLocked(
         includeCooperativePoll: Boolean,
-        includeItemCount: Boolean,
         allowActiveFeedSweepOnWifi: Boolean,
+        trackDelta: Boolean,
         runToken: Long,
-    ): Result<Int> {
+    ): Result<SyncRunResult> {
         ensureSyncStatusLoaded()
-        var ranServerSync = false
-        var hasAutoDownloadChanges = false
         val result = runSuspendCatching {
             catalogSync.ensureSystemSeeded()
             val currentSettings = settings.settings.first()
             val currentTier = networkTierProvider.currentNetworkTier()
             if (currentSettings.serverUrl.isBlank()) {
                 check(currentTier != NetworkTier.OFFLINE) { OFFLINE_ERROR }
-                pollOfflineLocalSources(currentSettings.peerId, runToken)
+                SyncRunResult.Local(pollOfflineLocalSources(currentSettings.peerId, runToken))
             } else {
                 check(currentSettings.bearerToken.isNotBlank()) { PAIR_BEFORE_SYNC_ERROR }
-                ranServerSync = true
                 val syncResult =
                     peerSyncCoordinator(currentTier, runToken, currentSettings.serverUrl)
                         .syncAndCooperativePoll(
                             currentSettings = currentSettings,
                             includeCooperativePoll = includeCooperativePoll,
-                            includeItemCount = includeItemCount,
+                            trackDelta = trackDelta,
                         )
                 checkNotNull(syncResult) { PEER_SYNC_UNAVAILABLE_ERROR }
-                hasAutoDownloadChanges = syncResult.hasAutoDownloadChanges
-                syncResult.itemCount
+                SyncRunResult.Server(
+                    delta = syncResult.delta,
+                    hasAutoDownloadChanges = syncResult.hasAutoDownloadChanges,
+                )
             }
         }
         result
-            .onSuccess {
+            .onSuccess { run ->
                 onSyncWithServerSucceeded(
-                    ranServerSync = ranServerSync,
-                    hasAutoDownloadChanges = hasAutoDownloadChanges,
+                    ranServerSync = run is SyncRunResult.Server,
+                    hasAutoDownloadChanges =
+                        (run as? SyncRunResult.Server)?.hasAutoDownloadChanges == true,
                     allowActiveFeedSweepOnWifi = allowActiveFeedSweepOnWifi,
                 )
             }
@@ -637,7 +666,7 @@ internal constructor(
                 initialWeightOverride = measuredWeight,
                 includeCooperativePoll = false,
                 allowReconcile = false,
-                includeItemCount = false,
+                trackDelta = false,
             )
             ?.hasAutoDownloadChanges == true
     }
@@ -832,7 +861,6 @@ private class SyncFallbackRunner(
                     .syncAndCooperativePoll(
                         currentSettings = currentSettings,
                         includeCooperativePoll = includeCooperativePoll,
-                        includeItemCount = true,
                     )
             checkNotNull(outcome) { PEER_SYNC_UNAVAILABLE_ERROR }
         }
@@ -845,7 +873,7 @@ private class SyncFallbackRunner(
                     isAuthError = false,
                 )
                 onPostSyncSuccess(syncOutcome.hasAutoDownloadChanges)
-                SyncFallbackOutcome.SyncedWithServer(syncOutcome.itemCount)
+                SyncFallbackOutcome.SyncedWithServer(syncOutcome.delta)
             },
             onFailure = { err ->
                 handlePairedServerSyncFailure(currentSettings.peerId, err, runToken)

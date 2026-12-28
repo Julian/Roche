@@ -44,6 +44,7 @@ internal class SyncTransactionContext(
     precomputedUrlMatchKeys: Map<String, String?> = emptyMap(),
     precomputedCanonSyncUrls: Map<String, String> = emptyMap(),
     private val bufferTombstoneDeletes: Boolean = false,
+    val pullAppliedChanges: SyncPullAppliedChanges? = null,
 ) {
     private var tombstonesByType: MutableMap<String, MutableMap<String, TombstoneEntity>>? = null
     private val pendingTombstoneUpserts = LinkedHashMap<Pair<String, String>, TombstoneEntity>()

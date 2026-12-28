@@ -41,6 +41,7 @@ private suspend fun mergeIncomingFeedLinksInTx(
     val liveFeedIds = prefetchValidLiveFeedIds(dao, incoming, redirects)
     if (liveFeedIds.isEmpty()) return
     val existingCache = HashMap<Pair<String, String>, FeedLinkEntity?>()
+    val originalByKey = HashMap<Pair<String, String>, FeedLinkEntity?>()
     val pendingUpserts = LinkedHashMap<Pair<String, String>, FeedLinkEntity>()
 
     for (rec in incoming) {
@@ -54,6 +55,9 @@ private suspend fun mergeIncomingFeedLinksInTx(
             )
         if (merged != null) {
             val key = merged.feedAId to merged.feedBId
+            if (!originalByKey.containsKey(key)) {
+                originalByKey[key] = existingCache[key]
+            }
             existingCache[key] = merged
             pendingUpserts[key] = merged
         }
@@ -61,6 +65,20 @@ private suspend fun mergeIncomingFeedLinksInTx(
     if (pendingUpserts.isNotEmpty()) {
         for (chunk in pendingUpserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
             dao.upsertFeedLinks(chunk)
+        }
+        recordAppliedFeedLinks(txCtx.pullAppliedChanges, pendingUpserts, originalByKey)
+    }
+}
+
+private fun recordAppliedFeedLinks(
+    applied: SyncPullAppliedChanges?,
+    pendingUpserts: Map<Pair<String, String>, FeedLinkEntity>,
+    originalByKey: Map<Pair<String, String>, FeedLinkEntity?>,
+) {
+    if (applied == null) return
+    for ((key, row) in pendingUpserts) {
+        if (isUserVisibleFeedLinkChange(originalByKey[key], row)) {
+            applied.recordFeedLink(row.feedAId, row.feedBId)
         }
     }
 }
@@ -187,6 +205,7 @@ private suspend fun mergeIncomingEntryLinksInTx(
     val liveEntryIds = prefetchValidLiveEntryIds(dao, incoming, redirects)
     if (liveEntryIds.isEmpty()) return
     val existingCache = HashMap<Pair<String, String>, EntryLinkEntity?>()
+    val originalByKey = HashMap<Pair<String, String>, EntryLinkEntity?>()
     val pendingUpserts = LinkedHashMap<Pair<String, String>, EntryLinkEntity>()
 
     for (rec in incoming) {
@@ -200,6 +219,9 @@ private suspend fun mergeIncomingEntryLinksInTx(
             )
         if (merged != null) {
             val key = merged.entryAId to merged.entryBId
+            if (!originalByKey.containsKey(key)) {
+                originalByKey[key] = existingCache[key]
+            }
             existingCache[key] = merged
             pendingUpserts[key] = merged
         }
@@ -208,7 +230,21 @@ private suspend fun mergeIncomingEntryLinksInTx(
         for (chunk in pendingUpserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
             dao.upsertEntryLinks(chunk)
         }
+        recordAppliedEntryLinks(txCtx.pullAppliedChanges, pendingUpserts, originalByKey)
         pruneWantQueuesForNewlyLinkedConsumedEntries(txCtx, pendingUpserts.values)
+    }
+}
+
+private fun recordAppliedEntryLinks(
+    applied: SyncPullAppliedChanges?,
+    pendingUpserts: Map<Pair<String, String>, EntryLinkEntity>,
+    originalByKey: Map<Pair<String, String>, EntryLinkEntity?>,
+) {
+    if (applied == null) return
+    for ((key, row) in pendingUpserts) {
+        if (isUserVisibleEntryLinkChange(originalByKey[key], row)) {
+            applied.recordEntryLink(row.entryAId, row.entryBId)
+        }
     }
 }
 

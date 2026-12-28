@@ -10,6 +10,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.extractNormalizedServerHost
 import com.grayvines.roche.data.settings.normalizeServerUrl
+import com.grayvines.roche.data.sync.SyncDelta
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
@@ -20,6 +21,7 @@ import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.UndoActionEvent
 import com.grayvines.roche.ui.shell.UndoActionKind
 import com.grayvines.roche.ui.shell.formatErrorDetail
+import com.grayvines.roche.ui.shell.formatSyncDeltaCountPhrase
 
 enum class ConfigSaveFeedback {
     SHOW_BANNER,
@@ -204,9 +206,9 @@ internal class SettingsFeatureModel(
                 deviceName = action.deviceName,
             )
             .onSuccess {
-                val syncCount = syncManager.syncWithServer().getOrNull()
+                val syncResult = syncManager.syncWithServerDelta()
                 onRefreshLocalNetworkTier()
-                val suffix = syncCount?.let { " · Synced $it entries" }.orEmpty()
+                val suffix = formatPairingSyncSuffix(syncResult)
                 onShowStatusMessage("Paired with server$suffix")
             }
             .onFailure { error ->
@@ -215,6 +217,16 @@ internal class SettingsFeatureModel(
             }
     }
 }
+
+internal fun formatPairingSyncSuffix(syncResult: Result<SyncDelta>): String =
+    syncResult.fold(
+        onSuccess = { delta ->
+            formatSyncDeltaCountPhrase(delta)?.let { " · $it" }.orEmpty()
+        },
+        onFailure = { error ->
+            " · Initial sync failed (${formatErrorDetail(error, "error")})"
+        },
+    )
 
 internal fun updateBottomNavSlot(
     current: List<AppTab>,

@@ -557,7 +557,7 @@ class RocheRssWorkflowTest {
             assertEquals("2", settings.settings.first().lastPeerSyncCursor)
             peerSyncBodies.clear()
             val afterDeltaCount = peerRepo.sync.syncWithServer().getOrThrow()
-            assertEquals(3, afterDeltaCount)
+            assertEquals(0, afterDeltaCount)
             assertEquals(1, peerSyncBodies.size)
             assertTrue(
                 peerSyncBodies[0].contains(""""since_seq":2"""),

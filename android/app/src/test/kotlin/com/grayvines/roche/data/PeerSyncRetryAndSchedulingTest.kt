@@ -406,25 +406,18 @@ class PeerSyncRetryAndSchedulingTest {
                 bgScope.cancel()
             }
 
-            // 3. Opt-in includeItemCount check on PeerSyncCoordinator
+            // 3. No-op incremental sync reports empty delta even when local DB already has entries
             val coordinator = buildRetryCoordinator {
                 HttpResponse(statusCode = 200, body = okRetrySyncJson(syncSeq = 13L))
             }
-            val withoutCount =
+            val noOpResult =
                 coordinator.syncAndCooperativePoll(
                     currentSettings = env.settings.settings.first(),
                     includeCooperativePoll = false,
-                    includeItemCount = false,
                 )
-            val withCount =
-                coordinator.syncAndCooperativePoll(
-                    currentSettings = env.settings.settings.first(),
-                    includeCooperativePoll = false,
-                    includeItemCount = true,
-                )
-            assertEquals(0, withoutCount?.itemCount)
-            val countedItems = withCount?.itemCount ?: 0
-            assertTrue(countedItems >= 1)
+            assertEquals(0, noOpResult?.delta?.entryCount)
+            assertEquals(0, noOpResult?.delta?.otherUpdateCount)
+            assertTrue(env.database.dao().countItems() >= 1)
         }
 
     @Test

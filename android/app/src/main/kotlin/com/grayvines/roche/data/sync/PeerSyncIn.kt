@@ -50,6 +50,7 @@ private data class ReconcileWriteTxArgs(
     val persistCursorInTx: String?,
     val onWriteTxEntered: (() -> Unit)?,
     val onCursorCommittedInTx: (() -> Unit)?,
+    val pullAppliedChanges: SyncPullAppliedChanges? = null,
 )
 
 private data class MergedIncomingEntriesResult(
@@ -84,6 +85,7 @@ internal suspend fun reconcilePeerSyncResponse(
     persistCursorInTx: String? = null,
     onWriteTxEntered: (() -> Unit)? = null,
     onCursorCommittedInTx: (() -> Unit)? = null,
+    pullAppliedChanges: SyncPullAppliedChanges? = null,
 ): Map<String, String> {
     require(catalogStore == null || catalogStore.writeLock === writeLock) {
         "CatalogStore must share writeLock"
@@ -110,6 +112,7 @@ internal suspend fun reconcilePeerSyncResponse(
             persistCursorInTx = persistCursorInTx,
             onWriteTxEntered = onWriteTxEntered,
             onCursorCommittedInTx = onCursorCommittedInTx,
+            pullAppliedChanges = pullAppliedChanges,
         )
     return writeLock.withBackgroundLock {
         withContext(NonCancellable) {
@@ -145,6 +148,7 @@ private suspend fun executeReconcileInWriteTx(
             precomputedUrlMatchKeys = args.preprocessed.urlMatchKeysByRawUrl,
             precomputedCanonSyncUrls = args.preprocessed.canonSyncUrlsByRawUrl,
             bufferTombstoneDeletes = true,
+            pullAppliedChanges = args.pullAppliedChanges,
         )
     val idRemap =
         reconcilePeerSyncInTx(
@@ -627,6 +631,7 @@ private suspend fun upsertAcceptedSpecEntry(
         ctx.idRemap[rawId] = targetId
     }
     if (isProtectedSystemCollectionId(targetId) && existingEntry != null) return
+    val prevSpec = ctx.txCtx.specsById()[targetId]
     val outcome =
         buildMergedEntryOutcome(
             rec = rec,
@@ -649,8 +654,11 @@ private suspend fun upsertAcceptedSpecEntry(
         entryIncomingWins = outcome.metadataIncomingWins,
         mergedEntryTitle = outcome.entity.title,
     )
+    val mergedSpec = ctx.txCtx.specsById()[targetId]
+    if (isUserVisibleCollectionChange(existingEntry, outcome.entity, prevSpec, mergedSpec)) {
+        ctx.txCtx.pullAppliedChanges?.recordCollection(targetId)
+    }
     if (effectiveRole == CollectionRole.TAG) {
-        val mergedSpec = ctx.txCtx.specsById()[targetId]
         val isLiveTagSpec =
             mergedSpec != null &&
                 !mergedSpec.isDynamic &&

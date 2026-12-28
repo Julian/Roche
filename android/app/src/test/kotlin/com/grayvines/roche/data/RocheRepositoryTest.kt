@@ -969,14 +969,14 @@ class RocheRepositoryTest {
                 database.dao().getEntryById("i-keep")?.summary?.length,
             )
 
-            // Round 2: 0-change delta sync preserves all rows identically
+            // Round 2: 0-change delta sync reports 0 synced updates and preserves all rows
             syncRound = 2
-            diffRepo.sync.syncWithServer().throwIfFailure()
+            assertEquals(0, diffRepo.sync.syncWithServer().getOrThrow())
             assertEquals(3, diffRepo.loadTestWorkspaceSnapshot().entries.size)
 
             // Round 3: insert i-new, update i-edit, tombstone i-drop and drop tag
             syncRound = 3
-            assertEquals(3, diffRepo.sync.syncWithServer().getOrThrow())
+            assertEquals(2, diffRepo.sync.syncWithServer().getOrThrow())
             val afterDiff = diffRepo.loadTestWorkspaceSnapshot()
             val byId = afterDiff.entries.associateBy { it.id }
             assertEquals(setOf("i-keep", "i-edit", "i-new"), byId.keys)
@@ -1600,7 +1600,7 @@ class RocheRepositoryTest {
 private const val TEST_OVERFLOW_TOKEN_COUNT = 20
 
 private const val EXPECTED_CONTINUATION_REQUESTS = 3
-private const val EXPECTED_PAGINATED_ITEM_COUNT = 4
+private const val EXPECTED_PAGINATED_ITEM_COUNT = 3
 
 private suspend fun seedPaginatedDeltaInitialState(dao: RocheDao, feedId: String) {
     dao.upsertFeed(

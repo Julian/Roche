@@ -138,6 +138,8 @@ internal data class ReconcileContext(
     val catalogStore: CatalogSyncPort? = null,
     val clockMs: () -> Long = System::currentTimeMillis,
     val digestCache: MembershipDigestCache? = null,
+    val onRepairApplied: ((SyncPullAppliedChanges) -> Unit)? = null,
+    val onMembershipsPruned: ((Set<Pair<String, String>>) -> Unit)? = null,
 )
 
 internal data class MemberReconcileOutcome(
@@ -671,6 +673,7 @@ private suspend fun executeRepairChunk(
             TargetedRepairResult.Failed
         }
         else -> {
+            val appliedChanges = ctx.onRepairApplied?.let { SyncPullAppliedChanges() }
             val remap =
                 reconcilePeerSyncResponse(
                     dao = ctx.dao,
@@ -678,7 +681,11 @@ private suspend fun executeRepairChunk(
                     writeLock = ctx.writeLock,
                     localPeerId = ctx.settings.peerId,
                     catalogStore = ctx.catalogStore,
+                    pullAppliedChanges = appliedChanges,
                 )
+            if (appliedChanges != null) {
+                ctx.onRepairApplied.invoke(appliedChanges)
+            }
             TargetedRepairResult.Repaired(idRemap = remap, maxSyncSeq = response.syncSeq)
         }
     }
@@ -725,13 +732,14 @@ private suspend fun applyPruneInTx(
     allowDelete: Boolean,
     localSnap: ReconcileLocalSnapshot,
 ): PruneApplyResult {
+    val prunedPairs = HashSet<Pair<String, String>>()
     val outcome =
         ctx.writeLock.withBackgroundWriteTx(ctx.dao) {
+            prunedPairs.clear()
             val canReuse = canReuseLocalSnapshot(localSnap, ctx.dao.getAntiEntropyDigestStamp())
             val freshRows =
                 if (canReuse) localSnap.syncableRows else loadSyncableDigestRows(ctx.dao)
             val cachedRedirects = if (canReuse) localSnap.dbRedirects else null
-            val prunedPairs = HashSet<Pair<String, String>>()
             val survivingRows =
                 if (allowDelete) {
                     pruneExtraRowsInTx(
@@ -757,6 +765,9 @@ private suspend fun applyPruneInTx(
                 clearedGeneratorIds = clearedGeneratorIds,
             )
         }
+    if (prunedPairs.isNotEmpty()) {
+        ctx.onMembershipsPruned?.invoke(prunedPairs)
+    }
     if (outcome.canCachePostState) {
         ctx.digestCache?.put(outcome.postRev, outcome.nextCacheState, countAsMiss = false)
     }

@@ -84,6 +84,8 @@ internal data class TrackedOutgoingSyncBatch(
     val skippedLocalOnly: SkippedLocalOnlyDirtyRows = SkippedLocalOnlyDirtyRows(),
     val deferredOverflow: DeferredOverflowRows = DeferredOverflowRows(),
     val markDeferredRowsDirty: Boolean = false,
+    val isInitialFullSync: Boolean = false,
+    val telemetryOnlySourceIds: Set<String> = emptySet(),
 ) {
     val sentEntryIds: Set<String>
         get() =
@@ -126,6 +128,7 @@ internal data class OutgoingGraphSnapshot(
     val rebroadcastCues: List<RebroadcastCueEntity> = emptyList(),
     val unloadedInitialOverflow: UnloadedInitialOverflow = UnloadedInitialOverflow(),
     val hasTruncatedDirtyPages: Boolean = false,
+    val pollOnlyDirtySources: Map<String, String> = emptyMap(),
     val clientHlc: String?,
 )
 
@@ -769,36 +772,20 @@ private fun assembleTrackedBatch(
                 slices.unsyncedFeedIds,
                 snap.feedSourcesById,
             ),
-        sentMembershipHlcByKey =
-            filtered.memberships
-                .filter { it.isLocalDirty }
-                .associate { Pair(it.collectionId, it.entryId) to it.hlc },
+        sentMembershipHlcByKey = collectSentDirtyMembershipHlcs(filtered.memberships),
         sentGeneratorHlcById =
             filtered.generators.filter { it.isLocalDirty }.associate { it.collectionId to it.hlc },
         sentLogHlcById = filtered.logs.filter { it.isLocalDirty }.associate { it.id to it.hlc },
         sentComparisonHlcById =
-            filtered.comparisons
-                .filter { it.isLocalDirty && it.id in sentComparisonIds }
-                .associate { it.id to it.hlc },
-        sentTombstoneHlcByKey =
-            slices.sentTombstones
-                .filter { it.isLocalDirty }
-                .associate { Pair(it.entityType, it.naturalKey) to it.hlc },
+            collectSentDirtyComparisonHlcs(filtered.comparisons, sentComparisonIds),
+        sentTombstoneHlcByKey = collectSentDirtyTombstoneHlcs(slices.sentTombstones),
         sentBoardVersionById = boardSlice.sentBoardVersionById,
         sentBoardSnapshotHlcById = boardSlice.sentBoardSnapshotHlcById,
         sentBoardItemStateHlcByKey = boardSlice.sentBoardItemStateHlcByKey,
-        sentFeedLinkHlcByKey =
-            filtered.feedLinks
-                .filter { it.isLocalDirty }
-                .associate { Pair(it.feedAId, it.feedBId) to it.hlc },
-        sentEntryLinkHlcByKey =
-            filtered.entryLinks
-                .filter { it.isLocalDirty }
-                .associate { Pair(it.entryAId, it.entryBId) to it.hlc },
+        sentFeedLinkHlcByKey = collectSentDirtyFeedLinkHlcs(filtered.feedLinks),
+        sentEntryLinkHlcByKey = collectSentDirtyEntryLinkHlcs(filtered.entryLinks),
         sentRebroadcastLinkHlcByKey =
-            filtered.rebroadcastLinks
-                .filter { it.isLocalDirty }
-                .associate { Pair(it.originalEntryId, it.rebroadcastEntryId) to it.hlc },
+            collectSentDirtyRebroadcastLinkHlcs(filtered.rebroadcastLinks),
         sentRebroadcastCueHlcById =
             filtered.rebroadcastCues.filter { it.isLocalDirty }.associate { it.entryId to it.hlc },
         byteOverflowEntryIds = part.byteOverflowIds,
@@ -808,8 +795,81 @@ private fun assembleTrackedBatch(
             collectAllSkippedLocalOnlyRows(snap, slices, boardSlice, budgetEntryIds, wireStateIds),
         deferredOverflow = mergeDeferredOverflowRows(snap, slices, filtered, boardSlice),
         markDeferredRowsDirty = config.isInitialFullSync,
+        isInitialFullSync = config.isInitialFullSync,
+        telemetryOnlySourceIds =
+            collectTelemetryOnlySourceIds(
+                snap = snap,
+                budgetEntries = part.budgetEntries,
+                sentBoardIds = boardSlice.sentBoardVersionById.keys,
+            ),
     )
 }
+
+private fun collectTelemetryOnlySourceIds(
+    snap: OutgoingGraphSnapshot,
+    budgetEntries: List<EntryEntity>,
+    sentBoardIds: Set<String>,
+): Set<String> {
+    val pollOnly = snap.pollOnlyDirtySources
+    if (pollOnly.isEmpty()) return emptySet()
+    return buildSet {
+        budgetEntries.forEach { entry ->
+            if (
+                isTelemetryOnlyFeedEntry(entry, snap.feedSourcesById[entry.id], pollOnly[entry.id])
+            ) {
+                add(entry.id)
+            }
+        }
+        snap.boards.forEach { board ->
+            if (board.id in sentBoardIds && board.hlc == pollOnly[board.id]) {
+                add(board.id)
+            }
+        }
+    }
+}
+
+private fun isTelemetryOnlyFeedEntry(
+    entry: EntryEntity,
+    feedSource: FeedSourceEntity?,
+    pollOnlyHlc: String?,
+): Boolean =
+    pollOnlyHlc != null &&
+        feedSource != null &&
+        entry.hlc == pollOnlyHlc &&
+        feedSource.hlc == pollOnlyHlc
+
+private fun collectSentDirtyMembershipHlcs(
+    rows: List<CollectionEntryEntity>
+): Map<Pair<String, String>, String> =
+    rows.filter { it.isLocalDirty }.associate { Pair(it.collectionId, it.entryId) to it.hlc }
+
+private fun collectSentDirtyComparisonHlcs(
+    rows: List<ComparisonEntity>,
+    sentIds: Set<String>,
+): Map<String, String> =
+    rows.filter { it.isLocalDirty && it.id in sentIds }.associate { it.id to it.hlc }
+
+private fun collectSentDirtyTombstoneHlcs(
+    rows: List<TombstoneEntity>
+): Map<Pair<String, String>, String> =
+    rows.filter { it.isLocalDirty }.associate { Pair(it.entityType, it.naturalKey) to it.hlc }
+
+private fun collectSentDirtyFeedLinkHlcs(
+    rows: List<FeedLinkEntity>
+): Map<Pair<String, String>, String> =
+    rows.filter { it.isLocalDirty }.associate { Pair(it.feedAId, it.feedBId) to it.hlc }
+
+private fun collectSentDirtyEntryLinkHlcs(
+    rows: List<EntryLinkEntity>
+): Map<Pair<String, String>, String> =
+    rows.filter { it.isLocalDirty }.associate { Pair(it.entryAId, it.entryBId) to it.hlc }
+
+private fun collectSentDirtyRebroadcastLinkHlcs(
+    rows: List<RebroadcastLinkEntity>
+): Map<Pair<String, String>, String> =
+    rows
+        .filter { it.isLocalDirty }
+        .associate { Pair(it.originalEntryId, it.rebroadcastEntryId) to it.hlc }
 
 private fun collectSentDirtyStateHlcs(
     budgetEntries: List<EntryEntity>,

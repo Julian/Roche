@@ -39,6 +39,7 @@ private data class CommonOutgoingContext(
     val dirtySlice: DirtyGraphSlice,
     val allBoards: List<BoardEntity>,
     val unsyncedBoardIds: Set<String>,
+    val pollOnlyDirtySources: Map<String, String>,
     val clientHlc: String,
 )
 
@@ -96,6 +97,7 @@ private suspend fun loadCommonOutgoingContext(
         dirtySlice = dirtySlice,
         allBoards = allBoards,
         unsyncedBoardIds = collectUnsyncedBoardIds(allBoards),
+        pollOnlyDirtySources = loadPollOnlyDirtySources(dao),
         clientHlc = resolveOutgoingClientHlc(dao, config.peerId),
     )
 }
@@ -145,6 +147,7 @@ private suspend fun loadFullOutgoingSnapshot(
         rebroadcastCues = initialRebroadcasts.rebroadcastCues,
         unloadedInitialOverflow = initialRebroadcasts.overflow,
         hasTruncatedDirtyPages = dirtySlice.hasTruncatedDirtyPages,
+        pollOnlyDirtySources = common.pollOnlyDirtySources,
         clientHlc = common.clientHlc,
     )
 }
@@ -421,6 +424,7 @@ private suspend fun loadDeltaOutgoingSnapshot(
         rebroadcastCues = dirtySlice.rebroadcastCues,
         hasTruncatedDirtyPages =
             dirtyEntries.size >= dirtyEntryLimit || dirtySlice.hasTruncatedDirtyPages,
+        pollOnlyDirtySources = common.pollOnlyDirtySources,
         clientHlc = common.clientHlc,
     )
 }

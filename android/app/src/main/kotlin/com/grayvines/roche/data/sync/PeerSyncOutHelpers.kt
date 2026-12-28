@@ -576,10 +576,11 @@ internal suspend fun acknowledgeSentAndDeferredRows(
     val skipped = sentBatch.skippedLocalOnly
     batchClearEntriesDirty(dao, mergeAckMaps(sentBatch.sentEntryHlcById, skipped.entryHlcById))
     batchClearEntryStatesDirty(dao, mergeAckMaps(sentBatch.sentStateHlcById, skipped.stateHlcById))
-    batchClearFeedSourcesDirty(
-        dao,
-        mergeAckMaps(sentBatch.sentFeedSourceVersionById, skipped.feedSourceVersionById),
-    )
+    val clearedFeedIds =
+        batchClearFeedSourcesDirty(
+            dao,
+            mergeAckMaps(sentBatch.sentFeedSourceVersionById, skipped.feedSourceVersionById),
+        )
     batchClearMembershipsDirty(
         dao,
         mergeAckMaps(sentBatch.sentMembershipHlcByKey, skipped.membershipHlcByKey),
@@ -597,13 +598,14 @@ internal suspend fun acknowledgeSentAndDeferredRows(
         dao,
         mergeAckMaps(sentBatch.sentTombstoneHlcByKey, skipped.tombstoneHlcByKey),
     )
-    batchClearBoardsDirty(
-        dao = dao,
-        expectedVersionById =
-            mergeAckMaps(sentBatch.sentBoardVersionById, skipped.boardVersionById),
-        expectedSnapshotHlcById =
-            mergeAckMaps(sentBatch.sentBoardSnapshotHlcById, skipped.boardSnapshotHlcById),
-    )
+    val clearedBoardIds =
+        batchClearBoardsDirty(
+            dao = dao,
+            expectedVersionById =
+                mergeAckMaps(sentBatch.sentBoardVersionById, skipped.boardVersionById),
+            expectedSnapshotHlcById =
+                mergeAckMaps(sentBatch.sentBoardSnapshotHlcById, skipped.boardSnapshotHlcById),
+        )
     batchClearBoardItemStatesDirty(
         dao,
         mergeAckMaps(sentBatch.sentBoardItemStateHlcByKey, skipped.boardItemStateHlcByKey),
@@ -624,6 +626,7 @@ internal suspend fun acknowledgeSentAndDeferredRows(
         dao,
         mergeAckMaps(sentBatch.sentRebroadcastCueHlcById, skipped.rebroadcastCueHlcById),
     )
+    clearPollOnlyDirtySourcesInTx(dao, clearedFeedIds + clearedBoardIds)
     markDeferredOverflowDirty(dao, sentBatch)
 }
 
@@ -644,8 +647,9 @@ private suspend fun <T, V> batchClearByIdCas(
     clearChunk: suspend (List<String>) -> Unit,
     idOf: (T) -> String,
     matches: (T, V) -> Boolean,
-) {
-    if (expectedById.isEmpty()) return
+): Set<String> {
+    if (expectedById.isEmpty()) return emptySet()
+    val cleared = HashSet<String>()
     for (chunk in expectedById.keys.chunked(SYNC_BIND_CHUNK_SIZE)) {
         val matchingIds =
             fetchChunk(chunk).mapNotNull { row ->
@@ -655,8 +659,10 @@ private suspend fun <T, V> batchClearByIdCas(
             }
         if (matchingIds.isNotEmpty()) {
             clearChunk(matchingIds)
+            cleared.addAll(matchingIds)
         }
     }
+    return cleared
 }
 
 private suspend fun batchClearEntriesDirty(
@@ -686,7 +692,7 @@ private suspend fun batchClearEntryStatesDirty(
 private suspend fun batchClearFeedSourcesDirty(
     dao: RocheDao,
     expectedById: Map<String, SentFeedSourceVersion>,
-) =
+): Set<String> =
     batchClearByIdCas(
         expectedById = expectedById,
         fetchChunk = dao::getFeedSourcesByIds,
@@ -810,12 +816,16 @@ private suspend fun batchClearBoardsDirty(
     dao: RocheDao,
     expectedVersionById: Map<String, SentBoardVersion>,
     expectedSnapshotHlcById: Map<String, String>,
-) {
+): Set<String> {
     val allBoardIds = (expectedVersionById.keys + expectedSnapshotHlcById.keys).distinct()
-    if (allBoardIds.isEmpty()) return
+    if (allBoardIds.isEmpty()) return emptySet()
+    val cleared = HashSet<String>()
     for (chunk in allBoardIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
-        clearBoardsDirtyChunk(dao, chunk, expectedVersionById, expectedSnapshotHlcById)
+        cleared.addAll(
+            clearBoardsDirtyChunk(dao, chunk, expectedVersionById, expectedSnapshotHlcById)
+        )
     }
+    return cleared
 }
 
 private suspend fun clearBoardsDirtyChunk(
@@ -823,7 +833,7 @@ private suspend fun clearBoardsDirtyChunk(
     chunk: List<String>,
     expectedVersionById: Map<String, SentBoardVersion>,
     expectedSnapshotHlcById: Map<String, String>,
-) {
+): List<String> {
     val rows = dao.getBoardsByIds(chunk)
     val dirtyIds = rows.mapNotNull { row ->
         row.id.takeIf { row.isLocalDirty && expectedVersionById[row.id]?.matches(row) == true }
@@ -839,6 +849,7 @@ private suspend fun clearBoardsDirtyChunk(
     if (snapshotIds.isNotEmpty()) {
         dao.clearBoardSnapshotsDirtyByIds(snapshotIds)
     }
+    return dirtyIds
 }
 
 private suspend fun batchClearBoardItemStatesDirty(

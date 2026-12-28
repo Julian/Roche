@@ -171,6 +171,7 @@ private suspend fun applyMergeToExistingEntry(
             txCtx = ctx.txCtx,
             preserveNullUrlMatchKey = existingDup.urlMatchKey == null,
         )
+        ctx.txCtx.pullAppliedChanges?.recordMerge(existingDup.id, targetEntry.id)
         ctx.txCtx.onEntryUpserted(updated.id)
         mergeIncomingIdentifiersInDao(
             dao = dao,

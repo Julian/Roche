@@ -42,6 +42,7 @@ import com.grayvines.roche.data.remote.BotChallengeException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.sync.recordPollOnlyDirtySourceInTx
 import com.grayvines.roche.media.fetchFullArticleOnDevice
 import com.grayvines.roche.playback.PodcastEpisodeMetadataPatch
 import com.grayvines.roche.playback.toDomainChapters
@@ -382,10 +383,20 @@ internal object LocalFeedPoller {
                         updatedFeed.siteUrl != freshFeed.siteUrl ||
                         updatedFeed.thumbnailUrl != freshFeed.thumbnailUrl ||
                         existingSource?.feedTitle != expectedSourceTitle
+                val wasClean =
+                    !freshFeed.isLocalDirty &&
+                        existingSource?.isLocalDirty != true &&
+                        existingEntry?.isLocalDirty != true
                 dao.upsertFeed(
                     feed = updatedFeed,
                     markDirty = configChanged && syncableFeed,
                     nodeId = nodeId,
+                )
+                recordPollOnlyFeedIfCleanInTx(
+                    dao,
+                    freshFeed.id,
+                    wasClean && !configChanged,
+                    syncableFeed,
                 )
                 upsertPolledItems(
                         dao = dao,
@@ -416,6 +427,12 @@ internal object LocalFeedPoller {
         writeLock.withBackgroundWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
             if (freshFeed != null) {
+                val existingSource = dao.getFeedSourceById(freshFeed.id)
+                val existingEntry = dao.getEntryById(freshFeed.id)
+                val wasClean =
+                    !freshFeed.isLocalDirty &&
+                        existingSource?.isLocalDirty != true &&
+                        existingEntry?.isLocalDirty != true
                 val previousFailures =
                     normalizeConsecutiveFailures(
                         freshFeed.lastError,
@@ -433,7 +450,20 @@ internal object LocalFeedPoller {
                         ),
                     nodeId = nodeId,
                 )
+                recordPollOnlyFeedIfCleanInTx(dao, freshFeed.id, wasClean, syncableFeed)
             }
+        }
+    }
+
+    private suspend fun recordPollOnlyFeedIfCleanInTx(
+        dao: RocheDao,
+        feedId: String,
+        wasCleanPollOnly: Boolean,
+        syncableFeed: Boolean,
+    ) {
+        if (!syncableFeed || !wasCleanPollOnly) return
+        dao.getFeedSourceById(feedId)?.hlc?.let { pollOnlyHlc ->
+            recordPollOnlyDirtySourceInTx(dao, feedId, pollOnlyHlc)
         }
     }
 

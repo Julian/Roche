@@ -521,7 +521,91 @@ private suspend fun flushWorkEntriesBatch(
             batch.workingStatesById,
         )
     flushEntryStatesBatch(dao, statesToInsert, statesToUpdate)
+    recordAppliedWorkEntryChanges(
+        applied = txCtx.pullAppliedChanges,
+        batch = batch,
+        entriesToInsert = entriesToInsert,
+        entriesToUpdate = entriesToUpdate,
+        contentsToInsert = contentsToInsert,
+        contentsToUpdate = contentsToUpdate,
+        statesToInsert = statesToInsert,
+        statesToUpdate = statesToUpdate,
+    )
     flushWorkIdentifiersBatch(dao, batch)
+}
+
+private fun recordAppliedWorkEntryChanges(
+    applied: SyncPullAppliedChanges?,
+    batch: WorkEntriesBatchState,
+    entriesToInsert: List<EntryEntity>,
+    entriesToUpdate: List<EntryEntity>,
+    contentsToInsert: List<EntryContentEntity>,
+    contentsToUpdate: List<EntryContentEntity>,
+    statesToInsert: List<EntryStateEntity>,
+    statesToUpdate: List<EntryStateEntity>,
+) {
+    if (applied == null) return
+    recordAppliedWorkEntryRows(applied, batch, entriesToInsert, entriesToUpdate)
+    recordAppliedWorkContentRows(applied, batch, contentsToInsert, contentsToUpdate)
+    recordAppliedWorkStateRows(applied, batch, statesToInsert, statesToUpdate)
+}
+
+private fun recordAppliedWorkEntryRows(
+    applied: SyncPullAppliedChanges,
+    batch: WorkEntriesBatchState,
+    entriesToInsert: List<EntryEntity>,
+    entriesToUpdate: List<EntryEntity>,
+) {
+    for (entry in entriesToInsert) {
+        if (entry.mergedIntoId.isNullOrBlank()) applied.recordEntry(entry.id)
+    }
+    for (entry in entriesToUpdate) {
+        if (
+            entry.mergedIntoId.isNullOrBlank() &&
+                isUserVisibleWorkEntryChange(batch.originalEntriesById[entry.id], entry)
+        ) {
+            applied.recordEntry(entry.id)
+        }
+    }
+}
+
+private fun recordAppliedWorkContentRows(
+    applied: SyncPullAppliedChanges,
+    batch: WorkEntriesBatchState,
+    contentsToInsert: List<EntryContentEntity>,
+    contentsToUpdate: List<EntryContentEntity>,
+) {
+    for (content in contentsToInsert) {
+        if (batch.workingEntriesById[content.entryId]?.mergedIntoId.isNullOrBlank()) {
+            applied.recordEntry(content.entryId)
+        }
+    }
+    for (content in contentsToUpdate) {
+        if (batch.workingEntriesById[content.entryId]?.mergedIntoId.isNullOrBlank()) {
+            applied.recordEntry(content.entryId)
+        }
+    }
+}
+
+private fun recordAppliedWorkStateRows(
+    applied: SyncPullAppliedChanges,
+    batch: WorkEntriesBatchState,
+    statesToInsert: List<EntryStateEntity>,
+    statesToUpdate: List<EntryStateEntity>,
+) {
+    for (state in statesToInsert) {
+        if (batch.workingEntriesById[state.entryId]?.mergedIntoId.isNullOrBlank()) {
+            applied.recordEntry(state.entryId)
+        }
+    }
+    for (state in statesToUpdate) {
+        if (
+            batch.workingEntriesById[state.entryId]?.mergedIntoId.isNullOrBlank() &&
+                isUserVisibleEntryStateChange(batch.originalStatesById[state.entryId], state)
+        ) {
+            applied.recordEntry(state.entryId)
+        }
+    }
 }
 
 private suspend fun flushWorkIdentifiersBatch(dao: RocheDao, batch: WorkEntriesBatchState) {

@@ -132,7 +132,7 @@ internal data class SinglePeerSyncResult(
 )
 
 internal data class SyncAndPollResult(
-    val itemCount: Int = 0,
+    val delta: SyncDelta = SyncDelta.Empty,
     val hasAutoDownloadChanges: Boolean = false,
 )
 
@@ -198,7 +198,7 @@ internal class PeerSyncCoordinator(
         sinceSeqOverride: Long? = null,
         includeCooperativePoll: Boolean = true,
         allowReconcile: Boolean = true,
-        includeItemCount: Boolean = false,
+        trackDelta: Boolean = true,
     ): SyncAndPollResult? =
         withContext(Dispatchers.Default) {
             syncAndPollInternal(
@@ -207,7 +207,7 @@ internal class PeerSyncCoordinator(
                 sinceSeqOverride = sinceSeqOverride,
                 includeCooperativePoll = includeCooperativePoll,
                 allowReconcile = allowReconcile,
-                includeItemCount = includeItemCount,
+                trackDelta = trackDelta,
             )
         }
 
@@ -217,9 +217,10 @@ internal class PeerSyncCoordinator(
         sinceSeqOverride: Long?,
         includeCooperativePoll: Boolean,
         allowReconcile: Boolean,
-        includeItemCount: Boolean,
+        trackDelta: Boolean,
     ): SyncAndPollResult? {
         val tracker = SyncProgressTracker(onUpdate = onProgressUpdated)
+        val deltaAccumulator = if (trackDelta) SyncDeltaAccumulator() else null
         return try {
             tracker.startConnecting()
             catalogStore?.ensureSystemSeeded()
@@ -232,6 +233,7 @@ internal class PeerSyncCoordinator(
                     sinceSeqOverride = sinceSeqOverride,
                     allowReconcile = allowReconcile,
                     tracker = tracker,
+                    deltaAccumulator = deltaAccumulator,
                 ) ?: return null
             if (initialCycle.pullIncomplete) {
                 throw IncompleteSyncException(
@@ -240,12 +242,12 @@ internal class PeerSyncCoordinator(
             }
             val pollAutoDownloadChanges =
                 if (includeCooperativePoll && networkTier != NetworkTier.OFFLINE) {
-                    runCooperativePollAndPostSync(env, initialCycle, tracker)
+                    runCooperativePollAndPostSync(env, initialCycle, tracker, deltaAccumulator)
                 } else {
                     false
                 }
             SyncAndPollResult(
-                itemCount = if (includeItemCount) dao.countItems() else 0,
+                delta = deltaAccumulator?.snapshot() ?: SyncDelta.Empty,
                 hasAutoDownloadChanges =
                     initialCycle.hasAutoDownloadChanges || pollAutoDownloadChanges,
             )
@@ -386,6 +388,7 @@ internal suspend fun runCooperativePollAndPostSync(
     env: PeerSyncEnv,
     initialCycle: SyncCycleOutcome,
     tracker: SyncProgressTracker,
+    deltaAccumulator: SyncDeltaAccumulator? = null,
 ): Boolean {
     val combined =
         pollCooperativeFeedsAndBoardsConcurrently(
@@ -407,6 +410,7 @@ internal suspend fun runCooperativePollAndPostSync(
                 weightOverride = combined.measuredWeight,
                 allowReconcile = false,
                 tracker = tracker,
+                deltaAccumulator = deltaAccumulator,
             )
         if (postPollCycle?.pullIncomplete == true) {
             throw IncompleteSyncException(postPollCycle.incompleteReason ?: INCOMPLETE_SYNC_ERROR)
@@ -422,6 +426,7 @@ private data class SyncCycleRuntime(
     val sessionCache: PeerSyncInSessionCache,
     val cursorSession: SyncCursorSession,
     val tracker: SyncProgressTracker,
+    val deltaAccumulator: SyncDeltaAccumulator?,
 )
 
 private data class RoundAndContinuationResult(
@@ -444,6 +449,7 @@ internal suspend fun runFullSyncCycle(
     allowReconcile: Boolean = true,
     idRemapSink: MutableMap<String, String>? = null,
     tracker: SyncProgressTracker,
+    deltaAccumulator: SyncDeltaAccumulator? = null,
     sessionCache: PeerSyncInSessionCache? = null,
     cursorSession: SyncCursorSession? = null,
 ): SyncCycleOutcome? {
@@ -463,6 +469,7 @@ internal suspend fun runFullSyncCycle(
             sessionCache = sessionCache ?: PeerSyncInSessionCache(),
             cursorSession = effectiveCursorSession,
             tracker = tracker,
+            deltaAccumulator = deltaAccumulator,
         )
     tracker.startPull(resolvedCursor.startingSinceSeq)
     return try {
@@ -683,6 +690,7 @@ private suspend fun retryAfterMidSyncReset(
         allowReconcile = false,
         idRemapSink = idRemapSink,
         tracker = runtime.tracker,
+        deltaAccumulator = runtime.deltaAccumulator,
         sessionCache = runtime.sessionCache,
         cursorSession = runtime.cursorSession,
     )
@@ -738,6 +746,8 @@ private suspend fun runPostDrainReconcileIfEligible(
         catalogStore = env.catalogStore,
         clockMs = env.clockMs,
         digestCache = env.membershipDigestCache,
+        onRepairApplied = runtime.deltaAccumulator?.let { acc -> acc::mergeAppliedPull },
+        onMembershipsPruned = runtime.deltaAccumulator?.let { acc -> acc::recordPrunedMemberships },
     ) { curSettings, sinceSeq, remap ->
         runFullSyncCycle(
             env = env,
@@ -749,6 +759,7 @@ private suspend fun runPostDrainReconcileIfEligible(
             allowReconcile = false,
             idRemapSink = remap,
             tracker = runtime.tracker,
+            deltaAccumulator = runtime.deltaAccumulator,
             sessionCache = runtime.sessionCache,
             cursorSession = runtime.cursorSession,
         )
@@ -1221,6 +1232,7 @@ private suspend fun reconcileContinuationPage(
     idRemapSink: MutableMap<String, String>?,
 ) {
     val env = runtime.env
+    val appliedChanges = runtime.deltaAccumulator?.let { SyncPullAppliedChanges() }
     val pageRemap =
         reconcilePeerSyncResponse(
             dao = env.dao,
@@ -1240,7 +1252,11 @@ private suspend fun reconcileContinuationPage(
                     )
                 }
             },
+            pullAppliedChanges = appliedChanges,
         )
+    if (appliedChanges != null) {
+        runtime.deltaAccumulator.mergeAppliedPull(appliedChanges)
+    }
     idRemapSink?.putAll(pageRemap)
 }
 
@@ -1429,6 +1445,7 @@ private suspend fun reconcileSyncRoundCall(
     val nextCursor =
         resolveNextCursorToPersist(currentSettings.lastPeerSyncCursor, response.syncSeq)
     val persistCursorFlag = nextCursor?.let(runtime.cursorSession::encodeInTxCursorFlag)
+    val appliedChanges = runtime.deltaAccumulator?.let { SyncPullAppliedChanges() }
     val roundRemap =
         reconcilePeerSyncResponse(
             dao = env.dao,
@@ -1449,7 +1466,14 @@ private suspend fun reconcileSyncRoundCall(
                     )
                 }
             },
+            pullAppliedChanges = appliedChanges,
         )
+    runtime.deltaAccumulator?.let { acc ->
+        acc.recordAcceptedUpload(effectiveTracked)
+        if (appliedChanges != null) {
+            acc.mergeAppliedPull(appliedChanges)
+        }
+    }
     if (reportPull) {
         tracker.onPullPageApplied(response)
     }
@@ -1984,6 +2008,8 @@ internal suspend fun runPostDrainReconcile(
     catalogStore: CatalogSyncPort? = null,
     clockMs: () -> Long = System::currentTimeMillis,
     digestCache: MembershipDigestCache? = null,
+    onRepairApplied: ((SyncPullAppliedChanges) -> Unit)? = null,
+    onMembershipsPruned: ((Set<Pair<String, String>>) -> Unit)? = null,
     runPull: suspend (Settings, Long, MutableMap<String, String>) -> SyncCycleOutcome?,
 ): PostDrainReconcileOutcome {
     var latestSettings = settings
@@ -2021,6 +2047,8 @@ internal suspend fun runPostDrainReconcile(
                 catalogStore = catalogStore,
                 clockMs = clockMs,
                 digestCache = digestCache,
+                onRepairApplied = onRepairApplied,
+                onMembershipsPruned = onMembershipsPruned,
             ),
         serverDigest = serverDigest,
     )

@@ -48,6 +48,7 @@ private suspend fun mergeIncomingRebroadcastLinksInTx(
     val liveEntryIds = prefetchLiveIdsForRebroadcastLinks(dao, incoming, redirects)
     if (liveEntryIds.isEmpty()) return
     val existingCache = HashMap<Pair<String, String>, RebroadcastLinkEntity?>()
+    val originalByKey = HashMap<Pair<String, String>, RebroadcastLinkEntity?>()
     val pendingUpserts = LinkedHashMap<Pair<String, String>, RebroadcastLinkEntity>()
 
     for (rec in incoming) {
@@ -57,12 +58,20 @@ private suspend fun mergeIncomingRebroadcastLinksInTx(
             redirects = redirects,
             liveEntryIds = liveEntryIds,
             existingCache = existingCache,
+            originalByKey = originalByKey,
             pendingUpserts = pendingUpserts,
         )
     }
     if (pendingUpserts.isNotEmpty()) {
         for (chunk in pendingUpserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
             dao.upsertRebroadcastLinks(chunk)
+        }
+        txCtx.pullAppliedChanges?.let { applied ->
+            for ((key, row) in pendingUpserts) {
+                if (isUserVisibleRebroadcastLinkChange(originalByKey[key], row)) {
+                    applied.recordRebroadcastLink(row.originalEntryId, row.rebroadcastEntryId)
+                }
+            }
         }
         pruneWantQueuesForNewlyLinkedConsumedRebroadcasts(txCtx, pendingUpserts.values)
     }
@@ -133,6 +142,7 @@ private suspend fun resolveSingleIncomingRebroadcastLink(
     redirects: MergeRedirectIndex,
     liveEntryIds: Set<String>,
     existingCache: MutableMap<Pair<String, String>, RebroadcastLinkEntity?>,
+    originalByKey: MutableMap<Pair<String, String>, RebroadcastLinkEntity?>,
     pendingUpserts: MutableMap<Pair<String, String>, RebroadcastLinkEntity>,
 ) {
     val origId = resolveRebroadcastCanonicalId(rec.originalEntryId, redirects) ?: return
@@ -140,6 +150,9 @@ private suspend fun resolveSingleIncomingRebroadcastLink(
     if (origId == rebId || origId !in liveEntryIds || rebId !in liveEntryIds) return
     val key = origId to rebId
     val existing = loadCachedRebroadcastLink(txCtx.dao, key, existingCache)
+    if (!originalByKey.containsKey(key)) {
+        originalByKey[key] = existing
+    }
     val safeCreated = hlcClampIncomingTimestampIso(rec.createdAt, txCtx.nowMs) ?: txCtx.nowIso
     val safeUpdated = hlcClampIncomingTimestampIso(rec.updatedAt, txCtx.nowMs) ?: txCtx.nowIso
     val resolvedHlc = txCtx.resolveHlc(rec.hlc, safeUpdated)
@@ -170,7 +183,13 @@ private suspend fun resolveSingleIncomingRebroadcastLink(
             safeCreated = safeCreated,
             outcome = outcome,
         ) ?: return
-    applyCycleSafeRebroadcastLink(txCtx.dao, candidate, existingCache, pendingUpserts)
+    applyCycleSafeRebroadcastLink(
+        txCtx.dao,
+        candidate,
+        existingCache,
+        originalByKey,
+        pendingUpserts,
+    )
 }
 
 private suspend fun loadCachedRebroadcastLink(
@@ -188,6 +207,7 @@ private suspend fun applyCycleSafeRebroadcastLink(
     dao: RocheDao,
     candidate: RebroadcastLinkEntity,
     existingCache: MutableMap<Pair<String, String>, RebroadcastLinkEntity?>,
+    originalByKey: MutableMap<Pair<String, String>, RebroadcastLinkEntity?>,
     pendingUpserts: MutableMap<Pair<String, String>, RebroadcastLinkEntity>,
 ) {
     val key = candidate.originalEntryId to candidate.rebroadcastEntryId
@@ -198,6 +218,9 @@ private suspend fun applyCycleSafeRebroadcastLink(
     }
     val revKey = candidate.rebroadcastEntryId to candidate.originalEntryId
     val revExisting = loadCachedRebroadcastLink(dao, revKey, existingCache)
+    if (!originalByKey.containsKey(revKey)) {
+        originalByKey[revKey] = revExisting
+    }
     if (revExisting == null || LinkStatus.fromWireValue(revExisting.status) != LinkStatus.LINKED) {
         existingCache[key] = candidate
         pendingUpserts[key] = candidate
@@ -296,6 +319,7 @@ private suspend fun mergeIncomingRebroadcastCuesInTx(
     val liveEntryIds = filterLiveEntryIds(dao, resolvedIds)
     if (liveEntryIds.isEmpty()) return
     val existingCache = HashMap<String, RebroadcastCueEntity?>()
+    val originalById = HashMap<String, RebroadcastCueEntity?>()
     val pendingUpserts = LinkedHashMap<String, RebroadcastCueEntity>()
 
     for (rec in incoming) {
@@ -308,6 +332,9 @@ private suspend fun mergeIncomingRebroadcastCuesInTx(
                 existingCache = existingCache,
             )
         if (merged != null) {
+            if (!originalById.containsKey(merged.entryId)) {
+                originalById[merged.entryId] = existingCache[merged.entryId]
+            }
             existingCache[merged.entryId] = merged
             pendingUpserts[merged.entryId] = merged
         }
@@ -315,6 +342,20 @@ private suspend fun mergeIncomingRebroadcastCuesInTx(
     if (pendingUpserts.isNotEmpty()) {
         for (chunk in pendingUpserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
             dao.upsertRebroadcastCues(chunk)
+        }
+        recordAppliedRebroadcastCues(txCtx.pullAppliedChanges, pendingUpserts, originalById)
+    }
+}
+
+private fun recordAppliedRebroadcastCues(
+    applied: SyncPullAppliedChanges?,
+    pendingUpserts: Map<String, RebroadcastCueEntity>,
+    originalById: Map<String, RebroadcastCueEntity?>,
+) {
+    if (applied == null) return
+    for ((entryId, row) in pendingUpserts) {
+        if (isUserVisibleRebroadcastCueChange(originalById[entryId], row)) {
+            applied.recordRebroadcastCue(entryId)
         }
     }
 }

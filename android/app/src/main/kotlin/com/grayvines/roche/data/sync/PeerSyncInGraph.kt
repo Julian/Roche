@@ -316,6 +316,19 @@ private suspend fun reconcileLinkedInboxTombstone(
     if (!crdtTombstoneBeatsRecord(activeTomb.hlc, liveHlc)) {
         txCtx.deleteTombstone(TOMBSTONE_ENTITY_ITEM, activeTomb.naturalKey)
     } else {
+        evictLinkedInboxEntry(txCtx, entry, state, entryMemberships, activeTomb, historyLookup)
+    }
+}
+
+private suspend fun evictLinkedInboxEntry(
+    txCtx: SyncTransactionContext,
+    entry: EntryEntity,
+    state: EntryStateEntity,
+    entryMemberships: List<CollectionEntryEntity>,
+    activeTomb: TombstoneEntity,
+    historyLookup: BulkCatalogHistoryLookup,
+) {
+    val outcome =
         deleteSyncedItemPreservingHistoryBulk(
             txCtx = txCtx,
             entry = entry,
@@ -326,8 +339,10 @@ private suspend fun reconcileLinkedInboxTombstone(
             deletedAtIso = activeTomb.deletedAt,
             historyLookup = historyLookup,
         )
-        txCtx.invalidateKnownEntry(entry.id)
+    if (outcome.evicted) {
+        txCtx.pullAppliedChanges?.recordDeletion(TOMBSTONE_ENTITY_ITEM, entry.id)
     }
+    txCtx.invalidateKnownEntry(entry.id)
 }
 
 private suspend fun isManualInboxItemActive(
@@ -359,6 +374,7 @@ private suspend fun mergeCollectionEntriesInDao(
     val candidateIds = collectMembershipCandidateIds(incoming, redirects)
     val knownEntryIds = txCtx.resolveKnownEntryIds(candidateIds)
     val existingMemberships = loadBatchExistingMemberships(dao, incoming, redirects, knownEntryIds)
+    val originalMemberships = txCtx.pullAppliedChanges?.let { HashMap(existingMemberships) }
     val childrenByParent = loadCycleCheckEdgesForBatch(dao, incoming, redirects, knownEntryIds)
     val feedIds = txCtx.feedSourcesById().keys
     val specsById = txCtx.specsById()
@@ -394,6 +410,13 @@ private suspend fun mergeCollectionEntriesInDao(
     }
     for (chunk in upserts.values.chunked(SYNC_BIND_CHUNK_SIZE)) {
         dao.upsertCollectionEntries(chunk)
+    }
+    txCtx.pullAppliedChanges?.let { applied ->
+        for ((key, row) in upserts) {
+            if (isUserVisibleMembershipChange(originalMemberships?.get(key), row)) {
+                applied.recordMembership(key.first, key.second)
+            }
+        }
     }
     for (chunk in linkedFeedIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
         dao.clearFallbackFeedTitleForFeeds(chunk)
@@ -703,8 +726,31 @@ private suspend fun mergeConsumptionLogsInDao(
     for (chunk in logsToUpsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
         dao.upsertConsumptionLogs(chunk)
     }
+    recordAppliedConsumptionLogs(
+        txCtx.pullAppliedChanges,
+        logsToInsert,
+        logsToUpsert,
+        loaded.existingById,
+    )
     if (plan.maxConsumedHlcByEntry.isNotEmpty()) {
         prunePromotedWantMemberships(txCtx, plan.maxConsumedHlcByEntry)
+    }
+}
+
+private fun recordAppliedConsumptionLogs(
+    applied: SyncPullAppliedChanges?,
+    logsToInsert: List<ConsumptionLogEntity>,
+    logsToUpsert: List<ConsumptionLogEntity>,
+    existingById: Map<String, ConsumptionLogEntity>,
+) {
+    if (applied == null) return
+    for (row in logsToInsert) {
+        applied.recordLog(row.id)
+    }
+    for (row in logsToUpsert) {
+        if (isUserVisibleConsumptionLogChange(existingById[row.id], row)) {
+            applied.recordLog(row.id)
+        }
     }
 }
 
@@ -951,12 +997,42 @@ private suspend fun mergeIncomingComparisonsInDao(
             )
             ?.let(toInsert::add)
     }
+    val existingComparisonIds =
+        txCtx.pullAppliedChanges?.let { loadExistingComparisonIds(txCtx.dao, toInsert) }.orEmpty()
     for (chunk in toInsert.chunked(SYNC_BIND_CHUNK_SIZE)) {
         txCtx.dao.insertComparisonsIgnore(chunk)
     }
     if (toInsert.isNotEmpty()) {
+        recordAppliedComparisons(txCtx.pullAppliedChanges, toInsert, existingComparisonIds)
         txCtx.invalidateComparisonOrderingRefIndex()
     }
+}
+
+private fun recordAppliedComparisons(
+    applied: SyncPullAppliedChanges?,
+    candidates: List<ComparisonEntity>,
+    existingIds: Set<String>,
+) {
+    if (applied == null) return
+    for (comp in candidates) {
+        if (comp.id !in existingIds) {
+            applied.recordComparison(comp.id)
+        }
+    }
+}
+
+private suspend fun loadExistingComparisonIds(
+    dao: RocheDao,
+    candidates: List<ComparisonEntity>,
+): Set<String> {
+    if (candidates.isEmpty()) return emptySet()
+    val existing = HashSet<String>(candidates.size)
+    for (chunk in candidates.map { it.id }.distinct().chunked(SYNC_BIND_CHUNK_SIZE)) {
+        for (row in dao.getComparisonsByIds(chunk)) {
+            existing.add(row.id)
+        }
+    }
+    return existing
 }
 
 private suspend fun resolveIncomingComparisonDto(
@@ -1040,6 +1116,13 @@ private suspend fun mergeIncomingGeneratorsInDao(
     }
     for (chunk in changedGenerators.chunked(SYNC_BIND_CHUNK_SIZE)) {
         txCtx.dao.upsertCollectionGenerators(chunk)
+    }
+    txCtx.pullAppliedChanges?.let { applied ->
+        for (gen in changedGenerators) {
+            if (isUserVisibleGeneratorChange(localByColId[gen.collectionId], gen)) {
+                applied.recordGenerator(gen.collectionId)
+            }
+        }
     }
 }
 

@@ -17,6 +17,7 @@ import com.grayvines.roche.data.remote.RocheProblemTypes
 import com.grayvines.roche.data.remote.formatProblemDetailsMessage
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.IncompleteSyncException
+import com.grayvines.roche.data.sync.SyncDelta
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -660,8 +661,13 @@ internal fun formatErrorDetail(error: Throwable, fallback: String): String =
     }
 
 internal const val SYNC_STOPPED_MESSAGE = "Sync stopped — synced items kept"
+internal const val SYNC_UP_TO_DATE_MESSAGE = "Synced · Up to date"
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"
+private const val LABEL_ENTRY = "entry"
+private const val LABEL_ENTRIES = "entries"
+private const val LABEL_UPDATE = "update"
+private const val LABEL_UPDATES = "updates"
 
 internal fun formatYoutubeBackfillBanner(result: YoutubeBackfillResult): String {
     val added = result.inserted + result.linked
@@ -786,16 +792,10 @@ internal fun formatSyncFallbackBanner(
     errorPolicy: SyncErrorPolicy,
 ): String? =
     when (outcome) {
-        is SyncFallbackOutcome.SyncedWithServer ->
-            formatLocalSyncSuccessMessage(
-                hasServer = true,
-                hasActiveBoards = hasActiveBoards,
-                count = outcome.syncedEntryCount,
-            )
+        is SyncFallbackOutcome.SyncedWithServer -> formatServerSyncSuccessMessage(outcome.delta)
         is SyncFallbackOutcome.PolledLocally ->
             if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
                 formatLocalSyncSuccessMessage(
-                    hasServer = false,
                     hasActiveBoards = hasActiveBoards,
                     count = outcome.polledSourceCount,
                 )
@@ -806,7 +806,6 @@ internal fun formatSyncFallbackBanner(
             if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
                 val localDetail =
                     formatLocalSyncSuccessMessage(
-                        hasServer = false,
                         hasActiveBoards = hasActiveBoards,
                         count = outcome.polledSourceCount,
                     )
@@ -818,7 +817,6 @@ internal fun formatSyncFallbackBanner(
             if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
                 val localDetail =
                     formatLocalSyncSuccessMessage(
-                        hasServer = false,
                         hasActiveBoards = hasActiveBoards,
                         count = outcome.polledSourceCount,
                     )
@@ -828,8 +826,27 @@ internal fun formatSyncFallbackBanner(
             }
     }
 
+internal fun formatSyncDeltaCountPhrase(delta: SyncDelta): String? =
+    when {
+        delta.entryCount > 0 -> {
+            val formatted = formatIntegerCount(delta.entryCount)
+            val noun = if (delta.entryCount == 1) LABEL_ENTRY else LABEL_ENTRIES
+            "Synced $formatted $noun"
+        }
+        delta.otherUpdateCount > 0 -> {
+            val formatted = formatIntegerCount(delta.otherUpdateCount)
+            val noun = if (delta.otherUpdateCount == 1) LABEL_UPDATE else LABEL_UPDATES
+            "Synced $formatted $noun"
+        }
+        else -> {
+            null
+        }
+    }
+
+internal fun formatServerSyncSuccessMessage(delta: SyncDelta): String =
+    formatSyncDeltaCountPhrase(delta) ?: SYNC_UP_TO_DATE_MESSAGE
+
 internal fun formatLocalSyncSuccessMessage(
-    hasServer: Boolean,
     hasActiveBoards: Boolean,
     count: Int,
 ): String {
@@ -841,7 +858,6 @@ internal fun formatLocalSyncSuccessMessage(
             else -> LABEL_FEEDS
         }
     return when {
-        hasServer -> "Synced $count entries from server"
         count == 0 && hasActiveBoards -> "Sources are up to date"
         count == 0 -> "Feeds are up to date"
         else -> "Refreshed $count $noun"

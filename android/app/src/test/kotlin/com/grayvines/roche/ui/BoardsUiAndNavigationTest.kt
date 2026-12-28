@@ -570,11 +570,11 @@ class BoardsUiAndNavigationTest {
         )
         assertEquals(
             "Sources are up to date",
-            formatLocalSyncSuccessMessage(hasServer = false, hasActiveBoards = true, count = 0),
+            formatLocalSyncSuccessMessage(hasActiveBoards = true, count = 0),
         )
         assertEquals(
             "Refreshed 2 sources",
-            formatLocalSyncSuccessMessage(hasServer = false, hasActiveBoards = true, count = 2),
+            formatLocalSyncSuccessMessage(hasActiveBoards = true, count = 2),
         )
     }
 

@@ -17,6 +17,7 @@ import com.grayvines.roche.data.remote.BotChallengeException
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.sync.recordPollOnlyDirtySourceInTx
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +140,7 @@ internal object LocalBoardPoller {
             if (fresh == null) {
                 0
             } else {
+                val wasClean = !fresh.isLocalDirty
                 val snapshotHlc = PersistedHlcClock.tickInTx(dao, nodeId)
                 val items =
                     batch.items.mapIndexed { index, candidate ->
@@ -175,6 +177,9 @@ internal object LocalBoardPoller {
                         isSnapshotDirty = syncableBoard || fresh.isSnapshotDirty,
                     )
                 )
+                if (syncableBoard && wasClean) {
+                    recordPollOnlyDirtySourceInTx(dao, fresh.id, fresh.hlc)
+                }
                 items.size
             }
         }
@@ -191,6 +196,7 @@ internal object LocalBoardPoller {
         writeLock.withBackgroundWriteTx(dao) {
             val fresh = dao.getBoardById(boardId)
             if (fresh != null) {
+                val wasClean = !fresh.isLocalDirty
                 val prevFailures =
                     normalizeConsecutiveFailures(fresh.lastError, fresh.consecutiveFailures)
                 val nextFailures = (prevFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
@@ -203,6 +209,9 @@ internal object LocalBoardPoller {
                         isLocalDirty = syncableBoard || fresh.isLocalDirty,
                     )
                 )
+                if (syncableBoard && wasClean) {
+                    recordPollOnlyDirtySourceInTx(dao, fresh.id, fresh.hlc)
+                }
             }
         }
     }

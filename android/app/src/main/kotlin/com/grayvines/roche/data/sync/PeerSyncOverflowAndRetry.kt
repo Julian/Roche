@@ -637,6 +637,10 @@ internal fun buildRetriedTrackedRequest(
                     tracked.skippedLocalOnly.stateHlcById.filterKeys { it !in droppedEntryIds }
             ),
         deferredOverflow = deferred,
+        telemetryOnlySourceIds =
+            tracked.telemetryOnlySourceIds.filterTo(HashSet()) {
+                it in kept.feedIds || it in kept.boardIds
+            },
     )
 }
 
