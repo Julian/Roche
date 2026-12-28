@@ -6,6 +6,8 @@ mod import_export;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
+use std::sync::Arc;
+
 use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +142,10 @@ pub struct FeedService<'a> {
 impl FeedService<'_> {
     pub async fn list(&self) -> Result<Vec<Feed>, AppError> {
         Ok(self.service.db.feeds().list().await?)
+    }
+
+    pub async fn list_shared(&self) -> Result<Arc<Vec<Feed>>, AppError> {
+        Ok(self.service.db.feeds().list_shared().await?)
     }
 
     pub async fn get(&self, id: &str) -> Result<Feed, AppError> {

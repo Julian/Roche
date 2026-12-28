@@ -34,6 +34,7 @@ use super::{
     ItemStatusFilter, SortOrder, WriteLock,
     content_codec::{CONTENT_HTML_BYTES_SQL, CONTENT_HTML_VALUE_SQL, DecodedContentHtml},
     entries_core::ENTRY_DEFAULT_CONTENT_TYPE_SQL,
+    read_cache::ClockedReadCache,
 };
 
 pub use batch::ArchiveBatchOutcome;
@@ -401,11 +402,16 @@ pub struct ItemFilter {
 pub struct ItemRepo<'a> {
     pub(crate) pool: &'a SqlitePool,
     pub(crate) write_lock: &'a WriteLock,
+    pub(crate) unread_count_cache: &'a ClockedReadCache<i64>,
 }
 
 impl<'a> ItemRepo<'a> {
     #[must_use]
-    pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
-        Self { pool, write_lock }
+    pub(crate) const fn new(
+        pool: &'a SqlitePool,
+        write_lock: &'a WriteLock,
+        unread_count_cache: &'a ClockedReadCache<i64>,
+    ) -> Self {
+        Self { pool, write_lock, unread_count_cache }
     }
 }

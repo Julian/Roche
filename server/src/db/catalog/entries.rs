@@ -404,84 +404,52 @@ impl CatalogRepo<'_> {
         &self,
         names: &[String],
     ) -> DbResult<HashMap<String, String>> {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut ascii_lower_keys: Vec<String> = Vec::new();
         let mut ascii_seen: HashSet<String> = HashSet::new();
-        let mut det_pairs: Vec<(String, String)> = Vec::new();
+        let mut ascii_lower_keys: Vec<String> = Vec::new();
+        let mut non_ascii_seen: HashSet<String> = HashSet::new();
         for name in names {
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 continue;
             }
             let lower = trimmed.to_lowercase();
-            if seen.insert(lower.clone()) {
-                let det_id = roche_core::identity::deterministic_title_entry_id(
-                    EntryKind::Artist.as_str(),
-                    &lower,
-                );
-                det_pairs.push((lower.clone(), det_id));
-            }
-            let ascii_lower = trimmed.to_ascii_lowercase();
-            if ascii_seen.insert(ascii_lower.clone()) {
-                ascii_lower_keys.push(ascii_lower);
-            }
-            if lower != trimmed.to_ascii_lowercase() && ascii_seen.insert(lower.clone()) {
-                ascii_lower_keys.push(lower);
+            if lower.is_ascii() {
+                if ascii_seen.insert(lower.clone()) {
+                    ascii_lower_keys.push(lower);
+                }
+            } else {
+                non_ascii_seen.insert(lower);
             }
         }
-        if seen.is_empty() {
+        if ascii_seen.is_empty() && non_ascii_seen.is_empty() {
             return Ok(HashMap::new());
         }
 
-        let mut out = HashMap::with_capacity(seen.len());
+        let mut out = HashMap::with_capacity(ascii_seen.len() + non_ascii_seen.len());
         let mut conn = self.pool.acquire().await?;
 
-        // Fast indexed lookup via `idx_entries_kind_lower_title_id` for ASCII/exact-case titles.
-        let lower_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
-            &mut conn,
-            &ascii_lower_keys,
-            "SELECT title, id FROM entries
-             WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) IN (",
-            ") ORDER BY updated_at DESC",
-        )
-        .await?;
-        for (title, id) in lower_rows {
-            let lower_title = title.trim().to_lowercase();
-            if seen.contains(&lower_title) {
-                out.entry(lower_title).or_insert(id);
+        // Fast indexed lookup via `idx_entries_kind_lower_title_id` for ASCII artist names.
+        if !ascii_lower_keys.is_empty() {
+            let lower_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
+                &mut conn,
+                &ascii_lower_keys,
+                "SELECT title, id FROM entries
+                 WHERE kind = 'artist' AND merged_into_id IS NULL AND LOWER(title) IN (",
+                ") ORDER BY updated_at DESC",
+            )
+            .await?;
+            for (title, id) in lower_rows {
+                let lower_title = title.trim().to_lowercase();
+                if ascii_seen.contains(&lower_title) {
+                    out.entry(lower_title).or_insert(id);
+                }
             }
         }
 
-        // Direct PK lookup by deterministic artist ID covers canonical non-ASCII artists even when
-        // case differs (e.g. `"édith piaf"` vs `"Édith Piaf"`), querying only unresolved names.
-        let remaining_det_ids: Vec<&str> = det_pairs
-            .iter()
-            .filter(|(lower, id)| !out.contains_key(lower.as_str()) && !id.is_empty())
-            .map(|(_, id)| id.as_str())
-            .collect();
-        let det_rows: Vec<(String, String)> = crate::db::query_util::fetch_chunked_by_ids(
-            &mut conn,
-            &remaining_det_ids,
-            "SELECT title, id FROM entries
-             WHERE kind = 'artist' AND merged_into_id IS NULL AND id IN (",
-            ")",
-        )
-        .await?;
-        for (title, id) in det_rows {
-            let lower_title = title.trim().to_lowercase();
-            if seen.contains(&lower_title) {
-                out.entry(lower_title).or_insert(id);
-            }
-        }
-
-        // Rare Unicode case-folding fallback only for unresolved non-ASCII artist names with
-        // non-deterministic UUIDs (e.g., manually renamed non-ASCII artists).
-        let unresolved_non_ascii: HashSet<&str> = seen
-            .iter()
-            .filter(|k| !k.is_ascii() && !out.contains_key(k.as_str()))
-            .map(String::as_str)
-            .collect();
-        if !unresolved_non_ascii.is_empty() {
+        // Route all non-ASCII names directly through `GLOB '*[^ -~]*' ORDER BY updated_at DESC`
+        // so SQLite's ASCII-only `LOWER()` never lets an older lowercase duplicate (e.g.
+        // `"édith piaf"`) shadow a newer uppercase row (e.g. `"ÉDITH PIAF"`).
+        if !non_ascii_seen.is_empty() {
             let rows: Vec<(String, String)> = sqlx::query_as(
                 "SELECT title, id FROM entries
                  WHERE kind = 'artist' AND merged_into_id IS NULL AND title GLOB '*[^ -~]*'
@@ -491,7 +459,7 @@ impl CatalogRepo<'_> {
             .await?;
             for (title, id) in rows {
                 let lower_title = title.trim().to_lowercase();
-                if unresolved_non_ascii.contains(lower_title.as_str()) {
+                if non_ascii_seen.contains(&lower_title) {
                     out.entry(lower_title).or_insert(id);
                 }
             }
@@ -559,7 +527,7 @@ impl CatalogRepo<'_> {
         &self,
         terms: &[crate::db::items::SearchTerm],
     ) -> DbResult<crate::db::search_sql::MatchedCollectionIds> {
-        crate::db::FeedRepo::new(self.pool, self.write_lock).find_matching_feed_ids(terms).await
+        crate::db::FeedRepo::find_matching_feed_ids_in_pool(self.pool, terms).await
     }
 
     /// Batch-loads `(entry_id -> matching collection_ids)` for entries in `entry_ids` belonging to
@@ -1722,37 +1690,54 @@ impl CatalogRepo<'_> {
     ) -> DbResult<Option<String>> {
         let target_artist = primary_artist.to_lowercase();
         let target_stripped = strip_album_edition_suffix(title).to_lowercase();
+        if target_stripped.is_empty() {
+            return Ok(None);
+        }
         let target_release_type = infer_album_release_type_from_raw(title, metadata);
-        let existing_albums: Vec<(String, String, String, String)> =
-            if let Some(upper) = ascii_prefix_upper_bound(&target_stripped) {
-                // Uses `idx_entries_kind_lower_title_id` (`O(log N)` range seek instead of
-                // scanning all albums on every insert).
-                sqlx::query_as(
-                    "SELECT id, title, creators_json, metadata_json
-                     FROM entries
-                     WHERE kind = 'album'
-                       AND merged_into_id IS NULL
-                       AND LOWER(title) >= ?
-                       AND LOWER(title) < ?",
-                )
-                .bind(&target_stripped)
-                .bind(&upper)
-                .fetch_all(&mut *conn)
-                .await?
-            } else {
-                let escaped_prefix = crate::db::escape_like_literal(&target_stripped);
-                let title_like = format!("{escaped_prefix}%");
-                sqlx::query_as(
-                    "SELECT id, title, creators_json, metadata_json
-                     FROM entries
-                     WHERE kind = 'album'
-                       AND merged_into_id IS NULL
-                       AND LOWER(TRIM(title)) LIKE ? ESCAPE '\\'",
-                )
-                .bind(&title_like)
-                .fetch_all(&mut *conn)
-                .await?
-            };
+        let existing_albums: Vec<(String, String, String, String)> = if !target_stripped.is_ascii()
+        {
+            // SQLite `LOWER()` and `LIKE` are ASCII-only, so uppercase non-ASCII album titles
+            // (e.g. `"Ágætis byrjun"`, `"ÜBER"`) fail lowercased prefix queries. Filter to
+            // non-ASCII album titles in SQL and rely on Rust Unicode case-folding below.
+            sqlx::query_as(
+                "SELECT id, title, creators_json, metadata_json
+                 FROM entries
+                 WHERE kind = 'album'
+                   AND merged_into_id IS NULL
+                   AND title GLOB '*[^ -~]*'",
+            )
+            .fetch_all(&mut *conn)
+            .await?
+        } else if let Some(upper) = ascii_prefix_upper_bound(&target_stripped) {
+            // Uses `idx_entries_kind_lower_title_id` (`O(log N)` range seek instead of
+            // scanning all albums on every insert).
+            sqlx::query_as(
+                "SELECT id, title, creators_json, metadata_json
+                 FROM entries
+                 WHERE kind = 'album'
+                   AND merged_into_id IS NULL
+                   AND LOWER(title) >= ?
+                   AND LOWER(title) < ?",
+            )
+            .bind(&target_stripped)
+            .bind(&upper)
+            .fetch_all(&mut *conn)
+            .await?
+        } else {
+            // Degenerate all-0x7F ASCII fallback (no representable upper-bound byte).
+            let escaped_prefix = crate::db::escape_like_literal(&target_stripped);
+            let title_like = format!("{escaped_prefix}%");
+            sqlx::query_as(
+                "SELECT id, title, creators_json, metadata_json
+                 FROM entries
+                 WHERE kind = 'album'
+                   AND merged_into_id IS NULL
+                   AND LOWER(TRIM(title)) LIKE ? ESCAPE '\\'",
+            )
+            .bind(&title_like)
+            .fetch_all(&mut *conn)
+            .await?
+        };
 
         for (cand_id, cand_title, cand_creators_json, cand_metadata_json) in existing_albums {
             let cand_creators: Vec<String> =

@@ -129,6 +129,29 @@ internal fun isBulkDismissConfirmEnabled(count: Int, typedInput: String): Boolea
     count > 0 &&
         (!requiresTypedCountConfirmation(count) || matchesBulkDismissCountInput(typedInput, count))
 
+internal fun isInboxBatchDismissSummaryPending(
+    state: InboxUiState,
+    selectedFeedId: String?,
+    selectedTag: String?,
+): Boolean {
+    if (
+        selectedFeedId != null ||
+            state.activeFilter == InboxFilter.ARCHIVED ||
+            state.activeFilter == InboxFilter.FINISHED
+    ) {
+        return false
+    }
+    val cachedForTarget = state.batchDismissSummaryForScope(selectedFeedId, selectedTag)
+    val isActiveNavScope =
+        state.selectedFeedId == selectedFeedId &&
+            state.selectedTag.equals(selectedTag, ignoreCase = true)
+    return if (cachedForTarget != null) {
+        isActiveNavScope && state.isBatchDismissSummaryPending
+    } else {
+        state.isBatchDismissSummaryPending || state.hasMore
+    }
+}
+
 internal fun resolveInboxBatchDismissSummary(
     state: InboxUiState,
     entries: List<InboxEntry>,
@@ -172,7 +195,9 @@ private fun isFallbackSummaryCandidate(
         (activeFilter == InboxFilter.STARRED ||
             !isUnscoped ||
             !entry.isShadowedByNewerRebroadcast) &&
-        (!isUnscoped || entry.visibleInFeedInbox && !entry.isShadowedInGlobalInbox)
+        (!isUnscoped ||
+            entry.visibleInFeedInbox &&
+                (activeFilter == InboxFilter.STARRED || !entry.isShadowedInGlobalInbox))
 
 internal fun formatBatchDismissProtectedNote(protectedCount: Int): String =
     if (protectedCount > 0) {

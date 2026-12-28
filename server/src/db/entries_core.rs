@@ -50,6 +50,23 @@ macro_rules! is_live_item_sql {
 /// without reader state/content are excluded from this projection.
 pub const IS_LIVE_ITEM_SQL: &str = is_live_item_sql!("i", "es", "ec");
 
+/// Variant of [`IS_LIVE_ITEM_SQL`] for queries that omit `LEFT JOIN entry_content ec`.
+///
+/// Short-circuits immediately on `es.inbox_state IN ('unread', 'dismissed')` (>99.9% of feed
+/// items) and probes `entry_content` by primary key only when `inbox_state` is `'none'` / `NULL`.
+pub const IS_LIVE_ITEM_EXISTS_EC_SQL: &str = "(es.inbox_state IN ('unread', 'dismissed')
+    OR EXISTS (SELECT 1 FROM entry_content ec WHERE ec.entry_id = i.id)
+    OR (
+        i.kind IN ('article', 'paper', 'video', 'podcast_episode')
+        AND EXISTS (
+            SELECT 1 FROM collection_entries ce_li
+            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
+            WHERE ce_li.entry_id = i.id
+              AND cs_li.collection_role IN ('want', 'list')
+        )
+    )
+)";
+
 /// Same as [`IS_LIVE_ITEM_SQL`] for linked sibling alias `e_sib` (joined to `entry_state es_sib`
 /// and `entry_content ec_sib`).
 pub const IS_LIVE_SIBLING_SQL: &str = is_live_item_sql!("e_sib", "es_sib", "ec_sib");

@@ -953,8 +953,9 @@ impl CatalogService<'_> {
     }
 
     /// Computes quality tier letters (`S`..`D`) for a heterogeneous set of entries across their
-    /// default kind lists using cached component-level EP inference and uncompared quantile folding
-    /// (without hydrating uncompared catalog entries or solving unrelated components).
+    /// default kind lists using a single batched `ReadTx`, cached component-level EP inference,
+    /// and uncompared quantile folding (without hydrating uncompared catalog entries or solving
+    /// unrelated components).
     pub async fn load_tiers_for_entries(&self, entries: &[CatalogEntry]) -> HashMap<String, char> {
         let mut slugs: Vec<&'static str> = entries
             .iter()
@@ -966,8 +967,12 @@ impl CatalogService<'_> {
         if slugs.is_empty() {
             return HashMap::new();
         }
-        let Ok(scope) = self.load_scope_orderings(None).await else {
-            return HashMap::new();
+        let scope = match self.load_scope_orderings(None).await {
+            Ok(scope) => scope,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to load global ranking orderings for tiers");
+                return HashMap::new();
+            }
         };
         let entry_ids_by_slug: HashMap<&'static str, Vec<String>> = {
             let mut map: HashMap<&'static str, Vec<String>> = HashMap::new();
@@ -980,32 +985,48 @@ impl CatalogService<'_> {
             }
             map
         };
+        let slug_targets: Vec<(&str, &[String])> = slugs
+            .iter()
+            .filter_map(|&slug| entry_ids_by_slug.get(slug).map(|ids| (slug, ids.as_slice())))
+            .collect();
+        let mut inputs_by_slug = match self
+            .repo
+            .load_default_kind_list_tier_inputs(&slug_targets, &scope.compared_ids)
+            .await
+        {
+            Ok(inputs) => inputs,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to load default kind list tier inputs");
+                return HashMap::new();
+            }
+        };
         let mut tiers = HashMap::new();
         for slug in slugs {
             let Some(target_ids) = entry_ids_by_slug.get(slug) else {
                 continue;
             };
-            let Ok(meta) = self
-                .repo
-                .load_collection_page_meta(slug, false, &scope.compared_ids, target_ids)
-                .await
-            else {
+            let Some(input) = inputs_by_slug.remove(slug) else {
                 continue;
             };
-            if meta.is_priority_scope || meta.total_count == 0 {
+            if input.total_count == 0
+                || count_relevant_comparisons(&input.compared_ids, &scope.orderings) == 0
+            {
                 continue;
             }
-            let compared_ids: Vec<String> =
-                meta.compared_members.iter().map(|m| m.id.clone()).collect();
-            if count_relevant_comparisons(&compared_ids, &scope.orderings) == 0 {
-                continue;
-            }
-            let Ok(scope_scores) = self.infer_scores_for_targets(&scope, &compared_ids).await
-            else {
-                continue;
-            };
-            let compared_scores = compared_scores_for(compared_ids, &scope_scores);
-            let uncompared_count = meta.total_count.saturating_sub(compared_scores.len());
+            let scope_scores =
+                match self.infer_scores_for_targets(&scope, &input.compared_ids).await {
+                    Ok(scores) => scores,
+                    Err(err) => {
+                        tracing::warn!(
+                            slug,
+                            error = %err,
+                            "Failed to infer ranking scores for default kind list tiers"
+                        );
+                        continue;
+                    }
+                };
+            let compared_scores = compared_scores_for(input.compared_ids, &scope_scores);
+            let uncompared_count = input.total_count.saturating_sub(compared_scores.len());
             let q = rescale_to_quantiles_with_uncompared(
                 &compared_scores,
                 uncompared_count,
@@ -1013,9 +1034,9 @@ impl CatalogService<'_> {
             );
             let uncompared_tier = q.uncompared.map(tier_label);
             for eid in target_ids {
-                // Only assign a tier to entries that actually belong to the list (e.g. consumed
-                // entries for default kind lists), never unconsumed discography items.
-                if !meta.present_member_ids.contains(eid) {
+                // Only assign a tier to entries that actually belong to the list (e.g. engaged
+                // entries for default kind lists), never unengaged discography items.
+                if !input.present_member_ids.contains(eid) {
                     continue;
                 }
                 let letter =

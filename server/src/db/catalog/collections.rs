@@ -1320,7 +1320,7 @@ impl CatalogRepo<'_> {
     }
 }
 
-fn extract_simple_all_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
+pub(super) fn extract_simple_all_kind_rule(rule_json: Option<&str>) -> Option<EntryKind> {
     let rule = parse_dynamic_collection_rule(rule_json)?;
     if rule.consumed.is_none()
         && rule.kinds.is_empty()

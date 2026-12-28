@@ -5,14 +5,18 @@ import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.DEFAULT_INBOX_PAGE_SIZE
+import com.grayvines.roche.data.InboxBatchDismissScopeKey
 import com.grayvines.roche.data.InboxBatchDismissSummary
+import com.grayvines.roche.data.InboxInputStamp
 import com.grayvines.roche.data.InboxWindowData
+import com.grayvines.roche.data.InboxWindowEmission
 import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.SLICE_KEY_INBOX
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.matchesInboxFilter
 import com.grayvines.roche.data.matchesScope
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.data.toBatchDismissScopeKey
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -35,11 +39,13 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 
 private data class InboxNavScopeKey(
@@ -49,6 +55,7 @@ private data class InboxNavScopeKey(
 )
 
 private data class InboxTransientFlags(
+    val filters: InboxFilterSelection,
     val optimisticFavorites: Map<String, Boolean>,
     val optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
     val refreshingFeedIds: Set<String>,
@@ -74,7 +81,36 @@ private data class InboxWindowSnapshot(
     val query: InboxWindowQuery,
     val data: InboxWindowData?,
     val isLoadingMore: Boolean,
-    val archiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
+    val inputStamp: InboxInputStamp? = null,
+) {
+    val archiveStamp: ArchiveRevisionStamp
+        get() = inputStamp?.toArchiveRevisionStamp() ?: ArchiveRevisionStamp.ZERO
+}
+
+private data class InboxBatchSummarySnapshot(
+    val scope: InboxBatchDismissScopeKey,
+    val summary: InboxBatchDismissSummary? = null,
+    val inputStamp: InboxInputStamp? = null,
+) {
+    fun matchesWindow(
+        windowScope: InboxBatchDismissScopeKey,
+        windowInputStamp: InboxInputStamp?,
+    ): Boolean =
+        summary != null &&
+            scope == windowScope &&
+            inputStamp != null &&
+            windowInputStamp != null &&
+            inputStamp == windowInputStamp
+}
+
+private data class InboxDomainSnapshot(
+    val window: InboxWindowSnapshot,
+    val summary: InboxBatchSummarySnapshot,
+)
+
+private data class CachedInboxWindowEntry(
+    val data: InboxWindowData,
+    val inputStamp: InboxInputStamp,
 )
 
 private const val MAX_RETAINED_SCOPES = 4
@@ -131,23 +167,27 @@ private class InboxRetainedScopeCache {
     private val scopedByTag = LinkedHashMap<String, List<InboxEntry>>()
     private var unscopedSummary: InboxBatchDismissSummary? = null
     private val scopedSummaryByTag = LinkedHashMap<String, InboxBatchDismissSummary>()
-    private var latestWindowStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO
-    private val windowByScope =
-        LinkedHashMap<InboxPaginationKey, Pair<InboxWindowData, ArchiveRevisionStamp>>()
+    private var latestSummaryInputStamp: InboxInputStamp? = null
+    private var latestWindowInputStamp: InboxInputStamp? = null
+    private val windowByScope = LinkedHashMap<InboxPaginationKey, CachedInboxWindowEntry>()
 
     @Synchronized
     fun recordWindowData(
         query: InboxWindowQuery,
         data: InboxWindowData,
-        archiveStamp: ArchiveRevisionStamp,
+        inputStamp: InboxInputStamp,
     ) {
-        if (!archiveStamp.isZero && archiveStamp != latestWindowStamp) {
-            latestWindowStamp = latestWindowStamp.maxWith(archiveStamp)
+        val currentInput = latestWindowInputStamp
+        if (currentInput != null && !inputStamp.isAtLeast(currentInput)) {
+            return
+        }
+        if (currentInput != null && inputStamp != currentInput) {
             windowByScope.clear()
         }
+        latestWindowInputStamp = inputStamp
         val key = query.toPaginationKey()
         windowByScope.remove(key)
-        windowByScope[key] = data to archiveStamp
+        windowByScope[key] = CachedInboxWindowEntry(data, inputStamp)
         if (windowByScope.size > MAX_RETAINED_SCOPES + 1) {
             val eldest = windowByScope.entries.iterator().next().key
             windowByScope.remove(eldest)
@@ -155,16 +195,12 @@ private class InboxRetainedScopeCache {
     }
 
     @Synchronized
-    fun lookupCachedData(
+    fun lookupCachedEntry(
         query: InboxWindowQuery,
-        currentInboxStamp: ArchiveRevisionStamp,
-    ): InboxWindowData? {
-        val (data, recordedStamp) = windowByScope[query.toPaginationKey()] ?: return null
-        return if (currentInboxStamp.isZero || recordedStamp.isAtLeast(currentInboxStamp)) {
-            data
-        } else {
-            null
-        }
+        currentInputStamp: InboxInputStamp?,
+    ): CachedInboxWindowEntry? {
+        val entry = windowByScope[query.toPaginationKey()] ?: return null
+        return entry.takeIf { currentInputStamp == null || it.inputStamp == currentInputStamp }
     }
 
     fun patchEntries(
@@ -179,9 +215,7 @@ private class InboxRetainedScopeCache {
             fallbackByTag = patchAndFilterMap(fallbackByTag, entryIds, activeFilter, transform)
             patchMutableScopeMap(scopedByFeed, entryIds, activeFilter, transform)
             patchMutableScopeMap(scopedByTag, entryIds, activeFilter, transform)
-            unscopedSummary = null
-            scopedSummaryByTag.clear()
-            windowByScope.clear()
+            clearCachedSummariesAndWindows()
         }
     }
 
@@ -201,10 +235,16 @@ private class InboxRetainedScopeCache {
             for (key in scopedByTag.keys.toList()) {
                 scopedByTag[key] = scopedByTag.getValue(key).filterNot { it.id in entryIds }
             }
-            unscopedSummary = null
-            scopedSummaryByTag.clear()
-            windowByScope.clear()
+            clearCachedSummariesAndWindows()
         }
+    }
+
+    private fun clearCachedSummariesAndWindows() {
+        unscopedSummary = null
+        scopedSummaryByTag.clear()
+        latestSummaryInputStamp = null
+        windowByScope.clear()
+        latestWindowInputStamp = null
     }
 
     private fun patchAndFilterList(
@@ -240,17 +280,19 @@ private class InboxRetainedScopeCache {
 
     @Synchronized
     fun recordRawAndSnapshot(
-        query: InboxWindowQuery,
+        window: InboxWindowSnapshot,
         rawVisible: List<InboxEntry>,
-        rawSummary: InboxBatchDismissSummary,
+        rawSummary: InboxBatchDismissSummary?,
         effectiveVisible: List<InboxEntry>,
-        effectiveSummary: InboxBatchDismissSummary,
+        effectiveSummary: InboxBatchDismissSummary?,
         audioQueueEntryIds: List<String>,
         optimisticFavorites: Map<String, Boolean>,
         optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
         lookupRecentEntry: (String) -> InboxEntry?,
     ): RetainedScopeSnapshot {
+        val query = window.query
         resetIfFilterChanged(InboxFilterKey(query.filter, query.formatFilter))
+        resetSummariesIfStampAdvanced(window.inputStamp)
         recordRawScope(query, rawVisible, rawSummary)
         return buildRetainedSnapshot(
             query = query,
@@ -273,25 +315,41 @@ private class InboxRetainedScopeCache {
         scopedByTag.clear()
         unscopedSummary = null
         scopedSummaryByTag.clear()
+        latestSummaryInputStamp = null
+    }
+
+    private fun resetSummariesIfStampAdvanced(inputStamp: InboxInputStamp?) {
+        if (inputStamp == null) return
+        val current = latestSummaryInputStamp
+        if (current != null && !inputStamp.isAtLeast(current)) return
+        if (current != null && inputStamp != current) {
+            unscopedSummary = null
+            scopedSummaryByTag.clear()
+        }
+        latestSummaryInputStamp = inputStamp
     }
 
     private fun recordRawScope(
         query: InboxWindowQuery,
         rawVisible: List<InboxEntry>,
-        rawSummary: InboxBatchDismissSummary,
+        rawSummary: InboxBatchDismissSummary?,
     ) {
         when {
             query.selectedTag != null -> {
                 val normalizedTag = query.selectedTag.lowercase(Locale.US)
                 putBounded(scopedByTag, normalizedTag, rawVisible)
-                putBounded(scopedSummaryByTag, normalizedTag, rawSummary)
+                if (rawSummary != null) {
+                    putBounded(scopedSummaryByTag, normalizedTag, rawSummary)
+                }
             }
             query.selectedFeedId != null -> {
                 putBounded(scopedByFeed, query.selectedFeedId, rawVisible)
             }
             else -> {
                 unscoped = rawVisible
-                unscopedSummary = rawSummary
+                if (rawSummary != null) {
+                    unscopedSummary = rawSummary
+                }
                 val buckets = buildInboxScopeBuckets(rawVisible, query.filter, query.formatFilter)
                 fallbackByFeed = buckets.entriesByFeedId
                 fallbackByTag = buckets.entriesByTag
@@ -302,74 +360,104 @@ private class InboxRetainedScopeCache {
     private fun buildRetainedSnapshot(
         query: InboxWindowQuery,
         effectiveVisible: List<InboxEntry>,
-        effectiveSummary: InboxBatchDismissSummary,
+        effectiveSummary: InboxBatchDismissSummary?,
         audioQueueEntryIds: List<String>,
         optimisticFavorites: Map<String, Boolean>,
         optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
         lookupRecentEntry: (String) -> InboxEntry?,
     ): RetainedScopeSnapshot {
-        val mergedByFeed =
-            if (scopedByFeed.isEmpty()) fallbackByFeed else fallbackByFeed + scopedByFeed
-        val mergedByTag = if (scopedByTag.isEmpty()) fallbackByTag else fallbackByTag + scopedByTag
         val normalizedSelectedTag = query.selectedTag?.lowercase(Locale.US)
         val isUnscoped = query.selectedFeedId == null && normalizedSelectedTag == null
         val unscopedQuery = query.copy(selectedFeedId = null, selectedTag = null)
+        val (unscopedEntries, byFeed, byTag) =
+            resolveRetainedEntryBuckets(
+                query = query,
+                unscopedQuery = unscopedQuery,
+                normalizedSelectedTag = normalizedSelectedTag,
+                isUnscoped = isUnscoped,
+                effectiveVisible = effectiveVisible,
+                optimisticFavorites = optimisticFavorites,
+                optimisticArchives = optimisticArchives,
+                lookupRecentEntry = lookupRecentEntry,
+            )
         return RetainedScopeSnapshot(
-            unscoped =
-                if (isUnscoped) {
-                    effectiveVisible
-                } else {
-                    overlayRetainedEntries(
-                        entries = unscoped,
-                        scopeQuery = unscopedQuery,
-                        optimisticFavorites = optimisticFavorites,
-                        optimisticArchives = optimisticArchives,
-                        lookupRecentEntry = lookupRecentEntry,
-                    )
-                },
-            byFeed =
-                overlayRetainedMap(
-                    source = mergedByFeed,
-                    activeKey = query.selectedFeedId,
-                    effectiveVisible = effectiveVisible,
-                    scopeQueryForKey = { feedId ->
-                        query.copy(selectedFeedId = feedId, selectedTag = null)
-                    },
-                    optimisticFavorites = optimisticFavorites,
-                    optimisticArchives = optimisticArchives,
-                    lookupRecentEntry = lookupRecentEntry,
-                ),
-            byTag =
-                overlayRetainedMap(
-                    source = mergedByTag,
-                    activeKey = normalizedSelectedTag,
-                    effectiveVisible = effectiveVisible,
-                    scopeQueryForKey = { tag ->
-                        query.copy(selectedFeedId = null, selectedTag = tag)
-                    },
-                    optimisticFavorites = optimisticFavorites,
-                    optimisticArchives = optimisticArchives,
-                    lookupRecentEntry = lookupRecentEntry,
-                ),
+            unscoped = unscopedEntries,
+            byFeed = byFeed,
+            byTag = byTag,
             unscopedSummary =
                 resolveRetainedUnscopedSummary(
-                    isUnscoped = isUnscoped,
-                    effectiveSummary = effectiveSummary,
-                    unscopedQuery = unscopedQuery,
-                    audioQueueEntryIds = audioQueueEntryIds,
-                    optimisticFavorites = optimisticFavorites,
-                    optimisticArchives = optimisticArchives,
-                    lookupRecentEntry = lookupRecentEntry,
+                    isUnscoped,
+                    effectiveSummary,
+                    unscopedQuery,
+                    audioQueueEntryIds,
+                    optimisticFavorites,
+                    optimisticArchives,
+                    lookupRecentEntry,
                 ),
             summaryByTag =
-                normalizedSelectedTag?.let { scopedSummaryByTag + (it to effectiveSummary) }
-                    ?: scopedSummaryByTag.toMap(),
+                resolveRetainedTagSummaries(
+                    normalizedSelectedTag,
+                    query,
+                    effectiveSummary,
+                    audioQueueEntryIds,
+                    optimisticFavorites,
+                    optimisticArchives,
+                    lookupRecentEntry,
+                ),
         )
+    }
+
+    private fun resolveRetainedEntryBuckets(
+        query: InboxWindowQuery,
+        unscopedQuery: InboxWindowQuery,
+        normalizedSelectedTag: String?,
+        isUnscoped: Boolean,
+        effectiveVisible: List<InboxEntry>,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+        lookupRecentEntry: (String) -> InboxEntry?,
+    ): Triple<List<InboxEntry>, Map<String, List<InboxEntry>>, Map<String, List<InboxEntry>>> {
+        val mergedByFeed =
+            if (scopedByFeed.isEmpty()) fallbackByFeed else fallbackByFeed + scopedByFeed
+        val mergedByTag = if (scopedByTag.isEmpty()) fallbackByTag else fallbackByTag + scopedByTag
+        val unscopedEntries =
+            if (isUnscoped) {
+                effectiveVisible
+            } else {
+                overlayRetainedEntries(
+                    unscoped,
+                    unscopedQuery,
+                    optimisticFavorites,
+                    optimisticArchives,
+                    lookupRecentEntry,
+                )
+            }
+        val byFeed =
+            overlayRetainedMap(
+                source = mergedByFeed,
+                activeKey = query.selectedFeedId,
+                effectiveVisible = effectiveVisible,
+                scopeQueryForKey = { query.copy(selectedFeedId = it, selectedTag = null) },
+                optimisticFavorites = optimisticFavorites,
+                optimisticArchives = optimisticArchives,
+                lookupRecentEntry = lookupRecentEntry,
+            )
+        val byTag =
+            overlayRetainedMap(
+                source = mergedByTag,
+                activeKey = normalizedSelectedTag,
+                effectiveVisible = effectiveVisible,
+                scopeQueryForKey = { query.copy(selectedFeedId = null, selectedTag = it) },
+                optimisticFavorites = optimisticFavorites,
+                optimisticArchives = optimisticArchives,
+                lookupRecentEntry = lookupRecentEntry,
+            )
+        return Triple(unscopedEntries, byFeed, byTag)
     }
 
     private fun resolveRetainedUnscopedSummary(
         isUnscoped: Boolean,
-        effectiveSummary: InboxBatchDismissSummary,
+        effectiveSummary: InboxBatchDismissSummary?,
         unscopedQuery: InboxWindowQuery,
         audioQueueEntryIds: List<String>,
         optimisticFavorites: Map<String, Boolean>,
@@ -392,6 +480,36 @@ private class InboxRetainedScopeCache {
                 )
             }
         }
+
+    private fun resolveRetainedTagSummaries(
+        normalizedSelectedTag: String?,
+        query: InboxWindowQuery,
+        effectiveSummary: InboxBatchDismissSummary?,
+        audioQueueEntryIds: List<String>,
+        optimisticFavorites: Map<String, Boolean>,
+        optimisticArchives: Map<String, OptimisticEntryTriagePatch>,
+        lookupRecentEntry: (String) -> InboxEntry?,
+    ): Map<String, InboxBatchDismissSummary> {
+        val result = LinkedHashMap<String, InboxBatchDismissSummary>(scopedSummaryByTag.size + 1)
+        for ((tagKey, rawTagSummary) in scopedSummaryByTag) {
+            if (tagKey == normalizedSelectedTag) continue
+            result[tagKey] =
+                adjustBatchDismissSummaryForOptimisticState(
+                    base = rawTagSummary,
+                    query = query.copy(selectedFeedId = null, selectedTag = tagKey),
+                    loadedEntriesById = scopedByTag[tagKey].orEmpty().associateBy { it.id },
+                    hasMore = true,
+                    audioQueueEntryIds = audioQueueEntryIds,
+                    optimisticFavorites = optimisticFavorites,
+                    optimisticArchives = optimisticArchives,
+                    lookupRecentEntry = lookupRecentEntry,
+                )
+        }
+        if (normalizedSelectedTag != null && effectiveSummary != null) {
+            result[normalizedSelectedTag] = effectiveSummary
+        }
+        return result
+    }
 
     private fun overlayRetainedMap(
         source: Map<String, List<InboxEntry>>,
@@ -521,7 +639,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     private val pagination = MutableStateFlow(InboxPaginationState())
     private val retainedScopes = InboxRetainedScopeCache()
 
-    private val queryFlow =
+    private val summaryScopeFlow =
         combine(
                 env.transientState
                     .map {
@@ -534,36 +652,74 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                     }
                     .distinctUntilChanged(),
                 env.navBackStack.map { it.selectedFeedId to it.selectedTag }.distinctUntilChanged(),
-                pagination,
-            ) { filters, (feedId, tag), pag ->
-                val effectiveFilter = filters.effectiveFilter(feedId)
-                val effectiveFormat = filters.effectiveFormatFilter(feedId)
-                val key = InboxPaginationKey(effectiveFilter, effectiveFormat, feedId, tag)
-                val effectiveLimit = if (pag.key == key) pag.limit else DEFAULT_INBOX_PAGE_SIZE
-                InboxWindowQuery(
-                    filter = effectiveFilter,
-                    formatFilter = effectiveFormat,
+            ) { filters, (feedId, tag) ->
+                InboxBatchDismissScopeKey(
+                    filter = filters.effectiveFilter(feedId),
+                    formatFilter = filters.effectiveFormatFilter(feedId),
                     selectedFeedId = feedId,
                     selectedTag = tag,
+                )
+            }
+            .distinctUntilChanged()
+
+    private val queryFlow =
+        combine(summaryScopeFlow, pagination) { scope, pag ->
+                val key = scope.toPaginationKey()
+                val effectiveLimit = if (pag.key == key) pag.limit else DEFAULT_INBOX_PAGE_SIZE
+                InboxWindowQuery(
+                    filter = scope.filter,
+                    formatFilter = scope.formatFilter,
+                    selectedFeedId = scope.selectedFeedId,
+                    selectedTag = scope.selectedTag,
                     limit = effectiveLimit,
                 )
             }
             .distinctUntilChanged()
 
+    private val sharedInboxStampFlow =
+        env.domainStreams
+            .inboxInputStampFlow()
+            .shareIn(
+                scope = env.scope,
+                started =
+                    SharingStarted.WhileSubscribed(
+                        stopTimeoutMillis = 0L,
+                        replayExpirationMillis = 0L,
+                    ),
+                replay = 1,
+            )
+
     private val windowSnapshotFlow =
         env.domainStreams
-            .inboxStamped(queryFlow)
-            .map { (loadedQuery, data, archiveStamp) ->
-                retainedScopes.recordWindowData(loadedQuery, data, archiveStamp)
-                clearLoadingMoreIfLoaded(loadedQuery, data)
+            .inboxStamped(queryFlow, sharedInboxStampFlow)
+            .map { emission ->
+                retainedScopes.recordWindowData(emission.query, emission.data, emission.inputStamp)
+                clearLoadingMoreIfLoaded(emission.query, emission.data)
                 InboxWindowSnapshot(
-                    query = loadedQuery,
-                    data = data,
+                    query = emission.query,
+                    data = emission.data,
                     isLoadingMore = false,
-                    archiveStamp = archiveStamp,
+                    inputStamp = emission.inputStamp,
                 )
             }
-            .onStart { emit(currentWindowSnapshot()) }
+            .onStart { emit(currentWindowSnapshot(env.domainStreams.latestInboxEmission)) }
+            .distinctUntilChanged()
+
+    private val summarySnapshotFlow =
+        env.domainStreams
+            .inboxBatchDismissSummary(summaryScopeFlow, sharedInboxStampFlow)
+            .map { emission ->
+                InboxBatchSummarySnapshot(
+                    scope = emission.scope,
+                    summary = emission.summary,
+                    inputStamp = emission.inputStamp,
+                )
+            }
+            .onStart { emit(currentSummarySnapshot(env.domainStreams.latestInboxEmission)) }
+            .distinctUntilChanged()
+
+    private val domainSnapshotFlow =
+        combine(windowSnapshotFlow, summarySnapshotFlow, ::InboxDomainSnapshot)
             .distinctUntilChanged()
 
     private val syncAndOfflineFlow =
@@ -588,21 +744,24 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
 
     val state: StateFlow<InboxUiState> =
         combine(
-                windowSnapshotFlow,
+                domainSnapshotFlow,
                 env.redactedSettingsForUi,
                 env.navBackStack.map { it.toNavScopeKey() }.distinctUntilChanged(),
                 env.transientState.map { it.toTransientFlags() }.distinctUntilChanged(),
                 syncAndOfflineFlow,
-            ) { window, settings, nav, local, flags ->
-                assembleState(window, settings, nav, local, flags) to window.archiveStamp
+            ) { domain, settings, nav, local, flags ->
+                assembleState(domain.window, domain.summary, settings, nav, local, flags) to
+                    domain.window.archiveStamp
             }
             .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_INBOX,
                 snapshotNow = {
+                    val domain = currentDomainSnapshot()
                     assembleState(
-                        window = currentWindowSnapshot(),
+                        window = domain.window,
+                        summary = domain.summary,
                         settings = env.currentRedactedSettings(),
                         nav = env.navBackStack.value.toNavScopeKey(),
                         local = env.transientState.value.toTransientFlags(),
@@ -670,12 +829,13 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         val local = env.transientState.value
         val nav = env.navBackStack.value
         val feedId = nav.selectedFeedId
-        return InboxPaginationKey(
-            filter = local.effectiveInboxFilter(feedId),
-            formatFilter = local.effectiveInboxFormatFilter(feedId),
-            selectedFeedId = feedId,
-            selectedTag = nav.selectedTag,
-        )
+        return InboxBatchDismissScopeKey(
+                filter = local.effectiveInboxFilter(feedId),
+                formatFilter = local.effectiveInboxFormatFilter(feedId),
+                selectedFeedId = feedId,
+                selectedTag = nav.selectedTag,
+            )
+            .toPaginationKey()
     }
 
     private fun currentQuery(): InboxWindowQuery {
@@ -691,49 +851,123 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         )
     }
 
-    private fun currentWindowSnapshot(): InboxWindowSnapshot {
+    private fun currentDomainSnapshot(): InboxDomainSnapshot {
+        val latest = env.domainStreams.latestInboxEmission
+        return InboxDomainSnapshot(
+            window = currentWindowSnapshot(latest),
+            summary = currentSummarySnapshot(latest),
+        )
+    }
+
+    private fun currentWindowSnapshot(latest: InboxWindowEmission?): InboxWindowSnapshot {
         val query = currentQuery()
-        val cached = env.domainStreams.latestInbox
-        val matchingData =
-            cached?.takeIf { it.first == query }?.second
-                ?: retainedScopes.lookupCachedData(query, env.domainStreams.latestInboxArchiveStamp)
+        if (latest != null && latest.query == query) {
+            return InboxWindowSnapshot(
+                query = query,
+                data = latest.data,
+                isLoadingMore = pagination.value.isLoadingMore,
+                inputStamp = latest.inputStamp,
+            )
+        }
+        val retainedMatch = retainedScopes.lookupCachedEntry(query, latest?.inputStamp)
         return InboxWindowSnapshot(
             query = query,
-            data = matchingData,
+            data = retainedMatch?.data,
             isLoadingMore = pagination.value.isLoadingMore,
+            inputStamp = retainedMatch?.inputStamp,
         )
+    }
+
+    private fun currentSummarySnapshot(latest: InboxWindowEmission?): InboxBatchSummarySnapshot {
+        val scope = currentQuery().toBatchDismissScopeKey()
+        val latestStamp = latest?.inputStamp
+        if (!scope.supportsSummary) {
+            return InboxBatchSummarySnapshot(
+                scope = scope,
+                summary = if (scope.selectedFeedId == null) InboxBatchDismissSummary() else null,
+                inputStamp = latestStamp,
+            )
+        }
+        val cached = latestStamp?.let { stamp ->
+            env.domainStreams.lookupCachedInboxBatchDismissSummary(scope, stamp)
+        }
+        return InboxBatchSummarySnapshot(
+            scope = scope,
+            summary = cached?.summary,
+            inputStamp = cached?.inputStamp,
+        )
+    }
+
+    private fun resolveRawBatchDismissSummary(
+        window: InboxWindowSnapshot,
+        summary: InboxBatchSummarySnapshot,
+    ): InboxBatchDismissSummary? {
+        val data = window.data ?: return null
+        val scope = window.query.toBatchDismissScopeKey()
+        val windowStamp = window.inputStamp
+        return when {
+            data.isBatchDismissSummaryLoaded -> data.batchDismissSummary
+            !scope.supportsSummary ->
+                if (scope.selectedFeedId == null) InboxBatchDismissSummary() else null
+            summary.matchesWindow(scope, windowStamp) -> summary.summary
+            windowStamp != null ->
+                env.domainStreams.lookupCachedInboxBatchDismissSummary(scope, windowStamp)?.summary
+            else -> null
+        }
     }
 
     private fun assembleState(
         window: InboxWindowSnapshot,
+        summary: InboxBatchSummarySnapshot,
         settings: Settings,
         nav: InboxNavScopeKey,
         local: InboxTransientFlags,
         flags: InboxFeatureFlags,
     ): InboxUiState {
         val isSyncing = local.isSyncing || flags.isSyncActive
+        val navScope = navScopeFor(nav, local.filters)
         val data = window.data
         if (data == null) {
-            return loadingInboxState(window, settings, nav, local, flags, isSyncing)
+            return InboxStateAssembly.buildLoading(
+                window,
+                navScope,
+                settings,
+                nav,
+                local,
+                flags,
+                isSyncing,
+            )
         }
+        val projection = buildLoadedProjection(window, data, summary, navScope, local)
+        return InboxStateAssembly.buildLoaded(projection, settings, nav, local, flags)
+    }
+
+    private fun buildLoadedProjection(
+        window: InboxWindowSnapshot,
+        data: InboxWindowData,
+        summary: InboxBatchSummarySnapshot,
+        navScope: InboxBatchDismissScopeKey,
+        local: InboxTransientFlags,
+    ): LoadedInboxProjection {
         val effectiveVisible =
             resolveEffectiveVisibleEntries(
-                loaded = data.visibleEntries,
-                loadedById = data.entryById,
-                optimisticFavorites = local.optimisticFavorites,
-                optimisticArchives = local.optimisticArchives,
-                query = window.query,
+                data.visibleEntries,
+                data.entryById,
+                local.optimisticFavorites,
+                local.optimisticArchives,
+                window.query,
             )
         val effectiveById =
             buildEffectiveEntryMap(
-                loadedById = data.entryById,
-                effectiveVisible = effectiveVisible,
-                optimisticFavorites = local.optimisticFavorites,
-                optimisticArchives = local.optimisticArchives,
+                data.entryById,
+                effectiveVisible,
+                local.optimisticFavorites,
+                local.optimisticArchives,
             )
-        val effectiveSummary =
+        val rawSummary = resolveRawBatchDismissSummary(window, summary)
+        val effectiveSummary = rawSummary?.let { base ->
             adjustBatchDismissSummaryForOptimisticState(
-                base = data.batchDismissSummary,
+                base = base,
                 query = window.query,
                 loadedEntriesById = data.entryById,
                 hasMore = data.hasMore,
@@ -742,11 +976,12 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 optimisticArchives = local.optimisticArchives,
                 lookupRecentEntry = env.domainStreams.recentEntries::get,
             )
+        }
         val retained =
             retainedScopes.recordRawAndSnapshot(
-                query = window.query,
+                window = window,
                 rawVisible = data.visibleEntries,
-                rawSummary = data.batchDismissSummary,
+                rawSummary = rawSummary,
                 effectiveVisible = effectiveVisible,
                 effectiveSummary = effectiveSummary,
                 audioQueueEntryIds = data.audioQueueEntryIds,
@@ -754,86 +989,34 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 optimisticArchives = local.optimisticArchives,
                 lookupRecentEntry = env.domainStreams.recentEntries::get,
             )
-        return buildLoadedInboxState(
-            window = window,
-            data = data,
-            effectiveVisible = effectiveVisible,
-            effectiveById = effectiveById,
-            retained = retained,
-            settings = settings,
-            nav = nav,
-            local = local,
-            flags = flags,
+        val windowScope = window.query.toBatchDismissScopeKey()
+        val windowMatchesNav = windowScope == navScope
+        val isSummaryPending =
+            if (windowMatchesNav) {
+                navScope.supportsSummary && rawSummary == null
+            } else {
+                navScope.supportsSummary || windowScope.supportsSummary
+            }
+        return LoadedInboxProjection(
+            window,
+            data,
+            effectiveVisible,
+            effectiveById,
+            retained,
+            isSummaryPending,
+            windowMatchesNav,
         )
     }
 
-    private fun buildLoadedInboxState(
-        window: InboxWindowSnapshot,
-        data: InboxWindowData,
-        effectiveVisible: List<InboxEntry>,
-        effectiveById: Map<String, InboxEntry>,
-        retained: RetainedScopeSnapshot,
-        settings: Settings,
+    private fun navScopeFor(
         nav: InboxNavScopeKey,
-        local: InboxTransientFlags,
-        flags: InboxFeatureFlags,
-    ): InboxUiState =
-        InboxUiState(
-            isInitialLoading = false,
-            activeFilter = window.query.filter,
-            activeFormatFilter = window.query.formatFilter,
-            selectedTag = nav.selectedTag,
+        filters: InboxFilterSelection,
+    ): InboxBatchDismissScopeKey =
+        InboxBatchDismissScopeKey(
+            filter = filters.effectiveFilter(nav.selectedFeedId),
+            formatFilter = filters.effectiveFormatFilter(nav.selectedFeedId),
             selectedFeedId = nav.selectedFeedId,
-            scopeOriginTab = nav.scopeOriginTab,
-            allEntries = effectiveVisible,
-            visibleEntries = effectiveVisible,
-            unscopedInboxEntries = retained.unscoped,
-            entriesByFeedId = retained.byFeed,
-            entriesByTag = retained.byTag,
-            hasPrecomputedBuckets = true,
-            entryById = effectiveById,
-            feeds = data.feeds,
-            tags = data.tags,
-            audioQueueEntryIds = data.audioQueueEntryIds,
-            isManualRefreshing = flags.isManualRefreshing,
-            isSyncing = local.isSyncing || flags.isSyncActive,
-            inFlightOfflineEntryIds = flags.inFlightOfflineEntryIds,
-            refreshingFeedIds = local.refreshingFeedIds,
-            backfillingFeedId = local.backfillingFeedId,
-            feedBackfillCursors = local.feedBackfillCursors,
-            hasMore = data.hasMore,
-            isLoadingMore = flags.isLoadingMore || window.isLoadingMore,
-            hasAnyEntriesInScope = data.hasAnyInScope,
-            batchDismissSummary = retained.summaryForScope(nav.selectedFeedId, nav.selectedTag),
-            unscopedBatchDismissSummary = retained.unscopedSummary,
-            batchDismissSummaryByTag = retained.summaryByTag,
-            inboxUnreadCount = flags.inboxUnreadCount,
-            settings = settings,
-        )
-
-    private fun loadingInboxState(
-        window: InboxWindowSnapshot,
-        settings: Settings,
-        nav: InboxNavScopeKey,
-        local: InboxTransientFlags,
-        flags: InboxFeatureFlags,
-        isSyncing: Boolean,
-    ): InboxUiState =
-        InboxUiState(
-            isInitialLoading = true,
-            activeFilter = window.query.filter,
-            activeFormatFilter = window.query.formatFilter,
             selectedTag = nav.selectedTag,
-            selectedFeedId = nav.selectedFeedId,
-            scopeOriginTab = nav.scopeOriginTab,
-            isManualRefreshing = flags.isManualRefreshing,
-            isSyncing = isSyncing,
-            inFlightOfflineEntryIds = flags.inFlightOfflineEntryIds,
-            refreshingFeedIds = local.refreshingFeedIds,
-            backfillingFeedId = local.backfillingFeedId,
-            feedBackfillCursors = local.feedBackfillCursors,
-            inboxUnreadCount = flags.inboxUnreadCount,
-            settings = settings,
         )
 
     private fun resolveEffectiveVisibleEntries(
@@ -965,6 +1148,13 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
 
     private fun TransientUiState.toTransientFlags(): InboxTransientFlags =
         InboxTransientFlags(
+            filters =
+                InboxFilterSelection(
+                    activeFilter = activeFilter,
+                    activeFormatFilter = activeFormatFilter,
+                    scopedFeedFilter = scopedFeedFilter,
+                    scopedFeedFormatFilter = scopedFeedFormatFilter,
+                ),
             optimisticFavorites = optimisticFavorites,
             optimisticArchives = optimisticArchives,
             refreshingFeedIds = refreshingFeedIds,
@@ -982,6 +1172,91 @@ internal fun isVisibleInQueryScope(entry: InboxEntry, query: InboxWindowQuery): 
             query.selectedTag != null ||
             !entry.isShadowedInGlobalInbox)
 
+private data class LoadedInboxProjection(
+    val window: InboxWindowSnapshot,
+    val data: InboxWindowData,
+    val effectiveVisible: List<InboxEntry>,
+    val effectiveById: Map<String, InboxEntry>,
+    val retained: RetainedScopeSnapshot,
+    val isSummaryPending: Boolean,
+    val windowMatchesNav: Boolean,
+)
+
+private object InboxStateAssembly {
+    fun buildLoaded(
+        projection: LoadedInboxProjection,
+        settings: Settings,
+        nav: InboxNavScopeKey,
+        local: InboxTransientFlags,
+        flags: InboxFeatureFlags,
+    ): InboxUiState =
+        InboxUiState(
+            isInitialLoading = false,
+            activeFilter = projection.window.query.filter,
+            activeFormatFilter = projection.window.query.formatFilter,
+            selectedTag = nav.selectedTag,
+            selectedFeedId = nav.selectedFeedId,
+            scopeOriginTab = nav.scopeOriginTab,
+            allEntries = projection.effectiveVisible,
+            visibleEntries = projection.effectiveVisible,
+            unscopedInboxEntries = projection.retained.unscoped,
+            entriesByFeedId = projection.retained.byFeed,
+            entriesByTag = projection.retained.byTag,
+            hasPrecomputedBuckets = true,
+            entryById = projection.effectiveById,
+            feeds = projection.data.feeds,
+            tags = projection.data.tags,
+            audioQueueEntryIds = projection.data.audioQueueEntryIds,
+            isManualRefreshing = flags.isManualRefreshing,
+            isSyncing = local.isSyncing || flags.isSyncActive,
+            inFlightOfflineEntryIds = flags.inFlightOfflineEntryIds,
+            refreshingFeedIds = local.refreshingFeedIds,
+            backfillingFeedId = local.backfillingFeedId,
+            feedBackfillCursors = local.feedBackfillCursors,
+            hasMore = projection.data.hasMore,
+            isLoadingMore = flags.isLoadingMore || projection.window.isLoadingMore,
+            hasAnyEntriesInScope = projection.data.hasAnyInScope,
+            batchDismissSummary =
+                if (projection.windowMatchesNav) {
+                    projection.retained.summaryForScope(nav.selectedFeedId, nav.selectedTag)
+                } else {
+                    null
+                },
+            isBatchDismissSummaryPending = projection.isSummaryPending,
+            unscopedBatchDismissSummary = projection.retained.unscopedSummary,
+            batchDismissSummaryByTag = projection.retained.summaryByTag,
+            inboxUnreadCount = flags.inboxUnreadCount,
+            settings = settings,
+        )
+
+    fun buildLoading(
+        window: InboxWindowSnapshot,
+        navScope: InboxBatchDismissScopeKey,
+        settings: Settings,
+        nav: InboxNavScopeKey,
+        local: InboxTransientFlags,
+        flags: InboxFeatureFlags,
+        isSyncing: Boolean,
+    ): InboxUiState =
+        InboxUiState(
+            isInitialLoading = true,
+            activeFilter = window.query.filter,
+            activeFormatFilter = window.query.formatFilter,
+            selectedTag = nav.selectedTag,
+            selectedFeedId = nav.selectedFeedId,
+            scopeOriginTab = nav.scopeOriginTab,
+            isManualRefreshing = flags.isManualRefreshing,
+            isSyncing = isSyncing,
+            inFlightOfflineEntryIds = flags.inFlightOfflineEntryIds,
+            refreshingFeedIds = local.refreshingFeedIds,
+            backfillingFeedId = local.backfillingFeedId,
+            feedBackfillCursors = local.feedBackfillCursors,
+            isBatchDismissSummaryPending = navScope.supportsSummary,
+            inboxUnreadCount = flags.inboxUnreadCount,
+            settings = settings,
+        )
+}
+
 private data class InboxFeatureFlags(
     val isManualRefreshing: Boolean,
     val isSyncActive: Boolean,
@@ -991,6 +1266,14 @@ private data class InboxFeatureFlags(
 )
 
 internal fun InboxWindowQuery.toPaginationKey(): InboxPaginationKey =
+    InboxPaginationKey(
+        filter = filter,
+        formatFilter = formatFilter,
+        selectedFeedId = selectedFeedId,
+        selectedTag = selectedTag,
+    )
+
+internal fun InboxBatchDismissScopeKey.toPaginationKey(): InboxPaginationKey =
     InboxPaginationKey(
         filter = filter,
         formatFilter = formatFilter,

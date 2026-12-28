@@ -11,12 +11,13 @@ use super::{
     CatalogRepo,
     collections::{
         append_dynamic_rule_sql_filters_opts, append_list_status_filter_sql,
-        append_unengaged_filter_sql,
+        append_unengaged_filter_sql, extract_simple_all_kind_rule,
     },
     models::{
         CatalogEntry, CollectionPageMeta, CollectionRankableIds, CollectionRankingInputs,
         ComparedMemberStub, ComparisonRecord, DynamicCollectionRule, ManualWantQueueBatch,
-        RawCollectionRow, RawComparedStubRow, RawEntryRow, WantQueueSort, raw_entry_columns,
+        RawCollectionRow, RawComparedStubRow, RawEntryRow, WantQueueSort, raw_collection_columns,
+        raw_entry_columns,
     },
 };
 use crate::{
@@ -608,7 +609,6 @@ impl CatalogRepo<'_> {
     /// lightweight `ComparedMemberStub`s ONLY for `compared_ids` belonging to the collection, and
     /// membership status for `check_member_ids` in both the ranking pool and full collection
     /// (deferring full-entry hydration to page-slice rendering).
-    #[allow(clippy::too_many_lines)]
     pub async fn load_collection_page_meta(
         &self,
         slug_or_id: &str,
@@ -617,8 +617,28 @@ impl CatalogRepo<'_> {
         check_member_ids: &[String],
     ) -> DbResult<CollectionPageMeta> {
         let mut tx = crate::db::begin_read(self.pool).await?;
+        let meta = Self::load_collection_page_meta_in_tx(
+            tx.conn(),
+            slug_or_id,
+            want,
+            compared_ids,
+            check_member_ids,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(meta)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn load_collection_page_meta_in_tx(
+        conn: &mut SqliteConnection,
+        slug_or_id: &str,
+        want: bool,
+        compared_ids: &[String],
+        check_member_ids: &[String],
+    ) -> DbResult<CollectionPageMeta> {
         let raw_col =
-            Self::resolve_target_collection_row_in_tx(tx.conn(), slug_or_id, want).await?;
+            Self::resolve_target_collection_row_in_tx(&mut *conn, slug_or_id, want).await?;
         let is_priority_scope = raw_col.collection_role == CollectionRole::Want;
         let default_status_filter = default_list_status_filter(
             raw_col.collection_role,
@@ -628,7 +648,7 @@ impl CatalogRepo<'_> {
         let engaged_ids =
             if default_status_filter == ListStatusFilter::Engaged { compared_ids } else { &[] };
         let kind_counts = Self::load_collection_kind_counts_in_tx(
-            tx.conn(),
+            &mut *conn,
             &raw_col,
             default_status_filter,
             engaged_ids,
@@ -639,7 +659,7 @@ impl CatalogRepo<'_> {
             (total_count, kind_counts.clone())
         } else {
             let full_kind_counts = Self::load_collection_kind_counts_in_tx(
-                tx.conn(),
+                &mut *conn,
                 &raw_col,
                 ListStatusFilter::All,
                 &[],
@@ -658,7 +678,7 @@ impl CatalogRepo<'_> {
             default_status_filter
         };
         let compared_members = Self::load_collection_member_stubs_in_id_set_in_tx(
-            tx.conn(),
+            &mut *conn,
             &raw_col,
             compared_ids,
             stub_status,
@@ -685,7 +705,7 @@ impl CatalogRepo<'_> {
             }
             if !unresolved_checks.is_empty() {
                 let checked_pool = Self::check_collection_member_ids_in_tx(
-                    tx.conn(),
+                    &mut *conn,
                     &raw_col,
                     &unresolved_checks,
                     default_status_filter,
@@ -702,7 +722,7 @@ impl CatalogRepo<'_> {
                         .collect();
                     if !remaining_full.is_empty() {
                         let checked_full = Self::check_collection_member_ids_in_tx(
-                            tx.conn(),
+                            &mut *conn,
                             &raw_col,
                             &remaining_full,
                             ListStatusFilter::All,
@@ -715,7 +735,6 @@ impl CatalogRepo<'_> {
             }
         }
 
-        tx.commit().await?;
         let summary = raw_col.into_summary(total_count, 0);
         Ok(CollectionPageMeta {
             collection: summary,
@@ -729,6 +748,250 @@ impl CatalogRepo<'_> {
             present_member_ids,
             present_in_full_ids,
         })
+    }
+
+    /// Batch-loads tier computation inputs (`total_count`, `compared_ids`, `present_member_ids`)
+    /// across multiple default kind list slugs inside a **single** `ReadTx` (1 pool connection),
+    /// eliminating per-slug pool fan-out, redundant `ListStatusFilter::All` scans,
+    /// `present_in_full_ids` probes, and `creators_json` hydration.
+    ///
+    /// Slugs backed by standard engaged single-kind dynamic lists are resolved in 3 batched SQL
+    /// queries; any non-standard, customized, or alias slug falls back sequentially on the same
+    /// `ReadTx` via [`Self::load_collection_page_meta_in_tx`].
+    #[allow(clippy::too_many_lines)]
+    pub async fn load_default_kind_list_tier_inputs(
+        &self,
+        slug_targets: &[(&str, &[String])],
+        compared_ids: &[String],
+    ) -> DbResult<HashMap<String, DefaultKindListTierInput>> {
+        if slug_targets.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let slugs: Vec<&str> = slug_targets.iter().map(|(s, _)| *s).collect();
+        let raw_cols: Vec<RawCollectionRow> = crate::db::query_util::fetch_chunked_by_ids(
+            tx.conn(),
+            &slugs,
+            concat!(
+                "SELECT ",
+                raw_collection_columns!(),
+                " FROM collection_specs cs
+                 CROSS JOIN entries e ON e.id = cs.collection_id
+                 WHERE e.merged_into_id IS NULL AND cs.slug IN ("
+            ),
+            ")",
+        )
+        .await?;
+        let mut by_slug: HashMap<String, RawCollectionRow> = HashMap::with_capacity(raw_cols.len());
+        for row in raw_cols {
+            if let Some(slug) = row.slug.clone() {
+                by_slug.insert(slug, row);
+            }
+        }
+
+        let mut standard_slugs: Vec<(&str, EntryKind, &[String])> = Vec::new();
+        let mut standard_kinds: Vec<EntryKind> = Vec::new();
+        let mut fallback_slugs: Vec<(&str, &[String])> = Vec::new();
+        for &(slug, target_ids) in slug_targets {
+            if let Some(raw_col) = by_slug.get(slug) {
+                if raw_col.collection_role == CollectionRole::Want {
+                    continue;
+                }
+                let default_status = default_list_status_filter(
+                    raw_col.collection_role,
+                    raw_col.rule_json.as_deref(),
+                    raw_col.has_generator,
+                );
+                if default_status == ListStatusFilter::Engaged
+                    && let Some(rule_kind) =
+                        extract_simple_all_kind_rule(raw_col.rule_json.as_deref())
+                {
+                    standard_slugs.push((slug, rule_kind, target_ids));
+                    if !standard_kinds.contains(&rule_kind) {
+                        standard_kinds.push(rule_kind);
+                    }
+                    continue;
+                }
+            }
+            fallback_slugs.push((slug, target_ids));
+        }
+
+        let mut out: HashMap<String, DefaultKindListTierInput> =
+            HashMap::with_capacity(slug_targets.len());
+
+        if !standard_kinds.is_empty() {
+            let counts_by_kind =
+                Self::load_engaged_counts_for_kinds_in_tx(tx.conn(), &standard_kinds, compared_ids)
+                    .await?;
+            let (compared_by_kind, compared_sets_by_kind) =
+                Self::load_compared_ids_by_kind_in_tx(tx.conn(), &standard_kinds, compared_ids)
+                    .await?;
+            let present_by_kind = Self::load_engaged_target_ids_by_kind_in_tx(
+                tx.conn(),
+                &standard_kinds,
+                &standard_slugs,
+                &compared_sets_by_kind,
+            )
+            .await?;
+
+            for &(slug, rule_kind, _) in &standard_slugs {
+                let total_count = counts_by_kind.get(&rule_kind).copied().unwrap_or(0);
+                if total_count == 0 {
+                    continue;
+                }
+                out.insert(
+                    slug.to_owned(),
+                    DefaultKindListTierInput {
+                        total_count,
+                        compared_ids: compared_by_kind.get(&rule_kind).cloned().unwrap_or_default(),
+                        present_member_ids: present_by_kind
+                            .get(&rule_kind)
+                            .cloned()
+                            .unwrap_or_default(),
+                    },
+                );
+            }
+        }
+
+        for (slug, target_ids) in fallback_slugs {
+            match Self::load_collection_page_meta_in_tx(
+                tx.conn(),
+                slug,
+                false,
+                compared_ids,
+                target_ids,
+            )
+            .await
+            {
+                Ok(meta) => {
+                    if meta.is_priority_scope || meta.total_count == 0 {
+                        continue;
+                    }
+                    out.insert(
+                        slug.to_owned(),
+                        DefaultKindListTierInput {
+                            total_count: meta.total_count,
+                            compared_ids: meta.compared_members.into_iter().map(|m| m.id).collect(),
+                            present_member_ids: meta.present_member_ids,
+                        },
+                    );
+                }
+                Err(DbError::NotFound(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    async fn load_engaged_counts_for_kinds_in_tx(
+        conn: &mut SqliteConnection,
+        kinds: &[EntryKind],
+        compared_ids: &[String],
+    ) -> DbResult<HashMap<EntryKind, usize>> {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT e.kind, COUNT(*) FROM entries e WHERE e.merged_into_id IS NULL AND e.kind IN (",
+        );
+        {
+            let mut sep = qb.separated(", ");
+            for &kind in kinds {
+                sep.push_bind(kind);
+            }
+        }
+        qb.push(")");
+        append_list_status_filter_sql(&mut qb, ListStatusFilter::Engaged, compared_ids);
+        qb.push(" GROUP BY e.kind");
+        let rows: Vec<(EntryKind, i64)> = qb.build_query_as().fetch_all(&mut *conn).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(k, c)| usize::try_from(c).ok().filter(|&n| n > 0).map(|n| (k, n)))
+            .collect())
+    }
+
+    async fn load_compared_ids_by_kind_in_tx(
+        conn: &mut SqliteConnection,
+        kinds: &[EntryKind],
+        compared_ids: &[String],
+    ) -> DbResult<(HashMap<EntryKind, Vec<String>>, HashMap<EntryKind, HashSet<String>>)> {
+        let mut by_kind: HashMap<EntryKind, Vec<String>> = HashMap::new();
+        let mut sets_by_kind: HashMap<EntryKind, HashSet<String>> = HashMap::new();
+        if compared_ids.is_empty() {
+            return Ok((by_kind, sets_by_kind));
+        }
+        let rows: Vec<(EntryKind, String)> =
+            crate::db::query_util::fetch_chunked_with_builder(&mut *conn, compared_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT e.kind, e.id FROM entries e
+                     WHERE e.merged_into_id IS NULL AND +e.kind IN (",
+                );
+                {
+                    let mut sep = qb.separated(", ");
+                    for &kind in kinds {
+                        sep.push_bind(kind);
+                    }
+                }
+                qb.push(") AND e.id IN (");
+                crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        for (kind, id) in rows {
+            if sets_by_kind.entry(kind).or_default().insert(id.clone()) {
+                by_kind.entry(kind).or_default().push(id);
+            }
+        }
+        Ok((by_kind, sets_by_kind))
+    }
+
+    async fn load_engaged_target_ids_by_kind_in_tx(
+        conn: &mut SqliteConnection,
+        kinds: &[EntryKind],
+        standard_slugs: &[(&str, EntryKind, &[String])],
+        compared_sets_by_kind: &HashMap<EntryKind, HashSet<String>>,
+    ) -> DbResult<HashMap<EntryKind, HashSet<String>>> {
+        let mut present_by_kind: HashMap<EntryKind, HashSet<String>> = HashMap::new();
+        let mut unresolved_targets: Vec<String> = Vec::new();
+        let mut seen_unresolved: HashSet<&str> = HashSet::new();
+        for &(_, rule_kind, target_ids) in standard_slugs {
+            let cmp_set = compared_sets_by_kind.get(&rule_kind);
+            for id in target_ids {
+                if cmp_set.is_some_and(|set| set.contains(id.as_str())) {
+                    present_by_kind.entry(rule_kind).or_default().insert(id.clone());
+                } else if seen_unresolved.insert(id.as_str()) {
+                    unresolved_targets.push(id.clone());
+                }
+            }
+        }
+        if !unresolved_targets.is_empty() {
+            let rows: Vec<(EntryKind, String)> = crate::db::query_util::fetch_chunked_with_builder(
+                &mut *conn,
+                &unresolved_targets,
+                |chunk| {
+                    let mut qb = QueryBuilder::<Sqlite>::new(
+                        "SELECT e.kind, e.id FROM entries e
+                             WHERE e.merged_into_id IS NULL AND +e.kind IN (",
+                    );
+                    {
+                        let mut sep = qb.separated(", ");
+                        for &kind in kinds {
+                            sep.push_bind(kind);
+                        }
+                    }
+                    qb.push(") AND e.id IN (");
+                    crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                    qb.push(") AND ").push(crate::db::entries_core::IS_ENGAGED_ENTRY_SQL);
+                    qb
+                },
+            )
+            .await?;
+            for (kind, id) in rows {
+                present_by_kind.entry(kind).or_default().insert(id);
+            }
+        }
+        Ok(present_by_kind)
     }
 
     /// Loads per-kind member counts for `slug_or_id` under an explicit status filter.
@@ -1364,6 +1627,14 @@ fn resolve_collection_rule_target(raw_col: &RawCollectionRow) -> Option<Collecti
     } else {
         Some(CollectionRuleTarget::Manual)
     }
+}
+
+/// Batched tier computation inputs for a single default kind list slug.
+#[derive(Debug, Clone, Default)]
+pub struct DefaultKindListTierInput {
+    pub total_count: usize,
+    pub compared_ids: Vec<String>,
+    pub present_member_ids: HashSet<String>,
 }
 
 /// Pre-tokenized search filter plus precomputed matching feed IDs shared between compared stubs

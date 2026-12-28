@@ -58,7 +58,8 @@ pub(super) struct CreateFeedRequest {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct FeedsListResponse {
-    feeds: Vec<Feed>,
+    #[cfg_attr(test, ts(as = "Vec<Feed>"))]
+    feeds: Arc<Vec<Feed>>,
     title_plain: HashMap<String, String>,
     favicon_candidates: HashMap<String, Vec<String>>,
 }
@@ -105,7 +106,7 @@ pub(super) async fn feeds_list(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,
 ) -> Result<Json<FeedsListResponse>, ApiError> {
-    let feeds = service.feeds().list().await?;
+    let feeds = service.feeds().list_shared().await?;
     let title_plain = feeds
         .iter()
         .filter_map(|f| f.title.as_deref().map(|t| (f.id.clone(), strip_inline_math_delimiters(t))))

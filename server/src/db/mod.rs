@@ -19,6 +19,7 @@ mod items;
 mod maintenance;
 mod media;
 pub mod query_util;
+mod read_cache;
 mod rebroadcast;
 pub mod search_sql;
 mod simulcast;
@@ -205,6 +206,7 @@ pub struct Db {
     pool: SqlitePool,
     write_lock: WriteLock,
     memberships_digest_cache: sync::MembershipDigestCache,
+    read_caches: read_cache::DbReadCaches,
 }
 
 impl Db {
@@ -294,6 +296,7 @@ impl Db {
             pool,
             write_lock: WriteLock::new(),
             memberships_digest_cache: sync::MembershipDigestCache::default(),
+            read_caches: read_cache::DbReadCaches::default(),
         };
         maintenance::run_startup_maintenance(
             &db.pool,
@@ -310,6 +313,12 @@ impl Db {
     #[must_use]
     pub const fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn read_caches(&self) -> &read_cache::DbReadCaches {
+        &self.read_caches
     }
 
     /// Snapshots this SQLite database cleanly into `dest` using SQLite's online `VACUUM INTO`.
@@ -351,7 +360,7 @@ impl Db {
 
     #[must_use]
     pub const fn feeds(&self) -> FeedRepo<'_> {
-        FeedRepo::new(&self.pool, &self.write_lock)
+        FeedRepo::new(&self.pool, &self.write_lock, &self.read_caches.feeds_all)
     }
 
     #[must_use]
@@ -361,12 +370,12 @@ impl Db {
 
     #[must_use]
     pub const fn items(&self) -> ItemRepo<'_> {
-        ItemRepo::new(&self.pool, &self.write_lock)
+        ItemRepo::new(&self.pool, &self.write_lock, &self.read_caches.unread_count)
     }
 
     #[must_use]
     pub const fn tags(&self) -> TagRepo<'_> {
-        TagRepo::new(&self.pool, &self.write_lock)
+        TagRepo::new(&self.pool, &self.write_lock, &self.read_caches.tags_all)
     }
 
     #[must_use]

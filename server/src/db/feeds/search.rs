@@ -5,7 +5,7 @@ use roche_core::{
     math::strip_inline_math_delimiters,
     sort::{cmp_title_id_ignoring_articles, strip_leading_sort_article},
 };
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{Feed, FeedRepo, RawFeedRow, Result, build_feed_select_with_stats_sql};
 use crate::{
@@ -24,9 +24,10 @@ static FEED_SELECT_BY_JSON_IDS_SQL: LazyLock<String> = LazyLock::new(|| {
                  SELECT DISTINCT value FROM json_each(?)
              )",
         ),
-        "FROM target_feeds tf_s
-    CROSS JOIN collection_entries ce ON ce.collection_id = tf_s.collection_id",
-        "",
+        "fs_s.collection_id",
+        "FROM feed_sources fs_s
+    CROSS JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
+        "\n      AND fs_s.collection_id IN (SELECT collection_id FROM target_feeds)",
         "WHERE fs.collection_id IN (SELECT collection_id FROM target_feeds)
   AND e.merged_into_id IS NULL",
     )
@@ -152,15 +153,23 @@ impl FeedRepo<'_> {
     /// Evaluates `terms` once in Rust against all live subscribed feed titles (excluding untitled
     /// URL-placeholder feeds and merged rows) using Unicode diacritic folding and inline-math
     /// delimiter stripping.
-    pub(crate) async fn find_matching_feed_ids(
-        &self,
+    pub(crate) async fn find_matching_feed_ids_in_pool(
+        pool: &SqlitePool,
         terms: &[SearchTerm],
     ) -> Result<MatchedCollectionIds> {
         if terms.is_empty() {
             return Ok(MatchedCollectionIds::default());
         }
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = pool.acquire().await?;
         Ok(Self::find_matching_feed_ids_in_conn(&mut conn, terms).await?)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn find_matching_feed_ids(
+        &self,
+        terms: &[SearchTerm],
+    ) -> Result<MatchedCollectionIds> {
+        Self::find_matching_feed_ids_in_pool(self.pool, terms).await
     }
 
     /// Transaction/connection-scoped variant of [`Self::find_matching_feed_ids`].

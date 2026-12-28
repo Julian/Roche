@@ -234,9 +234,9 @@ internal const val IS_GROUP_DISMISSED_CTE_EXPR =
     "(COALESCE(es.inboxState, 'none') = 'dismissed' OR $IS_PROPAGATED_DISMISSED_CTE_EXPR)"
 
 internal const val IS_FINISHED_CTE_EXPR =
-    "(EXISTS (SELECT 1 FROM consumption_log cl_fin " +
-        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed') " +
-        "OR e.id IN (SELECT id FROM _prop_c))"
+    "(e.id IN (SELECT id FROM _prop_c) " +
+        "OR EXISTS (SELECT 1 FROM consumption_log cl_fin " +
+        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed'))"
 
 internal const val IS_ARCHIVED_CTE_EXPR =
     "($IS_GROUP_DISMISSED_CTE_EXPR OR $READ_NON_WANT_ARCHIVED_E_EXPR)"

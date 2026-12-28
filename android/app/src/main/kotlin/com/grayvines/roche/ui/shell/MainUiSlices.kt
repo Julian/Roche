@@ -122,6 +122,7 @@ data class InboxUiState(
     val isLoadingMore: Boolean = false,
     val hasAnyEntriesInScope: Boolean? = null,
     val batchDismissSummary: InboxBatchDismissSummary? = null,
+    val isBatchDismissSummaryPending: Boolean = false,
     val unscopedBatchDismissSummary: InboxBatchDismissSummary? = null,
     val batchDismissSummaryByTag: Map<String, InboxBatchDismissSummary> = emptyMap(),
     val inboxUnreadCount: Int? = null,

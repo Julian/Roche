@@ -2124,3 +2124,228 @@ async fn migration_043_upgraded_db_backfill_and_fk_integrity() {
         "expected covering index idx_entries_merged_into_id in plan: {merged_plan:?}"
     );
 }
+
+#[tokio::test]
+async fn feed_select_all_streams_group_by_without_temp_btree_and_preserves_ec_only_live_parity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &Url::parse("https://stream-group.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Streaming Group Blog"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let empty_feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://empty-stream.example.com/rss").unwrap(),
+            Some("Empty Stream Blog"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Standard unread feed item (with `entry_state`).
+    let unread = seed_feed_item(
+        &db,
+        &feed.id,
+        "Unread Story",
+        "https://stream-group.example.com/1",
+        Some("2026-05-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    assert_eq!(unread.title, "Unread Story");
+
+    // 2. `entry_content`-only live feed item (NO `entry_state` row!) — must be counted in
+    //    `entry_count` and `latest_entry_at` (and `consumed_count` when logged), NOT `unread_count`.
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES ('ec-only-feed-item', 'article', 'Content Only Feed Item', '2026-05-05T12:00:00+00:00', '2026-05-05T12:00:00+00:00', '2026-05-05T12:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, 'ec-only-feed-item')",
+    )
+    .bind(&feed.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_content (entry_id, content_html, content_type)
+         VALUES ('ec-only-feed-item', '<p>Saved body without entry_state</p>', 'article')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 3. `want:read`-only live feed item (NO `entry_state`, NO `entry_content`, reader kind in want).
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES ('want-only-feed-item', 'paper', 'Want Only Paper', '2026-05-02T10:00:00+00:00', '2026-05-02T10:00:00+00:00', '2026-05-02T10:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, 'want-only-feed-item')")
+        .bind(&feed.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, 'want-only-feed-item')",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 4. Non-live catalog movie attached to feed (no `entry_state`, no `entry_content`, non-reader kind)
+    //    must be excluded from `entry_count`.
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES ('dead-movie-item', 'movie', 'Non-Live Movie', '2026-05-09T10:00:00+00:00', '2026-05-09T10:00:00+00:00', '2026-05-09T10:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, 'dead-movie-item')",
+    )
+    .bind(&feed.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Log consumption on the `entry_content`-only item and verify parity across `list`, `get`, `search`.
+    db.catalog()
+        .log_consumption("ec-only-feed-item", ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+
+    let all_feeds = db.feeds().list().await.unwrap();
+    assert_eq!(all_feeds.len(), 2);
+    let listed_main = all_feeds.iter().find(|f| f.id == feed.id).unwrap();
+    let single_main = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    let searched = db.feeds().search("Streaming Group", 5).await.unwrap();
+    assert_eq!(searched.len(), 1);
+
+    for candidate in [listed_main, &single_main, &searched[0]] {
+        assert_eq!(candidate.entry_count, 3, "expected unread + ec-only + want-only = 3");
+        assert_eq!(candidate.unread_count, 1);
+        assert_eq!(candidate.consumed_count, 1);
+        assert_eq!(candidate.latest_entry_at, Some(ts("2026-05-05T12:00:00+00:00")));
+    }
+    let listed_empty = all_feeds.iter().find(|f| f.id == empty_feed.id).unwrap();
+    assert_eq!(
+        (
+            listed_empty.entry_count,
+            listed_empty.unread_count,
+            listed_empty.consumed_count,
+            listed_empty.latest_entry_at,
+        ),
+        (0, 0, 0, None)
+    );
+
+    // Verify EXPLAIN QUERY PLAN for production `FEED_SELECT_ALL_SQL` both before and after ANALYZE:
+    // - ZERO `USE TEMP B-TREE FOR GROUP BY`
+    // - Streaming `GROUP BY` via `feed_sources` covering index + `collection_entries` PK
+    // - NO `LEFT-JOIN` against `entry_content` (short-circuited correlated EXISTS only)
+    for stage in ["pre-analyze", "post-analyze"] {
+        if stage == "post-analyze" {
+            sqlx::query("ANALYZE").execute(pool).await.unwrap();
+        }
+        let plan = db.feeds().explain_list().await.unwrap();
+        assert!(
+            !plan.iter().any(|l| l.contains("USE TEMP B-TREE FOR GROUP BY")),
+            "FEED_SELECT_ALL_SQL ({stage}) must stream GROUP BY with zero temp B-tree: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|l| l.contains("SCAN fs_s USING COVERING INDEX")),
+            "FEED_SELECT_ALL_SQL ({stage}) should drive from fs_s PK covering index: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|l| l.contains("SEARCH ce USING PRIMARY KEY (collection_id=?)")),
+            "FEED_SELECT_ALL_SQL ({stage}) should probe ce by PK collection_id: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|l| l.contains("entry_content") && l.contains("LEFT-JOIN")),
+            "FEED_SELECT_ALL_SQL ({stage}) must not LEFT JOIN entry_content: {plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_044_preserves_sync_clock_counters_and_installs_read_cache_triggers() {
+    let pool =
+        SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await.unwrap();
+
+    let mut migrator = sqlx::migrate!("./migrations");
+    let pre_044: Vec<_> = migrator.migrations.iter().filter(|m| m.version < 44).cloned().collect();
+    migrator.migrations = std::borrow::Cow::Owned(pre_044);
+    migrator.run(&pool).await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title) VALUES ('e-pre-44', 'article', 'Before 44')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before: (i64, i64, i64, String) = sqlx::query_as(
+        "SELECT restore_epoch, current_seq, memberships_version, last_hlc FROM sync_clock WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    verify_foreign_key_integrity(&pool).await.unwrap();
+
+    let after: (i64, i64, i64, String, i64) = sqlx::query_as(
+        "SELECT restore_epoch, current_seq, memberships_version, last_hlc, read_cache_version
+         FROM sync_clock
+         WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((after.0, after.1, after.2, after.3), before);
+    assert_eq!(after.4, 0);
+
+    for trigger_name in [
+        "entry_state_read_cache_ad",
+        "entry_state_pk_read_cache_au",
+        "entry_content_pk_read_cache_au",
+        "collection_entries_read_cache_ad",
+        "consumption_log_read_cache_ad",
+        "entry_links_read_cache_ad",
+        "entry_links_pk_read_cache_au",
+        "rebroadcast_links_read_cache_ad",
+        "rebroadcast_links_pk_read_cache_au",
+        "collection_specs_read_cache_ai",
+        "collection_specs_read_cache_ad",
+        "entries_created_at_read_cache_au",
+    ] {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+        )
+        .bind(trigger_name)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert!(found.is_some(), "missing migration 044 trigger {trigger_name}");
+    }
+}

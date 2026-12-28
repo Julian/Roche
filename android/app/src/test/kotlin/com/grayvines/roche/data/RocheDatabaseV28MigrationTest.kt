@@ -277,9 +277,13 @@ class RocheDatabaseV28MigrationTest {
             feedStatsPlan.any { "index_collection_entries_entryId_addedAt_collectionId" in it },
             "Expected primary-feed attribution index in FEED_STATS_SQL plan: $feedStatsPlan",
         )
-        assertTrue(
-            feedStatsPlan.any { "CO-ROUTINE base" in it },
-            "Expected streaming CO-ROUTINE base (LIMIT -1) in FEED_STATS_SQL plan: $feedStatsPlan",
+        assertFalse(
+            feedStatsPlan.any { "USE TEMP B-TREE FOR GROUP BY" in it },
+            "Expected direct streaming GROUP BY without TEMP B-TREE in FEED_STATS_SQL plan: $feedStatsPlan",
+        )
+        assertFalse(
+            feedStatsPlan.any { "SCAN entries" in it || "SCAN entry_state" in it },
+            "Expected zero full scans of entries/entry_state in FEED_STATS_SQL plan: $feedStatsPlan",
         )
 
         val countUnreadPlan = explainPlan(conn, COUNT_VISIBLE_UNREAD_INBOX_SQL)

@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.local.RepositoryStampRow
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -119,7 +120,164 @@ internal data class InboxInputStamp(
     val entryLinksStamp: Long = 0L,
     val rebroadcastLinksStamp: Long = 0L,
     val rebroadcastCuesStamp: Long = 0L,
+) {
+    fun isAtLeast(other: InboxInputStamp): Boolean =
+        entriesStamp >= other.entriesStamp &&
+            identsStamp >= other.identsStamp &&
+            specsStamp >= other.specsStamp &&
+            membersStamp >= other.membersStamp &&
+            logsStamp >= other.logsStamp &&
+            statesStamp >= other.statesStamp &&
+            contentsStamp >= other.contentsStamp &&
+            feedsStamp >= other.feedsStamp &&
+            entryLinksStamp >= other.entryLinksStamp &&
+            rebroadcastLinksStamp >= other.rebroadcastLinksStamp &&
+            rebroadcastCuesStamp >= other.rebroadcastCuesStamp
+
+    fun toArchiveRevisionStamp(): ArchiveRevisionStamp =
+        ArchiveRevisionStamp(
+            entriesStamp = entriesStamp,
+            statesStamp = statesStamp,
+            logsStamp = logsStamp,
+            membersStamp = membersStamp,
+        )
+}
+
+internal const val MAX_BATCH_DISMISS_SUMMARY_CACHE_ENTRIES = 16
+internal const val MAX_BATCH_DISMISS_SUMMARY_AGE_MS = 10L * 60L * 1_000L
+
+internal data class InboxWindowEmission(
+    val query: InboxWindowQuery,
+    val data: InboxWindowData,
+    val inputStamp: InboxInputStamp,
+) {
+    val archiveStamp: ArchiveRevisionStamp
+        get() = inputStamp.toArchiveRevisionStamp()
+}
+
+internal data class InboxBatchDismissSummaryEmission(
+    val scope: InboxBatchDismissScopeKey,
+    val summary: InboxBatchDismissSummary?,
+    val inputStamp: InboxInputStamp,
+) {
+    val archiveStamp: ArchiveRevisionStamp
+        get() = inputStamp.toArchiveRevisionStamp()
+}
+
+internal data class CachedInboxBatchDismissSummary(
+    val scope: InboxBatchDismissScopeKey,
+    val summary: InboxBatchDismissSummary,
+    val archiveStamp: ArchiveRevisionStamp,
+    val inputStamp: InboxInputStamp,
+    val computedAtEpochMillis: Long,
 )
+
+/**
+ * Bounded, stamp-keyed LRU cache with wall-clock TTL for DB-wide Inbox batch-dismiss summaries.
+ * Cleared automatically whenever [InboxInputStamp] advances and expired after
+ * [MAX_BATCH_DISMISS_SUMMARY_AGE_MS] so age-bucket cutoffs (7d / 30d) never go stale across hours
+ * or midnight, while tab switches, rotations, pagination, and scope flips at the same DB revision
+ * hit in 0 ms without re-scanning SQLite.
+ */
+internal class InboxBatchDismissSummaryCache(
+    private val nowMillis: () -> Long = System::currentTimeMillis
+) {
+    private val lock = Any()
+    private var activeStamp: InboxInputStamp? = null
+    private var latestArchiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO
+    private val byScope = LinkedHashMap<InboxBatchDismissScopeKey, CachedInboxBatchDismissSummary>()
+
+    @Volatile
+    var latest: CachedInboxBatchDismissSummary? = null
+        private set
+
+    fun get(
+        stamp: InboxInputStamp,
+        scope: InboxBatchDismissScopeKey,
+    ): CachedInboxBatchDismissSummary? =
+        synchronized(lock) {
+            if (activeStamp != stamp) return null
+            val hit = byScope[scope] ?: return null
+            if (isExpired(hit, nowMillis())) {
+                evictScopeLocked(scope, hit)
+                null
+            } else {
+                byScope.remove(scope)
+                byScope[scope] = hit
+                hit
+            }
+        }
+
+    fun put(
+        stamp: InboxInputStamp,
+        scope: InboxBatchDismissScopeKey,
+        summary: InboxBatchDismissSummary,
+        archiveStamp: ArchiveRevisionStamp,
+    ): CachedInboxBatchDismissSummary {
+        val computedAt = nowMillis()
+        val entry =
+            CachedInboxBatchDismissSummary(
+                scope = scope,
+                summary = summary,
+                archiveStamp = archiveStamp,
+                inputStamp = stamp,
+                computedAtEpochMillis = computedAt,
+            )
+        synchronized(lock) {
+            val current = activeStamp
+            if (current != null && !stamp.isAtLeast(current)) {
+                return entry
+            }
+            if (current != stamp) {
+                activeStamp = stamp
+                byScope.clear()
+                latest = null
+            }
+            latestArchiveStamp = latestArchiveStamp.maxWith(archiveStamp)
+            byScope.remove(scope)
+            byScope[scope] = entry
+            if (byScope.size > MAX_BATCH_DISMISS_SUMMARY_CACHE_ENTRIES) {
+                val eldest = byScope.entries.iterator().next().key
+                byScope.remove(eldest)
+            }
+            latest = entry
+        }
+        return entry
+    }
+
+    fun lookupLatestForScope(
+        scope: InboxBatchDismissScopeKey,
+        expectedInputStamp: InboxInputStamp?,
+        minArchiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
+    ): CachedInboxBatchDismissSummary? =
+        synchronized(lock) {
+            val currentStamp = activeStamp ?: return null
+            if (expectedInputStamp == null || currentStamp != expectedInputStamp) {
+                return null
+            }
+            val entry = byScope[scope] ?: return null
+            if (isExpired(entry, nowMillis())) {
+                evictScopeLocked(scope, entry)
+                null
+            } else {
+                val effectiveMin = minArchiveStamp.maxWith(latestArchiveStamp)
+                entry.takeIf { effectiveMin.isZero || it.archiveStamp.isAtLeast(effectiveMin) }
+            }
+        }
+
+    private fun isExpired(entry: CachedInboxBatchDismissSummary, now: Long): Boolean =
+        abs(now - entry.computedAtEpochMillis) >= MAX_BATCH_DISMISS_SUMMARY_AGE_MS
+
+    private fun evictScopeLocked(
+        scope: InboxBatchDismissScopeKey,
+        entry: CachedInboxBatchDismissSummary,
+    ) {
+        byScope.remove(scope)
+        if (latest == entry) {
+            latest = null
+        }
+    }
+}
 
 internal data class BoardsInputStamp(
     val boardsStamp: Long,
@@ -132,7 +290,16 @@ internal data class BoardsInputStamp(
     val logsStamp: Long,
     val statesStamp: Long,
     val feedsStamp: Long,
-)
+) {
+    fun toBoardRevisionStamp(): BoardRevisionStamp =
+        BoardRevisionStamp(
+            boardsStamp = boardsStamp,
+            boardItemsStamp = boardItemsStamp,
+            boardItemStatesStamp = boardItemStatesStamp,
+            entriesStamp = entriesStamp,
+            statesStamp = statesStamp,
+        )
+}
 
 internal data class CachedBoardTablesState(
     val stamp: RepositoryStampRow,
@@ -508,6 +675,18 @@ internal data class ModalTargetEntryStamp(
     val rebroadcastLinksStamp: Long = 0L,
     val rebroadcastCuesStamp: Long = 0L,
 )
+
+internal fun QueueStamp.toArchiveRevisionStamp(): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(entriesStamp, statesStamp, logsStamp, membersStamp)
+
+internal fun StarredStamp.toArchiveRevisionStamp(): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(entriesStamp, statesStamp, logsStamp, membersStamp)
+
+internal fun OfflineStamp.toArchiveRevisionStamp(): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(entriesStamp, statesStamp, logsStamp, membersStamp)
+
+internal fun ReaderStamp.toArchiveRevisionStamp(): ArchiveRevisionStamp =
+    ArchiveRevisionStamp(entriesStamp, statesStamp, logsStamp, membersStamp)
 
 internal fun RepositoryStampRow.toShellStamp(): ShellStamp =
     ShellStamp(

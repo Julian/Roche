@@ -793,6 +793,16 @@ internal const val IS_LIVE_ITEM_WHERE =
         "INNER JOIN collection_specs cs_li ON cs_li.collectionId = ce_li.collectionId " +
         "WHERE ce_li.entryId = e.id AND cs_li.role IN ('want', 'list'))))"
 
+internal const val IS_LIVE_ITEM_EXISTS_EC_WHERE =
+    "e.mergedIntoId IS NULL " +
+        "AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+        "AND (es.inboxState IN ('unread', 'dismissed') " +
+        "OR EXISTS (SELECT 1 FROM entry_content ec_li WHERE ec_li.entryId = e.id) " +
+        "OR (e.kind IN ('article', 'paper', 'video', 'podcast_episode') " +
+        "AND EXISTS (SELECT 1 FROM collection_entries ce_li " +
+        "INNER JOIN collection_specs cs_li ON cs_li.collectionId = ce_li.collectionId " +
+        "WHERE ce_li.entryId = e.id AND cs_li.role IN ('want', 'list'))))"
+
 internal const val INBOX_FROM_WHERE =
     "FROM entries e " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
@@ -1230,44 +1240,40 @@ internal const val STARRED_LIVE_ENTRY_IDS_SQL =
         "AND $IS_LIVE_ITEM_WHERE " +
         INBOX_ORDER_BY_DESC
 
-// `LIMIT -1` prevents SQLite from flattening `base` into the outer `GROUP BY`, turning `base` into
-// a streaming co-routine so `isFinished` (`consumption_log` + `_prop_c`) is evaluated once per row
-// rather than twice (for `unreadCount` and `consumedCount`).
-private const val FEED_STATS_OUTER_PREFIX =
-    "${GROUP_FEED_CTES}SELECT base.id AS id, " +
-        "COALESCE(SUM(CASE " +
-        "WHEN base.isFinished = 0 AND base.isArchived = 0 AND base.isShadowed = 0 " +
-        "THEN 1 ELSE 0 END), 0) AS unreadCount, " +
-        "COALESCE(SUM(base.isFinished), 0) AS consumedCount, " +
-        "COUNT(*) AS entryCount, " +
-        "MAX(base.effTs) AS latestEntryAt " +
-        "FROM ("
+// Direct streaming GROUP BY fs.collectionId driving from feed_sources PK order avoids any
+// `USE TEMP B-TREE FOR GROUP BY` or `LEFT JOIN entry_content` probe on rows with an unread or
+// dismissed `entry_state`. Cheap in-memory Bloom-filtered CTE checks run before `consumption_log`.
+private const val FEED_STATS_IS_UNREAD_EXPR =
+    "COALESCE(es.inboxState, 'none') != 'dismissed' " +
+        "AND e.id NOT IN (SELECT id FROM _prop_d) " +
+        "AND e.id NOT IN (SELECT id FROM _reb_sh) " +
+        "AND e.id NOT IN (SELECT id FROM _prop_c) " +
+        "AND NOT $READ_NON_WANT_ARCHIVED_E_EXPR " +
+        "AND NOT EXISTS (SELECT 1 FROM consumption_log cl_fin " +
+        "WHERE cl_fin.entryId = e.id AND cl_fin.status = 'consumed')"
 
 private const val FEED_STATS_SELECT_FROM =
-    "SELECT ce.collectionId AS id, " +
-        "CASE WHEN $IS_FINISHED_CTE_EXPR THEN 1 ELSE 0 END AS isFinished, " +
-        "CASE WHEN $IS_ARCHIVED_CTE_EXPR THEN 1 ELSE 0 END AS isArchived, " +
-        "CASE WHEN $IS_SHADOWED_BY_NEWER_REBROADCAST_CTE_EXPR THEN 1 ELSE 0 END AS isShadowed, " +
-        "$ENTRY_EFFECTIVE_TS_NORM_EXPR AS effTs " +
+    "${GROUP_FEED_CTES}SELECT fs.collectionId AS id, " +
+        "COALESCE(SUM(CASE WHEN $FEED_STATS_IS_UNREAD_EXPR THEN 1 ELSE 0 END), 0) AS unreadCount, " +
+        "COALESCE(SUM(CASE WHEN $IS_FINISHED_CTE_EXPR THEN 1 ELSE 0 END), 0) AS consumedCount, " +
+        "COUNT(*) AS entryCount, " +
+        "MAX($ENTRY_EFFECTIVE_TS_NORM_EXPR) AS latestEntryAt " +
         "FROM feed_sources fs " +
-        "INNER JOIN entries fe ON fe.id = fs.collectionId " +
-        "INNER JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
-        "INNER JOIN entries e ON e.id = ce.entryId " +
+        "CROSS JOIN entries fe ON fe.id = fs.collectionId " +
+        "CROSS JOIN collection_entries ce ON ce.collectionId = fs.collectionId " +
+        "CROSS JOIN entries e ON e.id = ce.entryId " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
-        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
         "WHERE fe.mergedIntoId IS NULL "
 
 private const val FEED_STATS_TAIL_WHERE_GROUP =
-    "AND $IS_LIVE_ITEM_WHERE " +
+    "AND $IS_LIVE_ITEM_EXISTS_EC_WHERE " +
         "AND $IS_PRIMARY_FEED_CE_PREDICATE " +
-        "LIMIT -1) base GROUP BY base.id"
+        "GROUP BY fs.collectionId"
 
-internal const val FEED_STATS_SQL =
-    "$FEED_STATS_OUTER_PREFIX$FEED_STATS_SELECT_FROM$FEED_STATS_TAIL_WHERE_GROUP"
+internal const val FEED_STATS_SQL = "$FEED_STATS_SELECT_FROM$FEED_STATS_TAIL_WHERE_GROUP"
 
 internal const val FEED_STATS_BY_IDS_SQL =
-    "$FEED_STATS_OUTER_PREFIX${FEED_STATS_SELECT_FROM}" +
-        "AND fs.collectionId IN (:feedIds) $FEED_STATS_TAIL_WHERE_GROUP"
+    "${FEED_STATS_SELECT_FROM}AND fs.collectionId IN (:feedIds) $FEED_STATS_TAIL_WHERE_GROUP"
 
 internal const val TAG_UNREAD_COUNTS_SQL =
     "${GROUP_TAG_CTES}SELECT ce.collectionId AS id, COUNT(DISTINCT ce.entryId) AS unreadCount " +

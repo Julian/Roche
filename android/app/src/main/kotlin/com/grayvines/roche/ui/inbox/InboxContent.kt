@@ -52,9 +52,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -898,14 +900,21 @@ private fun InboxHeaderSection(
     val selectedFeed = selectedFeedId?.let { id -> state.feeds.firstOrNull { it.id == id } }
     val dismissSummary =
         resolveInboxBatchDismissSummary(state, entries, selectedFeedId, selectedTag)
+    val isSummaryPending = isInboxBatchDismissSummaryPending(state, selectedFeedId, selectedTag)
     var pendingConfirm by
-        rememberSaveable(stateSaver = pendingBatchDismissConfirmSaver) { mutableStateOf(null) }
+        rememberSaveable(
+            state.activeFilter,
+            state.activeFormatFilter,
+            selectedFeedId,
+            selectedTag,
+            stateSaver = pendingBatchDismissConfirmSaver,
+        ) {
+            mutableStateOf(null)
+        }
     val title = resolveInboxHeaderTitle(state, selectedFeedId, selectedTag)
-    val badgeText = resolveInboxHeaderBadgeText(state, entries, hasScopeFilter)
-
     RocheTabTopHeader(
         title = title,
-        badgeText = badgeText,
+        badgeText = resolveInboxHeaderBadgeText(state, entries, hasScopeFilter),
         showCastButton = false,
         onBackToHome = resolveInboxBackToHomeAction(hasScopeFilter, state, onAction),
         navigationAction = resolveInboxScopeBackAction(hasScopeFilter, onAction),
@@ -914,6 +923,8 @@ private fun InboxHeaderSection(
         InboxHeaderActions(
             selectedFeedId = selectedFeedId,
             dismissSummary = dismissSummary,
+            isBatchDismissSummaryPending = isSummaryPending,
+            hasOverflowCandidates = entries.isNotEmpty() || state.hasMore,
             showFilterDrawer = showFilterDrawer,
             activeFilterCount = activeFilterCount,
             viewModePresentation = viewModePresentation,
@@ -921,7 +932,9 @@ private fun InboxHeaderSection(
             onOpenFeedSettings =
                 selectedFeedId?.let { id -> { onAction(MainAction.OpenFeedContextSheet(id)) } },
             onRequestBatchDismiss = { days ->
-                pendingConfirm = dismissSummary.toPendingConfirm(days)
+                pendingConfirm =
+                    resolvePendingConfirmIfReady(isSummaryPending, dismissSummary, days)
+                        ?: pendingConfirm
             },
             onAction = onAction,
         )
@@ -940,6 +953,15 @@ private fun InboxHeaderSection(
             },
         )
     }
+}
+
+private fun resolvePendingConfirmIfReady(
+    isSummaryPending: Boolean,
+    dismissSummary: InboxBatchDismissSummary,
+    days: Int?,
+): PendingBatchDismissConfirm? {
+    if (isSummaryPending) return null
+    return dismissSummary.toPendingConfirm(days).takeIf { it.count > 0 }
 }
 
 private fun resolveInboxBackToHomeAction(
@@ -1055,13 +1077,14 @@ internal fun resolveInboxHeaderActionSlots(
     hasTags: Boolean,
     hasScopedFeedSettings: Boolean,
     unarchivedCount: Int,
+    keepOverflowMounted: Boolean = false,
 ): List<InboxHeaderActionSlot> = buildList {
     if (hasTags) {
         add(InboxHeaderActionSlot.TAG_FILTER)
     }
     if (hasScopedFeedSettings) {
         add(InboxHeaderActionSlot.FEED_SETTINGS)
-    } else if (unarchivedCount > 0) {
+    } else if (unarchivedCount > 0 || keepOverflowMounted) {
         add(InboxHeaderActionSlot.OVERFLOW_MENU)
     }
 }
@@ -1070,6 +1093,8 @@ internal fun resolveInboxHeaderActionSlots(
 private fun InboxHeaderActions(
     selectedFeedId: String? = null,
     dismissSummary: InboxBatchDismissSummary,
+    isBatchDismissSummaryPending: Boolean = false,
+    hasOverflowCandidates: Boolean = false,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
     viewModePresentation: ViewModePresentation,
@@ -1078,11 +1103,19 @@ private fun InboxHeaderActions(
     onRequestBatchDismiss: (Int?) -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
+    var overflowMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isBatchDismissSummaryPending, dismissSummary.dismissibleCount) {
+        if (!isBatchDismissSummaryPending && dismissSummary.dismissibleCount <= 0) {
+            overflowMenuExpanded = false
+        }
+    }
     val slots =
         resolveInboxHeaderActionSlots(
             hasTags = true,
             hasScopedFeedSettings = selectedFeedId != null && onOpenFeedSettings != null,
             unarchivedCount = dismissSummary.dismissibleCount,
+            keepOverflowMounted =
+                overflowMenuExpanded || isBatchDismissSummaryPending && hasOverflowCandidates,
         )
     slots.forEach { slot ->
         when (slot) {
@@ -1115,6 +1148,9 @@ private fun InboxHeaderActions(
             InboxHeaderActionSlot.OVERFLOW_MENU -> {
                 InboxOverflowMenuButton(
                     dismissSummary = dismissSummary,
+                    isSummaryPending = isBatchDismissSummaryPending,
+                    menuExpanded = overflowMenuExpanded,
+                    onMenuExpandedChange = { overflowMenuExpanded = it },
                     onRequestBatchDismiss = onRequestBatchDismiss,
                 )
             }
@@ -1138,59 +1174,84 @@ private fun InboxScopedFeedSettingsButton(onClick: () -> Unit) {
 @Composable
 private fun InboxOverflowMenuButton(
     dismissSummary: InboxBatchDismissSummary,
+    isSummaryPending: Boolean = false,
+    menuExpanded: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
     onRequestBatchDismiss: (Int?) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    var menuExpanded by rememberSaveable { mutableStateOf(false) }
-    val hasOlder7d = dismissSummary.olderThan7DaysCount > 0
-    val hasOlder30d = dismissSummary.olderThan30DaysCount > 0
     Box {
         RocheIconActionButton(
             contentDescription = "More inbox actions",
             outlined = false,
-            onClick = { menuExpanded = true },
+            onClick = { onMenuExpandedChange(true) },
             modifier = Modifier.testTag("inbox_more_btn"),
         ) {
             MoreDotsIcon(tint = colors.textSecondary, size = 18.dp)
         }
         RocheDropdownMenu(
             expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
+            onDismissRequest = { onMenuExpandedChange(false) },
         ) {
-            if (hasOlder7d) {
-                InboxOlderThanMenuItem(
-                    days = BATCH_DISMISS_OLDER_THAN_7_DAYS,
-                    count = dismissSummary.olderThan7DaysCount,
-                    testTag = "archive_older_7d_btn",
-                    onClick = {
-                        menuExpanded = false
-                        onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_7_DAYS)
+            if (isSummaryPending) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Counting items…",
+                            color = colors.textMuted,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    },
+                    enabled = false,
+                    onClick = {},
+                    modifier = Modifier.testTag("archive_counting_items_btn"),
+                )
+            } else {
+                InboxOverflowMenuItems(
+                    dismissSummary = dismissSummary,
+                    onSelectDays = { days ->
+                        onMenuExpandedChange(false)
+                        onRequestBatchDismiss(days)
                     },
                 )
             }
-            if (hasOlder30d) {
-                InboxOlderThanMenuItem(
-                    days = BATCH_DISMISS_OLDER_THAN_30_DAYS,
-                    count = dismissSummary.olderThan30DaysCount,
-                    testTag = "archive_older_30d_btn",
-                    onClick = {
-                        menuExpanded = false
-                        onRequestBatchDismiss(BATCH_DISMISS_OLDER_THAN_30_DAYS)
-                    },
-                )
-            }
-            if (hasOlder7d || hasOlder30d) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
-            DropdownMenuItem(
-                text = { Text("Dismiss All", color = colors.accentIndianRed) },
-                onClick = {
-                    menuExpanded = false
-                    onRequestBatchDismiss(null)
-                },
-                modifier = Modifier.testTag("archive_all_btn"),
-            )
         }
+    }
+}
+
+@Composable
+private fun InboxOverflowMenuItems(
+    dismissSummary: InboxBatchDismissSummary,
+    onSelectDays: (Int?) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val hasOlder7d = dismissSummary.olderThan7DaysCount > 0
+    val hasOlder30d = dismissSummary.olderThan30DaysCount > 0
+    if (hasOlder7d) {
+        InboxOlderThanMenuItem(
+            days = BATCH_DISMISS_OLDER_THAN_7_DAYS,
+            count = dismissSummary.olderThan7DaysCount,
+            testTag = "archive_older_7d_btn",
+            onClick = { onSelectDays(BATCH_DISMISS_OLDER_THAN_7_DAYS) },
+        )
+    }
+    if (hasOlder30d) {
+        InboxOlderThanMenuItem(
+            days = BATCH_DISMISS_OLDER_THAN_30_DAYS,
+            count = dismissSummary.olderThan30DaysCount,
+            testTag = "archive_older_30d_btn",
+            onClick = { onSelectDays(BATCH_DISMISS_OLDER_THAN_30_DAYS) },
+        )
+    }
+    if (hasOlder7d || hasOlder30d) {
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+    }
+    if (dismissSummary.dismissibleCount > 0) {
+        DropdownMenuItem(
+            text = { Text("Dismiss All", color = colors.accentIndianRed) },
+            onClick = { onSelectDays(null) },
+            modifier = Modifier.testTag("archive_all_btn"),
+        )
     }
 }
 

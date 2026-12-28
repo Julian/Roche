@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use roche_core::UtcDateTime;
 use roche_core::identity::{collection_entry_natural_key, deterministic_tag_id, tag_natural_key};
 use serde::{Deserialize, Serialize};
@@ -13,8 +15,10 @@ use super::{
         IS_LIVE_SIBLING_SQL, SIBLING_HIGHER_PRIORITY_SQL_I,
     },
     group_state_cte::{
-        CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_DISMISSED_I_SQL, GroupStateCteSet,
+        CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_DISMISSED_I_SQL,
+        CTE_TAG_REBROADCAST_SHADOW_SQL, GroupStateCteSet, push_cte_tag_simulcast_shadow,
     },
+    read_cache::ClockedReadCache,
 };
 
 /// Query execution strategy for tag unread counts:
@@ -43,18 +47,6 @@ const TAG_REBROADCAST_SHADOW_CORRELATED_SQL: &str = " AND NOT EXISTS (
       )
 )";
 
-const TAG_REBROADCAST_SHADOW_CTE_SQL: &str = " AND NOT EXISTS (
-    SELECT 1
-    FROM _reb_raw rl_sh
-    CROSS JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = rl_sh.reb
-    WHERE rl_sh.orig = i.id
-      AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
-      AND EXISTS (
-          SELECT 1 FROM collection_entries ce_rb_t
-          WHERE ce_rb_t.collection_id = e.id AND ce_rb_t.entry_id = rl_sh.reb
-      )
-)";
-
 fn push_tag_simulcast_shadow_sibling_predicates(qb: &mut QueryBuilder<Sqlite>) {
     qb.push(SIBLING_HIGHER_PRIORITY_SQL_I)
         .push(" AND ")
@@ -70,20 +62,6 @@ fn push_tag_simulcast_shadow_sibling_predicates(qb: &mut QueryBuilder<Sqlite>) {
         )
         .push(IS_IN_ANY_WANT_QUEUE_SQL_SIB)
         .push("))))");
-}
-
-fn push_tag_simulcast_shadow_cte(qb: &mut QueryBuilder<Sqlite>) {
-    qb.push(
-        " AND NOT EXISTS (
-            SELECT 1
-            FROM _sim s_sh
-            CROSS JOIN entries e_sib ON e_sib.id = s_sh.b
-            LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
-            LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
-            WHERE s_sh.a = i.id
-              AND ",
-    );
-    push_tag_simulcast_shadow_sibling_predicates(qb);
 }
 
 fn push_tag_simulcast_shadow_correlated(qb: &mut QueryBuilder<Sqlite>) {
@@ -167,8 +145,8 @@ fn build_tag_select_query(
                 .push(CTE_NOT_GROUP_DISMISSED_I_SQL)
                 .push(" AND ")
                 .push(CTE_NOT_GROUP_CONSUMED_I_SQL)
-                .push(TAG_REBROADCAST_SHADOW_CTE_SQL);
-            push_tag_simulcast_shadow_cte(&mut qb);
+                .push(CTE_TAG_REBROADCAST_SHADOW_SQL);
+            push_cte_tag_simulcast_shadow(&mut qb, push_tag_simulcast_shadow_sibling_predicates);
         }
         TagQueryStrategy::Correlated => {
             qb.push(" AND NOT ")
@@ -201,12 +179,17 @@ pub struct Tag {
 pub struct TagRepo<'a> {
     pub(crate) pool: &'a SqlitePool,
     pub(crate) write_lock: &'a WriteLock,
+    pub(crate) tags_all_cache: &'a ClockedReadCache<Vec<Tag>>,
 }
 
 impl<'a> TagRepo<'a> {
     #[must_use]
-    pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
-        Self { pool, write_lock }
+    pub(crate) const fn new(
+        pool: &'a SqlitePool,
+        write_lock: &'a WriteLock,
+        tags_all_cache: &'a ClockedReadCache<Vec<Tag>>,
+    ) -> Self {
+        Self { pool, write_lock, tags_all_cache }
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Tag>> {
@@ -218,9 +201,17 @@ impl<'a> TagRepo<'a> {
         Ok(qb.build_query_as::<Tag>().fetch_optional(self.pool).await?)
     }
 
+    /// Returns a shared `Arc<Vec<Tag>>` directly from the trigger-validated read cache without
+    /// cloning all tag rows on hot read paths (e.g. `GET /api/v1/tags`).
+    pub async fn list_shared(&self) -> Result<Arc<Vec<Tag>>> {
+        self.tags_all_cache
+            .get_or_load(self.pool, |conn| Box::pin(TagRepo::<'static>::list_in_tx(conn)))
+            .await
+    }
+
+    #[cfg(test)]
     pub async fn list(&self) -> Result<Vec<Tag>> {
-        let mut conn = self.pool.acquire().await?;
-        Self::list_in_tx(&mut conn).await
+        Ok((*self.list_shared().await?).clone())
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {

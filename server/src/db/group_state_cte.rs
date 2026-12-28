@@ -280,11 +280,6 @@ pub const GLOBAL_INBOX_UNREAD_CTES: GroupStateCteSet = GroupStateCteSet::empty()
 /// already excludes self-dismissal (requires `_prop_d` CTE in scope).
 pub const CTE_NOT_PROP_DISMISSED_I_SQL: &str = "i.id NOT IN (SELECT id FROM _prop_d)";
 
-/// Row predicate asserting `base.entry_id` is NOT group-dismissed (for feed stats aggregation
-/// where `base.inbox_state = 'unread'` already excludes self-dismissal; requires `_prop_d`).
-pub const CTE_NOT_PROP_DISMISSED_BASE_ENTRY_SQL: &str =
-    "base.entry_id NOT IN (SELECT id FROM _prop_d)";
-
 /// Row predicate matching `IS_GROUP_DISMISSED_SQL_I` (requires `_prop_d` CTE and alias `es`).
 pub const CTE_IS_GROUP_DISMISSED_I_SQL: &str =
     "(COALESCE(es.inbox_state, 'none') = 'dismissed' OR i.id IN (SELECT id FROM _prop_d))";
@@ -294,24 +289,24 @@ pub const CTE_NOT_GROUP_DISMISSED_I_SQL: &str =
     "(COALESCE(es.inbox_state, 'none') != 'dismissed' AND i.id NOT IN (SELECT id FROM _prop_d))";
 
 /// Row predicate matching `IS_GROUP_CONSUMED_SQL_I` (requires `_prop_c` CTE in scope).
-pub const CTE_IS_GROUP_CONSUMED_I_SQL: &str = "(EXISTS (
+///
+/// Checks the Bloom-filtered `_prop_c` CTE before probing `consumption_log`.
+pub const CTE_IS_GROUP_CONSUMED_I_SQL: &str = "(i.id IN (SELECT id FROM _prop_c) OR EXISTS (
     SELECT 1 FROM consumption_log cl_gc
     WHERE cl_gc.entry_id = i.id AND cl_gc.status = 'consumed'
-) OR i.id IN (SELECT id FROM _prop_c))";
+))";
 
 /// Negation of [`CTE_IS_GROUP_CONSUMED_I_SQL`] (requires `_prop_c` CTE in scope).
-pub const CTE_NOT_GROUP_CONSUMED_I_SQL: &str = "(NOT EXISTS (
+///
+/// Checks the Bloom-filtered `_prop_c` CTE before probing `consumption_log`.
+pub const CTE_NOT_GROUP_CONSUMED_I_SQL: &str =
+    "(i.id NOT IN (SELECT id FROM _prop_c) AND NOT EXISTS (
     SELECT 1 FROM consumption_log cl_gc
     WHERE cl_gc.entry_id = i.id AND cl_gc.status = 'consumed'
-) AND i.id NOT IN (SELECT id FROM _prop_c))";
+))";
 
 /// Negation of `IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_I` (requires `_reb_sh` CTE in scope).
 pub const CTE_NOT_REBROADCAST_SHADOWED_I_SQL: &str = "i.id NOT IN (SELECT id FROM _reb_sh)";
-
-/// Negation of `IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_*` keyed on `base.entry_id` (for feed stats
-/// aggregation; requires `_reb_sh` CTE in scope).
-pub const CTE_NOT_REBROADCAST_SHADOWED_BASE_ENTRY_SQL: &str =
-    "base.entry_id NOT IN (SELECT id FROM _reb_sh)";
 
 /// Negation of `IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I` (requires `_sim_sh` CTE in scope).
 pub const CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL: &str = "i.id NOT IN (SELECT id FROM _sim_sh)";
@@ -319,32 +314,39 @@ pub const CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL: &str = "i.id NOT IN (SELECT id FR
 /// Canonical `WHERE` predicate matching live, unread, non-group-dismissed, non-group-consumed,
 /// non-rebroadcast-shadowed `entry_state es` rows (requires `_merged`, `_prop_d`, `_prop_c`, and
 /// `_reb_sh` CTEs in scope). Keeps `es.inbox_state = 'unread'` as a pure leading equality term so
-/// SQLite streams directly from `idx_entry_state_inbox_sort`.
+/// SQLite streams directly from `idx_entry_state_inbox_sort` and evaluates all cheap
+/// Bloom-filtered CTE exclusions before probing `consumption_log`.
 pub const CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL: &str = concat!(
     "es.inbox_state = 'unread' AND ",
     "es.entry_id NOT IN (SELECT id FROM _merged) AND ",
     "es.entry_id NOT IN (SELECT id FROM _prop_d) AND ",
-    "(NOT EXISTS (
+    "es.entry_id NOT IN (SELECT id FROM _prop_c) AND ",
+    "es.entry_id NOT IN (SELECT id FROM _reb_sh) AND ",
+    "NOT EXISTS (
         SELECT 1 FROM consumption_log cl_gc
         WHERE cl_gc.entry_id = es.entry_id AND cl_gc.status = 'consumed'
-    ) AND es.entry_id NOT IN (SELECT id FROM _prop_c)) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _reb_sh)"
+    )"
 );
 
 /// Canonical `WHERE` predicate matching Global Inbox unread `entry_state es` rows (live, unread,
 /// non-dismissed, non-consumed, non-rebroadcast-shadowed, non-simulcast-shadowed, belonging to a
 /// `show_in_inbox = 1` feed). Shared across `count_unread`, `list_filtered_page` Global Inbox
 /// Unread, and `archive_batch(AllUnread)` (requires [`GLOBAL_INBOX_UNREAD_CTES`] in scope).
+///
+/// All cheap Bloom-filtered `NOT IN` CTE checks (`_merged`, `_prop_d`, `_prop_c`, `_reb_sh`,
+/// `_sim_sh`) precede the base-table `EXISTS (consumption_log)` and `EXISTS (collection_entries)`
+/// probes so excluded rows are filtered out before touching base tables.
 pub const CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL: &str = concat!(
     "es.inbox_state = 'unread' AND ",
     "es.entry_id NOT IN (SELECT id FROM _merged) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _sim_sh) AND ",
     "es.entry_id NOT IN (SELECT id FROM _prop_d) AND ",
-    "(NOT EXISTS (
+    "es.entry_id NOT IN (SELECT id FROM _prop_c) AND ",
+    "es.entry_id NOT IN (SELECT id FROM _reb_sh) AND ",
+    "es.entry_id NOT IN (SELECT id FROM _sim_sh) AND ",
+    "NOT EXISTS (
         SELECT 1 FROM consumption_log cl_gc
         WHERE cl_gc.entry_id = es.entry_id AND cl_gc.status = 'consumed'
-    ) AND es.entry_id NOT IN (SELECT id FROM _prop_c)) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _reb_sh) AND ",
+    ) AND ",
     "EXISTS (
         SELECT 1 FROM collection_entries ce_fi
         JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
@@ -359,6 +361,42 @@ pub const CTE_IS_PROTECTED_ES_SQL: &str = "es.entry_id IN (SELECT id FROM _prot_
 
 /// Negation of [`CTE_IS_PROTECTED_ES_SQL`] (requires `_prot_ids` CTE in scope).
 pub const CTE_NOT_PROTECTED_ES_SQL: &str = "es.entry_id NOT IN (SELECT id FROM _prot_ids)";
+
+/// Tag-scoped rebroadcast shadowing predicate backed by the materialized `_reb_raw` CTE
+/// (requires `_reb_raw` in scope, e.g. via `with_dismissed()` or `with_consumed()`), with tag
+/// entry alias `e` and member entry alias `i`.
+pub const CTE_TAG_REBROADCAST_SHADOW_SQL: &str = " AND NOT EXISTS (
+    SELECT 1
+    FROM _reb_raw rl_sh
+    CROSS JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = rl_sh.reb
+    WHERE rl_sh.orig = i.id
+      AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
+      AND EXISTS (
+          SELECT 1 FROM collection_entries ce_rb_t
+          WHERE ce_rb_t.collection_id = e.id AND ce_rb_t.entry_id = rl_sh.reb
+      )
+)";
+
+/// Appends the tag-scoped simulcast shadowing `AND NOT EXISTS (...)` predicate backed by the
+/// materialized `_sim` CTE (requires `_sim` in scope, e.g. via `with_dismissed()` or
+/// `with_consumed()`), delegating shared sibling eligibility predicates to
+/// `push_sibling_predicates`.
+pub fn push_cte_tag_simulcast_shadow(
+    qb: &mut QueryBuilder<Sqlite>,
+    push_sibling_predicates: impl FnOnce(&mut QueryBuilder<Sqlite>),
+) {
+    qb.push(
+        " AND NOT EXISTS (
+            SELECT 1
+            FROM _sim s_sh
+            CROSS JOIN entries e_sib ON e_sib.id = s_sh.b
+            LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
+            LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
+            WHERE s_sh.a = i.id
+              AND ",
+    );
+    push_sibling_predicates(qb);
+}
 
 /// Composable bitmask selecting which link-driven `MATERIALIZED` CTEs to emit so each caller
 /// materializes ONLY the minimal dependency closure required by its active predicates.

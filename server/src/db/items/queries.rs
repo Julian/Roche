@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-#[cfg(test)]
-use sqlx::SqliteConnection;
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
     HAS_AUDIO_SELF_SQL_I, HAS_LINKED_AUDIO_SQL_I, HAS_LINKED_PODCAST_SQL_I, IS_ANY_FEED_ITEM_SQL,
@@ -252,8 +250,16 @@ impl ItemRepo<'_> {
     }
 
     pub async fn count_unread(&self) -> Result<i64> {
+        let count = self
+            .unread_count_cache
+            .get_or_load(self.pool, |conn| Box::pin(ItemRepo::<'static>::count_unread_in_tx(conn)))
+            .await?;
+        Ok(*count)
+    }
+
+    pub(crate) async fn count_unread_in_tx(conn: &mut SqliteConnection) -> Result<i64> {
         let mut qb = build_count_unread_qb("");
-        Ok(qb.build_query_scalar().fetch_one(self.pool).await?)
+        Ok(qb.build_query_scalar().fetch_one(conn).await?)
     }
 
     /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL + bindings built by
@@ -727,14 +733,15 @@ fn push_status_filter_clause(
                     qb.push(" AND NOT ").push(IS_GROUP_DISMISSED_SQL_I);
                 }
             }
+            if group_ctes.has_rebroadcast_shadow() {
+                qb.push(" AND ").push(CTE_NOT_REBROADCAST_SHADOWED_I_SQL);
+            }
             if group_ctes.has_consumed() {
                 qb.push(" AND ").push(CTE_NOT_GROUP_CONSUMED_I_SQL);
             } else {
                 qb.push(" AND NOT ").push(IS_GROUP_CONSUMED_SQL_I);
             }
-            if group_ctes.has_rebroadcast_shadow() {
-                qb.push(" AND ").push(CTE_NOT_REBROADCAST_SHADOWED_I_SQL);
-            } else {
+            if !group_ctes.has_rebroadcast_shadow() {
                 push_rebroadcast_shadow_clause(qb, filter, has_search);
             }
         }

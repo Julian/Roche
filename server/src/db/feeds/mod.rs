@@ -1,5 +1,7 @@
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock},
+};
 
 use roche_core::UtcDateTime;
 use roche_core::{
@@ -15,10 +17,11 @@ use super::{
     ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind, FeedType, ItemRepo,
     SyncRepo, WriteLock, WriteTx, entries_core,
     group_state_cte::{
-        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_NOT_PROP_DISMISSED_BASE_ENTRY_SQL,
-        CTE_NOT_REBROADCAST_SHADOWED_BASE_ENTRY_SQL, GroupStateCteSet,
+        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_PROP_DISMISSED_I_SQL,
+        CTE_NOT_REBROADCAST_SHADOWED_I_SQL, GroupStateCteSet,
     },
     query_util::{exec_chunked_with_size, fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
+    read_cache::ClockedReadCache,
 };
 use crate::{
     domain::{
@@ -131,11 +134,12 @@ const FEED_SELECT_STATS_PREFIX: &str = feed_select_sql!(
 
 pub(super) fn build_feed_select_with_stats_sql(
     leading_ctes: Option<&str>,
+    stats_group_col: &str,
     stats_from: &str,
     stats_extra_where: &str,
     outer_tail: &str,
 ) -> String {
-    let live_item_sql = entries_core::IS_LIVE_ITEM_SQL;
+    let live_item_sql = entries_core::IS_LIVE_ITEM_EXISTS_EC_SQL;
     let group_ctes = GroupStateCteSet::empty()
         .with_dismissed()
         .with_consumed()
@@ -145,43 +149,35 @@ pub(super) fn build_feed_select_with_stats_sql(
         || format!("WITH {group_ctes}\n"),
         |extra| format!("WITH {extra},\n{group_ctes}\n"),
     );
-    // `LIMIT -1` prevents SQLite from flattening `base` into the outer `GROUP BY`, turning `base`
-    // into a streaming co-routine so `is_consumed` (`consumption_log` + `_prop_c`) is evaluated
-    // once per row rather than twice (once for `unread_count` and once for `consumed_count`).
+    // Stream `GROUP BY {stats_group_col}` directly in `collection_id` index order with zero
+    // `TEMP B-TREE FOR GROUP BY` and zero `LEFT JOIN entry_content` (short-circuiting >99.9% of
+    // feed items on `es.inbox_state IN ('unread', 'dismissed')`). Cheap Bloom-filtered CTE checks
+    // (`_prop_d`, `_reb_sh`, `_prop_c`) precede `EXISTS (consumption_log)` on every row.
     format!(
         "{with_prefix}{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
-    SELECT base.collection_id,
+    SELECT {stats_group_col} AS collection_id,
            SUM(CASE
-               WHEN base.inbox_state = 'unread'
-                AND base.is_consumed = 0
-                AND {CTE_NOT_PROP_DISMISSED_BASE_ENTRY_SQL}
-                AND {CTE_NOT_REBROADCAST_SHADOWED_BASE_ENTRY_SQL}
+               WHEN es.inbox_state = 'unread'
+                AND {CTE_NOT_PROP_DISMISSED_I_SQL}
+                AND {CTE_NOT_REBROADCAST_SHADOWED_I_SQL}
+                AND {CTE_NOT_GROUP_CONSUMED_I_SQL}
                THEN 1 ELSE 0
            END) AS unread_count,
-           SUM(base.is_consumed) AS consumed_count,
+           SUM(CASE
+               WHEN {CTE_IS_GROUP_CONSUMED_I_SQL}
+               THEN 1 ELSE 0
+           END) AS consumed_count,
            COUNT(*) AS entry_count,
-           MAX(base.effective_ts) AS latest_entry_at
-    FROM (
-        SELECT ce.collection_id,
-               i.id AS entry_id,
-               es.inbox_state,
-               CASE
-                   WHEN {CTE_IS_GROUP_CONSUMED_I_SQL}
-                   THEN 1 ELSE 0
-               END AS is_consumed,
-               COALESCE(
-                   strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
-                   strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
-               ) AS effective_ts
-        {stats_from}
-        JOIN entries i ON i.id = ce.entry_id
-        LEFT JOIN entry_state es ON es.entry_id = i.id
-        LEFT JOIN entry_content ec ON ec.entry_id = i.id
-        WHERE i.merged_into_id IS NULL
-          AND {live_item_sql}{stats_extra_where}
-        LIMIT -1
-    ) base
-    GROUP BY base.collection_id
+           MAX(COALESCE(
+               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
+               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
+           )) AS latest_entry_at
+    {stats_from}
+    CROSS JOIN entries i ON i.id = ce.entry_id
+    LEFT JOIN entry_state es ON es.entry_id = i.id
+    WHERE i.merged_into_id IS NULL
+      AND {live_item_sql}{stats_extra_where}
+    GROUP BY {stats_group_col}
 ) stats ON stats.collection_id = fs.collection_id
 {outer_tail}"
     )
@@ -190,6 +186,7 @@ pub(super) fn build_feed_select_with_stats_sql(
 static FEED_SELECT_BY_ID_SQL: LazyLock<String> = LazyLock::new(|| {
     build_feed_select_with_stats_sql(
         None,
+        "ce.collection_id",
         "FROM collection_entries ce",
         "\n      AND ce.collection_id = ?1",
         "WHERE fs.collection_id = ?1",
@@ -199,8 +196,9 @@ static FEED_SELECT_BY_ID_SQL: LazyLock<String> = LazyLock::new(|| {
 static FEED_SELECT_ALL_SQL: LazyLock<String> = LazyLock::new(|| {
     build_feed_select_with_stats_sql(
         None,
+        "fs_s.collection_id",
         "FROM feed_sources fs_s
-    JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
+    CROSS JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
         "",
         concat!(
             "ORDER BY COALESCE(stats.consumed_count, 0) DESC,\n",
@@ -532,12 +530,17 @@ struct FeedUrlUpdateState<'a> {
 pub struct FeedRepo<'a> {
     pub(crate) pool: &'a SqlitePool,
     pub(crate) write_lock: &'a WriteLock,
+    pub(crate) feeds_all_cache: &'a ClockedReadCache<Vec<Feed>>,
 }
 
 impl<'a> FeedRepo<'a> {
     #[must_use]
-    pub(crate) const fn new(pool: &'a SqlitePool, write_lock: &'a WriteLock) -> Self {
-        Self { pool, write_lock }
+    pub(crate) const fn new(
+        pool: &'a SqlitePool,
+        write_lock: &'a WriteLock,
+        feeds_all_cache: &'a ClockedReadCache<Vec<Feed>>,
+    ) -> Self {
+        Self { pool, write_lock, feeds_all_cache }
     }
 
     #[cfg(test)]
@@ -1177,9 +1180,16 @@ impl<'a> FeedRepo<'a> {
         Ok(found.is_some())
     }
 
+    /// Returns a shared `Arc<Vec<Feed>>` directly from the trigger-validated read cache without
+    /// cloning all feed structs on hot read paths (e.g. `GET /api/v1/feeds`).
+    pub async fn list_shared(&self) -> Result<Arc<Vec<Feed>>> {
+        self.feeds_all_cache
+            .get_or_load(self.pool, |conn| Box::pin(FeedRepo::<'static>::list_in_tx(conn)))
+            .await
+    }
+
     pub async fn list(&self) -> Result<Vec<Feed>> {
-        let mut conn = self.pool.acquire().await?;
-        Self::list_in_tx(&mut conn).await
+        Ok((*self.list_shared().await?).clone())
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Feed>> {
@@ -1188,6 +1198,15 @@ impl<'a> FeedRepo<'a> {
                 .fetch_all(conn)
                 .await?;
         Ok(rows.into_iter().map(Feed::try_from).collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL built by [`Self::list`].
+    #[cfg(test)]
+    pub(crate) async fn explain_list(&self) -> Result<Vec<String>> {
+        let sql = format!("EXPLAIN QUERY PLAN {}", FEED_SELECT_ALL_SQL.as_str());
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql)).fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
     pub async fn update_with_options(

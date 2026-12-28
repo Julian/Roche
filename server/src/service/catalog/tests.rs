@@ -4042,3 +4042,364 @@ async fn test_select_next_cluster_updates_counts_after_appending_missing_focus_i
     assert_eq!(creator_col.comparison_count, session.collection.comparison_count);
     assert!(creator_cluster.iter().any(|e| e.id == unstarted_focus.id));
 }
+
+#[tokio::test]
+async fn test_non_ascii_uppercase_album_edition_deduplication_and_empty_stripped_guard() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let repo = db.catalog();
+
+    // 1. `"Ágætis byrjun"` + `"Ágætis byrjun (20th Anniversary Edition)"` deduplicate to 1 album.
+    let base_sigur = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Ágætis byrjun".to_owned(),
+            creators: vec!["Sigur Rós".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let anniversary_sigur = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Ágætis byrjun (20th Anniversary Edition)".to_owned(),
+            creators: vec!["Sigur Rós".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        anniversary_sigur.id, base_sigur.id,
+        "non-ASCII uppercase album edition must deduplicate onto existing album"
+    );
+
+    // 2. `"Über"` + `"ÜBER (Remastered)"` (differing non-ASCII uppercase) deduplicate to 1 album.
+    let base_uber = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Über".to_owned(),
+            creators: vec!["Kraftwerk".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let remastered_uber = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "ÜBER (Remastered)".to_owned(),
+            creators: vec!["Kraftwerk".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        remastered_uber.id, base_uber.id,
+        "differing non-ASCII casing album edition must deduplicate onto existing album"
+    );
+
+    // 3. An edition-only title whose stripped base is empty must NOT match unrelated albums.
+    let unrelated = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Real Album".to_owned(),
+            creators: vec!["Kraftwerk".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let paren_only = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "(Deluxe Edition)".to_owned(),
+            creators: vec!["Kraftwerk".to_owned()],
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    assert_ne!(paren_only.id, unrelated.id);
+    assert_ne!(paren_only.id, base_uber.id);
+}
+
+#[tokio::test]
+async fn test_find_artist_ids_by_names_prefers_newer_non_ascii_uppercase_over_older_lowercase() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    // Seed an older lowercase non-ASCII artist and a newer uppercase non-ASCII duplicate.
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, created_at, updated_at)
+         VALUES
+           ('artist-piaf-old', 'artist', 'édith piaf', '2025-01-01T00:00:00+00:00', '2025-01-01T00:00:00+00:00'),
+           ('artist-piaf-new', 'artist', 'ÉDITH PIAF', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    for query_name in ["Édith Piaf", "édith piaf", "ÉDITH PIAF"] {
+        let found = db.catalog().find_artist_ids_by_names(&[query_name.to_owned()]).await.unwrap();
+        assert_eq!(
+            found.get("édith piaf").map(String::as_str),
+            Some("artist-piaf-new"),
+            "newer uppercase non-ASCII artist must win over older lowercase duplicate for {query_name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_load_tiers_for_entries_batched_matches_per_list_ranking_across_kinds_and_edge_cases()
+{
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+    let repo = svc.repo();
+
+    // Movies: 2 compared, 1 uncompared consumed, 1 unengaged, 1 merged duplicate.
+    let m1 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Stalker".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let m2 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Solaris".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let m_uncomp = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Mirror".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let m_unengaged = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Unwatched Film".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let m_merged = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Duplicate Stalker".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    repo.log_consumption(&m1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&m2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&m_uncomp.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&m_merged.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&m1.id)
+        .bind(&m_merged.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    svc.append_comparison(None, &[vec![m1.id.clone()], vec![m2.id.clone()]], None).await.unwrap();
+
+    // Albums: 2 compared, 1 engaged ONLY via consumed child song, 1 abandoned with consumed song, 1 unengaged.
+    let a1 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Kid A".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a2 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Amnesiac".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_via_song = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "In Rainbows".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_abandoned = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Abandoned LP".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let a_unengaged = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Album),
+            title: "Unplayed LP".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let track_engaged = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Weird Fishes".to_owned(),
+            parent_collection_id: Some(a_via_song.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let track_abandoned = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Song),
+            title: "Abandoned Track".to_owned(),
+            parent_collection_id: Some(a_abandoned.id.clone()),
+            parent_position: Some(1.0),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    repo.log_consumption(&a1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&a2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&track_engaged.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&track_abandoned.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    repo.log_consumption(&a_abandoned.id, ConsumptionStatus::Abandoned, None, None).await.unwrap();
+    svc.append_comparison(None, &[vec![a1.id.clone()], vec![a2.id.clone()]], None).await.unwrap();
+
+    // Books: 2 compared, 1 started-only (engaged!), 1 abandoned (not engaged!).
+    let b1 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dune".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b2 = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Hyperion".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b_started = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Book of the New Sun".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    let b_abandoned = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dropped Tome".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    repo.log_consumption(&b1.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&b2.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    repo.log_consumption(&b_started.id, ConsumptionStatus::Started, None, None).await.unwrap();
+    repo.log_consumption(&b_abandoned.id, ConsumptionStatus::Abandoned, None, None).await.unwrap();
+    svc.append_comparison(None, &[vec![b1.id.clone()], vec![b2.id.clone()]], None).await.unwrap();
+
+    // Article: consumed, but 0 comparisons in `articles` -> must receive no tier.
+    let art = repo
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Article),
+            title: "Uncompared Essay".to_owned(),
+            ..UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    repo.log_consumption(&art.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+
+    let all_entries = vec![
+        m1.clone(),
+        m2.clone(),
+        m_uncomp.clone(),
+        m_unengaged.clone(),
+        m_merged.clone(),
+        a1.clone(),
+        a2.clone(),
+        a_via_song.clone(),
+        a_abandoned.clone(),
+        a_unengaged.clone(),
+        b1.clone(),
+        b2.clone(),
+        b_started.clone(),
+        b_abandoned.clone(),
+        art.clone(),
+        track_engaged.clone(),
+    ];
+
+    // Helper computing ground-truth tiers by ranking each non-song default kind list via
+    // `get_ranked_collection(slug, false)` independently.
+    let compute_ground_truth = async |entries: &[CatalogEntry]| -> HashMap<String, char> {
+        let mut expected = HashMap::new();
+        for slug in ["movies", "albums", "books", "articles"] {
+            let ranked = svc.get_ranked_collection(slug, false).await.unwrap();
+            for row in ranked.rows {
+                if let Some(t) = row.tier
+                    && entries.iter().any(|e| e.id == row.entry.id && e.kind != EntryKind::Song)
+                {
+                    expected.insert(row.entry.id, t);
+                }
+            }
+        }
+        expected
+    };
+
+    // 1. Standard batched path across all 4 default kind lists in a single ReadTx.
+    let batched_tiers = svc.load_tiers_for_entries(&all_entries).await;
+    let ground_truth = compute_ground_truth(&all_entries).await;
+    assert_eq!(
+        batched_tiers, ground_truth,
+        "batched load_tiers_for_entries must match per-list get_ranked_collection bit-for-bit"
+    );
+    assert!(batched_tiers.contains_key(&m1.id));
+    assert!(batched_tiers.contains_key(&m_uncomp.id));
+    assert!(!batched_tiers.contains_key(&m_unengaged.id));
+    assert!(!batched_tiers.contains_key(&m_merged.id));
+    assert!(batched_tiers.contains_key(&a_via_song.id), "album engaged via track gets tier");
+    assert!(!batched_tiers.contains_key(&a_abandoned.id), "abandoned album excluded");
+    assert!(!batched_tiers.contains_key(&a_unengaged.id));
+    assert!(batched_tiers.contains_key(&b_started.id), "started book gets tier");
+    assert!(!batched_tiers.contains_key(&b_abandoned.id));
+    assert!(!batched_tiers.contains_key(&art.id));
+    assert!(!batched_tiers.contains_key(&track_engaged.id), "songs never receive tiers");
+
+    // 2. Customized default list rule fallback on the SAME ReadTx:
+    //    Narrow `books` rule_json to `{"kind":"book","consumed":true}` so `books` takes the
+    //    fallback path while `movies`/`albums`/`articles` stay on the batched standard path.
+    sqlx::query(
+        "UPDATE collection_specs SET rule_json = '{\"kind\":\"book\",\"consumed\":true}' WHERE slug = 'books'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let mixed_tiers = svc.load_tiers_for_entries(&all_entries).await;
+    let mixed_truth = compute_ground_truth(&all_entries).await;
+    assert_eq!(
+        mixed_tiers, mixed_truth,
+        "mixed standard + customized-rule fallback must match ground truth bit-for-bit"
+    );
+    assert!(
+        !mixed_tiers.contains_key(&b_started.id),
+        "consumed-only books rule excludes started book"
+    );
+    assert!(mixed_tiers.contains_key(&b1.id));
+    assert!(mixed_tiers.contains_key(&a_via_song.id));
+}
