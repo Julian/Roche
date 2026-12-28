@@ -87,10 +87,13 @@ private suspend fun shouldUseWebReaderQueuePath(
 ): Boolean {
     val input = request.input
     val attachedUrl = input.url ?: return false
+    val extractedArxiv = extractArxivIdentifier(attachedUrl)
     val identifiersPreservedByWantToRead =
         input.identifiers.isEmpty() ||
-            input.identifiers.all { it.scheme == SCHEME_ARXIV } &&
-                extractArxivIdentifier(attachedUrl) != null
+            extractedArxiv != null &&
+                input.identifiers.all {
+                    it.scheme == SCHEME_ARXIV && it.value.equals(extractedArxiv, ignoreCase = true)
+                }
     val basicEligible =
         request.addToWant &&
             input.kind in WEB_READER_SHARE_KINDS &&

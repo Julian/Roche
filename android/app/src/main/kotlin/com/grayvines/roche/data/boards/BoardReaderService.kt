@@ -4,21 +4,32 @@ import com.grayvines.roche.core.DiscussionLink
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.externalIdentifierLabel
+import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractHackerNewsItemId
+import com.grayvines.roche.core.extractPlainTextFromHtml
+import com.grayvines.roche.core.hasFullPaperReaderHtml
+import com.grayvines.roche.core.isAbstractOnlyPaperHtml
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.mergeDiscussionLinkLists
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
+import com.grayvines.roche.data.feeds.fetchArxivPaperSnapshotForBoard
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
+import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.DbWritePriority
+import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.saveFetchedArticleInTx
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.inferContentType
 import java.net.URI
 import java.util.Locale
@@ -160,6 +171,7 @@ private data class BoardHtmlFetchResult(
     val fetchError: String? = null,
 )
 
+@Suppress("LongParameterList")
 internal suspend fun loadBoardItemReaderContent(
     dao: RocheDao,
     publicWebFetcher: PublicWebFetcher,
@@ -169,6 +181,7 @@ internal suspend fun loadBoardItemReaderContent(
     externalId: String,
     fallbackItem: BoardItemView?,
     forceRefresh: Boolean = false,
+    writeLock: DbWriteLock? = null,
 ): BoardReaderContent? {
     val item =
         resolveBoardItemForAction(dao, adapterRegistry, board, externalId, fallbackItem)
@@ -178,8 +191,15 @@ internal suspend fun loadBoardItemReaderContent(
         return buildSelfPostBoardReaderContent(board.id, item, discussions)
     }
     val linkedEntryId = item.linkedEntryId
+    val linkedEntry = linkedEntryId?.let { dao.getEntryById(it) }
     val linkedContent = linkedEntryId?.let { dao.getEntryContentById(it) }
-    val linkedHtml = linkedContent?.contentHtml?.takeIf { it.isNotBlank() }
+    val rawLinkedHtml = linkedContent?.contentHtml?.takeIf { it.isNotBlank() }
+    val isPaper =
+        isArxivPaperUrl(item.url) ||
+            linkedEntry?.kind.equals(EntryKind.PAPER.wireValue, ignoreCase = true)
+    val demotedLinkedAbstract =
+        extractDemotedPaperAbstract(rawLinkedHtml, isPaper, linkedEntry?.summary)
+    val linkedHtml = if (demotedLinkedAbstract != null) null else rawLinkedHtml
     if (linkedEntryId != null && linkedHtml != null) {
         return buildLinkedBoardReaderContent(
             dao = dao,
@@ -187,19 +207,42 @@ internal suspend fun loadBoardItemReaderContent(
             item = item,
             linkedEntryId = linkedEntryId,
             linkedHtml = linkedHtml,
-            linkedContentText = linkedContent.contentText,
+            linkedContentText = linkedContent?.contentText,
+            isPaper = isPaper,
             discussions = discussions,
         )
     }
     return buildFetchedBoardReaderContent(
+        dao = dao,
+        writeLock = writeLock,
         publicWebFetcher = publicWebFetcher,
         readerCache = readerCache,
         boardId = board.id,
         item = item,
+        isPaper = isPaper,
         discussions = discussions,
         forceRefresh = forceRefresh,
+        fallbackSummary = pickRicherAbstractSummary(demotedLinkedAbstract, linkedEntry?.summary),
     )
 }
+
+private fun extractDemotedPaperAbstract(
+    rawHtml: String?,
+    isPaper: Boolean,
+    summary: String?,
+): String? =
+    if (rawHtml != null && isPaper && isAbstractOnlyPaperHtml(rawHtml, summary)) {
+        extractPlainTextFromHtml(rawHtml).takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+
+private fun pickRicherAbstractSummary(demotedAbstract: String?, existingSummary: String?): String? =
+    if (demotedAbstract != null && demotedAbstract.length > existingSummary.orEmpty().length) {
+        demotedAbstract
+    } else {
+        existingSummary ?: demotedAbstract
+    }
 
 private fun buildSelfPostBoardReaderContent(
     boardId: String,
@@ -220,6 +263,7 @@ private fun buildSelfPostBoardReaderContent(
     )
 }
 
+@Suppress("LongParameterList")
 private suspend fun buildLinkedBoardReaderContent(
     dao: RocheDao,
     boardId: String,
@@ -227,6 +271,7 @@ private suspend fun buildLinkedBoardReaderContent(
     linkedEntryId: String,
     linkedHtml: String,
     linkedContentText: String?,
+    isPaper: Boolean,
     discussions: List<DiscussionLink>,
 ): BoardReaderContent {
     val linkedThumb =
@@ -242,28 +287,46 @@ private suspend fun buildLinkedBoardReaderContent(
         contentText = linkedContentText,
         extractedThumbnailUrl = linkedThumb,
         isSelfPost = false,
+        isPaper = isPaper,
         extractionFailed = false,
         linkedEntryId = linkedEntryId,
         discussions = discussions,
     )
 }
 
+@Suppress("LongParameterList")
 private suspend fun buildFetchedBoardReaderContent(
+    dao: RocheDao,
+    writeLock: DbWriteLock?,
     publicWebFetcher: PublicWebFetcher,
     readerCache: BoardReaderHtmlCache,
     boardId: String,
     item: BoardItemView,
+    isPaper: Boolean,
     discussions: List<DiscussionLink>,
     forceRefresh: Boolean,
+    fallbackSummary: String? = null,
 ): BoardReaderContent {
     val fetchResult =
         fetchOrGetCachedSnapshot(
             publicWebFetcher = publicWebFetcher,
             readerCache = readerCache,
             url = item.url,
+            isPaper = isPaper,
             forceRefresh = forceRefresh,
         )
     val extracted = fetchResult.snapshot
+    val linkedEntryId = item.linkedEntryId
+    val healedHtml = extracted?.contentHtml?.takeIf { it.isNotBlank() }
+    if (isPaper && linkedEntryId != null && healedHtml != null) {
+        healLinkedPaperStubBestEffort(
+            dao = dao,
+            writeLock = writeLock,
+            entryId = linkedEntryId,
+            snapshot = extracted,
+            bodyHtml = healedHtml,
+        )
+    }
     val resolvedThumb =
         validateUsablePreviewThumbnail(extracted?.thumbnailUrl)
             ?: validateUsablePreviewThumbnail(item.thumbnailUrl)
@@ -272,33 +335,80 @@ private suspend fun buildFetchedBoardReaderContent(
         boardId = boardId,
         externalId = item.externalId,
         item = item,
-        contentHtml = extracted?.contentHtml,
+        contentHtml = healedHtml,
         contentText = null,
-        extractedSummary = extracted?.summary,
+        extractedSummary = extracted?.summary ?: fallbackSummary,
         extractedThumbnailUrl = resolvedThumb,
         isSelfPost = false,
-        extractionFailed = extracted?.contentHtml.isNullOrBlank(),
+        isPaper = isPaper,
+        extractionFailed = healedHtml.isNullOrBlank(),
         fetchError = fetchResult.fetchError,
-        linkedEntryId = item.linkedEntryId,
+        linkedEntryId = linkedEntryId,
         discussions = discussions,
     )
+}
+
+private suspend fun healLinkedPaperStubBestEffort(
+    dao: RocheDao,
+    writeLock: DbWriteLock?,
+    entryId: String,
+    snapshot: ExtractedWebPageSnapshot,
+    bodyHtml: String,
+) {
+    val plainText =
+        withContext(Dispatchers.Default) {
+            extractPlainTextFromHtml(bodyHtml)
+                .takeIf { it.isNotEmpty() }
+                ?.take(MAX_SQLITE_TEXT_CHARS)
+        }
+    val applyHeal: suspend () -> Unit = {
+        val latest = dao.getItemById(entryId)
+        if (latest != null && !hasFullPaperReaderHtml(latest.contentHtml, latest.summary)) {
+            dao.saveFetchedArticleInTx(
+                entryId = entryId,
+                bodyHtml = bodyHtml,
+                extractedText = plainText,
+                title = snapshot.title,
+                author = snapshot.author,
+                summary = snapshot.summary,
+                thumbnailUrl = snapshot.thumbnailUrl,
+                overwriteText = true,
+                markDirty = false,
+            )
+        }
+    }
+    runSuspendCatching {
+        if (writeLock != null) {
+            writeLock.withWriteTx(dao, DbWritePriority.BACKGROUND) { applyHeal() }
+        } else {
+            applyHeal()
+        }
+    }
 }
 
 private suspend fun fetchOrGetCachedSnapshot(
     publicWebFetcher: PublicWebFetcher,
     readerCache: BoardReaderHtmlCache,
     url: String,
+    isPaper: Boolean,
     forceRefresh: Boolean,
 ): BoardHtmlFetchResult {
     if (forceRefresh) {
         readerCache.remove(url)
     }
-    val extractable = isExtractableBoardHtmlUrl(url)
-    val cached = if (extractable) readerCache.get(url) else null
+    val extractable = isExtractableBoardHtmlUrl(url) || extractArxivIdentifier(url) != null
+    val cached =
+        if (extractable) {
+            readerCache.get(url)?.takeUnless {
+                isPaper && isAbstractOnlyPaperHtml(it.contentHtml, it.summary)
+            }
+        } else {
+            null
+        }
     return when {
         !extractable -> BoardHtmlFetchResult()
         cached != null -> BoardHtmlFetchResult(snapshot = cached)
-        else -> fetchAndExtractBoardHtml(publicWebFetcher, readerCache, url)
+        else -> fetchAndExtractBoardHtml(publicWebFetcher, readerCache, url, isPaper)
     }
 }
 
@@ -306,7 +416,24 @@ private suspend fun fetchAndExtractBoardHtml(
     publicWebFetcher: PublicWebFetcher,
     readerCache: BoardReaderHtmlCache,
     url: String,
+    isPaper: Boolean,
 ): BoardHtmlFetchResult {
+    val arxivId = extractArxivIdentifier(url)
+    if (arxivId != null) {
+        val outcome = fetchArxivPaperSnapshotForBoard(publicWebFetcher, arxivId)
+        val snap = outcome.snapshot
+        if (snap != null && !snap.contentHtml.isNullOrBlank()) {
+            readerCache.put(url, snap)
+        }
+        val errMsg =
+            outcome.fetchError?.let {
+                formatBoardFetchError(
+                    error = it,
+                    defaultMessage = "Network error while loading paper",
+                )
+            }
+        return BoardHtmlFetchResult(snapshot = snap, fetchError = errMsg)
+    }
     val fetchResult = publicWebFetcher.fetchHtml(url)
     val failure = fetchResult.exceptionOrNull()
     if (failure != null) {
@@ -320,6 +447,10 @@ private suspend fun fetchAndExtractBoardHtml(
     }
     val rawHtml = fetchResult.getOrNull().orEmpty()
     val snapshot = withContext(Dispatchers.Default) { extractWebPageSnapshot(rawHtml, url) }
+    val isAbstractStub = isPaper && isAbstractOnlyPaperHtml(snapshot.contentHtml, snapshot.summary)
+    if (isAbstractStub) {
+        return BoardHtmlFetchResult(snapshot = snapshot.copy(contentHtml = null))
+    }
     if (!snapshot.contentHtml.isNullOrBlank()) {
         readerCache.put(url, snapshot)
     }

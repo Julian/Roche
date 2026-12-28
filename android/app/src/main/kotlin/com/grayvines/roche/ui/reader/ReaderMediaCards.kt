@@ -381,6 +381,8 @@ internal fun ReaderUncachedPdfCard(
     onDownloadPdf: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    canFetchFullPaper: Boolean = false,
+    onFetchFullPaper: (() -> Unit)? = null,
 ) {
     val colors = LocalRocheColors.current
     RocheSurfaceCard(modifier = modifier.fillMaxWidth().testTag("reader_uncached_pdf_card")) {
@@ -389,31 +391,57 @@ internal fun ReaderUncachedPdfCard(
                 isDownloading = isDownloading,
                 onDownloadPdf = onDownloadPdf,
             )
+            if (canFetchFullPaper && onFetchFullPaper != null) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+                ReaderUncachedPdfLinkRow(
+                    subtitle = "Try official arXiv HTML",
+                    cueLabel = "Fetch Full Paper",
+                    clickLabel = "Fetch full paper HTML",
+                    onClick = onFetchFullPaper,
+                    modifier = Modifier.testTag("reader_fetch_full_paper_btn"),
+                )
+            }
             if (!externalUrl.isNullOrBlank()) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
-                Row(
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClickLabel = "Open original PDF") {
-                                onOpenExternalUrl(externalUrl)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Open in browser instead",
-                        color = colors.textSecondary,
-                        fontSize = 12.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RocheInlineActionCue(label = "Original ↗", clearSemantics = true)
-                }
+                ReaderUncachedPdfLinkRow(
+                    subtitle = "Open in browser instead",
+                    cueLabel = "Original ↗",
+                    clickLabel = "Open original PDF",
+                    onClick = { onOpenExternalUrl(externalUrl) },
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderUncachedPdfLinkRow(
+    subtitle: String,
+    cueLabel: String,
+    clickLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = subtitle,
+            color = colors.textSecondary,
+            fontSize = 12.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        RocheInlineActionCue(label = cueLabel, clearSemantics = true)
     }
 }
 

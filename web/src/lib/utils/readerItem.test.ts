@@ -341,6 +341,111 @@ describe('readerItem payload and media helpers', () => {
         isAudioPlaying: false,
       }),
     ).toBe(false);
+
+    // Abstract-only research papers must NOT auto-track or auto-finish on summary_html alone.
+    const abstractOnlyPaper = makePayload({
+      detail: makeDetail({
+        entry_kind: 'paper',
+        content_type: 'paper',
+        url: 'https://arxiv.org/abs/2612.32252',
+      }),
+      content_html: null,
+      summary_html: '<p>Short abstract only.</p>',
+    });
+    expect(deriveReaderItemMeta(abstractOnlyPaper).isPaper).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: abstractOnlyPaper,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: null,
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+
+    // Full extracted paper HTML tracks scroll normally in prose/extracted mode, not in PDF iframe mode.
+    const fullHtmlPaper = makePayload({
+      detail: makeDetail({
+        entry_kind: 'paper',
+        content_type: 'paper',
+        url: 'https://arxiv.org/abs/2612.32252',
+      }),
+      content_html: '<h3>1 Introduction</h3><p>Full paper prose.</p>',
+      summary_html: '<p>Short abstract only.</p>',
+    });
+    expect(
+      canAutoTrackReaderScroll({
+        data: fullHtmlPaper,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: 'extracted',
+        isAudioPlaying: false,
+      }),
+    ).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: fullHtmlPaper,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: 'pdf',
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+
+    // arXiv URL typed as article must still be treated as a paper (no auto-read on abstract only).
+    const articleTypedArxiv = makePayload({
+      detail: makeDetail({
+        entry_kind: 'article',
+        content_type: 'article',
+        url: 'https://arxiv.org/html/2612.32252v1',
+      }),
+      content_html: '   ',
+      summary_html: '<p>Abstract only.</p>',
+    });
+    const articleTypedMeta = deriveReaderItemMeta(articleTypedArxiv);
+    expect(articleTypedMeta.isPaper).toBe(true);
+    expect(articleTypedMeta.canFetchFullArticle).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: articleTypedArxiv,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: null,
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+
+    // arXiv paper with cached PDF but no HTML5 yet can still trigger Fetch Full Paper, whereas
+    // non-arXiv PDFs keep canFetchFullArticle false.
+    const pdfCachedArxiv = makePayload({
+      detail: makeDetail({
+        entry_kind: 'paper',
+        content_type: 'pdf',
+        url: 'https://arxiv.org/abs/2612.32252',
+      }),
+      pdf_media_id: 'pdf-1',
+      content_html: null,
+    });
+    expect(deriveReaderItemMeta(pdfCachedArxiv).canFetchFullArticle).toBe(true);
+    expect(
+      canAutoTrackReaderScroll({
+        data: { ...pdfCachedArxiv, content_html: '<h3>1 Introduction</h3><p>Full paper.</p>' },
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: 'extracted',
+        isAudioPlaying: false,
+      }),
+    ).toBe(true);
+    const nonArxivPdf = makePayload({
+      detail: makeDetail({
+        entry_kind: 'paper',
+        content_type: 'pdf',
+        url: 'https://example.org/paper.pdf',
+      }),
+      pdf_media_id: null,
+      content_html: null,
+    });
+    expect(deriveReaderItemMeta(nonArxivPdf).canFetchFullArticle).toBe(false);
   });
 
   it('resolves video podcast playback preferences and active chapter index', () => {

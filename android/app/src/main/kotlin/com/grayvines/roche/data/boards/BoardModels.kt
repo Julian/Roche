@@ -240,6 +240,7 @@ data class BoardReaderContent(
     val extractedSummary: String? = null,
     val extractedThumbnailUrl: String? = null,
     val isSelfPost: Boolean = item.isSelfPost,
+    val isPaper: Boolean = false,
     val extractionFailed: Boolean = false,
     val fetchError: String? = null,
     val linkedEntryId: String? = item.linkedEntryId,

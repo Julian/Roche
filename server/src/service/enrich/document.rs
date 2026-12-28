@@ -419,6 +419,13 @@ pub async fn enrich_saved_item_in_background(
             FeedIngester::ingest_item_media(&ctx, spec.item_id, spec.content_type, spec.item_url)
                 .await;
         }
+    } else if let Some(aid) = spec.arxiv_id
+        && !service.fetcher.is_offline()
+        && let Ok(Some(arxiv_html)) =
+            tokio::time::timeout(Duration::from_secs(12), fetch_arxiv_html5(aid, &service.fetcher))
+                .await
+    {
+        let _ = service.db.items().save_paper_reader_html(spec.item_id, &arxiv_html, true).await;
     }
 }
 
@@ -470,7 +477,18 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
     )
     .await;
 
-    if detail.entry.kind == EntryKind::Paper && content_html.is_none() {
+    let already_has_full_paper_html = detail.entry.kind == EntryKind::Paper
+        && !force_refresh
+        && service.db.items().get(&entry_id).await.ok().flatten().is_some_and(|existing| {
+            existing.content_html.as_deref().is_some_and(|h| {
+                roche_core::html::has_full_paper_reader_html(h, existing.summary.as_deref())
+            })
+        });
+
+    if detail.entry.kind == EntryKind::Paper
+        && content_html.is_none()
+        && !already_has_full_paper_html
+    {
         let strip_title = meta.title.as_deref().or(Some(detail.entry.title.as_str()));
         content_html = extract_paper_reader_html(
             service,
@@ -484,6 +502,11 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
 
     truncate_doc_summary(&mut meta);
 
+    let pass_html_to_apply = if detail.entry.kind == EntryKind::Paper && !force_refresh {
+        None
+    } else {
+        content_html.as_deref()
+    };
     if service
         .db
         .items()
@@ -491,15 +514,37 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
             &entry_id,
             &meta,
             thumb.as_deref(),
-            content_html.as_deref(),
+            pass_html_to_apply,
             force_refresh,
         )
         .await
         .is_ok()
-        && let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await
     {
-        *detail = refreshed;
+        if detail.entry.kind == EntryKind::Paper
+            && !force_refresh
+            && let Some(ref paper_html) = content_html
+        {
+            let _ = service.db.items().save_paper_reader_html(&entry_id, paper_html, true).await;
+        }
+        if let Ok(Some(refreshed)) = service.db().catalog().get_entry_detail(&entry_id).await {
+            *detail = refreshed;
+        }
     }
+}
+
+/// Returns `true` when `entry_id` has a readable cached local PDF file on disk.
+pub async fn has_cached_pdf_for_item(service: &RocheService, entry_id: &str) -> bool {
+    find_cached_pdf_path(service, entry_id).await.is_some()
+}
+
+/// Extracts reflowed HTML + `MathML` solely from an already-cached local PDF for `entry_id`.
+pub async fn extract_cached_pdf_reader_html(
+    service: &RocheService,
+    entry_id: &str,
+    strip_title: Option<&str>,
+) -> Option<String> {
+    let safe_path = find_cached_pdf_path(service, entry_id).await?;
+    extract_reflowed_pdf_html(Some(&safe_path), None, strip_title).await
 }
 
 /// Layered reflow extraction for papers:
@@ -513,12 +558,12 @@ pub async fn extract_paper_reader_html<M: TextFetcher>(
     fetcher: Option<&M>,
 ) -> Option<String> {
     if let (Some(aid), Some(f)) = (arxiv_id, fetcher)
-        && let Some(arxiv_html) = fetch_arxiv_html5(aid, f).await
+        && let Ok(Some(arxiv_html)) =
+            tokio::time::timeout(Duration::from_secs(8), fetch_arxiv_html5(aid, f)).await
     {
         return Some(arxiv_html);
     }
-    let safe_path = find_cached_pdf_path(service, entry_id).await?;
-    extract_reflowed_pdf_html(Some(&safe_path), None, strip_title).await
+    extract_cached_pdf_reader_html(service, entry_id, strip_title).await
 }
 
 async fn find_cached_pdf_path(service: &RocheService, entry_id: &str) -> Option<PathBuf> {

@@ -53,13 +53,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.containsReaderHtmlMarkup
 import com.grayvines.roche.core.extractEntryFetchError
+import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.isAbstractOnlyPaperHtml
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
-import com.grayvines.roche.media.isExtractableArticleUrl
+import com.grayvines.roche.media.isFetchableFullReaderUrl
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
@@ -138,7 +140,10 @@ private fun resolveReaderLayoutMetrics(
     val hasPdfPages = pdfSession != null && pdfSession.pageCount > 0
     val showAudioBar = simulcast.audioEntry != null
     val showVideoHero = simulcast.videoEntry != null
-    val showUncachedPdfCard = !hasPdfPages && isPdfLikeEntry(entry) && !isLocalPdf
+    val hasRenderedProse =
+        parsedState.blocks.isNotEmpty() || parsedState.isParsing || awaitingBlankHydration
+    val needsPdfFallback = !hasPdfPages && !hasRenderedProse
+    val showUncachedPdfCard = needsPdfFallback && isPdfLikeEntry(entry) && !isLocalPdf
     val preBodyCount =
         (if (showAudioBar) 1 else 0) +
             (if (showVideoHero) 1 else 0) +
@@ -245,8 +250,7 @@ private fun rememberReaderContentBundle(
         remember(entry.isVideo, entry.metadataJson) {
             if (entry.isVideo) null else extractEntryFetchError(entry.metadataJson)
         }
-    val awaitingBlankHydration =
-        isHydrating && entry.contentHtml.isNullOrBlank() && effectiveHtml.isNullOrBlank()
+    val awaitingBlankHydration = isHydrating && effectiveHtml.isNullOrBlank()
     val awaitingContent = isHydrating || parsedState.isParsing
     val metrics =
         resolveReaderLayoutMetrics(
@@ -781,56 +785,48 @@ internal data class ResolvedReaderProse(
     val plainTextOverride: String?,
 )
 
+private fun resolveOwnPaperProse(entry: InboxEntry): Pair<String?, String?> {
+    val rawEntryHtml = resolveReaderHtmlBody(entry) ?: return null to null
+    if (!isPaperOrPdfEntry(entry) || !isAbstractOnlyPaperHtml(rawEntryHtml, entry.summary)) {
+        return rawEntryHtml to null
+    }
+    val demoted =
+        extractPlainTextFromHtml(rawEntryHtml).takeIf {
+            it.isNotBlank() && it.length > entry.summary.orEmpty().length
+        }
+    return null to demoted
+}
+
 internal fun resolveEffectiveReaderProse(
     entry: InboxEntry,
     simulcastBundle: ReaderSimulcastBundle?,
     rebroadcastBundle: ReaderRebroadcastBundle?,
 ): ResolvedReaderProse {
     val siblingHtml = simulcastBundle?.richerProseHtml?.takeIf { it.isNotBlank() }
-    val entryHtml = resolveReaderHtmlBody(entry)
+    val (entryHtml, demotedAbstractText) = resolveOwnPaperProse(entry)
     val rebHtml =
         rebroadcastBundle
             ?.takeIf { it.richerProseEntryId != null }
             ?.richerProseHtml
-            ?.takeIf {
-                it.isNotBlank()
-            }
+            ?.takeIf { it.isNotBlank() }
     val rebText =
         rebroadcastBundle
             ?.takeIf { it.richerProseEntryId != null }
             ?.richerProseText
-            ?.takeIf {
-                it.isNotBlank()
-            }
+            ?.takeIf { it.isNotBlank() }
     val freshRichHtml = entryHtml?.takeIf {
         cleanSearchSnippetText(it).length >= REBROADCAST_SPARSE_PROSE_CHARS
     }
     return when {
         siblingHtml != null ->
-            ResolvedReaderProse(
-                html = siblingHtml,
-                baseUrl = simulcastBundle.richerProseBaseUrl ?: entry.url,
-                plainTextOverride = null,
-            )
+            ResolvedReaderProse(siblingHtml, simulcastBundle.richerProseBaseUrl ?: entry.url, null)
         rebHtml != null ->
-            ResolvedReaderProse(
-                html = rebHtml,
-                baseUrl = rebroadcastBundle.richerProseBaseUrl ?: entry.url,
-                plainTextOverride = null,
-            )
+            ResolvedReaderProse(rebHtml, rebroadcastBundle.richerProseBaseUrl ?: entry.url, null)
         rebText != null && freshRichHtml != null ->
-            ResolvedReaderProse(
-                html = freshRichHtml,
-                baseUrl = entry.url,
-                plainTextOverride = null,
-            )
+            ResolvedReaderProse(freshRichHtml, entry.url, null)
         rebText != null ->
-            ResolvedReaderProse(
-                html = null,
-                baseUrl = rebroadcastBundle.richerProseBaseUrl ?: entry.url,
-                plainTextOverride = rebText,
-            )
-        else -> ResolvedReaderProse(html = entryHtml, baseUrl = entry.url, plainTextOverride = null)
+            ResolvedReaderProse(null, rebroadcastBundle.richerProseBaseUrl ?: entry.url, rebText)
+        else -> ResolvedReaderProse(entryHtml, entry.url, demotedAbstractText)
     }
 }
 
@@ -939,12 +935,15 @@ private fun LazyListScope.readerPreBodyItems(
         }
     }
     if (content.metrics.showUncachedPdfCard) {
+        val canFetchFullPaper = isFetchableFullReaderUrl(entry.url, entry.contentType.wireValue)
         item(key = "reader_uncached_pdf") {
             ReaderUncachedPdfCard(
                 externalUrl = entry.url.takeIf { it.isNotBlank() },
                 isDownloading = isDownloadingOffline,
                 onDownloadPdf = callbacks.onDownloadPdf,
                 onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                canFetchFullPaper = canFetchFullPaper,
+                onFetchFullPaper = callbacks.onFetchFullArticle,
                 modifier = proseModifier,
             )
         }
@@ -1080,7 +1079,7 @@ private fun LazyListScope.readerEmptyBodyItem(
 ) {
     if (fetchError != null) {
         val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
-        val canRetryFetch = isExtractableArticleUrl(entry.url, entry.contentType.wireValue)
+        val canRetryFetch = isFetchableFullReaderUrl(entry.url, entry.contentType.wireValue)
         item(key = "reader_fetch_error") {
             ReaderFetchErrorCard(
                 error = fetchError,

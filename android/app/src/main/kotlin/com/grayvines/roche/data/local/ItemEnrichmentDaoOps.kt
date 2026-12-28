@@ -8,8 +8,10 @@ import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
+import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatArticleMinutes
+import com.grayvines.roche.core.hasFullPaperReaderHtml
 import com.grayvines.roche.core.isEntryUserEdited
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
@@ -150,11 +152,18 @@ internal suspend fun RocheDao.saveFetchedArticleInTx(
             existingContent?.contentText?.takeIf { it.isNotBlank() }
                 ?: extractedText?.take(MAX_SQLITE_TEXT_CHARS)
         }
+    val defaultContentType =
+        if (existingEntry.kind.equals(EntryKind.PAPER.wireValue, ignoreCase = true)) {
+            "paper"
+        } else {
+            ContentType.ARTICLE.wireValue
+        }
     val contentRow =
-        (existingContent ?: EntryContentEntity(entryId = entryId, contentType = "article")).copy(
-            contentHtml = cleanHtml,
-            contentText = nextText,
-        )
+        (existingContent ?: EntryContentEntity(entryId = entryId, contentType = defaultContentType))
+            .copy(
+                contentHtml = cleanHtml,
+                contentText = nextText,
+            )
     upsertEntryContent(contentRow)
 
     val userEdited = isEntryUserEdited(existingEntry.metadataJson)
@@ -245,7 +254,14 @@ private suspend fun RocheDao.applyEnrichedContentInTx(
     return if (existingContent == null) {
         insertEnrichedContentIfEligible(entryId, patch, cleanPatchDuration, nextSummary)
     } else {
-        updateEnrichedContentInTx(existingContent, patch, cleanPatchDuration, nextSummary)
+        val entryKind = getEntryById(entryId)?.kind
+        updateEnrichedContentInTx(
+            existingContent,
+            entryKind,
+            patch,
+            cleanPatchDuration,
+            nextSummary,
+        )
     }
 }
 
@@ -301,23 +317,65 @@ private fun buildEnrichedDocumentContentRow(
     )
 }
 
+private fun isPaperEnrichmentContent(
+    entryKind: String?,
+    existingContent: EntryContentEntity,
+): Boolean =
+    entryKind.equals(EntryKind.PAPER.wireValue, ignoreCase = true) ||
+        existingContent.contentType.equals("paper", ignoreCase = true) ||
+        existingContent.contentType.equals(ContentType.PDF.wireValue, ignoreCase = true)
+
+private fun resolveUpgradedEnrichedText(
+    upgradedPaperHtml: Boolean,
+    nextHtml: String?,
+    existingText: String?,
+): String? {
+    if (!upgradedPaperHtml || nextHtml == null) return existingText
+    val extracted = extractPlainTextFromHtml(nextHtml)
+    return extracted.takeIf { it.isNotEmpty() }?.take(MAX_SQLITE_TEXT_CHARS) ?: existingText
+}
+
 private suspend fun RocheDao.updateEnrichedContentInTx(
     existingContent: EntryContentEntity,
+    entryKind: String?,
     patch: DocumentEnrichmentPatch,
     cleanPatchDuration: String?,
     nextSummary: String?,
 ): Boolean {
+    val patchHtml = patch.contentHtml?.takeIf { it.isNotBlank() }?.take(MAX_SQLITE_HTML_CHARS)
+    val canUpgradePaperStub =
+        patchHtml != null &&
+            isPaperEnrichmentContent(entryKind, existingContent) &&
+            !hasFullPaperReaderHtml(existingContent.contentHtml, nextSummary)
     val nextHtml =
-        existingContent.contentHtml?.takeIf { it.isNotBlank() }
-            ?: patch.contentHtml?.take(MAX_SQLITE_HTML_CHARS)
+        if (canUpgradePaperStub) {
+            patchHtml
+        } else {
+            existingContent.contentHtml?.takeIf { it.isNotBlank() } ?: patchHtml
+        }
+    val upgradedPaperHtml = canUpgradePaperStub && nextHtml != existingContent.contentHtml
+    val nextText =
+        resolveUpgradedEnrichedText(
+            upgradedPaperHtml = upgradedPaperHtml,
+            nextHtml = nextHtml,
+            existingText = existingContent.contentText,
+        )
     val nextDuration =
         existingContent.duration?.takeIf { it.isNotBlank() }
             ?: cleanPatchDuration
             ?: resolveEnrichedDuration(existingContent, nextHtml, nextSummary)
     val changed =
-        nextHtml != existingContent.contentHtml || nextDuration != existingContent.duration
+        nextHtml != existingContent.contentHtml ||
+            nextText != existingContent.contentText ||
+            nextDuration != existingContent.duration
     if (changed) {
-        upsertEntryContent(existingContent.copy(contentHtml = nextHtml, duration = nextDuration))
+        upsertEntryContent(
+            existingContent.copy(
+                contentHtml = nextHtml,
+                contentText = nextText,
+                duration = nextDuration,
+            )
+        )
     }
     return changed
 }

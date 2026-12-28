@@ -161,14 +161,15 @@
       ctrl.videoPlaying ||
       (isAudioLoaded && isPlayingAudio),
   );
-  let showProseTools = $derived(Boolean(data?.content_html) && ctrl.pdfMode !== 'pdf');
+  let showProseTools = $derived(Boolean(data?.content_html?.trim()) && ctrl.pdfMode !== 'pdf');
   let editionParam = $derived(router.route.query.get('edition'));
   let readerHeadingEl = $state<HTMLElement | null>(null);
 
   const reader = createReaderDwell({
     showProseTools: () => showProseTools,
     canAutoTrackScroll: ctrl.canAutoTrackScroll,
-    hasDwellContent: () => Boolean(data && (data.content_html || data.summary_html)),
+    hasDwellContent: () =>
+      Boolean(data && (data.content_html?.trim() || (!meta.isPaper && data.summary_html?.trim()))),
     onAutoFinish: ctrl.triggerScrollAutoFinish,
     onScrollFraction: ctrl.handleScrollFraction,
     onFlushProgress: ctrl.flushProgress,
@@ -341,6 +342,7 @@
   ready={Boolean(data)}
   loadingLabel="Loading reader…"
   errorMsg={ctrl.errorMsg}
+  showProgressBar={ctrl.canAutoTrackScroll()}
   readPct={reader.readPct}
   fontSizeIdx={reader.fontSizeIdx}
   {hasVisibleToc}
@@ -506,6 +508,7 @@
       thumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadThumbnailUrl : null}
       fallbackThumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadFallbackThumbnailUrl : null}
       hasVideoSrc={Boolean(meta.videoSrc)}
+      isPaper={meta.isPaper}
       isVideo={meta.isVideo}
       fetchErrorNotice={meta.fetchErrorNotice}
       itemHref={meta.itemHref}

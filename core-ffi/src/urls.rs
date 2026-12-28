@@ -23,7 +23,7 @@ use roche_core::{
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
-        canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
+        arxiv_html_url, canonical_arxiv_abstract_url, canonicalize_youtube_web_url,
         extract_all_image_urls_from_html, extract_arxiv_id, extract_first_image_url_from_html,
         extract_preview_thumbnail_from_html, extract_youtube_feed_channel_id,
         extract_youtube_playlist_id_lenient, extract_youtube_video_id, is_non_thumbnail_url,
@@ -482,6 +482,12 @@ pub fn external_canonical_arxiv_abstract_url(raw_url: String) -> Option<String> 
 
 #[uniffi::export]
 #[must_use]
+pub fn external_arxiv_html_url(url_or_id: String) -> Option<String> {
+    arxiv_html_url(&url_or_id).map(String::from)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn external_sanitize_youtube_music_token(raw: String) -> String {
     sanitize_youtube_music_token(&raw)
 }
@@ -607,6 +613,24 @@ mod tests {
                 .as_deref(),
             Some("https://arxiv.org/abs/2301.07041")
         );
+    }
+
+    #[test]
+    fn ffi_urls_arxiv_html_url() {
+        assert_eq!(
+            external_arxiv_html_url(s("https://arxiv.org/abs/2612.32252")).as_deref(),
+            Some("https://arxiv.org/html/2612.32252")
+        );
+        assert_eq!(
+            external_arxiv_html_url(s("https://arxiv.org/pdf/2612.32252v1.pdf")).as_deref(),
+            Some("https://arxiv.org/html/2612.32252v1")
+        );
+        assert_eq!(
+            external_arxiv_html_url(s("https://arxiv.org/html/2612.32252v1/")).as_deref(),
+            Some("https://arxiv.org/html/2612.32252v1")
+        );
+        assert_eq!(external_arxiv_html_url(s("https://example.com/abs/2612.32252")), None);
+        assert_eq!(external_arxiv_html_url(s("example.com")), None);
     }
 
     #[test]

@@ -305,7 +305,15 @@ fn extract_same_page_fragment<'a>(
             parsed.host_str().zip(base.host_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
         let same_port = parsed.port_or_known_default() == base.port_or_known_default();
         let same_path = parsed.path().trim_end_matches('/') == base.path().trim_end_matches('/');
-        if !same_scheme || !same_host || !same_port || !same_path || parsed.query() != base.query()
+        let same_arxiv_paper = crate::media_urls::canonical_arxiv_id_from_url(&parsed, true)
+            .zip(crate::media_urls::canonical_arxiv_id_from_url(base, true))
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
+        if !same_arxiv_paper
+            && (!same_scheme
+                || !same_host
+                || !same_port
+                || !same_path
+                || parsed.query() != base.query())
         {
             return None;
         }

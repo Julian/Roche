@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::Serialize;
 use url::Url;
 
@@ -5,19 +7,23 @@ use super::{
     ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
     enrich::{
         HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, classify_snapshot_error_for_entry,
-        enrich_saved_item_in_background,
+        enrich_saved_item_in_background, extract_cached_pdf_reader_html, has_cached_pdf_for_item,
     },
 };
 use crate::{
-    content::{classify_url, document::fetch_arxiv_html5},
+    content::{
+        classify_url, document::fetch_arxiv_html5_snapshot, extract_reflowed_pdf_html,
+        is_valid_pdf_bytes, resolve_pdf_url,
+    },
     db::{
         ArchiveBatchOutcome, ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput,
         Media, Tag,
     },
     domain::{
-        ArchiveBatchOptions, ArchiveBatchScope, ContentType, ItemStatus,
+        ArchiveBatchOptions, ArchiveBatchScope, ContentType, EntryKind, ItemStatus,
         MAX_BATCH_DISMISS_OLDER_THAN_DAYS, ProgressSource, ReadAtPatch,
     },
+    ingest::FeedFetcher,
     util::{
         clock::now_utc,
         media_urls::{extract_arxiv_id, is_valid_arxiv_id, youtube_thumbnail_url},
@@ -71,6 +77,37 @@ impl ItemService<'_> {
     /// `undo_auto_finish` is `true`, reverses a recent un-noted teaser auto-finish so the user can
     /// read and finish the real article). State changes only run after full-article extraction
     /// succeeds.
+    async fn resolve_effective_arxiv_id(
+        &self,
+        detail: &ItemDetail,
+        parsed: Option<&Url>,
+    ) -> Option<String> {
+        if let Some(aid) =
+            parsed.and_then(|u| extract_arxiv_id(u.as_str())).filter(|aid| is_valid_arxiv_id(aid))
+        {
+            return Some(aid);
+        }
+        if matches!(detail.item.content_type, ContentType::Paper | ContentType::Pdf)
+            || detail.item.entry_kind == EntryKind::Paper
+        {
+            return self
+                .service
+                .db
+                .catalog()
+                .get_entry_detail(&detail.item.id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|d| {
+                    d.entry
+                        .identifier("arxiv")
+                        .and_then(extract_arxiv_id)
+                        .filter(|aid| is_valid_arxiv_id(aid))
+                });
+        }
+        None
+    }
+
     pub async fn fetch_full_content_with_options(
         &self,
         id: &str,
@@ -78,6 +115,30 @@ impl ItemService<'_> {
         requeue_non_feed: bool,
     ) -> Result<ItemDetail, AppError> {
         let detail = self.get(id).await?;
+        let parsed = parse_public_url(detail.item.url.as_str()).ok();
+
+        if let Some(aid) = self.resolve_effective_arxiv_id(&detail, parsed.as_ref()).await {
+            let has_local_pdf = has_cached_pdf_for_item(self.service, &detail.item.id).await;
+            let (paper_html, doc_meta) = self
+                .fetch_arxiv_paper_reader_html(&detail.item, parsed.as_ref(), &aid, has_local_pdf)
+                .await?;
+            self.service
+                .db
+                .items()
+                .save_fetched_article_content(&detail.item.id, &paper_html, &doc_meta, None)
+                .await?;
+            self.service
+                .artist_enricher
+                .clear_attempt_key(&format!("pdf-reflow|{}", detail.item.id));
+            self.reset_teaser_progress_after_full_fetch(
+                &detail.item.id,
+                undo_auto_finish,
+                requeue_non_feed,
+            )
+            .await?;
+            return self.get(id).await;
+        }
+
         match detail.item.content_type {
             ContentType::Article | ContentType::Paper => {}
             ContentType::Video | ContentType::Audio | ContentType::Pdf => {
@@ -89,31 +150,6 @@ impl ItemService<'_> {
 
         let parsed = parse_public_url(detail.item.url.as_str())
             .map_err(|e| AppError::ssrf_blocked(format!("Invalid article URL: {e}")))?;
-
-        if let Some(aid) = extract_arxiv_id(parsed.as_str())
-            && is_valid_arxiv_id(&aid)
-        {
-            if let Some(arxiv_html) = fetch_arxiv_html5(&aid, &self.service.fetcher).await
-                && !arxiv_html.trim().is_empty()
-            {
-                let empty_meta = roche_core::document_meta::ExtractedDocumentMetadata::default();
-                self.service
-                    .db
-                    .items()
-                    .save_fetched_article_content(&detail.item.id, &arxiv_html, &empty_meta, None)
-                    .await?;
-                self.reset_teaser_progress_after_full_fetch(
-                    &detail.item.id,
-                    undo_auto_finish,
-                    requeue_non_feed,
-                )
-                .await?;
-                return self.get(id).await;
-            }
-            return Err(AppError::bad_gateway(
-                "Official arXiv HTML is not available for this paper",
-            ));
-        }
 
         if classify_url(&parsed) == ContentType::Pdf {
             return Err(AppError::bad_request(
@@ -164,6 +200,93 @@ impl ItemService<'_> {
         .await?;
 
         self.get(id).await
+    }
+
+    async fn fetch_arxiv_paper_reader_html(
+        &self,
+        item: &Item,
+        parsed_url: Option<&Url>,
+        arxiv_id: &str,
+        has_local_pdf: bool,
+    ) -> Result<(String, roche_core::document_meta::ExtractedDocumentMetadata), AppError> {
+        let empty_meta = roche_core::document_meta::ExtractedDocumentMetadata::default();
+        if self.service.fetcher.is_offline() {
+            if has_local_pdf
+                && let Some(cached_reflow) =
+                    extract_cached_pdf_reader_html(self.service, &item.id, Some(&item.title)).await
+                && !cached_reflow.trim().is_empty()
+            {
+                return Ok((cached_reflow, empty_meta));
+            }
+            return Err(AppError::bad_gateway(
+                "Offline mode is enabled; cannot fetch paper from arXiv",
+            ));
+        }
+
+        if let Some(snap) = fetch_arxiv_html5_snapshot(arxiv_id, &self.service.fetcher).await
+            && !snap.content_html.trim().is_empty()
+        {
+            let doc_meta = roche_core::document_meta::ExtractedDocumentMetadata {
+                title: snap.title,
+                authors: snap.authors,
+                published_at: snap.published_at,
+                release_year: snap.release_year,
+                summary: snap.summary,
+                doi: snap.doi,
+                arxiv_id: Some(arxiv_id.to_owned()),
+                isbn: snap.isbn,
+            };
+            return Ok((snap.content_html, doc_meta));
+        }
+
+        if has_local_pdf {
+            if let Some(cached_reflow) =
+                extract_cached_pdf_reader_html(self.service, &item.id, Some(&item.title)).await
+                && !cached_reflow.trim().is_empty()
+            {
+                return Ok((cached_reflow, empty_meta));
+            }
+            return Err(AppError::bad_gateway(
+                "Official arXiv HTML and PDF reflow are not available for this paper",
+            ));
+        }
+
+        let pdf_url = parsed_url
+            .and_then(resolve_pdf_url)
+            .or_else(|| Url::parse(&format!("https://arxiv.org/pdf/{arxiv_id}.pdf")).ok())
+            .ok_or_else(|| AppError::bad_gateway("Could not resolve arXiv PDF URL"))?;
+        validate_public_url(&pdf_url)
+            .map_err(|e| AppError::ssrf_blocked(format!("Invalid PDF URL: {e}")))?;
+
+        let bytes = {
+            let _permit = self.service.download_semaphore.acquire().await.ok();
+            tokio::time::timeout(Duration::from_secs(12), self.service.fetcher.fetch_pdf(&pdf_url))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+        };
+        if let Some(bytes) = bytes
+            && is_valid_pdf_bytes(&bytes)
+        {
+            let saved_path = self
+                .service
+                .media_store
+                .store_pdf_with_db(&self.service.db, &item.id, &bytes, false)
+                .await
+                .ok()
+                .map(|(_, path)| path);
+            if let Some(reflowed) =
+                extract_reflowed_pdf_html(saved_path.as_deref(), Some(bytes), Some(&item.title))
+                    .await
+                && !reflowed.trim().is_empty()
+            {
+                return Ok((reflowed, empty_meta));
+            }
+        }
+        Err(AppError::bad_gateway(
+            "Official arXiv HTML and PDF reflow are not available for this paper",
+        ))
     }
 
     fn map_article_snapshot_error(err: ArticleSnapshotError) -> AppError {
@@ -1137,6 +1260,130 @@ mod tests {
         assert_eq!(
             in_wtr, 0,
             "requeue_non_feed=false must not push non-feed item into Want to Read"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fetch_full_content_arxiv_pdf_content_type_and_offline_guard() {
+        struct ArxivHtml5Fetcher;
+
+        impl FeedFetcher for ArxivHtml5Fetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                async move {
+                    if s == "https://arxiv.org/html/2612.32252" {
+                        Ok(concat!(
+                            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+                            r#"<article class="ltx_document"><h1>Riemann-8K</h1><section><h2>1 Introduction</h2>"#,
+                            r#"<p>Official arXiv HTML5 paper content with enough prose to verify that ContentType::Pdf entries with an arXiv ID can still upgrade to HTML5 cleanly.</p>"#,
+                            r#"<p>Additional experimental evaluation confirms strong improvements across all benchmarks.</p>"#,
+                            r#"</section></article></body></html>"#,
+                        )
+                        .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected url: {s}"))
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let service = RocheService::new(db.clone(), ArxivHtml5Fetcher, Config::default());
+        let url = Url::parse("https://arxiv.org/abs/2612.32252").expect("url");
+        let item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Riemann-8K",
+                url: &url,
+                author: None,
+                published_at: None,
+                summary: Some("Short abstract."),
+                content_type: ContentType::Pdf,
+            })
+            .await
+            .expect("create pdf-typed arxiv paper");
+        assert_eq!(item.content_type, ContentType::Pdf);
+
+        let updated = service.items().fetch_full_content(&item.id).await.expect("fetch html5");
+        assert!(updated.item.content_html.as_deref().unwrap_or("").contains("1 Introduction"));
+
+        // Offline mode must return an explicit offline error without attempting network requests.
+        let offline_cfg = Config::default();
+        let offline_media = crate::media::MediaStore::new(&offline_cfg.storage.media_dir);
+        let offline_service = RocheService::with_parts(
+            db.clone(),
+            offline_cfg,
+            crate::service::ServiceRuntimeParts {
+                media_store: offline_media,
+                fetcher: crate::ingest::DynFeedFetcher::offline(),
+                video_downloader: crate::service::DynVideoDownloader::offline(),
+                artist_enricher: crate::service::enrich::ArtistEnricher::disabled(),
+                lounge_transport: crate::service::smarttube::DynLoungeTransport::offline(),
+            },
+        );
+        let offline_url = Url::parse("https://arxiv.org/abs/2401.99999").expect("url");
+        let offline_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Offline Paper",
+                url: &offline_url,
+                author: None,
+                published_at: None,
+                summary: Some("Abstract."),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .expect("create offline paper");
+        let err = offline_service.items().fetch_full_content(&offline_item.id).await.unwrap_err();
+        assert!(err.to_string().to_ascii_lowercase().contains("offline"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn test_save_paper_reader_html_upgrades_stub_and_preserves_full_html() {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let stub_url = Url::parse("https://arxiv.org/abs/2402.11111").expect("url");
+        let stub_item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Stub Paper",
+                url: &stub_url,
+                author: None,
+                published_at: None,
+                summary: Some("An abstract of a formal methods paper."),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .expect("create stub");
+        db.items()
+            .save_extracted_content_html_if_empty(
+                &stub_item.id,
+                "<p>An abstract of a formal methods paper.</p>",
+            )
+            .await
+            .expect("seed stub");
+        let full_html = "<h2>1 Introduction</h2><p>Full official HTML5 body with substantial formal proofs and experiments.</p>";
+        assert!(
+            db.items().save_paper_reader_html(&stub_item.id, full_html, true).await.expect("save")
+        );
+        // Once full structured paper HTML exists, a second call must NOT overwrite it.
+        assert!(
+            !db.items()
+                .save_paper_reader_html(&stub_item.id, "<p>Replacement</p>", true)
+                .await
+                .expect("preserve full")
+        );
+        let persisted = db.items().get(&stub_item.id).await.expect("get").expect("exists");
+        assert!(persisted.content_html.as_deref().unwrap_or("").contains("1 Introduction"));
+        let meta = db.items().get_metadata(&stub_item.id).await.expect("meta");
+        assert!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(meta.as_ref()).is_none(),
+            "save_paper_reader_html must not stamp edited_hlc"
         );
     }
 }

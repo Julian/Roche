@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
-import com.grayvines.roche.media.isExtractableArticleUrl
+import com.grayvines.roche.media.isFetchableFullReaderUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
@@ -549,10 +549,16 @@ private fun MutableList<RocheSheetActionSpec>.addDocumentContentActions(
     entry: InboxEntry,
     onDismissAndAction: (MainAction) -> Unit,
 ) {
-    if (isExtractableArticleUrl(entry.url, entry.contentType.wireValue)) {
+    if (isFetchableFullReaderUrl(entry.url, entry.contentType.wireValue)) {
+        val fetchLabel =
+            if (entry.entryKind == EntryKind.PAPER || entry.contentType == ContentType.PDF) {
+                "Fetch Full Paper"
+            } else {
+                "Fetch Full Article"
+            }
         add(
             RocheSheetActionSpec(
-                label = "Fetch Full Article",
+                label = fetchLabel,
                 onClick = { onDismissAndAction(MainAction.FetchFullArticle(entry.id)) },
                 modifier = Modifier.testTag("context_fetch_full_article_btn"),
             )

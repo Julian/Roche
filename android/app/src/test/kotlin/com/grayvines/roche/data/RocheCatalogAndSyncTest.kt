@@ -63,6 +63,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -933,10 +934,11 @@ class RocheCatalogAndSyncTest {
         assertEquals("paper", arxivItem.contentType)
         assertEquals("A. Researcher", arxivItem.author)
         assertEquals("2026-06-10T14:30:00Z", arxivItem.publishedAt)
-        // arXiv feeds format abstracts as HTML-escaped plain-text paragraphs (preserving `$x <
-        // y$`).
-        assertTrue(arxivItem.contentHtml?.contains("Abstract line 1") == true)
-        assertTrue(arxivItem.contentHtml?.contains("fn step()") == true)
+        // arXiv feeds keep abstracts in `summary` (never `contentHtml`) so full paper HTML5 or PDF
+        // reflow populates the reader body without false auto-read on abstract-only previews.
+        assertNull(arxivItem.contentHtml)
+        assertTrue(arxivItem.summary.contains("Abstract line 1"))
+        assertTrue(arxivItem.summary.contains("fn step()"))
         val rssRdfItem =
             LocalFeedPoller.parseFeedXml(
                     xml = rdfXml,

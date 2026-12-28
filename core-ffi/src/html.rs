@@ -2,7 +2,8 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::html::{
-    ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer,
+    ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer, extract_arxiv_html5_snapshot,
+    has_full_paper_reader_html, is_abstract_only_paper_html,
     reader::{
         ParsedArticleDocument, apply_mark_background_hex, estimate_html_reading_minutes,
         parse_html_article_document, parse_optional_base_url, prepare_inline_html_for_compose,
@@ -31,6 +32,28 @@ pub fn html_extract_snapshot(
         parsed.as_ref(),
         ExtractSnapshotOptions { include_body_html, preserve_channel_authors },
     )
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_extract_arxiv_html5_snapshot(
+    raw_html: String,
+    page_url: String,
+) -> Option<ExtractedSnapshot> {
+    let parsed = parse_optional_base_url(Some(&page_url));
+    extract_arxiv_html5_snapshot(&raw_html, parsed.as_ref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_is_abstract_only_paper_html(content_html: String, summary: Option<String>) -> bool {
+    is_abstract_only_paper_html(&content_html, summary.as_deref())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn html_has_full_paper_reader_html(content_html: String, summary: Option<String>) -> bool {
+    has_full_paper_reader_html(&content_html, summary.as_deref())
 }
 
 #[uniffi::export]
@@ -240,5 +263,44 @@ mod tests {
             Some(2)
         );
         assert_eq!(html_estimate_reading_minutes("   ".to_owned()), None);
+
+        let html5_doc = concat!(
+            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+            r#"<article class="ltx_document"><h1>Riemann-8K</h1><section><h2>1 Introduction</h2>"#,
+            r#"<p>We construct a verified Lean proof benchmark from intermediate theorem states and evaluate open-weight mathematical reasoning models across four public benchmarks.</p>"#,
+            r#"<p>Fine-tuned models consistently outperform multi-attempt baselines across every evaluation suite.</p>"#,
+            r#"</section></article></body></html>"#,
+        );
+        let arxiv_snap = html_extract_arxiv_html5_snapshot(
+            html5_doc.to_owned(),
+            "https://arxiv.org/html/2612.32252".to_owned(),
+        )
+        .expect("valid arXiv HTML5 snapshot");
+        assert!(arxiv_snap.content_html.contains("<h2>1 Introduction</h2>"));
+        assert!(
+            html_extract_arxiv_html5_snapshot(
+                "<html><body>HTML is not available for this paper.</body></html>".to_owned(),
+                "https://arxiv.org/html/2612.32252".to_owned(),
+            )
+            .is_none()
+        );
+        let abstract_text = "We construct a verified Lean proof benchmark from intermediate theorem states across four public benchmarks.";
+        assert!(html_is_abstract_only_paper_html(
+            format!("<p>{abstract_text}</p>"),
+            Some(abstract_text.to_owned()),
+        ));
+        assert!(!html_has_full_paper_reader_html(
+            format!("<p>{abstract_text}</p>"),
+            Some(abstract_text.to_owned()),
+        ));
+        assert!(!html_has_full_paper_reader_html("<p>Short teaser.</p>".to_owned(), None));
+        assert!(!html_is_abstract_only_paper_html(
+            arxiv_snap.content_html.clone(),
+            Some(abstract_text.to_owned()),
+        ));
+        assert!(html_has_full_paper_reader_html(
+            arxiv_snap.content_html,
+            Some(abstract_text.to_owned()),
+        ));
     }
 }

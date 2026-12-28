@@ -954,6 +954,10 @@ fn nodes_content_score(nodes: &[DomNode]) -> usize {
 }
 
 fn select_primary_article_container(nodes: Vec<DomNode>) -> Vec<DomNode> {
+    // 0. Prefer LaTeXML arXiv paper root (`ltx_document`) so inner elements never truncate the paper.
+    if let Some(best) = find_best_container(&nodes, is_arxiv_ltx_document) {
+        return best.children;
+    }
     // 1. Prefer explicit article-body containers (e.g. WordPress `.entry-content`, `.wp-block-post-content`).
     if let Some(best) = find_best_container(&nodes, is_explicit_article_body) {
         return best.children;
@@ -1145,9 +1149,24 @@ fn is_boilerplate_class(raw_tok: &str) -> bool {
             | "ltx_page_logo"
             | "ltx_page_header"
             | "ltx_page_footer"
+            | "ltx_page_navbar"
+            | "ltx_toc"
             | "ltx_pagination"
+            | "ltx_watermark"
+            | "watermark"
+            | "package-alerts"
+            | "ar5iv-header"
             | "ar5iv-footer"
+            | "desktop_header"
+            | "mobile_header"
     )
+}
+
+fn is_arxiv_ltx_document(el: &DomElement) -> bool {
+    is_container_tag(&el.tag)
+        && el.attr("class").is_some_and(|cls| {
+            cls.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("ltx_document"))
+        })
 }
 
 fn is_explicit_article_body(el: &DomElement) -> bool {

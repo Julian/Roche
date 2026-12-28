@@ -262,7 +262,7 @@
         aria-busy={ctrl.fetchingFull}
         onclick={() => void ctrl.handleFetchFullArticle()}
       >
-        {ctrl.fetchingFull ? 'Fetching…' : 'Fetch Full Article'}
+        {ctrl.fetchingFull ? 'Fetching…' : meta.isPaper ? 'Fetch Full Paper' : 'Fetch Full Article'}
       </button>
     {/if}
     {#if dearrow?.canToggleOriginal && dearrow.onToggleOriginal}

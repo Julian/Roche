@@ -12,6 +12,7 @@
     thumbnailUrl?: string | null;
     fallbackThumbnailUrl?: string | null;
     hasVideoSrc: boolean;
+    isPaper?: boolean;
     isVideo: boolean;
     fetchErrorNotice: ReaderFetchErrorNotice | null;
     itemHref: string | null;
@@ -31,6 +32,7 @@
     thumbnailUrl = null,
     fallbackThumbnailUrl = null,
     hasVideoSrc,
+    isPaper = false,
     isVideo,
     fetchErrorNotice,
     itemHref,
@@ -66,12 +68,71 @@
   {/if}
 {/snippet}
 
+{#snippet paperFallbackActions()}
+  {#if itemHref}
+    <a
+      class="btn btn-primary"
+      href={itemHref}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      Open Paper ↗<span class="sr-only"> (opens in new tab)</span>
+    </a>
+  {/if}
+  {#if canFetchFullArticle}
+    <button
+      type="button"
+      class="btn btn-ghost"
+      disabled={fetchingFull || triageBusy}
+      aria-busy={fetchingFull}
+      onclick={() => void onRetryFetch()}
+    >
+      {fetchingFull ? 'Fetching…' : 'Fetch Full Paper'}
+    </button>
+  {/if}
+{/snippet}
+
 <div class="reader-pdf-workspace">
-  {#if contentHtml}
+  {#if contentHtml?.trim()}
     <div bind:this={proseEl} class="reader-prose">
       {@html contentHtml}
     </div>
-  {:else if summaryHtml}
+  {:else if isPaper && !pdfMediaId && !hasVideoSrc}
+    {@const hasSummary = Boolean(summaryHtml?.trim())}
+    {@const actionHint =
+      itemHref && canFetchFullArticle
+        ? ' Open the original paper or fetch full text below.'
+        : itemHref
+          ? ' Open the original paper below.'
+          : canFetchFullArticle
+            ? ' Try fetching the full text below.'
+            : ''}
+    <ReaderFallbackCard
+      class="reader-fetch-fallback reader-paper-fallback"
+      ariaLabel={hasSummary ? 'Research paper abstract preview' : 'Research paper preview'}
+      {thumbnailUrl}
+      {fallbackThumbnailUrl}
+      previewHref={itemHref}
+      kicker="Research paper"
+      message={fetchErrorNotice
+        ? fetchErrorNotice.message
+        : hasSummary
+          ? `Official HTML is not available yet — showing abstract.${actionHint}`
+          : `Full paper text is not available locally.${actionHint}`}
+      summaryHtml={hasSummary ? summaryHtml : null}
+      actions={itemHref || canFetchFullArticle ? paperFallbackActions : undefined}
+    />
+  {:else if isPaper && pdfMediaId && summaryHtml?.trim()}
+    <ReaderFallbackCard
+      class="reader-fetch-fallback reader-paper-fallback"
+      ariaLabel="Research paper abstract preview"
+      subtle
+      kicker="Abstract"
+      message="Extracted full text is not available for this PDF — use PDF view to read the full document."
+      {summaryHtml}
+      actions={canFetchFullArticle ? paperFallbackActions : undefined}
+    />
+  {:else if summaryHtml?.trim()}
     <div bind:this={proseEl} class="reader-prose">
       {@html summaryHtml}
     </div>
@@ -140,7 +201,8 @@
     display: none;
   }
 
-  :global(.reader-layout[data-pdf-mode="pdf"]) .reader-prose {
+  :global(.reader-layout[data-pdf-mode="pdf"]) .reader-prose,
+  :global(.reader-layout[data-pdf-mode="pdf"] .reader-paper-fallback) {
     display: none;
   }
 

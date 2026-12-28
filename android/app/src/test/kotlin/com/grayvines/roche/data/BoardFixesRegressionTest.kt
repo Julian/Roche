@@ -56,10 +56,15 @@ class BoardFixesRegressionTest {
         private fun handle(url: String): HttpResponse =
             when (url) {
                 "https://blog.example.com/flaky" -> serveFlaky()
-                "https://arxiv.org/abs/1706.03762" ->
+                "https://arxiv.org/html/1706.03762" ->
                     HttpResponse(
                         200,
-                        "<html><body><article><h1>Attention</h1><p>Abstract HTML text.</p></article></body></html>",
+                        """<!doctype html><html><head><base href="/html/1706.03762v1/"></head><body>""" +
+                            """<article class="ltx_document"><h1>Attention Is All You Need</h1>""" +
+                            "<section><h2>1 Introduction</h2>" +
+                            "<p>The dominant sequence transduction models are based on complex recurrent or convolutional neural networks that include an encoder and a decoder.</p>" +
+                            "<p>We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.</p>" +
+                            "</section></article></body></html>",
                     )
                 else -> HttpResponse(404, "not found")
             }
@@ -134,7 +139,7 @@ class BoardFixesRegressionTest {
         }
 
     @Test
-    fun `BoardReaderService extracts arxiv abstract HTML`() = runTest {
+    fun `BoardReaderService extracts official arxiv HTML5 body instead of abs stub`() = runTest {
         ManagedTestDatabase().use { managed ->
             val dao = managed.database.dao()
             val board = seedSampleBoard(dao)
@@ -152,7 +157,8 @@ class BoardFixesRegressionTest {
                 )!!
             assertFalse(arxiv.extractionFailed)
             assertNull(arxiv.fetchError)
-            assertTrue(arxiv.contentHtml.orEmpty().contains("Abstract HTML text"))
+            assertTrue(arxiv.contentHtml.orEmpty().contains("1 Introduction"))
+            assertTrue(arxiv.contentHtml.orEmpty().contains("Transformer"))
         }
     }
 

@@ -707,6 +707,7 @@ Abstract: We study attention.</description>
         let arxiv_batch = parse_feed_xml(arxiv_xml, Some(&arxiv_url), FeedType::Rss).unwrap();
         assert_eq!(arxiv_batch.items.len(), 1);
         assert_eq!(arxiv_batch.items[0].title, "Fast Attention");
-        assert!(arxiv_batch.items[0].content_html.is_some());
+        assert!(arxiv_batch.items[0].content_html.is_none());
+        assert!(arxiv_batch.items[0].description.contains("We study attention."));
     }
 }

@@ -22,7 +22,8 @@ use url::Url;
 pub use self::document::{
     HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, can_refresh_document_metadata,
     classify_snapshot_error_for_entry, enrich_document_detail_with_fetcher,
-    enrich_saved_item_in_background, extract_paper_reader_html, should_auto_enrich_document,
+    enrich_saved_item_in_background, extract_cached_pdf_reader_html, extract_paper_reader_html,
+    has_cached_pdf_for_item, should_auto_enrich_document,
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,
@@ -467,26 +468,38 @@ impl EnrichService<'_> {
         needy_ids.into_iter().filter(|id| !done_ids.contains(id)).collect()
     }
 
-    /// Lazily extracts reflowed HTML + `MathML` for a paper with a cached local PDF (preferring
-    /// official arXiv HTML5 when an arXiv ID is present), persisting it if `entry_content` has no
-    /// body HTML yet.
+    /// Lazily resolves reader HTML + `MathML` for a paper (trying official arXiv HTML5 first when
+    /// an arXiv ID is present — even without a local PDF — and falling back to local cached PDF
+    /// reflow), persisting it when `entry_content` is empty or (if `upgrade_abstract_only` is
+    /// `true`) holds only a legacy abstract stub.
     ///
     /// Bounded by the enricher concurrency semaphore and a per-entry cooldown cache (including
-    /// negative/empty results for image-only scanned PDFs) so repeated opens cannot stampede.
+    /// negative/empty results) so repeated opens cannot stampede.
     pub async fn ensure_paper_reader_html(
         &self,
         entry_id: &str,
         arxiv_id: Option<&str>,
         strip_title: Option<&str>,
+        upgrade_abstract_only: bool,
     ) -> Option<String> {
+        let is_offline = self.service.fetcher.is_offline();
+        if is_offline && !has_cached_pdf_for_item(self.service, entry_id).await {
+            return None;
+        }
         let enricher = &self.service.artist_enricher;
         let attempt_key = format!("pdf-reflow|{entry_id}");
         let _permit =
             enricher.try_reserve_slot(attempt_key, Instant::now(), LAZY_PDF_REFLOW_COOLDOWN)?;
-        let client_opt = enricher.active_doc_http_client();
+        let active_fetcher = (!is_offline).then_some(&self.service.fetcher);
         let extracted = tokio::time::timeout(
             Duration::from_secs(15),
-            extract_paper_reader_html(self.service, entry_id, arxiv_id, strip_title, client_opt),
+            extract_paper_reader_html(
+                self.service,
+                entry_id,
+                arxiv_id,
+                strip_title,
+                active_fetcher,
+            ),
         )
         .await
         .ok()
@@ -495,7 +508,7 @@ impl EnrichService<'_> {
             .service
             .db
             .items()
-            .save_extracted_content_html_if_empty(entry_id, &extracted)
+            .save_paper_reader_html(entry_id, &extracted, upgrade_abstract_only)
             .await;
         Some(extracted)
     }

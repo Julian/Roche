@@ -15,7 +15,7 @@ use roche_core::{
         parse_crossref_work_json, parse_datacite_doi_json, select_verified_crossref_match,
         strip_references_section,
     },
-    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
+    html::{ExtractedSnapshot, HtmlSanitizer, MAX_SUMMARY_CHARS, extract_arxiv_html5_snapshot},
 };
 use url::Url;
 
@@ -24,7 +24,7 @@ use crate::{
     domain::FeedType,
     feeds::parse_feed_xml,
     util::{
-        media_urls::{extract_arxiv_id, is_valid_arxiv_id, strip_arxiv_version},
+        media_urls::{arxiv_html_url, extract_arxiv_id, is_valid_arxiv_id, strip_arxiv_version},
         url_guard::validate_public_url,
     },
 };
@@ -333,32 +333,26 @@ pub async fn lookup_external_document_metadata<F: TextFetcher>(
 }
 
 /// Layer 1 of paper reflow: fetches official arXiv HTML5+`MathML` (`https://arxiv.org/html/<id>`)
-/// when available and sanitizes it into clean presentation `MathML` + semantic prose.
-pub async fn fetch_arxiv_html5<F: TextFetcher>(arxiv_id: &str, fetcher: &F) -> Option<String> {
-    let trimmed = arxiv_id.trim();
-    if !is_valid_arxiv_id(trimmed) {
-        return None;
-    }
-    let html_url = Url::parse(&format!("https://arxiv.org/html/{trimmed}")).ok()?;
+/// when available and sanitizes it into clean presentation `MathML` + semantic prose alongside
+/// fallback bibliographic metadata.
+pub async fn fetch_arxiv_html5_snapshot<F: TextFetcher>(
+    arxiv_id: &str,
+    fetcher: &F,
+) -> Option<ExtractedSnapshot> {
+    let html_url = arxiv_html_url(arxiv_id)?;
     validate_public_url(&html_url).ok()?;
     let raw_html = fetcher.fetch_text(&html_url, MAX_ARXIV_HTML_BYTES).await?;
-    let head_end = raw_html.floor_char_boundary(4096);
-    let lower_head = raw_html[..head_end].to_ascii_lowercase();
-    if lower_head.contains("html is not available")
-        || lower_head.contains("no html for")
-        || !raw_html.contains("ltx_document")
-    {
-        return None;
-    }
     let base = html_url.clone();
-    let snap = tokio::task::spawn_blocking(move || {
-        HtmlSanitizer::extract_snapshot_with_base(&raw_html, Some(&base))
-    })
-    .await
-    .ok()?;
-    let clean = snap.content_html;
-    let plain_len = HtmlSanitizer::plain_text_excerpt_from_clean(&clean, 400).len();
-    (plain_len >= 200).then_some(clean)
+    tokio::task::spawn_blocking(move || extract_arxiv_html5_snapshot(&raw_html, Some(&base)))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Layer 1 of paper reflow: fetches official arXiv HTML5+`MathML` (`https://arxiv.org/html/<id>`)
+/// when available and returns sanitized semantic prose + presentation `MathML`.
+pub async fn fetch_arxiv_html5<F: TextFetcher>(arxiv_id: &str, fetcher: &F) -> Option<String> {
+    fetch_arxiv_html5_snapshot(arxiv_id, fetcher).await.map(|snap| snap.content_html)
 }
 
 /// Layered reflow resolution for academic papers:

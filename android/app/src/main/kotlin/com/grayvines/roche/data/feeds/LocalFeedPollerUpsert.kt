@@ -119,6 +119,7 @@ internal data class PolledUpsertResult(
     val newCount: Int,
     val insertedVideoItems: List<InboxItemRow>,
     val insertedArticleItems: List<InboxItemRow> = emptyList(),
+    val insertedPaperItems: List<InboxItemRow> = emptyList(),
     val mutated: Boolean = false,
     val fetchFullContent: Boolean = false,
     val effectiveFeed: FeedRow? = null,
@@ -141,6 +142,7 @@ private class PolledUpsertBatch(
     val toUpsert: MutableList<InboxItemRow> = ArrayList(),
     val insertedVideoItems: MutableList<InboxItemRow> = ArrayList(),
     val insertedArticleItems: MutableList<InboxItemRow> = ArrayList(),
+    val insertedPaperItems: MutableList<InboxItemRow> = ArrayList(),
     val insertedPodcastItems: MutableList<InboxItemRow> = ArrayList(),
     val extraLinks: MutableList<PolledFeedExtraLink> = ArrayList(),
     val guidIdentifiers: MutableList<EntryIdentifierEntity> = ArrayList(),
@@ -185,6 +187,7 @@ internal suspend fun upsertPolledFeedBatch(
         newCount = newCount,
         insertedVideoItems = batch.insertedVideoItems,
         insertedArticleItems = batch.insertedArticleItems,
+        insertedPaperItems = batch.insertedPaperItems,
         mutated = mutated,
         fetchFullContent = feed.fetchFullContent && feed.feedType.equals("rss", ignoreCase = true),
         effectiveFeed = feed,
@@ -556,17 +559,33 @@ private suspend fun insertNewPolledItem(
             EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, created.id)
         )
     }
-    if (created.duration.isNullOrBlank() && extractYoutubeVideoId(created.url) != null) {
-        batch.insertedVideoItems.add(created)
-    }
-    if (!dismissedOnBoard && created.contentType.equals("article", ignoreCase = true)) {
-        batch.insertedArticleItems.add(created)
-    }
+    recordInsertedEnrichmentCandidates(batch, created, dismissedOnBoard)
     if (!dismissedOnBoard && isPlayableNewPodcastRow(feed, created)) {
         batch.insertedPodcastItems.add(created)
     }
     recordBatchLookupEntry(batch, keys, created, omitUrlIdentity)
     return !dismissedOnBoard
+}
+
+private fun recordInsertedEnrichmentCandidates(
+    batch: PolledUpsertBatch,
+    row: InboxItemRow,
+    dismissed: Boolean,
+) {
+    if (row.duration.isNullOrBlank() && extractYoutubeVideoId(row.url) != null) {
+        batch.insertedVideoItems.add(row)
+    }
+    if (!dismissed && row.contentType.equals("article", ignoreCase = true)) {
+        batch.insertedArticleItems.add(row)
+    }
+    val isNonMediaPaperCandidate =
+        row.audioUrl.isNullOrBlank() &&
+            row.videoUrl.isNullOrBlank() &&
+            !row.contentType.equals("audio", ignoreCase = true) &&
+            !row.contentType.equals("video", ignoreCase = true)
+    if (!dismissed && isNonMediaPaperCandidate && extractArxivIdentifier(row.url) != null) {
+        batch.insertedPaperItems.add(row)
+    }
 }
 
 private suspend fun resolveNewPolledEntryId(
@@ -694,12 +713,7 @@ private suspend fun adoptCatalogOnlyEntry(
             EntryIdentifierEntity(SCHEME_FEED_GUID, keys.guidValue, existingEntry.id)
         )
     }
-    if (adopted.duration.isNullOrBlank() && extractYoutubeVideoId(adopted.url) != null) {
-        batch.insertedVideoItems.add(adopted)
-    }
-    if (!shouldBeDismissed && adopted.contentType.equals("article", ignoreCase = true)) {
-        batch.insertedArticleItems.add(adopted)
-    }
+    recordInsertedEnrichmentCandidates(batch, adopted, shouldBeDismissed)
     val isGuidIdentifiedPodcast =
         feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) && keys.guidValue != null
     val includeExtraUrl = !keys.hasSharedUrl && !isGuidIdentifiedPodcast

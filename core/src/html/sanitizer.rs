@@ -210,6 +210,8 @@ struct HtmlMetaAccumulator {
     citation_abstract: Option<String>,
     meta_desc: Option<String>,
     raw_meta_images: Vec<String>,
+    saw_base_href: bool,
+    base_href: Option<Url>,
     canonical_link: Option<Url>,
     og_url: Option<Url>,
     citation_date: Option<ParsedPublicationDate>,
@@ -452,11 +454,21 @@ impl HtmlSanitizer {
         }
 
         let doc = dom::parse_html_document(raw_html);
+        Self::extract_snapshot_from_parsed_dom(raw_html, doc, base_url, options)
+    }
+
+    fn extract_snapshot_from_parsed_dom(
+        raw_html: &str,
+        doc: ParsedHtmlDocument,
+        base_url: Option<&Url>,
+        options: ExtractSnapshotOptions,
+    ) -> ExtractedSnapshot {
         let mut acc = Self::collect_title_and_meta(&doc, base_url);
         let mut jsonld = Self::extract_jsonld_metadata_from_dom(&doc);
 
+        let base_href = acc.base_href.take();
         let canonical_url = acc.canonical_link.take().or_else(|| acc.og_url.take());
-        let effective_base = base_url.or(canonical_url.as_ref());
+        let effective_base = base_href.as_ref().or(base_url).or(canonical_url.as_ref());
 
         let title = acc
             .citation_title
@@ -615,13 +627,14 @@ impl HtmlSanitizer {
         base_url: Option<&Url>,
     ) -> HtmlMetaAccumulator {
         let mut acc = HtmlMetaAccumulator::default();
-        Self::walk_meta_nodes(&doc.nodes, false, base_url, &mut acc);
+        Self::walk_meta_nodes(&doc.nodes, false, false, base_url, &mut acc);
         acc
     }
 
     fn walk_meta_nodes(
         nodes: &[DomNode],
         inside_author: bool,
+        in_head: bool,
         base_url: Option<&Url>,
         acc: &mut HtmlMetaAccumulator,
     ) {
@@ -636,11 +649,28 @@ impl HtmlSanitizer {
                 || el.attr("itemprop").is_some_and(|v| {
                     v.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("author"))
                 });
+            let child_in_head =
+                (in_head && !matches!(el.tag.as_str(), "body" | "object")) || el.tag == "head";
             match el.tag.as_str() {
                 "title" if acc.title.is_none() => {
                     let clean = normalize_title_text(&el.plain_text());
                     if !clean.is_empty() {
                         acc.title = Some(clean);
+                    }
+                }
+                "base" if in_head && !acc.saw_base_href => {
+                    if let Some(raw_href) = el.attr("href") {
+                        acc.saw_base_href = true;
+                        let trimmed_href = raw_href.trim();
+                        if !trimmed_href.is_empty()
+                            && trimmed_href.len() <= crate::url_guard::MAX_SYNC_URL_LEN
+                            && base_url.is_none_or(|b| validate_public_url(b).is_ok())
+                            && let Some(resolved) = resolve_public_url(trimmed_href, base_url)
+                            && resolved.as_str().len() <= crate::url_guard::MAX_SYNC_URL_LEN
+                            && base_url.is_none_or(|b| b.origin() == resolved.origin())
+                        {
+                            acc.base_href = Some(resolved);
+                        }
                     }
                 }
                 "meta" => Self::inspect_meta_element(el, inside_author, base_url, acc),
@@ -655,7 +685,13 @@ impl HtmlSanitizer {
                 _ => {}
             }
             if !el.children.is_empty() {
-                Self::walk_meta_nodes(&el.children, child_inside_author, base_url, acc);
+                Self::walk_meta_nodes(
+                    &el.children,
+                    child_inside_author,
+                    child_in_head,
+                    base_url,
+                    acc,
+                );
             }
         }
     }
@@ -1188,6 +1224,461 @@ fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+const MIN_ARXIV_HTML5_PLAIN_CHARS: usize = 200;
+const MAX_ABSTRACT_ONLY_PAPER_PLAIN_CHARS: usize = 2_400;
+const MIN_TRUNCATED_SUMMARY_PREFIX_CHARS: usize = 40;
+const MIN_FULL_PAPER_UNSTRUCTURED_CHARS: usize = 400;
+const PAPER_STRUCTURAL_BODY_TAGS: [&str; 7] = ["figure", "img", "table", "pre", "ol", "ul", "dl"];
+const PAPER_HEADING_TAGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+
+/// Classification of `entry_content.content_html` stored on a `Paper` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaperHtmlClassification {
+    Empty,
+    AbstractOnly,
+    ShortTeaser { plain_chars: usize },
+    FullBody,
+}
+
+fn dom_has_ltx_document(nodes: &[DomNode]) -> bool {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
+        };
+        if META_CLEAN_CONTENT_TAGS.contains(&el.tag.as_str()) {
+            continue;
+        }
+        if matches!(el.tag.as_str(), "article" | "div" | "section")
+            && el.attr("class").is_some_and(|cls| {
+                cls.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("ltx_document"))
+            })
+        {
+            return true;
+        }
+        if dom_has_ltx_document(&el.children) {
+            return true;
+        }
+    }
+    false
+}
+
+fn count_sanitized_html_plain_chars_capped(clean_html: &str, cap: usize) -> usize {
+    let mut count = 0usize;
+    let mut in_tag = false;
+    let mut attr_quote: Option<char> = None;
+    let mut prev_ws = true;
+    for ch in clean_html.chars() {
+        if count >= cap {
+            break;
+        }
+        if in_tag {
+            match attr_quote {
+                Some(q) if ch == q => attr_quote = None,
+                None if ch == '"' || ch == '\'' => attr_quote = Some(ch),
+                None if ch == '>' => {
+                    in_tag = false;
+                    prev_ws = true;
+                }
+                Some(_) | None => {}
+            }
+            continue;
+        }
+        match ch {
+            '<' => {
+                in_tag = true;
+                attr_quote = None;
+            }
+            c if c.is_whitespace() => {
+                if !prev_ws {
+                    count += 1;
+                    prev_ws = true;
+                }
+            }
+            _ => {
+                count += 1;
+                prev_ws = false;
+            }
+        }
+    }
+    count
+}
+
+/// Returns `true` when `raw_html` appears to be an official arXiv `LaTeXML` HTML5 document rather
+/// than arXiv's "HTML is not available" notice or abstract landing page.
+#[must_use]
+pub fn is_arxiv_html5_document(raw_html: &str) -> bool {
+    if !raw_html.contains("ltx_document") {
+        return false;
+    }
+    let doc = dom::parse_html_document(raw_html);
+    dom_has_ltx_document(&doc.nodes)
+}
+
+/// Extracts and sanitizes an official arXiv HTML5+`MathML` document into an [`ExtractedSnapshot`]
+/// when `raw_html` is a valid `LaTeXML` paper with substantial readable body text.
+#[must_use]
+pub fn extract_arxiv_html5_snapshot(
+    raw_html: &str,
+    base_url: Option<&Url>,
+) -> Option<ExtractedSnapshot> {
+    if !raw_html.contains("ltx_document") {
+        return None;
+    }
+    let doc = dom::parse_html_document(raw_html);
+    if !dom_has_ltx_document(&doc.nodes) {
+        return None;
+    }
+    let snap = HtmlSanitizer::extract_snapshot_from_parsed_dom(
+        raw_html,
+        doc,
+        base_url,
+        ExtractSnapshotOptions::default(),
+    );
+    let plain_chars =
+        count_sanitized_html_plain_chars_capped(&snap.content_html, MIN_ARXIV_HTML5_PLAIN_CHARS);
+    (plain_chars >= MIN_ARXIV_HTML5_PLAIN_CHARS).then_some(snap)
+}
+
+#[derive(Default)]
+struct PaperDomAnalysis {
+    has_body_structure: bool,
+    has_abstract_heading: bool,
+    heading_count: usize,
+    paragraph_count: usize,
+    plain_text: String,
+}
+
+fn walk_paper_html_analysis(nodes: &[DomNode], acc: &mut PaperDomAnalysis) {
+    for node in nodes {
+        match node {
+            DomNode::Text(t) => {
+                if !t.is_empty() {
+                    acc.plain_text.push_str(t);
+                }
+            }
+            DomNode::TrustedRawHtml(_) => {}
+            DomNode::Element(el) => {
+                let tag = el.tag.as_str();
+                if PLAIN_TEXT_SKIP_TAGS.contains(&tag) {
+                    continue;
+                }
+                if PAPER_STRUCTURAL_BODY_TAGS.contains(&tag) {
+                    acc.has_body_structure = true;
+                }
+                if PAPER_HEADING_TAGS.contains(&tag) {
+                    acc.heading_count += 1;
+                    let heading_plain = collapse_whitespace(&el.plain_text());
+                    let clean_heading =
+                        heading_plain.trim().trim_end_matches([':', '.', '—', '–', '-']).trim();
+                    if clean_heading.eq_ignore_ascii_case("abstract") {
+                        acc.has_abstract_heading = true;
+                    }
+                    if acc.heading_count >= 2 || !clean_heading.eq_ignore_ascii_case("abstract") {
+                        acc.has_body_structure = true;
+                    }
+                }
+                let is_block = matches!(
+                    tag,
+                    "p" | "div"
+                        | "section"
+                        | "article"
+                        | "blockquote"
+                        | "br"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "li"
+                );
+                let len_before = acc.plain_text.len();
+                let paras_before = acc.paragraph_count;
+                if is_block && !acc.plain_text.is_empty() && !acc.plain_text.ends_with(' ') {
+                    acc.plain_text.push(' ');
+                }
+                walk_paper_html_analysis(&el.children, acc);
+                let has_new_text = acc.plain_text[len_before..].chars().any(|c| !c.is_whitespace());
+                if has_new_text
+                    && (tag == "p" || (tag == "blockquote" && acc.paragraph_count == paras_before))
+                {
+                    acc.paragraph_count += 1;
+                }
+                if is_block && !acc.plain_text.ends_with(' ') {
+                    acc.plain_text.push(' ');
+                }
+            }
+        }
+    }
+}
+
+fn strip_optional_arxiv_announce_header(trimmed: &str) -> (&str, bool) {
+    let Some(after_arxiv) = strip_prefix_ignore_ascii_case(trimmed, "arxiv:") else {
+        return (trimmed, false);
+    };
+    let rest = after_arxiv.trim_start();
+    let Some(ws_idx) = rest.find(char::is_whitespace) else {
+        return (trimmed, false);
+    };
+    let after_id = rest[ws_idx..].trim_start();
+    let Some(after_announce) = strip_prefix_ignore_ascii_case(after_id, "announce type:") else {
+        return (trimmed, false);
+    };
+    let after_label = after_announce.trim_start();
+    let Some(type_end) = after_label.find(char::is_whitespace) else {
+        return ("", true);
+    };
+    (after_label[type_end..].trim_start(), true)
+}
+
+#[derive(Clone, Copy)]
+struct StrippedAbstractText<'a> {
+    text: &'a str,
+    had_announce: bool,
+    had_punctuated_abstract: bool,
+    had_any_abstract_word: bool,
+}
+
+impl<'a> StrippedAbstractText<'a> {
+    const fn text_or_full(self, full: &'a str) -> &'a str {
+        if self.had_announce || self.had_punctuated_abstract || !self.had_any_abstract_word {
+            self.text
+        } else {
+            full
+        }
+    }
+}
+
+fn strip_optional_abstract_prefix(text: &str) -> StrippedAbstractText<'_> {
+    let trimmed = text.trim();
+    let (after_announce, had_announce) = strip_optional_arxiv_announce_header(trimmed);
+    if let Some(rest) = strip_prefix_ignore_ascii_case(after_announce, "abstract") {
+        let rest_trimmed = rest.trim_start();
+        if let Some(after_sep) = rest_trimmed
+            .strip_prefix(':')
+            .or_else(|| rest_trimmed.strip_prefix('.'))
+            .or_else(|| rest_trimmed.strip_prefix('—'))
+            .or_else(|| rest_trimmed.strip_prefix('–'))
+            .or_else(|| rest_trimmed.strip_prefix('-'))
+        {
+            return StrippedAbstractText {
+                text: after_sep.trim_start(),
+                had_announce,
+                had_punctuated_abstract: true,
+                had_any_abstract_word: true,
+            };
+        }
+        if rest.starts_with(char::is_whitespace) {
+            return StrippedAbstractText {
+                text: rest.trim_start(),
+                had_announce,
+                had_punctuated_abstract: false,
+                had_any_abstract_word: true,
+            };
+        }
+    }
+    StrippedAbstractText {
+        text: after_announce,
+        had_announce,
+        had_punctuated_abstract: false,
+        had_any_abstract_word: false,
+    }
+}
+
+fn looks_like_multi_section_plain_paper(plain: &str) -> bool {
+    let lower = plain.to_ascii_lowercase();
+    let has_intro = lower.contains("1. introduction") || lower.contains("1 introduction");
+    let has_later = lower.contains("2. ")
+        || lower.contains("2 related work")
+        || lower.contains("2 background")
+        || lower.contains("2 method")
+        || lower.contains("conclusion")
+        || lower.contains("references");
+    has_intro && has_later
+}
+
+/// Classifies `content_html` stored on a `Paper` entry in a single DOM pass.
+#[must_use]
+pub fn classify_paper_reader_html(
+    content_html: &str,
+    summary: Option<&str>,
+) -> PaperHtmlClassification {
+    if content_html.trim().is_empty() {
+        return PaperHtmlClassification::Empty;
+    }
+    let nodes = dom::parse_html_fragment(content_html);
+    let mut analysis = PaperDomAnalysis::default();
+    walk_paper_html_analysis(&nodes, &mut analysis);
+    if analysis.has_body_structure {
+        return PaperHtmlClassification::FullBody;
+    }
+    let collapsed_plain = collapse_whitespace(&analysis.plain_text);
+    let stripped = strip_optional_abstract_prefix(&collapsed_plain);
+    let has_explicit_abstract_label =
+        stripped.had_punctuated_abstract || analysis.has_abstract_heading;
+    let plain = if has_explicit_abstract_label {
+        stripped.text
+    } else {
+        stripped.text_or_full(&collapsed_plain)
+    };
+    let plain_chars = plain.chars().count();
+    if plain_chars == 0 {
+        return if stripped.had_announce || has_explicit_abstract_label {
+            PaperHtmlClassification::AbstractOnly
+        } else {
+            PaperHtmlClassification::Empty
+        };
+    }
+    if plain_chars <= MAX_ABSTRACT_ONLY_PAPER_PLAIN_CHARS {
+        if stripped.had_announce
+            || (has_explicit_abstract_label
+                && analysis.paragraph_count <= 2
+                && !looks_like_multi_section_plain_paper(plain))
+        {
+            return PaperHtmlClassification::AbstractOnly;
+        }
+        if let Some(raw_summary) = summary {
+            let collapsed_summary = collapse_whitespace(raw_summary);
+            let sum_stripped = strip_optional_abstract_prefix(&collapsed_summary);
+            let candidate_pairs = [
+                (stripped.text, sum_stripped.text),
+                (collapsed_plain.as_str(), collapsed_summary.as_str()),
+            ];
+            for (p, s) in candidate_pairs {
+                if !s.is_empty()
+                    && !p.is_empty()
+                    && matches_abstract_summary(p, p.chars().count(), s, analysis.paragraph_count)
+                {
+                    return PaperHtmlClassification::AbstractOnly;
+                }
+            }
+        }
+    }
+    if plain_chars >= MIN_FULL_PAPER_UNSTRUCTURED_CHARS {
+        PaperHtmlClassification::FullBody
+    } else {
+        PaperHtmlClassification::ShortTeaser { plain_chars }
+    }
+}
+
+fn matches_abstract_summary(
+    plain: &str,
+    plain_chars: usize,
+    sum: &str,
+    paragraph_count: usize,
+) -> bool {
+    if plain == sum {
+        return true;
+    }
+    let sum_is_truncated = sum.ends_with('…') || sum.ends_with("...");
+    if sum_is_truncated {
+        let sum_prefix = sum.trim_end_matches('…').trim_end_matches("...").trim_end();
+        if sum_prefix.chars().count() >= MIN_TRUNCATED_SUMMARY_PREFIX_CHARS
+            && plain.starts_with(sum_prefix)
+            && paragraph_count <= 3
+            && !looks_like_multi_section_plain_paper(plain)
+        {
+            return true;
+        }
+    } else {
+        let sum_chars = sum.chars().count();
+        if sum.starts_with(plain)
+            || (plain.starts_with(sum) && plain_chars <= sum_chars.saturating_add(16))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Conservatively detects whether `content_html` stored on a `Paper` entry is merely a legacy
+/// plain-paragraph abstract stub rather than full paper HTML (arXiv HTML5 or PDF reflow).
+#[must_use]
+pub fn is_abstract_only_paper_html(content_html: &str, summary: Option<&str>) -> bool {
+    matches!(
+        classify_paper_reader_html(content_html, summary),
+        PaperHtmlClassification::Empty | PaperHtmlClassification::AbstractOnly
+    )
+}
+
+/// Returns `true` when `content_html` on a `Paper` entry already holds full paper body HTML.
+///
+/// Rejects empty bodies, legacy abstract-only stubs, and short plain-paragraph RSS teasers.
+#[must_use]
+pub fn has_full_paper_reader_html(content_html: &str, summary: Option<&str>) -> bool {
+    matches!(classify_paper_reader_html(content_html, summary), PaperHtmlClassification::FullBody)
+}
+
+fn collect_paragraph_blocks(nodes: &[DomNode], cur: &mut String, out: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            DomNode::Text(t) => cur.push_str(t),
+            DomNode::TrustedRawHtml(_) => {}
+            DomNode::Element(el) => {
+                let tag = el.tag.as_str();
+                if PLAIN_TEXT_SKIP_TAGS.contains(&tag) {
+                    continue;
+                }
+                if tag == "br" {
+                    let trimmed = collapse_whitespace(cur);
+                    if !trimmed.is_empty() {
+                        out.push(trimmed);
+                    }
+                    cur.clear();
+                    continue;
+                }
+                let is_para = matches!(
+                    tag,
+                    "p" | "blockquote"
+                        | "div"
+                        | "section"
+                        | "article"
+                        | "li"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                );
+                if is_para {
+                    let trimmed = collapse_whitespace(cur);
+                    if !trimmed.is_empty() {
+                        out.push(trimmed);
+                    }
+                    cur.clear();
+                    collect_paragraph_blocks(&el.children, cur, out);
+                    let trimmed_after = collapse_whitespace(cur);
+                    if !trimmed_after.is_empty() {
+                        out.push(trimmed_after);
+                    }
+                    cur.clear();
+                } else {
+                    collect_paragraph_blocks(&el.children, cur, out);
+                }
+            }
+        }
+    }
+}
+
+/// Extracts paragraph-separated plain text from an HTML fragment (preserving paragraph boundaries
+/// and inline LaTeX `$...$` delimiters without double-decoding entities).
+#[must_use]
+pub fn extract_paragraphs_plain_text(html: &str) -> String {
+    if html.trim().is_empty() {
+        return String::new();
+    }
+    let nodes = dom::parse_html_fragment(html);
+    let mut cur = String::new();
+    let mut paragraphs = Vec::new();
+    collect_paragraph_blocks(&nodes, &mut cur, &mut paragraphs);
+    let tail = collapse_whitespace(&cur);
+    if !tail.is_empty() {
+        paragraphs.push(tail);
+    }
+    paragraphs.join("\n\n")
 }
 
 #[cfg(test)]
@@ -2347,5 +2838,171 @@ mod tests {
             None
         );
         assert_eq!(extract_preview_thumbnail_from_html("   ", Some(&base)), None);
+    }
+
+    #[test]
+    fn test_extract_arxiv_html5_snapshot_and_abstract_only_detection() {
+        let unavailable = "<html><head><title>No HTML for 2401.00001</title></head><body>HTML is not available for this paper.</body></html>";
+        assert!(!is_arxiv_html5_document(unavailable));
+        assert!(extract_arxiv_html5_snapshot(unavailable, None).is_none());
+
+        let base = Url::parse("https://arxiv.org/html/2612.32252").unwrap();
+        let valid_html5 = concat!(
+            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"><title>Riemann-8K</title></head><body>"#,
+            r#"<article class="ltx_document"><h1>Riemann-8K</h1>"#,
+            r#"<section><h2>1 Introduction</h2>"#,
+            r#"<p>We introduce Riemann-8K, a formal reasoning benchmark derived from a large Lean library with thousands of verified intermediate goals and tactics for training mathematical theorem provers.</p>"#,
+            r#"<p>Evaluation across four public benchmarks shows substantial improvements in pass@1 and pass@4 accuracy for open-weight models trained on verified demonstrations.</p>"#,
+            r#"<figure><img src="fig/overview.png" alt="Overview"></figure>"#,
+            r#"</section></article></body></html>"#,
+        );
+        assert!(is_arxiv_html5_document(valid_html5));
+        let snap = extract_arxiv_html5_snapshot(valid_html5, Some(&base)).unwrap();
+        assert!(snap.content_html.contains("<h2>1 Introduction</h2>"));
+        assert!(snap.content_html.contains("https://arxiv.org/html/2612.32252v1/fig/overview.png"));
+        assert!(!is_abstract_only_paper_html(&snap.content_html, snap.summary.as_deref()));
+
+        // Legacy abstract-only <p> stored in entry_content matches both exact and 320-char truncated summary.
+        let abstract_text = "In November 2026, a formal proof library spanning more than 17 million lines of Lean was released. Replaying a proof up to a chosen step recovers both the goal and the facts available to prove it. We use this context to turn intermediate theorems into training problems and verify candidate solutions in Lean against the original statement across four benchmarks.";
+        let abstract_html = format!("<p>{abstract_text}</p>");
+        let truncated_summary =
+            HtmlSanitizer::plain_text_truncate(abstract_text, MAX_SUMMARY_CHARS);
+        assert!(is_abstract_only_paper_html(&abstract_html, Some(abstract_text)));
+        assert!(is_abstract_only_paper_html(&abstract_html, Some(&truncated_summary)));
+        assert!(is_abstract_only_paper_html(
+            &format!("<blockquote><p>Abstract: {abstract_text}</p></blockquote>"),
+            Some(&truncated_summary)
+        ));
+
+        // Non-abstract reflowed body or structured HTML must never be misclassified as abstract-only.
+        assert!(!is_abstract_only_paper_html("<p>Reflowed PDF body</p>", Some("Abstract")));
+        assert!(!is_abstract_only_paper_html(
+            &format!("<h2>Introduction</h2><p>{abstract_text}</p>"),
+            Some(&truncated_summary)
+        ));
+    }
+
+    #[test]
+    fn test_paper_html_classification_utf8_rss_math_and_false_positive_guards() {
+        // Multi-byte UTF-8 straddling byte offset 8 must never panic.
+        assert!(!is_abstract_only_paper_html("<p>日本語の論文です</p>", None));
+        assert!(is_abstract_only_paper_html(
+            "<p>“ABC” is a theorem about manifolds.</p>",
+            Some("“ABC” is a theorem about manifolds."),
+        ));
+        assert!(is_abstract_only_paper_html(
+            "<p>Über — die Mannigfaltigkeiten</p>",
+            Some("Über — die Mannigfaltigkeiten"),
+        ));
+
+        // Legacy arXiv RSS 2.0 announce header & punctuation variants (even with summary=None).
+        let abs = "We prove convergence bounds for adaptive optimizers under heavy-tailed noise across convex and non-convex objectives.";
+        assert!(is_abstract_only_paper_html(
+            &format!("<p>arXiv:2604.01234v1 Announce Type: new Abstract: {abs}</p>"),
+            None,
+        ));
+        assert!(is_abstract_only_paper_html(
+            &format!("<p>arXiv:2604.01234v1 Announce Type: replace Abstract: {abs}</p>"),
+            Some(abs),
+        ));
+        assert!(is_abstract_only_paper_html(
+            &format!("<p><strong>Abstract.</strong> {abs}</p>"),
+            None
+        ));
+        assert!(is_abstract_only_paper_html(&format!("<p>Abstract — {abs}</p>"), None));
+
+        // Math-bearing abstracts and Abstract-only headings must still be detected as abstract-only.
+        assert!(is_abstract_only_paper_html(
+            "<section><h2>Abstract</h2><p>We prove <math><mi>P</mi><mo>=</mo><mi>N</mi><mi>P</mi></math> for small instances.</p></section>",
+            Some("We prove P=NP for small instances."),
+        ));
+        assert!(is_abstract_only_paper_html(
+            "<!-- <img> --><p title=\"<figure>\">We prove convergence bounds for adaptive optimizers under heavy-tailed noise.</p>",
+            Some("We prove convergence bounds for adaptive optimizers under heavy-tailed noise."),
+        ));
+        assert!(!has_full_paper_reader_html("<p>Short RSS teaser.</p>", None));
+
+        // Real short plain-<p> paper starting with an untruncated summary must NOT false-positive.
+        let complete_summary = "We study attention scaling laws in small transformer models.";
+        let real_plain_paper = format!(
+            "<p>{complete_summary} Additional context motivates our design.</p><p>1. Introduction. {}</p><p>2. Method. {}</p>",
+            "Experiments confirm the scaling trend across depths. ".repeat(8),
+            "Further analysis validates every ablation. ".repeat(8),
+        );
+        assert!(!is_abstract_only_paper_html(&real_plain_paper, Some(complete_summary)));
+        assert!(has_full_paper_reader_html(&real_plain_paper, Some(complete_summary)));
+
+        // Non-LaTeXML text mentioning ltx_document in a script/comment must not pass is_arxiv_html5_document.
+        assert!(!is_arxiv_html5_document(
+            "<html><body><script>var x = 'ltx_document';</script><p>HTML is not available.</p></body></html>"
+        ));
+
+        // Unpunctuated "Abstract interpretation..." prose must NOT false-positive without a
+        // matching summary or Abstract heading.
+        let abstract_interp = format!(
+            "<p>Abstract interpretation is a general theory of sound semantic approximation. {}</p>",
+            "Static analyzers compute fixpoints over abstract domains. ".repeat(10),
+        );
+        assert!(!is_abstract_only_paper_html(&abstract_interp, None));
+        assert!(has_full_paper_reader_html(&abstract_interp, None));
+
+        // MathML <annotation> TeX source must be skipped in both classification and paragraph extraction.
+        let math_with_annotation = concat!(
+            "<p>We prove <math><semantics><mrow><mi>P</mi><mo>=</mo><mi>N</mi><mi>P</mi></mrow>",
+            r#"<annotation encoding="application/x-tex">P=NP</annotation></semantics></math> here.</p>"#,
+        );
+        assert!(is_abstract_only_paper_html(math_with_annotation, Some("We prove P=NP here.")));
+
+        // <blockquote> wrapping two <p> paragraphs must not double-count paragraph_count.
+        assert!(is_abstract_only_paper_html(
+            &format!(
+                "<blockquote><p>Abstract: {abs}</p><p>Second paragraph of abstract.</p></blockquote>"
+            ),
+            None,
+        ));
+
+        // extract_paragraphs_plain_text preserves paragraph breaks, inline LaTeX, and skips annotations/scripts.
+        let extracted = extract_paragraphs_plain_text(concat!(
+            "<p>First paragraph with $x &lt; y$ and ",
+            "<math><semantics><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow>",
+            r#"<annotation encoding="application/x-tex">a+b</annotation></semantics></math>.</p>"#,
+            "<script>ignored()</script><p>Line 1<br>Line 2</p>",
+        ));
+        assert_eq!(extracted, "First paragraph with $x < y$ and a+b.\n\nLine 1\n\nLine 2");
+    }
+
+    #[test]
+    fn test_base_href_security_and_html5_first_base_semantics() {
+        let base = Url::parse("https://arxiv.org/html/2612.32252").unwrap();
+
+        // Cross-origin <base> is ignored AND blocks a subsequent same-origin <base>.
+        let cross_then_same = concat!(
+            r#"<html><head><base href="https://evil.example/x/"><base href="/html/2612.32252v1/"></head>"#,
+            r#"<body><article class="ltx_document"><h2>1 Intro</h2><p>"#,
+            "Enough prose to survive sanitization and test base resolution across paragraphs in the paper body for verification. ",
+            "Enough prose to survive sanitization and test base resolution across paragraphs in the paper body for verification.",
+            r#"</p><figure><img src="fig/a.png" alt="A"></figure></article></body></html>"#,
+        );
+        let snap = HtmlSanitizer::extract_snapshot_with_base(cross_then_same, Some(&base));
+        assert!(!snap.content_html.contains("evil.example"));
+        assert!(!snap.content_html.contains("2612.32252v1/fig/a.png"));
+        assert!(snap.content_html.contains("https://arxiv.org/html/fig/a.png"));
+
+        // <base> inside <body> must be ignored.
+        let base_in_body = concat!(
+            r#"<html><head><title>Test</title></head><body><base href="/hijack/">"#,
+            r#"<article><p>Body text with image.</p><figure><img src="fig/b.png" alt="B"></figure></article></body></html>"#,
+        );
+        let snap_body = HtmlSanitizer::extract_snapshot_with_base(base_in_body, Some(&base));
+        assert!(!snap_body.content_html.contains("/hijack/"));
+        assert!(snap_body.content_html.contains("https://arxiv.org/html/fig/b.png"));
+
+        // Empty <base href=""> freezes base URL and blocks later <base>.
+        let empty_then_same = concat!(
+            r#"<html><head><base href=""><base href="/html/2612.32252v1/"></head>"#,
+            r#"<body><article><p>Body text.</p><figure><img src="fig/c.png" alt="C"></figure></article></body></html>"#,
+        );
+        let snap_empty = HtmlSanitizer::extract_snapshot_with_base(empty_then_same, Some(&base));
+        assert!(!snap_empty.content_html.contains("2612.32252v1"));
     }
 }

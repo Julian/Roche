@@ -8,8 +8,7 @@ use super::{
     xml_feed::{parse_xml_feed, select_feed_base_link, select_preferred_link},
 };
 use crate::{
-    document_meta::normalize_doi, domain::FeedType, html::HtmlSanitizer, media_urls,
-    url_guard::parse_public_url,
+    document_meta::normalize_doi, domain::FeedType, media_urls, url_guard::parse_public_url,
 };
 
 fn normalize_arxiv_site_url(raw: Option<Url>) -> Option<Url> {
@@ -54,7 +53,9 @@ pub(super) fn parse_arxiv_feed_batch(
                 entry.named_authors
             };
             let description = entry.summary.or(entry.content_html).unwrap_or_default();
-            let content_html = HtmlSanitizer::format_plain_text_paragraphs_html(&description);
+            // Keep arXiv feed abstracts in `description`/`summary` only — never in `content_html`
+            // — so readers do not mistake the abstract for the full paper or auto-finish on it.
+            let content_html = None;
             let doi = entry.arxiv_doi.as_deref().and_then(normalize_doi);
 
             ParsedFeedItem {
@@ -182,6 +183,7 @@ mod tests {
         );
         assert_eq!(feed.items[0].authors, vec!["Vaswani, Ashish"]);
         assert_eq!(feed.items[0].doi, None);
+        assert_eq!(feed.items[0].content_html, None);
     }
 
     #[test]
@@ -251,6 +253,7 @@ mod tests {
         );
         assert_eq!(paper.description, "Compiler testing study.");
         assert_eq!(paper.doi.as_deref(), Some("10.1145/3656400"));
+        assert_eq!(paper.content_html, None);
     }
 
     #[test]
@@ -283,6 +286,7 @@ mod tests {
             rss2_feed.items[0].published_at.map(crate::UtcDateTime::to_rfc3339_secs),
             Some("2026-04-02T08:00:00Z".to_owned())
         );
+        assert_eq!(rss2_feed.items[0].content_html, None);
 
         let linkless_atom = r#"<?xml version="1.0" encoding="UTF-8"?>
         <feed xmlns="http://www.w3.org/2005/Atom">

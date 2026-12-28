@@ -1,7 +1,9 @@
 package com.grayvines.roche.media
 
 import com.grayvines.roche.core.RocheLog
+import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractEntryFetchError
+import com.grayvines.roche.core.hasFullPaperReaderHtml
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.isServerUnreachableFailure
@@ -219,31 +221,12 @@ internal class OfflineCacheManager(
 
     internal suspend fun hydrateItemForReader(itemId: String) {
         val existing = dao.getItemById(itemId) ?: return
-        if (!existing.contentHtml.isNullOrBlank()) return
-        val currentSettings = settings.settings.first()
-        val serverUrl = currentSettings.serverUrl
-        val token = currentSettings.bearerToken
-        if (canUseServer(serverUrl, token)) {
-            runSuspendCatching {
-                val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-                writeLock.withWriteTx(dao, DbWritePriority.INTERACTIVE) {
-                    val latest = dao.getItemById(itemId)
-                    if (latest != null) {
-                        dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
-                    }
-                }
-            }
-                .onFailure { err ->
-                    if (isServerUnreachableFailure(err)) {
-                        onServerTransportFailure()
-                    }
-                    RocheLog.warn(LOG_TAG, "Failed to hydrate reader item $itemId", err)
-                }
-        }
-        val afterServer = dao.getItemById(itemId)
-        val hasRecordedError = afterServer?.let { extractEntryFetchError(it.metadataJson) } != null
-        if (afterServer != null && afterServer.contentHtml.isNullOrBlank() && !hasRecordedError) {
-            hydrateArticleHtmlOnDevice(
+        if (!needsReaderHtmlHydration(existing)) return
+        hydrateItemDetailFromServerForReader(itemId)
+        val afterServer = dao.getItemById(itemId) ?: return
+        val hasRecordedError = extractEntryFetchError(afterServer.metadataJson) != null
+        if (!hasRecordedError && needsReaderHtmlHydration(afterServer)) {
+            hydrateReaderArticleOrArxivOnDevice(
                 dao = dao,
                 writeLock = writeLock,
                 publicWebFetcher = publicWebFetcher,
@@ -251,6 +234,33 @@ internal class OfflineCacheManager(
                 writePriority = DbWritePriority.INTERACTIVE,
             )
         }
+    }
+
+    private fun needsReaderHtmlHydration(item: InboxItemRow): Boolean =
+        item.contentHtml.isNullOrBlank() ||
+            extractArxivIdentifier(item.url) != null &&
+                !hasFullPaperReaderHtml(item.contentHtml, item.summary)
+
+    private suspend fun hydrateItemDetailFromServerForReader(itemId: String) {
+        val currentSettings = settings.settings.first()
+        val serverUrl = currentSettings.serverUrl
+        val token = currentSettings.bearerToken
+        if (!canUseServer(serverUrl, token)) return
+        runSuspendCatching {
+            val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
+            writeLock.withWriteTx(dao, DbWritePriority.INTERACTIVE) {
+                val latest = dao.getItemById(itemId)
+                if (latest != null) {
+                    dao.upsertItem(mergeHydratedItemDetail(latest, detail), markDirty = false)
+                }
+            }
+        }
+            .onFailure { err ->
+                if (isServerUnreachableFailure(err)) {
+                    onServerTransportFailure()
+                }
+                RocheLog.warn(LOG_TAG, "Failed to hydrate reader item $itemId", err)
+            }
     }
 
     internal suspend fun fetchFullArticleForReader(

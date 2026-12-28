@@ -42,6 +42,7 @@ import { isValidYouTubeVideoId } from './youtubeEmbed';
 export interface ReaderItemMeta {
   isFinished: boolean;
   isDismissed: boolean;
+  isPaper: boolean;
   isVideo: boolean;
   isYouTubeVideo: boolean;
   isPrimaryTitleYouTube: boolean;
@@ -117,6 +118,30 @@ function sanitizeDirectVideoHref(raw: string | null | undefined): string | null 
 function sanitizeMediaImageHref(raw: string | null | undefined): string | null {
   const href = safeImageSrc(raw);
   return href && !isIconAssetUrl(href) ? href : null;
+}
+
+export function isArxivPaperUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
+    if (host !== 'arxiv.org' && host !== 'www.arxiv.org' && host !== 'export.arxiv.org') {
+      return false;
+    }
+    return /^\/(?:abs|pdf|html)\/[^/]+/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isPaperReaderPayload(data: ItemReaderPayload | null): boolean {
+  if (!data) return false;
+  return (
+    data.detail.entry_kind === 'paper' ||
+    data.detail.content_type === 'paper' ||
+    isArxivPaperUrl(data.detail.url)
+  );
 }
 
 /**
@@ -292,6 +317,8 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   }
 
   const chapters = data?.chapters ?? [];
+  const isPaper = isPaperReaderPayload(data);
+  const isArxivPaper = Boolean(data && isArxivPaperUrl(data.detail.url));
   const isArticleOrPaper =
     data?.detail.content_type === 'article' || data?.detail.content_type === 'paper';
   const canFetchFullArticle = Boolean(
@@ -300,8 +327,8 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
       !isVideo &&
       !hasSelfPlayableAudio &&
       !selfDirectVideoUrl &&
-      !data.pdf_media_id &&
-      isArticleOrPaper,
+      ((!data.pdf_media_id && isArticleOrPaper) ||
+        (isArxivPaper && (!data.pdf_media_id || !data.content_html?.trim()))),
   );
   const canToggleFeedFullContent = Boolean(
     canFetchFullArticle && data?.feed && data.feed.feed_type === 'rss',
@@ -329,6 +356,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   return {
     isFinished,
     isDismissed,
+    isPaper,
     isVideo,
     isYouTubeVideo,
     isPrimaryTitleYouTube,
@@ -467,10 +495,15 @@ export function canAutoTrackReaderScroll(params: {
     isAudioPlaying,
     isVideoPlaying = false,
   } = params;
+  const isPaper = isPaperReaderPayload(data);
+  const hasReadablePaperBody = !isPaper || Boolean(data?.content_html?.trim());
   return Boolean(
     data &&
       !fetchingFull &&
-      (data.detail.content_type === 'article' || data.detail.content_type === 'paper') &&
+      (data.detail.content_type === 'article' ||
+        data.detail.content_type === 'paper' ||
+        isPaper) &&
+      hasReadablePaperBody &&
       data.detail.entry_kind !== 'podcast_episode' &&
       !isVideoItem(data.detail) &&
       !directVideoUrl &&

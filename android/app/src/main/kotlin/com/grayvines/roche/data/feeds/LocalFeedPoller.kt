@@ -241,6 +241,14 @@ internal object LocalFeedPoller {
             syncableFeed = syncableFeed,
             nodeId = nodeId,
         )
+        enrichArxivPapersIfNeeded(
+            dao = dao,
+            publicWebFetcher = publicWebFetcher,
+            newlyInsertedPapers = upsertResult.insertedPaperItems,
+            writeLock = writeLock,
+            syncableFeed = syncableFeed,
+            nodeId = nodeId,
+        )
     }
 
     private suspend fun fetchAndParseFeedBatch(
@@ -297,6 +305,34 @@ internal object LocalFeedPoller {
         if (!fetchFullContent || newlyInsertedArticles.isEmpty()) return
         val candidates =
             newlyInsertedArticles
+                .sortedByDescending { it.publishedAt ?: it.createdAt }
+                .take(MAX_FULL_ARTICLE_ENRICH_PER_POLL)
+        runBoundedEnrichments(candidates) { item ->
+            fetchFullArticleOnDevice(
+                dao = dao,
+                writeLock = writeLock,
+                publicWebFetcher = publicWebFetcher,
+                item = item,
+                onlyIfBlank = false,
+                onlyIfRicher = true,
+                markDirty = syncableFeed,
+                nodeId = nodeId,
+                writePriority = DbWritePriority.BACKGROUND,
+            )
+        }
+    }
+
+    private suspend fun enrichArxivPapersIfNeeded(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        newlyInsertedPapers: List<InboxItemRow>,
+        writeLock: DbWriteLock,
+        syncableFeed: Boolean,
+        nodeId: String,
+    ) {
+        if (newlyInsertedPapers.isEmpty()) return
+        val candidates =
+            newlyInsertedPapers
                 .sortedByDescending { it.publishedAt ?: it.createdAt }
                 .take(MAX_FULL_ARTICLE_ENRICH_PER_POLL)
         runBoundedEnrichments(candidates) { item ->
@@ -663,11 +699,17 @@ internal fun mapFfiFeedItem(
             item.contentHtml
         }
     val sanitizedHtml = sanitizeCandidateHtml(rawContent, resolvedUrl)
+    val resolvedContentType =
+        resolveCandidateMediaType(feedType, resolvedUrl, effectiveAudioUrl, effectiveVideoUrl)
+    val summaryMaxChars = resolveSummaryExcerptMaxChars(feedType, resolvedContentType)
     val summarySource = item.description.takeIf { it.isNotBlank() } ?: item.contentHtml
     val summaryText =
-        summarySource?.let(::plainTextExcerpt).orEmpty().ifBlank {
-            stripInlineMathDelimiters(rawTitle)
-        }
+        summarySource
+            ?.let { plainTextExcerpt(it, summaryMaxChars) }
+            .orEmpty()
+            .ifBlank {
+                stripInlineMathDelimiters(rawTitle)
+            }
     val thumbnailUrl =
         item.thumbnailUrl
             ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
@@ -681,8 +723,7 @@ internal fun mapFfiFeedItem(
         summary = summaryText,
         contentHtml = sanitizedHtml,
         thumbnailUrl = thumbnailUrl,
-        contentType =
-            resolveCandidateMediaType(feedType, resolvedUrl, effectiveAudioUrl, effectiveVideoUrl),
+        contentType = resolvedContentType,
         audioUrl = effectiveAudioUrl,
         videoUrl = effectiveVideoUrl,
         duration = duration,
@@ -693,6 +734,16 @@ internal fun mapFfiFeedItem(
         hasSharedUrl = item.hasSharedUrl,
     )
 }
+
+private fun resolveSummaryExcerptMaxChars(feedType: String, contentType: String): Int =
+    if (
+        feedType.equals(FEED_TYPE_ARXIV, ignoreCase = true) ||
+            contentType.equals(CONTENT_TYPE_PAPER, ignoreCase = true)
+    ) {
+        MAX_PAPER_SUMMARY_EXCERPT_CHARS
+    } else {
+        MAX_SUMMARY_EXCERPT_CHARS
+    }
 
 internal fun parseCoreFeedType(raw: String): CoreFeedType =
     when (raw.trim().lowercase(Locale.ROOT)) {
@@ -815,9 +866,11 @@ private suspend fun <T> runSingleBoundedEnrichment(
 private const val FEED_FETCH_FAILED_FALLBACK = "Feed fetch failed"
 private const val FEED_XML_PARSE_FAILED_PREFIX = "Feed XML parse failed"
 private const val MAX_SUMMARY_EXCERPT_CHARS = 500
+private const val MAX_PAPER_SUMMARY_EXCERPT_CHARS = 4_000
 private const val MAX_FEED_ERROR_CHARS = 120
 private const val MAX_YT_DURATION_ENRICH_PER_POLL = 15
 private const val CONTENT_TYPE_AUDIO = "audio"
+private const val CONTENT_TYPE_PAPER = "paper"
 private const val CONTENT_TYPE_VIDEO = "video"
 internal const val FEED_TYPE_ARXIV = "arxiv"
 internal const val FEED_TYPE_PODCAST = "podcast"

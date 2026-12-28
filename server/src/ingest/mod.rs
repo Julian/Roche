@@ -32,7 +32,9 @@ use crate::{
     content::{
         ConditionalTextResponse, HtmlHeadPrefix, HttpFetchError, SafeHttpClient, TextFetchError,
         TextFetcher, classify_url,
-        document::{discover_pdf_metadata_from_bytes, resolve_paper_reader_html},
+        document::{
+            discover_pdf_metadata_from_bytes, fetch_arxiv_html5, resolve_paper_reader_html,
+        },
         is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
     db::{Db, DbError, Feed, FeedRepo, PollBatch, PollItemCandidate},
@@ -42,7 +44,8 @@ use crate::{
     util::{
         keyed_locks::{KeyedAsyncLocks, KeyedLockGuard},
         media_urls::{
-            canonical_youtube_watch_url, extract_youtube_video_id, youtube_thumbnail_url,
+            canonical_youtube_watch_url, extract_arxiv_id, extract_youtube_video_id,
+            is_valid_arxiv_id, youtube_thumbnail_url,
         },
         url_guard::validate_public_url,
     },
@@ -56,6 +59,7 @@ const YOUTUBE_METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
 const FULL_ARTICLE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_FULL_ARTICLE_FETCHES_PER_POLL: usize = 20;
+const MAX_PAPER_HTML5_FETCHES_PER_POLL: usize = 20;
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MEDIA_INGEST_CONCURRENCY: usize = 4;
 const MAX_ITEMS_PER_POLL: usize = 500;
@@ -808,11 +812,14 @@ impl FeedIngester {
             std::sync::atomic::AtomicUsize::new(MAX_YOUTUBE_METADATA_FETCHES_PER_POLL);
         let full_article_remaining =
             std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
+        let paper_html5_remaining =
+            std::sync::atomic::AtomicUsize::new(MAX_PAPER_HTML5_FETCHES_PER_POLL);
         stream::iter(0..inserted.len())
             .map(|idx| {
                 let (item_id, candidate) = &inserted[idx];
                 let yt_meta_remaining = &yt_meta_remaining;
                 let full_article_remaining = &full_article_remaining;
+                let paper_html5_remaining = &paper_html5_remaining;
                 async move {
                     Self::ingest_item_media_inner(
                         ctx,
@@ -820,6 +827,7 @@ impl FeedIngester {
                         candidate.content_type,
                         &candidate.url,
                         Some(yt_meta_remaining),
+                        Some(paper_html5_remaining),
                         true,
                     )
                     .await;
@@ -959,7 +967,7 @@ impl FeedIngester {
         content_type: ContentType,
         url: &Url,
     ) {
-        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, true).await;
+        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, None, true).await;
     }
 
     pub async fn ingest_item_media_without_youtube_meta<F: FeedFetcher>(
@@ -968,7 +976,7 @@ impl FeedIngester {
         content_type: ContentType,
         url: &Url,
     ) {
-        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, false).await;
+        Self::ingest_item_media_inner(ctx, item_id, content_type, url, None, None, false).await;
     }
 
     async fn ingest_item_media_inner<F: FeedFetcher>(
@@ -977,11 +985,15 @@ impl FeedIngester {
         content_type: ContentType,
         url: &Url,
         yt_meta_remaining: Option<&std::sync::atomic::AtomicUsize>,
+        paper_html5_remaining: Option<&std::sync::atomic::AtomicUsize>,
         fetch_youtube_meta: bool,
     ) {
         match content_type {
-            ContentType::Paper | ContentType::Pdf => {
-                Self::ingest_pdf_media(ctx, item_id, url).await;
+            ContentType::Paper => {
+                Self::ingest_paper_media(ctx, item_id, url, paper_html5_remaining).await;
+            }
+            ContentType::Pdf => {
+                Self::ingest_pdf_media(ctx, item_id, url, false, None).await;
             }
             ContentType::Video => {
                 Self::ingest_video_media(ctx, item_id, url, yt_meta_remaining, fetch_youtube_meta)
@@ -991,15 +1003,86 @@ impl FeedIngester {
         }
     }
 
+    async fn ingest_paper_media<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        url: &Url,
+        paper_html5_remaining: Option<&std::sync::atomic::AtomicUsize>,
+    ) {
+        let existing_item = ctx.db.items().get(item_id).await.ok().flatten();
+        let mut has_paper_html = existing_item.as_ref().is_some_and(|existing| {
+            existing.content_html.as_deref().is_some_and(|h| {
+                roche_core::html::has_full_paper_reader_html(h, existing.summary.as_deref())
+            })
+        });
+        let mut attempted_arxiv_html5: Option<String> = None;
+        if !has_paper_html
+            && let Some(aid) = extract_arxiv_id(url.as_str())
+            && is_valid_arxiv_id(&aid)
+        {
+            let within_budget = paper_html5_remaining.is_none_or(|budget| {
+                budget
+                    .try_update(
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                        |cur| cur.checked_sub(1),
+                    )
+                    .is_ok()
+            });
+            if within_budget {
+                attempted_arxiv_html5 = Some(aid.clone());
+                let fetched_html = {
+                    let _permit = match ctx.download_semaphore {
+                        Some(sem) => sem.acquire().await.ok(),
+                        None => None,
+                    };
+                    let adapter =
+                        FetcherAsText { fetcher: ctx.fetcher, timeout: Duration::from_secs(12) };
+                    fetch_arxiv_html5(&aid, &adapter).await
+                };
+                if let Some(arxiv_html) = fetched_html {
+                    let _ = ctx.db.items().save_paper_reader_html(item_id, &arxiv_html, true).await;
+                    has_paper_html = true;
+                }
+            }
+        }
+        // Only download the PDF when within poll budget (or single-item ingest); lazy reader
+        // hydration handles papers beyond a large arXiv feed's per-poll cap.
+        let run_pdf = paper_html5_remaining.is_none() || attempted_arxiv_html5.is_some();
+        if run_pdf {
+            Self::ingest_pdf_media(
+                ctx,
+                item_id,
+                url,
+                has_paper_html,
+                attempted_arxiv_html5.as_deref(),
+            )
+            .await;
+        }
+    }
+
     async fn ingest_pdf_media<F: FeedFetcher>(
         ctx: &MediaIngestContext<'_, F>,
         item_id: &str,
         url: &Url,
+        skip_html_reflow: bool,
+        already_tried_arxiv_html5: Option<&str>,
     ) {
         let Some(pdf_url) = resolve_pdf_url(url) else {
             return;
         };
         if validate_public_url(&pdf_url).is_err() {
+            return;
+        }
+        // Avoid repeatedly re-downloading an already-cached local PDF (e.g. scanned/unreflowable
+        // PDFs on re-promotion).
+        if ctx
+            .db
+            .media()
+            .list_for_item(item_id)
+            .await
+            .is_ok_and(|list| list.iter().any(|m| m.media_type == crate::domain::MediaType::Pdf))
+        {
             return;
         }
         let fetched = {
@@ -1013,35 +1096,48 @@ impl FeedIngester {
             Ok(Some(bytes)) if is_valid_pdf_bytes(&bytes) => {
                 match ctx.media_store.store_pdf_with_db(ctx.db, item_id, &bytes, false).await {
                     Ok((_rel_path, saved_path)) => {
+                        let existing_has_meta =
+                            ctx.db.items().get(item_id).await.ok().flatten().is_some_and(|e| {
+                                e.author.as_deref().is_some_and(|a| !a.trim().is_empty())
+                                    && e.summary.as_deref().is_some_and(|s| !s.trim().is_empty())
+                            });
                         let adapter =
                             FetcherAsText { fetcher: ctx.fetcher, timeout: Duration::from_secs(8) };
+                        let meta_fetcher = (!existing_has_meta).then_some(&adapter);
                         let meta = discover_pdf_metadata_from_bytes(
                             bytes.clone(),
                             Some(saved_path.clone()),
                             Some(url.as_str().to_owned()),
-                            Some(&adapter),
+                            meta_fetcher,
                         )
                         .await;
-                        let reflow_html = resolve_paper_reader_html(
-                            meta.arxiv_id.as_deref(),
-                            Some(saved_path.as_path()),
-                            Some(bytes),
-                            meta.title.as_deref(),
-                            Some(&adapter),
-                        )
-                        .await;
-                        if !meta.is_empty() || reflow_html.is_some() {
+                        if !meta.is_empty() {
                             let _ = ctx
                                 .db
                                 .items()
-                                .apply_document_enrichment(
-                                    item_id,
-                                    &meta,
-                                    None,
-                                    reflow_html.as_deref(),
-                                    false,
-                                )
+                                .apply_document_enrichment(item_id, &meta, None, None, false)
                                 .await;
+                        }
+                        if !skip_html_reflow {
+                            let reflow_arxiv_id = meta.arxiv_id.as_deref().filter(|aid| {
+                                already_tried_arxiv_html5
+                                    .is_none_or(|tried| !tried.eq_ignore_ascii_case(aid))
+                            });
+                            let reflow_html = resolve_paper_reader_html(
+                                reflow_arxiv_id,
+                                Some(saved_path.as_path()),
+                                Some(bytes),
+                                meta.title.as_deref(),
+                                Some(&adapter),
+                            )
+                            .await;
+                            if let Some(ref html) = reflow_html {
+                                let _ = ctx
+                                    .db
+                                    .items()
+                                    .save_paper_reader_html(item_id, html, true)
+                                    .await;
+                            }
                         }
                     }
                     Err(e) => {
@@ -2805,11 +2901,9 @@ Second paragraph with a &lt; b.</summary>
             arxiv_batch.items[0].summary,
             "We prove that $x < y$ and $z > w$ for every Vec<T>. Second paragraph with a < b."
         );
-        assert_eq!(
-            arxiv_batch.items[0].content_html.as_deref(),
-            Some(
-                "<p>We prove that $x &lt; y$ and $z &gt; w$ for every Vec&lt;T&gt;.</p><p>Second paragraph with a &lt; b.</p>"
-            )
+        assert!(
+            arxiv_batch.items[0].content_html.is_none(),
+            "arXiv feed parser must keep abstracts in summary only, not content_html"
         );
     }
 
@@ -3384,5 +3478,159 @@ See https://example.com/docs</media:description>
             DynFeedFetcher::offline().fetch_text_classified(&url_ok, 1024).await,
             Err(TextFetchError::Failed)
         );
+    }
+
+    #[tokio::test]
+    async fn test_arxiv_ingest_fetches_html5_without_pdf_and_upgrades_short_rss_stub() {
+        struct Html5OnlyArxivFetcher;
+
+        impl FeedFetcher for Html5OnlyArxivFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl std::future::Future<Output = Result<String>> {
+                let s = url.as_str().to_owned();
+                async move {
+                    if s == "https://example.com/papers.xml" {
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <rss version="2.0"><channel>
+                          <title>ML Digest</title>
+                          <item>
+                            <title>Riemann-8K</title>
+                            <link>https://arxiv.org/abs/2612.32252</link>
+                            <description>&lt;p&gt;Comments&lt;/p&gt;</description>
+                          </item>
+                        </channel></rss>"#
+                            .to_owned())
+                    } else if s == "https://arxiv.org/html/2612.32252" {
+                        Ok(concat!(
+                            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+                            r#"<article class="ltx_document"><h1>Riemann-8K</h1><section><h2>1 Introduction</h2>"#,
+                            r#"<p>We introduce Riemann-8K, a formal reasoning benchmark derived from a large Lean library with thousands of verified intermediate goals and tactics for training theorem provers.</p>"#,
+                            r#"<p>Models trained on these verified demonstrations outperform baselines across every evaluation benchmark.</p>"#,
+                            r#"</section></article></body></html>"#,
+                        )
+                        .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected url: {s}"))
+                    }
+                }
+            }
+
+            fn fetch_pdf(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = Result<Option<Vec<u8>>>> {
+                std::future::ready(Ok(None))
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let feed_url = Url::parse("https://example.com/papers.xml").unwrap();
+        let feed = db.feeds().create(FeedType::Rss, &feed_url, None, None).await.unwrap();
+        let temp_dir =
+            std::env::temp_dir().join(format!("roche-arxiv-html5-test-{}", uuid::Uuid::new_v4()));
+        let store = MediaStore::new(&temp_dir);
+        let ctx = MediaIngestContext {
+            db: &db,
+            media_store: &store,
+            video_downloader: None,
+            download_semaphore: None,
+            fetcher: &Html5OnlyArxivFetcher,
+            auto_download_videos: false,
+        };
+
+        FeedIngester::poll_and_record(&ctx, &feed, "test").await.unwrap();
+
+        let items = db.items().list(None, Some(&feed.id), None).await.unwrap();
+        assert_eq!(items.len(), 1);
+        let full = db.items().get(&items[0].id).await.unwrap().unwrap();
+        let body = full.content_html.as_deref().expect("arXiv HTML5 should upgrade short RSS stub");
+        assert!(body.contains("1 Introduction"), "got: {body}");
+        assert!(
+            db.media().list_for_item(&full.id).await.unwrap().is_empty(),
+            "HTML5 must persist even when PDF download is unavailable"
+        );
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[tokio::test]
+    async fn test_arxiv_ingest_html5_miss_fetches_once_and_skips_pdf_redownload() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingMissFetcher {
+            html5_calls: Arc<AtomicUsize>,
+            pdf_calls: Arc<AtomicUsize>,
+        }
+
+        impl FeedFetcher for CountingMissFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl std::future::Future<Output = Result<String>> {
+                let s = url.as_str().to_owned();
+                let html5_calls = Arc::clone(&self.html5_calls);
+                async move {
+                    if s == "https://arxiv.org/html/2401.55555" {
+                        html5_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok("<html><body>HTML is not available for this paper.</body></html>"
+                            .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected url: {s}"))
+                    }
+                }
+            }
+
+            fn fetch_pdf(
+                &self,
+                _url: &Url,
+            ) -> impl std::future::Future<Output = Result<Option<Vec<u8>>>> {
+                let pdf_calls = Arc::clone(&self.pdf_calls);
+                async move {
+                    pdf_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n".to_vec()))
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let url = Url::parse("https://arxiv.org/abs/2401.55555").unwrap();
+        let item = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Scanned Paper",
+                url: &url,
+                author: Some("Ada Lovelace"),
+                published_at: None,
+                summary: Some("An existing abstract."),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .unwrap();
+        let html5_calls = Arc::new(AtomicUsize::new(0));
+        let pdf_calls = Arc::new(AtomicUsize::new(0));
+        let fetcher = CountingMissFetcher {
+            html5_calls: Arc::clone(&html5_calls),
+            pdf_calls: Arc::clone(&pdf_calls),
+        };
+        let temp_dir =
+            std::env::temp_dir().join(format!("roche-arxiv-once-test-{}", uuid::Uuid::new_v4()));
+        let store = MediaStore::new(&temp_dir);
+        let ctx = MediaIngestContext {
+            db: &db,
+            media_store: &store,
+            video_downloader: None,
+            download_semaphore: None,
+            fetcher: &fetcher,
+            auto_download_videos: false,
+        };
+
+        FeedIngester::ingest_item_media(&ctx, &item.id, ContentType::Paper, &url).await;
+        assert_eq!(
+            html5_calls.load(Ordering::SeqCst),
+            1,
+            "HTML5 miss must not be double-fetched inside ingest_pdf_media"
+        );
+        assert_eq!(pdf_calls.load(Ordering::SeqCst), 1);
+
+        // Re-running media ingest when PDF is already cached must NOT re-download the PDF.
+        FeedIngester::ingest_item_media(&ctx, &item.id, ContentType::Paper, &url).await;
+        assert_eq!(pdf_calls.load(Ordering::SeqCst), 1, "cached PDF must not be re-downloaded");
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

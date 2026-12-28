@@ -5,7 +5,9 @@ use roche_core::UtcDateTime;
 use roche_core::{
     boards::{BOARD_DEFAULT_PAGE_SIZE, BoardOrderMode, BoardSourceSpec, BoardType},
     classify::classify_url,
-    html::HtmlSanitizer,
+    html::{
+        extract_paragraphs_plain_text, has_full_paper_reader_html, is_abstract_only_paper_html,
+    },
     identity::canonicalize_sync_url,
     media_urls::{
         extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id,
@@ -23,15 +25,20 @@ use super::{
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
 use crate::{
-    content::document::fetch_arxiv_atom_record,
+    content::document::{fetch_arxiv_atom_record, fetch_arxiv_html5_snapshot},
     db::{
         Board, BoardItem, BoardItemState, BoardItemView, BoardPromoteAction, BoardPromoteContent,
         Item, LiveBoardDiscussion,
     },
-    domain::ContentType,
+    domain::{ContentType, EntryKind},
     ingest::{BoardIngester, board_poll_lock_key},
     util::clock::now_utc,
 };
+
+enum BoardReaderFetchOutcome {
+    Extracted(BoardPromoteContent),
+    Fallback { reason: BoardReaderFallbackReason, extracted_summary: Option<String> },
+}
 
 pub const BOARD_READER_CACHE_CAPACITY: usize = 64;
 pub const BOARD_READER_CACHE_TTL: Duration = Duration::from_mins(30);
@@ -532,33 +539,61 @@ impl BoardService<'_> {
         board: Board,
         raw_item: BoardItem,
         mut item_view: BoardItemView,
-        linked_entry: Option<Item>,
+        mut linked_entry: Option<Item>,
     ) -> BoardReaderView {
         let item_base_url = parse_public_url(&raw_item.url).ok();
+        let arxiv_id = extract_arxiv_id(&raw_item.url).filter(|id| is_valid_arxiv_id(id));
+        let is_paper = arxiv_id.is_some()
+            || linked_entry.as_ref().is_some_and(|e| {
+                e.entry_kind == EntryKind::Paper || e.content_type == ContentType::Paper
+            });
+
+        let mut legacy_abstract_summary: Option<String> = None;
         if let Some(ref entry) = linked_entry
             && let Some(ref existing_html) = entry.content_html
             && !existing_html.trim().is_empty()
         {
-            let thumbnail_url = Self::resolve_reader_thumbnail(
-                entry.thumbnail_url.as_deref(),
-                item_base_url.as_ref(),
-                &mut item_view,
-            );
-            return BoardReaderView {
-                board,
-                item: item_view,
-                content_html: Some(existing_html.clone()),
-                extracted_summary: entry.summary.clone().or(raw_item.summary),
-                thumbnail_url,
-                fallback_reason: None,
-                linked_entry,
-            };
+            if is_paper && is_abstract_only_paper_html(existing_html, entry.summary.as_deref()) {
+                let plain = extract_paragraphs_plain_text(existing_html);
+                if !plain.is_empty() {
+                    legacy_abstract_summary = Some(plain);
+                }
+            } else {
+                let thumbnail_url = Self::resolve_reader_thumbnail(
+                    entry.thumbnail_url.as_deref(),
+                    item_base_url.as_ref(),
+                    &mut item_view,
+                );
+                return BoardReaderView {
+                    board,
+                    item: item_view,
+                    content_html: Some(existing_html.clone()),
+                    extracted_summary: entry.summary.clone().or(raw_item.summary),
+                    thumbnail_url,
+                    fallback_reason: None,
+                    linked_entry,
+                };
+            }
         }
 
         let canon_url = canonicalize_sync_url(&raw_item.url);
         if let Some(cached) = self.service.board_reader_cache.get(&canon_url)
-            && cached.content_html.as_deref().is_some_and(|h| !h.trim().is_empty())
+            && let Some(ref cached_html) = cached.content_html
+            && !cached_html.trim().is_empty()
+            && !(is_paper && is_abstract_only_paper_html(cached_html, cached.summary.as_deref()))
         {
+            if is_paper
+                && let Some(ref mut entry) = linked_entry
+                && self
+                    .service
+                    .db
+                    .items()
+                    .save_paper_reader_html(&entry.id, cached_html, true)
+                    .await
+                    .unwrap_or(false)
+            {
+                entry.content_html = Some(cached_html.clone());
+            }
             let thumbnail_url = Self::resolve_reader_thumbnail(
                 cached.thumbnail_url.as_deref(),
                 item_base_url.as_ref(),
@@ -575,15 +610,59 @@ impl BoardService<'_> {
             };
         }
 
+        self.resolve_fetched_external_reader_view(
+            board,
+            raw_item,
+            item_view,
+            linked_entry,
+            item_base_url.as_ref(),
+            canon_url,
+            is_paper,
+            legacy_abstract_summary,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_fetched_external_reader_view(
+        &self,
+        board: Board,
+        raw_item: BoardItem,
+        mut item_view: BoardItemView,
+        mut linked_entry: Option<Item>,
+        item_base_url: Option<&Url>,
+        canon_url: String,
+        is_paper: bool,
+        legacy_abstract_summary: Option<String>,
+    ) -> BoardReaderView {
         match self.fetch_and_extract_reader_snapshot(&raw_item.url).await {
-            Ok(snap) => {
-                if snap.content_html.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+            BoardReaderFetchOutcome::Extracted(snap)
+                if !(is_paper
+                    && snap.content_html.as_deref().is_none_or(|html| {
+                        is_abstract_only_paper_html(html, snap.summary.as_deref())
+                    })) =>
+            {
+                if let Some(ref html) = snap.content_html
+                    && !html.trim().is_empty()
+                {
                     self.service.board_reader_cache.insert(canon_url, snap.clone());
+                    if is_paper
+                        && let Some(ref mut entry) = linked_entry
+                        && self
+                            .service
+                            .db
+                            .items()
+                            .save_paper_reader_html(&entry.id, html, true)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        entry.content_html = Some(html.clone());
+                    }
                 }
                 let validated_snap_thumb = snap
                     .thumbnail_url
                     .as_deref()
-                    .and_then(|u| resolve_and_validate_thumbnail_url(u, item_base_url.as_ref()));
+                    .and_then(|u| resolve_and_validate_thumbnail_url(u, item_base_url));
                 if let Some(ref thumb) = validated_snap_thumb
                     && let Some(preview_key) = canonicalize_preview_url(&raw_item.url)
                 {
@@ -591,7 +670,7 @@ impl BoardService<'_> {
                 }
                 let thumbnail_url = Self::resolve_reader_thumbnail(
                     validated_snap_thumb.as_deref(),
-                    item_base_url.as_ref(),
+                    item_base_url,
                     &mut item_view,
                 );
                 BoardReaderView {
@@ -604,18 +683,99 @@ impl BoardService<'_> {
                     linked_entry,
                 }
             }
-            Err(reason) => {
-                let thumbnail_url = item_view.thumbnail_url.clone();
-                BoardReaderView {
+            BoardReaderFetchOutcome::Extracted(snap) => {
+                let fallback_summary = snap
+                    .summary
+                    .or_else(|| {
+                        snap.content_html
+                            .as_deref()
+                            .map(extract_paragraphs_plain_text)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or(legacy_abstract_summary)
+                    .or_else(|| linked_entry.as_ref().and_then(|e| e.summary.clone()))
+                    .or(raw_item.summary);
+                self.build_paper_fallback_or_pdf_reflow_view(
                     board,
-                    item: item_view,
-                    content_html: None,
-                    extracted_summary: raw_item.summary,
-                    thumbnail_url,
-                    fallback_reason: Some(reason),
+                    item_view,
                     linked_entry,
-                }
+                    item_base_url,
+                    BoardReaderFallbackReason::Paper,
+                    fallback_summary,
+                )
+                .await
             }
+            BoardReaderFetchOutcome::Fallback { reason, extracted_summary } => {
+                let fallback_summary = extracted_summary
+                    .or(legacy_abstract_summary)
+                    .or_else(|| linked_entry.as_ref().and_then(|e| e.summary.clone()))
+                    .or(raw_item.summary);
+                self.build_paper_fallback_or_pdf_reflow_view(
+                    board,
+                    item_view,
+                    linked_entry,
+                    item_base_url,
+                    reason,
+                    fallback_summary,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn build_paper_fallback_or_pdf_reflow_view(
+        &self,
+        board: Board,
+        mut item_view: BoardItemView,
+        mut linked_entry: Option<Item>,
+        item_base_url: Option<&Url>,
+        reason: BoardReaderFallbackReason,
+        fallback_summary: Option<String>,
+    ) -> BoardReaderView {
+        if matches!(reason, BoardReaderFallbackReason::Paper | BoardReaderFallbackReason::Pdf)
+            && let Some(ref mut entry) = linked_entry
+            && super::enrich::has_cached_pdf_for_item(self.service, &entry.id).await
+            && let Some(reflowed) = self
+                .service
+                .enrich()
+                .ensure_paper_reader_html(&entry.id, None, Some(&entry.title), true)
+                .await
+        {
+            entry.content_html = Some(reflowed.clone());
+            let thumbnail_url = Self::resolve_reader_thumbnail(
+                entry.thumbnail_url.as_deref(),
+                item_base_url,
+                &mut item_view,
+            );
+            return BoardReaderView {
+                board,
+                item: item_view,
+                content_html: Some(reflowed),
+                extracted_summary: fallback_summary,
+                thumbnail_url,
+                fallback_reason: None,
+                linked_entry,
+            };
+        }
+        // Clear any stale legacy abstract stub on the returned `linked_entry` so fallback JSON
+        // never leaks raw abstract HTML.
+        if let Some(ref mut entry) = linked_entry
+            && entry
+                .content_html
+                .as_deref()
+                .is_some_and(|h| is_abstract_only_paper_html(h, entry.summary.as_deref()))
+        {
+            entry.content_html = None;
+        }
+        let thumbnail_url = item_view.thumbnail_url.clone();
+        BoardReaderView {
+            board,
+            item: item_view,
+            content_html: None,
+            extracted_summary: fallback_summary,
+            thumbnail_url,
+            fallback_reason: Some(reason),
+            linked_entry,
         }
     }
 
@@ -715,13 +875,36 @@ impl BoardService<'_> {
         }
 
         let is_finish = matches!(action, BoardPromoteAction::Finish { .. });
-        let outcome = self
+        let mut outcome = self
             .service
             .db
             .boards()
             .promote_item_to_entry(&board, &raw_item, &content, &action)
             .await?;
 
+        let is_paper_or_pdf = matches!(outcome.content_type, ContentType::Paper | ContentType::Pdf);
+        let mut lacks_paper_html =
+            is_paper_or_pdf
+                && outcome.item.content_html.as_deref().is_none_or(|h| {
+                    !has_full_paper_reader_html(h, outcome.item.summary.as_deref())
+                });
+        // If Board Reader already cached full paper HTML, immediately heal any legacy abstract
+        // stub on an existing entry (even for Finish) without touching `edited_hlc`.
+        if lacks_paper_html
+            && let Some(ref cached_html) = content.content_html
+            && has_full_paper_reader_html(cached_html, content.summary.as_deref())
+            && self
+                .service
+                .db
+                .items()
+                .save_paper_reader_html(&outcome.entry_id, cached_html, true)
+                .await
+                .unwrap_or(false)
+        {
+            outcome.item.content_html = Some(cached_html.clone());
+            lacks_paper_html = false;
+        }
+        let has_arxiv_id = extract_arxiv_id(&raw_item.url).is_some();
         let is_uncached_non_article = outcome.created_new
             && !is_self_post
             && !had_cached_snapshot
@@ -729,11 +912,16 @@ impl BoardService<'_> {
                 outcome.content_type,
                 ContentType::Paper | ContentType::Pdf | ContentType::Video
             );
-        let should_run_media = outcome.created_new
-            && !is_self_post
+        let should_heal_arxiv_on_finish =
+            is_finish && !is_self_post && lacks_paper_html && has_arxiv_id;
+        let should_run_media = !is_self_post
             && outcome.content_type != ContentType::Article
-            && (!is_finish || outcome.content_type == ContentType::Pdf);
-        if (outcome.needs_html_enrichment || should_run_media || is_uncached_non_article)
+            && ((outcome.created_new && (!is_finish || outcome.content_type == ContentType::Pdf))
+                || (!is_finish && lacks_paper_html));
+        if (outcome.needs_html_enrichment
+            || should_run_media
+            || is_uncached_non_article
+            || should_heal_arxiv_on_finish)
             && let Ok(parsed_url) = parse_public_url(&raw_item.url)
         {
             let service_clone = self.service.clone();
@@ -801,12 +989,13 @@ impl BoardService<'_> {
             .ok_or_else(|| AppError::not_found("Board item not found"))
     }
 
-    async fn fetch_and_extract_reader_snapshot(
-        &self,
-        raw_url: &str,
-    ) -> Result<BoardPromoteContent, BoardReaderFallbackReason> {
-        let parsed =
-            parse_public_url(raw_url).map_err(|_| BoardReaderFallbackReason::FetchFailed)?;
+    async fn fetch_and_extract_reader_snapshot(&self, raw_url: &str) -> BoardReaderFetchOutcome {
+        let Ok(parsed) = parse_public_url(raw_url) else {
+            return BoardReaderFetchOutcome::Fallback {
+                reason: BoardReaderFallbackReason::FetchFailed,
+                extracted_summary: None,
+            };
+        };
 
         if let Some(aid) = extract_arxiv_id(parsed.as_str())
             && is_valid_arxiv_id(&aid)
@@ -816,31 +1005,55 @@ impl BoardService<'_> {
 
         match classify_url(&parsed) {
             ContentType::Article => {}
-            ContentType::Pdf => return Err(BoardReaderFallbackReason::Pdf),
-            ContentType::Video => return Err(BoardReaderFallbackReason::Video),
-            ContentType::Paper => return Err(BoardReaderFallbackReason::Paper),
-            ContentType::Audio => return Err(BoardReaderFallbackReason::Unextractable),
+            ContentType::Pdf => {
+                return BoardReaderFetchOutcome::Fallback {
+                    reason: BoardReaderFallbackReason::Pdf,
+                    extracted_summary: None,
+                };
+            }
+            ContentType::Video => {
+                return BoardReaderFetchOutcome::Fallback {
+                    reason: BoardReaderFallbackReason::Video,
+                    extracted_summary: None,
+                };
+            }
+            ContentType::Paper => {
+                return BoardReaderFetchOutcome::Fallback {
+                    reason: BoardReaderFallbackReason::Paper,
+                    extracted_summary: None,
+                };
+            }
+            ContentType::Audio => {
+                return BoardReaderFetchOutcome::Fallback {
+                    reason: BoardReaderFallbackReason::Unextractable,
+                    extracted_summary: None,
+                };
+            }
         }
 
-        let snap = self.service.fetch_and_extract_article_snapshot(&parsed).await.map_err(
-            |err| match err {
-                ArticleSnapshotError::Pdf => BoardReaderFallbackReason::Pdf,
-                ArticleSnapshotError::Binary | ArticleSnapshotError::Unextractable => {
-                    BoardReaderFallbackReason::Unextractable
-                }
-                ArticleSnapshotError::BotChallenge { .. } => {
-                    BoardReaderFallbackReason::BotChallenge
-                }
-                ArticleSnapshotError::Timeout | ArticleSnapshotError::FetchFailed(_) => {
-                    BoardReaderFallbackReason::FetchFailed
-                }
-            },
-        )?;
+        let snap = match self.service.fetch_and_extract_article_snapshot(&parsed).await {
+            Ok(snap) => snap,
+            Err(err) => {
+                let reason = match err {
+                    ArticleSnapshotError::Pdf => BoardReaderFallbackReason::Pdf,
+                    ArticleSnapshotError::Binary | ArticleSnapshotError::Unextractable => {
+                        BoardReaderFallbackReason::Unextractable
+                    }
+                    ArticleSnapshotError::BotChallenge { .. } => {
+                        BoardReaderFallbackReason::BotChallenge
+                    }
+                    ArticleSnapshotError::Timeout | ArticleSnapshotError::FetchFailed(_) => {
+                        BoardReaderFallbackReason::FetchFailed
+                    }
+                };
+                return BoardReaderFetchOutcome::Fallback { reason, extracted_summary: None };
+            }
+        };
         let clean_title = snap.title.map(|t| t.trim().to_owned()).filter(|t| {
             !t.is_empty()
                 && !roche_core::document_meta::is_placeholder_entry_title(t, Some(raw_url))
         });
-        Ok(BoardPromoteContent {
+        BoardReaderFetchOutcome::Extracted(BoardPromoteContent {
             title: clean_title,
             authors: snap.authors,
             published_at: snap.published_at,
@@ -851,32 +1064,59 @@ impl BoardService<'_> {
         })
     }
 
-    async fn fetch_arxiv_reader_snapshot(
-        &self,
-        arxiv_id: &str,
-    ) -> Result<BoardPromoteContent, BoardReaderFallbackReason> {
-        let record = tokio::time::timeout(
-            Duration::from_secs(10),
-            fetch_arxiv_atom_record(arxiv_id, &self.service.fetcher),
-        )
-        .await
-        .ok()
-        .flatten()
-        .ok_or(BoardReaderFallbackReason::Paper)?;
-        let abstract_html = format_arxiv_abstract_html(&record.raw_summary)
-            .ok_or(BoardReaderFallbackReason::Paper)?;
-        let clean_title = record.metadata.title.map(|t| t.trim().to_owned()).filter(|t| {
-            !t.is_empty() && !roche_core::document_meta::is_placeholder_entry_title(t, None)
-        });
-        Ok(BoardPromoteContent {
-            title: clean_title,
-            authors: record.metadata.authors,
-            published_at: record.metadata.published_at,
-            release_year: record.metadata.release_year,
-            summary: record.metadata.summary,
-            content_html: Some(abstract_html),
-            thumbnail_url: None,
-        })
+    async fn fetch_arxiv_reader_snapshot(&self, arxiv_id: &str) -> BoardReaderFetchOutcome {
+        let (atom_record, html5_snap) = tokio::join!(
+            async {
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    fetch_arxiv_atom_record(arxiv_id, &self.service.fetcher),
+                )
+                .await
+                .ok()
+                .flatten()
+            },
+            async {
+                tokio::time::timeout(
+                    Duration::from_secs(12),
+                    fetch_arxiv_html5_snapshot(arxiv_id, &self.service.fetcher),
+                )
+                .await
+                .ok()
+                .flatten()
+            },
+        );
+
+        if let Some(snap) = html5_snap {
+            let meta = atom_record.as_ref().map(|r| &r.metadata);
+            let clean_title = meta
+                .and_then(|m| m.title.as_deref())
+                .or(snap.title.as_deref())
+                .map(str::trim)
+                .filter(|t| {
+                    !t.is_empty() && !roche_core::document_meta::is_placeholder_entry_title(t, None)
+                })
+                .map(ToOwned::to_owned);
+            let authors = match meta {
+                Some(m) if !m.authors.is_empty() => m.authors.clone(),
+                _ => snap.authors,
+            };
+            return BoardReaderFetchOutcome::Extracted(BoardPromoteContent {
+                title: clean_title,
+                authors,
+                published_at: meta.and_then(|m| m.published_at).or(snap.published_at),
+                release_year: meta.and_then(|m| m.release_year).or(snap.release_year),
+                summary: meta.and_then(|m| m.summary.clone()).or(snap.summary),
+                content_html: Some(snap.content_html),
+                thumbnail_url: None,
+            });
+        }
+
+        let extracted_summary =
+            atom_record.map(|r| r.raw_summary.trim().to_owned()).filter(|s| !s.is_empty());
+        BoardReaderFetchOutcome::Fallback {
+            reason: BoardReaderFallbackReason::Paper,
+            extracted_summary,
+        }
     }
 
     async fn enrich_promoted_entry_in_background(
@@ -918,10 +1158,6 @@ impl BoardService<'_> {
         )
         .await;
     }
-}
-
-fn format_arxiv_abstract_html(raw_abstract: &str) -> Option<String> {
-    HtmlSanitizer::format_plain_text_paragraphs_html(raw_abstract)
 }
 
 #[cfg(test)]
@@ -1190,12 +1426,12 @@ mod tests {
                 let arxiv_calls = Arc::clone(&self.arxiv_calls);
                 async move {
                     if s == HackerNewsSection::Ask.api_stories_url() {
-                        Ok("[501, 502, 503, 504, 505, 506, 507]".to_owned())
+                        Ok("[501, 502, 503, 504, 505, 506, 507, 508]".to_owned())
                     } else if s.ends_with("/item/501.json") {
                         // Body-less Ask HN self-post (no url, no text)
                         Ok(r#"{"id":501,"type":"story","title":"Ask HN: Best books of 2026?","by":"alice","score":88,"descendants":40,"time":1732300000}"#.to_owned())
                     } else if s.ends_with("/item/502.json") {
-                        // arXiv paper
+                        // arXiv paper without official HTML5
                         Ok(r#"{"id":502,"type":"story","title":"Attention Paper","url":"https://arxiv.org/abs/2401.12345","by":"bob","score":210,"descendants":55,"time":1732300100}"#.to_owned())
                     } else if s.ends_with("/item/503.json") {
                         // Direct PDF
@@ -1212,6 +1448,9 @@ mod tests {
                     } else if s.ends_with("/item/507.json") {
                         // Article blocked by a Cloudflare anti-bot challenge
                         Ok(r#"{"id":507,"type":"story","title":"Challenge Page","url":"https://example.com/cf-challenge","by":"grace","score":25,"descendants":1,"time":1732300600}"#.to_owned())
+                    } else if s.ends_with("/item/508.json") {
+                        // arXiv paper WITH official HTML5+MathML
+                        Ok(r#"{"id":508,"type":"story","title":"Riemann-8K","url":"https://arxiv.org/abs/2612.32252","by":"heidi","score":320,"descendants":90,"time":1732300700}"#.to_owned())
                     } else if s == "https://export.arxiv.org/api/query?id_list=2401.12345" {
                         arxiv_calls.fetch_add(1, Ordering::SeqCst);
                         Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1229,6 +1468,31 @@ Second paragraph of the abstract.</summary>
                           </entry>
                         </feed>"#
                             .to_owned())
+                    } else if s == "https://arxiv.org/html/2401.12345" {
+                        Ok("<html><head><title>No HTML for 2401.12345</title></head><body>HTML is not available for this paper.</body></html>".to_owned())
+                    } else if s == "https://export.arxiv.org/api/query?id_list=2612.32252" {
+                        arxiv_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <title>ArXiv Query</title>
+                          <entry>
+                            <id>http://arxiv.org/abs/2612.32252v1</id>
+                            <title>Riemann-8K: Mining a Formalization</title>
+                            <summary>We construct Riemann-8K from a Lean library of formal proofs and evaluate open-weight theorem provers.</summary>
+                            <author><name>Ada Lovelace</name></author>
+                            <link rel="alternate" href="https://arxiv.org/abs/2612.32252"/>
+                          </entry>
+                        </feed>"#
+                            .to_owned())
+                    } else if s == "https://arxiv.org/html/2612.32252" {
+                        Ok(concat!(
+                            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"><title>Riemann-8K</title></head><body>"#,
+                            r#"<article class="ltx_document"><h1>Riemann-8K: Mining a Formalization</h1>"#,
+                            r#"<section><h2>1 Introduction</h2>"#,
+                            r#"<p>We introduce Riemann-8K, a formal reasoning dataset of thousands of verified Lean proof steps extracted from an entire formalization library and evaluated across multiple public mathematical benchmarks.</p>"#,
+                            r#"<p>Models trained on these verified demonstrations outperform multi-attempt baselines across every evaluation suite with clean <math><mi>α</mi><mo>&gt;</mo><mn>0</mn></math> scaling.</p>"#,
+                            r#"</section></article></body></html>"#,
+                        ).to_owned())
                     } else {
                         Err(anyhow::anyhow!("unexpected feed url: {s}"))
                     }
@@ -1277,7 +1541,7 @@ Second paragraph of the abstract.</summary>
             })
             .await
             .unwrap();
-        assert_eq!(board.item_count, 7);
+        assert_eq!(board.item_count, 8);
 
         // 1. Body-less Ask HN must return SelfPostEmpty with ZERO HTTP calls to news.ycombinator.com.
         let bodyless = service.boards().open_reader(&board.id, "501").await.unwrap();
@@ -1285,18 +1549,29 @@ Second paragraph of the abstract.</summary>
         assert_eq!(bodyless.fallback_reason, Some(BoardReaderFallbackReason::SelfPostEmpty));
         assert_eq!(html_calls.load(Ordering::SeqCst), 0);
 
-        // 2. arXiv paper extracts sanitized abstract HTML (preserving math < > &) & caches it.
+        // 2a. arXiv paper WITHOUT official HTML5 returns Paper fallback + full abstract summary
+        //     (NEVER stuffing the abstract into content_html where auto-finish would fire).
         let paper = service.boards().open_reader(&board.id, "502").await.unwrap();
-        assert!(paper.fallback_reason.is_none());
-        let paper_html = paper.content_html.as_deref().unwrap();
-        assert!(paper_html.contains("x &lt; y &amp; z &gt; 0"));
-        assert!(paper_html.contains("Second paragraph of the abstract."));
+        assert_eq!(paper.fallback_reason, Some(BoardReaderFallbackReason::Paper));
+        assert!(paper.content_html.is_none());
+        let paper_abstract = paper.extracted_summary.as_deref().unwrap();
+        assert!(paper_abstract.contains("x < y & z > 0"));
+        assert!(paper_abstract.contains("Second paragraph of the abstract."));
         assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
         assert_eq!(html_calls.load(Ordering::SeqCst), 0);
 
-        let paper_cached = service.boards().open_reader(&board.id, "502").await.unwrap();
-        assert!(paper_cached.content_html.is_some());
-        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
+        // 2b. arXiv paper WITH official HTML5+MathML returns full paper HTML & caches it.
+        let html5_paper = service.boards().open_reader(&board.id, "508").await.unwrap();
+        assert!(html5_paper.fallback_reason.is_none());
+        let html5_body = html5_paper.content_html.as_deref().unwrap();
+        assert!(html5_body.contains("1 Introduction"));
+        assert!(html5_body.contains("<math>"));
+        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(html_calls.load(Ordering::SeqCst), 0);
+
+        let html5_cached = service.boards().open_reader(&board.id, "508").await.unwrap();
+        assert!(html5_cached.content_html.is_some());
+        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 2);
 
         // 3. PDF, Video, FetchFailed, and Unextractable return accurate fallback reasons & never cache.
         let pdf = service.boards().open_reader(&board.id, "503").await.unwrap();
@@ -1632,6 +1907,16 @@ Second paragraph of the abstract.</summary>
                           </entry>
                         </feed>"#
                             .to_owned())
+                    } else if s == "https://arxiv.org/html/2403.11111" {
+                        arxiv_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(concat!(
+                            r#"<!doctype html><html><head><base href="/html/2403.11111v1/"></head><body>"#,
+                            r#"<article class="ltx_document"><h1>Cached ArXiv Paper</h1><section><h2>1 Introduction</h2>"#,
+                            r#"<p>Full official HTML5 body for the cached arXiv paper covering distributed consensus, replication safety invariants, and viewstamp recovery protocols in detail across realistic cluster failures.</p>"#,
+                            r#"<p>Additional sections evaluate throughput, tail latency, and state machine reconfiguration overhead under network partitions and asymmetric packet loss.</p>"#,
+                            r#"</section></article></body></html>"#,
+                        )
+                        .to_owned())
                     } else {
                         Err(anyhow::anyhow!("unexpected feed url: {s}"))
                     }
@@ -1747,10 +2032,10 @@ Second paragraph of the abstract.</summary>
             .unwrap();
 
         // 3. Cached arXiv paper promoted to Queue (`had_cached_snapshot && should_run_media`):
-        //    must NOT perform a second redundant arXiv Atom API call or HTML fetch.
+        //    must NOT perform a second redundant arXiv Atom API or HTML5 fetch.
         let arxiv_reader = service.boards().open_reader(&board.id, "805").await.unwrap();
-        assert!(arxiv_reader.content_html.is_some());
-        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 1);
+        assert!(arxiv_reader.content_html.as_deref().unwrap().contains("1 Introduction"));
+        assert_eq!(arxiv_calls.load(Ordering::SeqCst), 2);
         let _queued_arxiv =
             service.boards().promote(&board.id, "805", BoardPromoteAction::Queue).await.unwrap();
 
@@ -1782,8 +2067,8 @@ Second paragraph of the abstract.</summary>
         assert_eq!(html_calls.load(Ordering::SeqCst), 3);
         assert_eq!(
             arxiv_calls.load(Ordering::SeqCst),
-            1,
-            "cached arXiv Queue promote must not trigger redundant Atom API fetch"
+            2,
+            "cached arXiv Queue promote must not trigger redundant Atom API or HTML5 fetch"
         );
 
         // Verify uncached Video Finish enriched metadata while preserving completion state & no download.
@@ -1948,5 +2233,106 @@ Second paragraph of the abstract.</summary>
             page.items[1].thumbnail_url.as_deref(),
             Some("https://cdn.example.com/fresh.webp")
         );
+    }
+
+    #[tokio::test]
+    async fn test_board_reader_heals_legacy_abstract_only_linked_arxiv_entry() {
+        #[derive(Clone)]
+        struct LegacyArxivHealFetcher;
+
+        impl FeedFetcher for LegacyArxivHealFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let s = url.as_str().to_owned();
+                async move {
+                    if s == "https://arxiv.org/html/2612.32252" {
+                        Ok(concat!(
+                            r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+                            r#"<article class="ltx_document"><h1>Riemann-8K</h1><section><h2>1 Introduction</h2>"#,
+                            r#"<p>We introduce Riemann-8K, a formal reasoning benchmark derived from a massive Lean formalization library with thousands of verified intermediate goals and proof states.</p>"#,
+                            r#"<p>Evaluation across four public benchmarks demonstrates consistent gains over multi-attempt baselines.</p>"#,
+                            r#"</section></article></body></html>"#,
+                        )
+                        .to_owned())
+                    } else if s == "https://export.arxiv.org/api/query?id_list=2612.32252" {
+                        Ok(r#"<?xml version="1.0" encoding="UTF-8"?>
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <title>ArXiv Query</title>
+                          <entry>
+                            <id>http://arxiv.org/abs/2612.32252v1</id>
+                            <title>Riemann-8K</title>
+                            <summary>In November 2026, a formal proof library spanning more than 17 million lines of Lean was released and used to construct verified training demonstrations.</summary>
+                            <author><name>Ada Lovelace</name></author>
+                            <link rel="alternate" href="https://arxiv.org/abs/2612.32252"/>
+                          </entry>
+                        </feed>"#
+                            .to_owned())
+                    } else {
+                        Err(anyhow::anyhow!("unexpected url: {s}"))
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), LegacyArxivHealFetcher, Config::default());
+        let spec = BoardSourceSpec::for_hacker_news(HackerNewsSection::Top);
+        let board = db.boards().create(&spec, Some("HN"), None, 30).await.unwrap();
+
+        let abstract_text = "In November 2026, a formal proof library spanning more than 17 million lines of Lean was released and used to construct verified training demonstrations.";
+        let paper_url = Url::parse("https://arxiv.org/abs/2612.32252").unwrap();
+        let linked = db
+            .items()
+            .create(&crate::db::NewItem {
+                feed_id: None,
+                title: "Riemann-8K",
+                url: &paper_url,
+                author: Some("Ada Lovelace"),
+                published_at: None,
+                summary: Some(abstract_text),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .unwrap();
+        db.items()
+            .save_extracted_content_html_if_empty(&linked.id, &format!("<p>{abstract_text}</p>"))
+            .await
+            .unwrap();
+
+        db.boards()
+            .record_poll_batch(
+                &board.id,
+                &crate::db::BoardPollBatch {
+                    items: vec![crate::db::BoardPollCandidate {
+                        external_id: "51080492".to_owned(),
+                        rank: 1,
+                        title: "Riemann-8K".to_owned(),
+                        url: "https://arxiv.org/abs/2612.32252".to_owned(),
+                        discussion_url: Some(
+                            "https://news.ycombinator.com/item?id=51080492".to_owned(),
+                        ),
+                        author: Some("alice".to_owned()),
+                        domain: Some("arxiv.org".to_owned()),
+                        published_at: None,
+                        score: Some(250),
+                        comment_count: Some(80),
+                        summary: None,
+                        self_text_html: None,
+                        metadata_json: "{}".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        let view = service.boards().open_reader(&board.id, "51080492").await.unwrap();
+        assert!(view.fallback_reason.is_none());
+        assert!(view.content_html.as_deref().unwrap().contains("1 Introduction"));
+        let linked_html = view.linked_entry.as_ref().and_then(|e| e.content_html.as_deref());
+        assert!(linked_html.unwrap_or("").contains("1 Introduction"));
+        let healed = db.items().get(&linked.id).await.unwrap().unwrap();
+        assert!(healed.content_html.as_deref().unwrap().contains("1 Introduction"));
     }
 }

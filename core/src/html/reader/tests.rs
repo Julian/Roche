@@ -909,3 +909,36 @@ fn article_image_validation_unescapes_double_amp_and_rejects_icons_emojis_and_ss
         ]
     );
 }
+
+#[test]
+fn arxiv_html5_in_page_fragments_and_latexml_chrome_stripping() {
+    let raw = concat!(
+        r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+        r#"<div class="ltx_page_navbar"><a href="/">arXiv nav</a></div>"#,
+        r#"<div class="ltx_watermark">arXiv:2612.32252v1</div>"#,
+        r#"<article class="ltx_document"><h1>Riemann-8K</h1>"#,
+        r#"<section><h2 id="S1">1 Introduction</h2>"#,
+        r##"<p>See <a href="#S2">Section 2</a> and <a href="#bib.bib1">[1]</a> for formal verification details spanning millions of Lean proof lines and theorem states across benchmarks.</p>"##,
+        r#"<p>Evaluation shows consistent accuracy improvements across every open-weight model family tested on formal reasoning benchmarks.</p>"#,
+        r#"</section><section><h2 id="S2">2 Experiments</h2>"#,
+        r#"<p>We preserve inline math <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">x+1</annotation></semantics></math>.</p>"#,
+        r#"<ol><li id="bib.bib1">Lean Mathlib, 2026.</li></ol>"#,
+        r#"</section></article></body></html>"#,
+    );
+    let html_base = Url::parse("https://arxiv.org/html/2612.32252").expect("valid html base");
+    let snap = crate::html::extract_arxiv_html5_snapshot(raw, Some(&html_base))
+        .expect("valid arXiv HTML5 snapshot");
+    assert!(!snap.content_html.contains("arXiv nav"));
+    assert!(!snap.content_html.contains("ltx_watermark"));
+    assert!(snap.content_html.contains("<math>"));
+    assert!(!snap.content_html.contains("<annotation"));
+
+    // Stored entries use canonical /abs/<id>; fragment links rewritten against versioned
+    // <base href="/html/2612.32252v1/"> must still resolve as in-page #prose-* jumps!
+    let abs_url = Url::parse("https://arxiv.org/abs/2612.32252").expect("valid abs url");
+    let hardened =
+        sanitize_and_harden_reader_html(&snap.content_html, Some(&abs_url), Some("Riemann-8K"));
+    assert!(hardened.contains(r##"href="#prose-S2""##), "section jump broken: {hardened}");
+    assert!(hardened.contains(r##"href="#prose-bib.bib1""##), "citation jump broken: {hardened}");
+    assert!(hardened.contains(r#"id="prose-S2""#), "section target id missing: {hardened}");
+}

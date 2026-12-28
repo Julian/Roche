@@ -13,7 +13,6 @@ import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
 import com.grayvines.roche.core.classifyArticleFetchError
 import com.grayvines.roche.core.createUnextractableFetchError
 import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
-import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractHostTitle
@@ -40,7 +39,6 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
-import com.grayvines.roche.core.splitAuthorNames
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
@@ -716,29 +714,21 @@ private suspend fun enrichArxivItemOnDevice(
     forceRefresh: Boolean,
 ): Boolean {
     if (!isValidArxivId(arxivId)) return false
-    val queryUrl = "https://export.arxiv.org/api/query?id_list=${encodeQueryValue(arxivId)}"
-    val xml = publicWebFetcher.fetchFeedXml(queryUrl).getOrNull() ?: return false
-    val candidate =
-        withContext(Dispatchers.Default) {
-            runCatching { LocalFeedPoller.parseFeedXml(xml, queryUrl, "arxiv") }
-                .getOrNull()
-                ?.items
-                ?.firstOrNull()
-        } ?: return false
+    val boardSnap =
+        fetchArxivPaperSnapshotForBoard(publicWebFetcher, arxivId).snapshot ?: return false
     val cleanTitle =
-        candidate.title.replace(WHITESPACE_SPLIT_REGEX, " ").trim().takeIf {
-            it.isNotEmpty()
-        }
-    val authors = candidate.authors.ifEmpty { candidate.author?.let(::splitAuthorNames).orEmpty() }
+        boardSnap.title?.replace(WHITESPACE_SPLIT_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
     return writeLock.withBackgroundLock {
         dao.applyDocumentEnrichment(
             DocumentEnrichmentPatch(
                 entryId = itemId,
                 title = cleanTitle,
                 hasUserTitleOverride = hasUserTitleOverride,
-                authors = authors,
-                summary = candidate.summary,
-                publishedAt = candidate.publishedAt,
+                authors = boardSnap.authors,
+                summary = boardSnap.summary,
+                publishedAt = boardSnap.publishedAt,
+                releaseYear = boardSnap.releaseYear,
+                contentHtml = boardSnap.contentHtml,
                 arxivId = arxivId,
                 forceRefresh = forceRefresh,
                 nodeId = nodeId,

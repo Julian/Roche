@@ -152,8 +152,9 @@
       case 'paper':
         return {
           kicker: 'Research paper',
-          message:
-            'Showing extracted abstract. Open the original paper or save to Queue to archive it.',
+          message: data?.fallback_summary_html?.trim()
+            ? 'Official HTML is not available for this paper — showing abstract. Open the original paper or save to Queue to read the PDF.'
+            : 'Official HTML is not available for this paper. Open the original paper or save to Queue to read the PDF.',
           primaryLabel: 'Open Paper',
         };
       case 'self_post_empty':

@@ -8,6 +8,7 @@ import uniffi.roche_core_ffi.catalogFeedGuidIdentifierValue
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierScheme
 import uniffi.roche_core_ffi.catalogNormalizeIdentifierValue
 import uniffi.roche_core_ffi.catalogStripAlbumEditionSuffix
+import uniffi.roche_core_ffi.externalArxivHtmlUrl
 import uniffi.roche_core_ffi.externalCanonicalArxivAbstractUrl
 import uniffi.roche_core_ffi.externalClassifyCatalogUrl
 import uniffi.roche_core_ffi.externalExtractArxivId
@@ -18,6 +19,8 @@ import uniffi.roche_core_ffi.externalIsValidArxivId
 import uniffi.roche_core_ffi.externalSanitizeYoutubeMusicToken
 import uniffi.roche_core_ffi.externalStripYoutubePlaylistPrefix
 import uniffi.roche_core_ffi.externalValidateBrandedHttpsUrl
+import uniffi.roche_core_ffi.htmlHasFullPaperReaderHtml
+import uniffi.roche_core_ffi.htmlIsAbstractOnlyPaperHtml
 
 internal const val SCHEME_SPOTIFY = "spotify"
 internal const val SCHEME_WIKIPEDIA = "wikipedia"
@@ -106,6 +109,14 @@ internal fun extractArxivIdentifier(urlOrId: String): String? = externalExtractA
 
 internal fun canonicalArxivAbstractUrl(url: String): String? =
     externalCanonicalArxivAbstractUrl(url)
+
+internal fun arxivHtmlUrl(urlOrId: String): String? = externalArxivHtmlUrl(urlOrId)
+
+internal fun isAbstractOnlyPaperHtml(contentHtml: String?, summary: String?): Boolean =
+    contentHtml.isNullOrBlank() || htmlIsAbstractOnlyPaperHtml(contentHtml, summary)
+
+internal fun hasFullPaperReaderHtml(contentHtml: String?, summary: String?): Boolean =
+    !contentHtml.isNullOrBlank() && htmlHasFullPaperReaderHtml(contentHtml, summary)
 
 internal fun buildYoutubeMusicAlbumUrl(rawIdOrUrl: String): String =
     resolveYoutubeMusicAlbumUrl(rawIdOrUrl).orEmpty()

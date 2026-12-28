@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardReaderContent
@@ -963,6 +964,7 @@ private fun BoardReaderLoadingCard() {
 internal enum class BoardFallbackKind {
     FETCH_ERROR,
     SELF_POST,
+    PAPER_ABSTRACT,
     UNEXTRACTABLE,
 }
 
@@ -978,6 +980,8 @@ internal data class BoardFallbackModel(
 internal fun resolveBoardFallbackModel(
     item: BoardItemView?,
     fetchError: String?,
+    isPaper: Boolean = item != null && isArxivPaperUrl(item.url),
+    hasAbstract: Boolean = true,
 ): BoardFallbackModel {
     val cleanError = fetchError?.trim()?.takeIf { it.isNotEmpty() }
     return when {
@@ -998,6 +1002,20 @@ internal fun resolveBoardFallbackModel(
                 showRetryPrimary = false,
                 showOriginalLink = false,
                 showDiscussionPrimary = true,
+            )
+        item != null && isPaper ->
+            BoardFallbackModel(
+                kind = BoardFallbackKind.PAPER_ABSTRACT,
+                heading = "Research paper",
+                explanation =
+                    if (hasAbstract) {
+                        "Official HTML is not available for this paper — showing abstract. Open the original paper or save to Queue to read the PDF."
+                    } else {
+                        "Official HTML is not available for this paper. Open the original paper or save to Queue to read the PDF."
+                    },
+                showRetryPrimary = false,
+                showOriginalLink = item.url.isNotBlank(),
+                showDiscussionPrimary = false,
             )
         else ->
             BoardFallbackModel(
@@ -1167,6 +1185,25 @@ private fun BoardVideoHeroActionRow(
 }
 
 @Composable
+private fun rememberBoardFallbackModel(
+    item: BoardItemView?,
+    content: BoardReaderContent?,
+    errorMessage: String?,
+): BoardFallbackModel {
+    val isPaperFallback = content?.isPaper == true || item != null && isArxivPaperUrl(item.url)
+    val hasAbstractText =
+        !content?.extractedSummary.isNullOrBlank() || !item?.summary.isNullOrBlank()
+    return remember(item, errorMessage, isPaperFallback, hasAbstractText) {
+        resolveBoardFallbackModel(
+            item = item,
+            fetchError = errorMessage,
+            isPaper = isPaperFallback,
+            hasAbstract = hasAbstractText,
+        )
+    }
+}
+
+@Composable
 private fun BoardReaderFallbackCard(
     item: BoardItemView?,
     content: BoardReaderContent?,
@@ -1175,7 +1212,7 @@ private fun BoardReaderFallbackCard(
     callbacks: BoardReaderCallbacks,
 ) {
     val colors = LocalRocheColors.current
-    val fallback = remember(item, errorMessage) { resolveBoardFallbackModel(item, errorMessage) }
+    val fallback = rememberBoardFallbackModel(item, content, errorMessage)
     val previewPainter = rememberBoardFallbackPreviewPainter(item = item, content = content)
     val canCastFallbackYoutube =
         item != null && shouldCastVideoToSmartTube(callbacks.isSmartTubeConnected, item.url)
@@ -1212,6 +1249,7 @@ private fun BoardReaderFallbackCard(
                 fontSize = 13.5.sp,
                 lineHeight = 19.5.sp,
             )
+            BoardFallbackAbstractSection(fallback = fallback, item = item, content = content)
             BoardFallbackPrimaryActions(
                 item = item,
                 fallback = fallback,
@@ -1229,6 +1267,29 @@ private fun BoardReaderFallbackCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun BoardFallbackAbstractSection(
+    fallback: BoardFallbackModel,
+    item: BoardItemView?,
+    content: BoardReaderContent?,
+) {
+    if (fallback.kind != BoardFallbackKind.PAPER_ABSTRACT) return
+    val abstractText =
+        content?.extractedSummary?.takeIf { it.isNotBlank() }
+            ?: item?.summary?.takeIf { it.isNotBlank() }
+            ?: return
+    val colors = LocalRocheColors.current
+    SelectionContainer {
+        Text(
+            text = formatInlineMathAnnotated(abstractText),
+            color = colors.textPrimary,
+            fontSize = 14.5.sp,
+            lineHeight = 22.sp,
+            modifier = Modifier.testTag("board_reader_paper_abstract"),
+        )
     }
 }
 

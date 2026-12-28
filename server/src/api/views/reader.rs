@@ -8,9 +8,15 @@ use axum::{
 };
 use roche_core::{
     feeds::resolve_and_validate_favicon_url,
+    html::{
+        extract_paragraphs_plain_text, has_full_paper_reader_html, is_abstract_only_paper_html,
+    },
     identity::canonicalize_sync_url,
     math::{render_inline_math_html, strip_inline_math_delimiters},
-    media_urls::{resolve_and_validate_thumbnail_url, youtube_thumbnail_url},
+    media_urls::{
+        extract_arxiv_id, is_valid_arxiv_id, resolve_and_validate_thumbnail_url,
+        youtube_thumbnail_url,
+    },
     rebroadcast::{RebroadcastLinkOrigin, parse_rebroadcast_reason_json},
     simulcast::{EntryLinkOrigin, simulcast_primary_rank},
     url_guard::parse_public_url,
@@ -378,6 +384,12 @@ fn select_richer_prose_html(
         .iter()
         .filter_map(|sib| {
             let html = sib.content_html.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let sib_is_paper = sib.entry_kind == EntryKind::Paper
+                || sib.content_type == ContentType::Paper
+                || sib.url.as_deref().and_then(extract_arxiv_id).is_some();
+            if sib_is_paper && is_abstract_only_paper_html(html, sib.summary.as_deref()) {
+                return None;
+            }
             let len = plain_html_char_len(Some(html));
             (len > 0).then_some((prose_kind_priority(sib.entry_kind), len, sib, html))
         })
@@ -916,24 +928,53 @@ async fn build_item_reader_payload(
         detail.media.iter().find(|m| m.media_type == MediaType::Audio).map(|m| m.id.clone());
     let has_local_pdf = pdf_media_id.is_some();
 
+    let effective_arxiv_id = rank_info
+        .arxiv_id
+        .clone()
+        .or_else(|| extract_arxiv_id(detail.item.url.as_str()).filter(|id| is_valid_arxiv_id(id)));
+    let is_paper = detail.item.entry_kind == EntryKind::Paper
+        || detail.item.content_type == ContentType::Paper
+        || effective_arxiv_id.is_some();
+
     let mut raw_content_html =
         detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned);
-    let pdf_unextracted =
-        raw_content_html.is_none() && has_local_pdf && requested_view == Some("pdf");
-    if raw_content_html.is_none()
+    let mut has_abstract_stub = is_paper
+        && raw_content_html
+            .as_deref()
+            .is_some_and(|h| is_abstract_only_paper_html(h, detail.item.summary.as_deref()));
+    let has_short_arxiv_teaser = effective_arxiv_id.is_some()
+        && !has_abstract_stub
+        && raw_content_html
+            .as_deref()
+            .is_some_and(|h| !has_full_paper_reader_html(h, detail.item.summary.as_deref()));
+    let needs_lazy_paper_html =
+        raw_content_html.is_none() || has_abstract_stub || has_short_arxiv_teaser;
+    let pdf_unextracted = (raw_content_html.is_none() || has_abstract_stub)
         && has_local_pdf
+        && requested_view == Some("pdf");
+    let can_try_paper_hydration =
+        has_local_pdf || (effective_arxiv_id.is_some() && !service.fetcher().is_offline());
+    if needs_lazy_paper_html
+        && can_try_paper_hydration
         && !pdf_unextracted
         && let Some(extracted) = service
             .enrich()
             .ensure_paper_reader_html(
                 &resolved_id,
-                rank_info.arxiv_id.as_deref(),
+                effective_arxiv_id.as_deref(),
                 Some(&detail.item.title),
+                has_abstract_stub || has_short_arxiv_teaser,
             )
             .await
     {
         raw_content_html = Some(extracted);
+        has_abstract_stub = false;
     }
+
+    // Never return a legacy abstract-only stub as full `content_html` (which would hide the paper
+    // fallback UI and falsely fire short-page auto-read detection). Preserve it as fallback
+    // abstract prose for `summary_html` instead.
+    let demoted_abstract_html = if has_abstract_stub { raw_content_html.take() } else { None };
 
     let (selected_raw_html, prose_base_url) = select_richer_prose_html(
         detail.item.entry_kind,
@@ -949,12 +990,19 @@ async fn build_item_reader_payload(
         (selected_raw_html, prose_base_url, None)
     };
 
-    let reading_minutes = selected_raw_html
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()))
-        .or_else(|| detail.item.summary.as_deref().filter(|s| !s.trim().is_empty()))
-        .and_then(estimate_html_reading_minutes);
+    let reading_minutes = if is_paper {
+        selected_raw_html
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(estimate_html_reading_minutes)
+    } else {
+        selected_raw_html
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| detail.item.content_html.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| detail.item.summary.as_deref().filter(|s| !s.trim().is_empty()))
+            .and_then(estimate_html_reading_minutes)
+    };
 
     let content_html = render_reader_content_html(
         selected_raw_html,
@@ -995,7 +1043,15 @@ async fn build_item_reader_payload(
             )
         },
     );
-    let summary_html = detail.item.summary.as_deref().and_then(render_summary_paragraphs_html);
+    let summary_html = if let Some(demoted) = demoted_abstract_html {
+        let plain = extract_paragraphs_plain_text(&demoted);
+        (!plain.is_empty())
+            .then(|| render_summary_paragraphs_html(&plain))
+            .flatten()
+            .or_else(|| detail.item.summary.as_deref().and_then(render_summary_paragraphs_html))
+    } else {
+        detail.item.summary.as_deref().and_then(render_summary_paragraphs_html)
+    };
     let discussions = merge_item_discussions(&detail.item, &live_discussions);
     let linked_sources =
         build_reader_linked_sources(&detail.item, feed.as_ref(), &linked_siblings, https_only);
@@ -1506,5 +1562,120 @@ mod tests {
             call_json(&app, "POST", &format!("/api/v1/items/{}/mark-new", item.id), &auth, None)
                 .await;
         assert_detail_sanitized(&unarchive_json, "items_unarchive");
+    }
+
+    #[derive(Clone)]
+    struct ArxivHtml5ReaderFetcher;
+
+    impl FeedFetcher for ArxivHtml5ReaderFetcher {
+        fn fetch_feed(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            let s = url.as_str().to_owned();
+            async move {
+                if s == "https://arxiv.org/html/2612.32252" {
+                    Ok(concat!(
+                        r#"<!doctype html><html><head><base href="/html/2612.32252v1/"></head><body>"#,
+                        r#"<article class="ltx_document"><h1>Riemann-8K</h1><section><h2>1 Introduction</h2>"#,
+                        r#"<p>We introduce Riemann-8K, a formal reasoning benchmark derived from a large Lean library with thousands of verified intermediate goals and tactics for theorem provers.</p>"#,
+                        r#"<p>Evaluation across four public benchmarks shows substantial improvements in pass@1 and pass@4 accuracy for open-weight models trained on verified demonstrations.</p>"#,
+                        r#"</section></article></body></html>"#,
+                    )
+                    .to_owned())
+                } else if s == "https://arxiv.org/html/2401.99999" {
+                    Ok("<html><body>HTML is not available for this paper.</body></html>".to_owned())
+                } else {
+                    Err(anyhow::anyhow!("unexpected url: {s}"))
+                }
+            }
+        }
+    }
+
+    const LEGACY_ARXIV_ABSTRACT: &str = "In November 2026, a formal proof library spanning more than 17 million lines of Lean was released with complexity $x < y$. Replaying a proof up to a chosen step recovers both the goal and the facts available to prove it. We turn intermediate theorems into verified training demonstrations and evaluate three open-weight models across four public benchmarks.";
+
+    async fn seed_legacy_arxiv_abstract_paper(db: &Db, raw_url: &str, title: &str) -> String {
+        let truncated_summary = roche_core::html::HtmlSanitizer::plain_text_truncate(
+            LEGACY_ARXIV_ABSTRACT,
+            roche_core::html::MAX_SUMMARY_CHARS,
+        );
+        let url = Url::parse(raw_url).expect("valid url");
+        let item = db
+            .items()
+            .create(&NewItem {
+                feed_id: None,
+                title,
+                url: &url,
+                author: Some("Ada Lovelace"),
+                published_at: None,
+                summary: Some(&truncated_summary),
+                content_type: ContentType::Paper,
+            })
+            .await
+            .expect("create paper");
+        db.items()
+            .save_extracted_content_html_if_empty(
+                &item.id,
+                &format!("<p>{LEGACY_ARXIV_ABSTRACT}</p>"),
+            )
+            .await
+            .expect("seed legacy abstract stub");
+        item.id
+    }
+
+    #[tokio::test]
+    async fn test_arxiv_reader_upgrades_legacy_abstract_stub_to_html5() {
+        let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let token =
+            create_device_token(db.auth(), "arxiv-reader-upgrade", 32).await.expect("device token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, ArxivHtml5ReaderFetcher);
+
+        let item_id =
+            seed_legacy_arxiv_abstract_paper(&db, "https://arxiv.org/abs/2612.32252", "Riemann-8K")
+                .await;
+
+        let upgraded_json =
+            call_json(&app, "GET", &format!("/api/v1/items/{item_id}/reader"), &auth, None).await;
+        let upgraded_html = upgraded_json["content_html"].as_str().expect("full HTML5 content");
+        assert!(upgraded_html.contains("1 Introduction"), "got: {upgraded_html}");
+        assert!(upgraded_json["pdf_media_id"].is_null());
+        let persisted = db.items().get(&item_id).await.expect("db get").expect("exists");
+        let persisted_html = persisted.content_html.as_deref().expect("persisted html5");
+        assert!(persisted_html.contains("1 Introduction"));
+    }
+
+    #[tokio::test]
+    async fn test_arxiv_reader_demotes_unavailable_abstract_stub() {
+        let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let token =
+            create_device_token(db.auth(), "arxiv-reader-demote", 32).await.expect("device token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, ArxivHtml5ReaderFetcher);
+
+        let item_id = seed_legacy_arxiv_abstract_paper(
+            &db,
+            "https://arxiv.org/abs/2401.99999",
+            "Legacy Paper",
+        )
+        .await;
+
+        let fallback_json =
+            call_json(&app, "GET", &format!("/api/v1/items/{item_id}/reader"), &auth, None).await;
+        assert!(
+            fallback_json["content_html"].is_null(),
+            "abstract-only paper stub must not be returned as content_html"
+        );
+        assert!(
+            fallback_json["reading_minutes"].is_null(),
+            "abstract-only paper must not report bogus reading_minutes"
+        );
+        let summary_html =
+            fallback_json["summary_html"].as_str().expect("untruncated abstract in summary_html");
+        assert!(summary_html.contains("four public benchmarks"));
+        assert!(
+            summary_html.contains("<math"),
+            "demoted abstract summary_html must preserve inline LaTeX MathML: {summary_html}"
+        );
     }
 }

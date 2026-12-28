@@ -8,6 +8,7 @@ import com.grayvines.roche.core.createUnextractableFetchError
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatArticleFetchFailureMessage
+import com.grayvines.roche.core.hasFullPaperReaderHtml
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -17,8 +18,10 @@ import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.splitHierarchicalUrl
+import com.grayvines.roche.data.feeds.ArxivHtml5FetchOutcome
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
+import com.grayvines.roche.data.feeds.fetchArxivHtml5Outcome
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DbWritePriority
 import com.grayvines.roche.data.local.InboxItemRow
@@ -48,6 +51,40 @@ internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boole
 internal fun isExtractableArticleForReader(item: InboxItemRow): Boolean =
     isExtractableArticleUrl(rawUrl = item.url, contentType = item.contentType)
 
+internal fun isFetchableFullReaderUrl(rawUrl: String, contentType: String): Boolean {
+    val url = rawUrl.trim()
+    if (url.isEmpty() || isLocalPdfUrl(url) || !isSyncablePublicUrl(url)) return false
+    return isExtractableArticleUrl(url, contentType) || extractArxivIdentifier(url) != null
+}
+
+internal suspend fun hydrateReaderArticleOrArxivOnDevice(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    item: InboxItemRow,
+    shouldPersist: () -> Boolean = { true },
+    writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
+): InboxItemRow? {
+    val isArxiv = extractArxivIdentifier(item.url) != null
+    val needsHydration =
+        item.contentHtml.isNullOrBlank() ||
+            isArxiv && !hasFullPaperReaderHtml(item.contentHtml, item.summary)
+    if (!needsHydration) return null
+    return fetchFullArticleOnDevice(
+        dao = dao,
+        writeLock = writeLock,
+        publicWebFetcher = publicWebFetcher,
+        item = item,
+        onlyIfBlank = !isArxiv,
+        onlyIfRicher = false,
+        upgradePaperStub = isArxiv,
+        markDirty = false,
+        nodeId = DEFAULT_LOCAL_HLC_NODE,
+        shouldPersist = shouldPersist,
+        writePriority = writePriority,
+    )
+}
+
 internal suspend fun hydrateArticleHtmlOnDevice(
     dao: RocheDao,
     writeLock: DbWriteLock,
@@ -56,7 +93,7 @@ internal suspend fun hydrateArticleHtmlOnDevice(
     shouldPersist: () -> Boolean = { true },
     writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
 ): InboxItemRow? {
-    if (!item.contentHtml.isNullOrBlank()) return null
+    if (!item.contentHtml.isNullOrBlank() || !isExtractableArticleForReader(item)) return null
     return fetchFullArticleOnDevice(
         dao = dao,
         writeLock = writeLock,
@@ -71,6 +108,7 @@ internal suspend fun hydrateArticleHtmlOnDevice(
     )
 }
 
+@Suppress("LongParameterList")
 internal suspend fun fetchFullArticleOnDevice(
     dao: RocheDao,
     writeLock: DbWriteLock,
@@ -78,6 +116,7 @@ internal suspend fun fetchFullArticleOnDevice(
     item: InboxItemRow,
     onlyIfBlank: Boolean = false,
     onlyIfRicher: Boolean = false,
+    upgradePaperStub: Boolean = false,
     markDirty: Boolean = false,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
     throwOnFetchFailure: Boolean = false,
@@ -85,8 +124,62 @@ internal suspend fun fetchFullArticleOnDevice(
     afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)? = null,
     writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
 ): InboxItemRow? {
-    if (!isExtractableArticleForReader(item)) return null
     val url = item.url.trim()
+    val arxivId = extractArxivIdentifier(url)
+    return if (arxivId != null) {
+        fetchArxivHtml5OnDevice(
+            dao = dao,
+            writeLock = writeLock,
+            publicWebFetcher = publicWebFetcher,
+            item = item,
+            arxivId = arxivId,
+            onlyIfBlank = onlyIfBlank,
+            onlyIfRicher = onlyIfRicher,
+            upgradePaperStub = upgradePaperStub,
+            markDirty = markDirty,
+            nodeId = nodeId,
+            throwOnFetchFailure = throwOnFetchFailure,
+            shouldPersist = shouldPersist,
+            afterPersistInTx = afterPersistInTx,
+            writePriority = writePriority,
+        )
+    } else if (isExtractableArticleForReader(item)) {
+        fetchRegularArticleOnDevice(
+            dao = dao,
+            writeLock = writeLock,
+            publicWebFetcher = publicWebFetcher,
+            item = item,
+            url = url,
+            onlyIfBlank = onlyIfBlank,
+            onlyIfRicher = onlyIfRicher,
+            markDirty = markDirty,
+            nodeId = nodeId,
+            throwOnFetchFailure = throwOnFetchFailure,
+            shouldPersist = shouldPersist,
+            afterPersistInTx = afterPersistInTx,
+            writePriority = writePriority,
+        )
+    } else {
+        null
+    }
+}
+
+@Suppress("LongParameterList")
+private suspend fun fetchRegularArticleOnDevice(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    item: InboxItemRow,
+    url: String,
+    onlyIfBlank: Boolean,
+    onlyIfRicher: Boolean,
+    markDirty: Boolean,
+    nodeId: String,
+    throwOnFetchFailure: Boolean,
+    shouldPersist: () -> Boolean,
+    afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)?,
+    writePriority: DbWritePriority,
+): InboxItemRow? {
     val html =
         publicWebFetcher.fetchHtml(url).getOrElse { failure ->
             handleDirectArticleFetchFailure(
@@ -142,6 +235,76 @@ internal suspend fun fetchFullArticleOnDevice(
     } else {
         null
     }
+}
+
+@Suppress("LongParameterList")
+private suspend fun fetchArxivHtml5OnDevice(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    item: InboxItemRow,
+    arxivId: String,
+    onlyIfBlank: Boolean,
+    onlyIfRicher: Boolean,
+    upgradePaperStub: Boolean,
+    markDirty: Boolean,
+    nodeId: String,
+    throwOnFetchFailure: Boolean,
+    shouldPersist: () -> Boolean,
+    afterPersistInTx: (suspend (RocheDao, InboxItemRow) -> Unit)?,
+    writePriority: DbWritePriority,
+): InboxItemRow? {
+    val snapshot =
+        when (val outcome = fetchArxivHtml5Outcome(publicWebFetcher, arxivId)) {
+            is ArxivHtml5FetchOutcome.Available -> {
+                outcome.snapshot
+            }
+            is ArxivHtml5FetchOutcome.TransportError -> {
+                if (throwOnFetchFailure) {
+                    throw IOException(
+                        formatArticleFetchFailureMessage(outcome.cause),
+                        outcome.cause,
+                    )
+                }
+                return null
+            }
+            ArxivHtml5FetchOutcome.Unavailable -> {
+                if (throwOnFetchFailure) {
+                    throw IOException("Official arXiv HTML is not available for this paper")
+                }
+                return null
+            }
+        }
+    val bodyHtml = snapshot.contentHtml?.takeIf { it.isNotBlank() } ?: return null
+    val plainText =
+        withContext(Dispatchers.Default) {
+            extractPlainTextFromHtml(bodyHtml)
+                .takeIf { it.isNotEmpty() }
+                ?.take(MAX_SQLITE_TEXT_CHARS)
+        }
+    val existingPlainLen =
+        if (onlyIfRicher) {
+            withContext(Dispatchers.Default) { measurePlainTextLen(item.contentHtml) }
+        } else {
+            null
+        }
+    if (!shouldPersist()) return null
+    return persistOnDeviceHydratedArticle(
+        dao = dao,
+        writeLock = writeLock,
+        itemId = item.id,
+        originalHtmlSnapshot = item.contentHtml,
+        originalPlainLen = existingPlainLen,
+        extracted = snapshot to plainText,
+        onlyIfBlank = onlyIfBlank,
+        onlyIfRicher = onlyIfRicher,
+        upgradePaperStub = upgradePaperStub,
+        markDirty = markDirty,
+        nodeId = nodeId,
+        shouldPersist = shouldPersist,
+        afterPersistInTx = afterPersistInTx,
+        writePriority = writePriority,
+    )
 }
 
 private suspend fun handleDirectArticleFetchFailure(
@@ -309,6 +472,7 @@ internal fun isStreamedPdfValid(targetFile: File): Boolean {
         .getOrDefault(false)
 }
 
+@Suppress("LongParameterList")
 private suspend fun persistOnDeviceHydratedArticle(
     dao: RocheDao,
     writeLock: DbWriteLock,
@@ -318,6 +482,7 @@ private suspend fun persistOnDeviceHydratedArticle(
     extracted: Pair<ExtractedWebPageSnapshot, String?>,
     onlyIfBlank: Boolean,
     onlyIfRicher: Boolean,
+    upgradePaperStub: Boolean = false,
     markDirty: Boolean,
     nodeId: String,
     shouldPersist: () -> Boolean,
@@ -340,11 +505,13 @@ private suspend fun persistOnDeviceHydratedArticle(
             latest != null &&
                 bodyHtml != null &&
                 shouldApplyExtractedHtml(
-                    latest.contentHtml,
-                    onlyIfBlank,
-                    onlyIfRicher,
-                    existingLen,
-                    extracted.second,
+                    existingHtml = latest.contentHtml,
+                    existingSummary = latest.summary,
+                    onlyIfBlank = onlyIfBlank,
+                    onlyIfRicher = onlyIfRicher,
+                    upgradePaperStub = upgradePaperStub,
+                    existingPlainLen = existingLen,
+                    extractedPlainText = extracted.second,
                 )
         if (!canApply) {
             null
@@ -358,7 +525,7 @@ private suspend fun persistOnDeviceHydratedArticle(
                     author = snapshot.author,
                     summary = snapshot.summary,
                     thumbnailUrl = snapshot.thumbnailUrl,
-                    overwriteText = !onlyIfBlank,
+                    overwriteText = !onlyIfBlank || upgradePaperStub,
                     markDirty = markDirty,
                     nodeId = nodeId,
                 )
@@ -387,13 +554,17 @@ private fun measurePlainTextLen(html: String?): Int {
     return extractPlainTextFromHtml(clean).take(MAX_SQLITE_TEXT_CHARS).length
 }
 
+@Suppress("LongParameterList")
 private fun shouldApplyExtractedHtml(
     existingHtml: String?,
+    existingSummary: String?,
     onlyIfBlank: Boolean,
     onlyIfRicher: Boolean,
+    upgradePaperStub: Boolean,
     existingPlainLen: Int?,
     extractedPlainText: String?,
 ): Boolean {
+    if (upgradePaperStub && hasFullPaperReaderHtml(existingHtml, existingSummary)) return false
     if (onlyIfBlank && !existingHtml.isNullOrBlank()) return false
     if (!onlyIfRicher) return true
     val newLen = extractedPlainText?.trim()?.length ?: 0

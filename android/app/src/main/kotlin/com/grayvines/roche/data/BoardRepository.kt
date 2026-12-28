@@ -351,6 +351,7 @@ internal constructor(
                         externalId = externalId,
                         fallbackItem = fallbackItem,
                         forceRefresh = forceRefresh,
+                        writeLock = database.writeLock,
                     ) ?: error("Board item not found: $externalId")
                 validateUsablePreviewThumbnail(loaded.extractedThumbnailUrl)?.let { validThumb ->
                     onExtractedThumbnail(loaded.item.url, validThumb)

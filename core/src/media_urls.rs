@@ -8,10 +8,7 @@ use crate::{
         dom::{parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
     },
-    url_guard::{
-        MAX_SYNC_URL_LEN, has_ascii_control_byte, parse_public_url, resolve_public_url,
-        starts_with_http_scheme_ci,
-    },
+    url_guard::{MAX_SYNC_URL_LEN, has_ascii_control_byte, parse_public_url, resolve_public_url},
 };
 
 pub use crate::html::extract_preview_thumbnail_from_html;
@@ -42,42 +39,111 @@ pub fn is_valid_arxiv_id(candidate: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
 }
 
+fn strip_ascii_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    if value.len() < prefix.len() || !value.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    value[..prefix.len()].eq_ignore_ascii_case(prefix).then(|| &value[prefix.len()..])
+}
+
+fn strip_arxiv_scheme_prefix(trimmed: &str) -> Option<&str> {
+    strip_ascii_prefix_ci(trimmed, "oai:arxiv.org:")
+        .or_else(|| strip_ascii_prefix_ci(trimmed, "arxiv:"))
+}
+
+fn has_ascii_uri_scheme(candidate: &str) -> bool {
+    let Some((scheme, _)) = candidate.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn strip_optional_arxiv_version_suffix(rest: &str) -> Option<&str> {
+    match rest.split_once(['v', 'V']) {
+        Some((num_part, ver)) => ((1..=3).contains(&ver.len())
+            && ver.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(num_part),
+        None => Some(rest),
+    }
+}
+
+fn looks_like_arxiv_id_token(token: &str) -> bool {
+    if let Some((yymm, rest)) = token.split_once('.')
+        && yymm.len() == 4
+        && yymm.bytes().all(|b| b.is_ascii_digit())
+        && let Some(num_part) = strip_optional_arxiv_version_suffix(rest)
+        && (4..=5).contains(&num_part.len())
+        && num_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    if let Some((arch, rest)) = token.split_once('/')
+        && !arch.is_empty()
+        && arch.len() <= 24
+        && !arch.starts_with(['.', '-'])
+        && !arch.ends_with(['.', '-'])
+        && !arch.contains("..")
+        && arch.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'.'))
+        && let Some(num_part) = strip_optional_arxiv_version_suffix(rest)
+        && num_part.len() == 7
+        && num_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
 #[must_use]
 pub fn extract_arxiv_id(url_or_id: &str) -> Option<String> {
     let trimmed = url_or_id.trim();
-    if starts_with_http_scheme_ci(trimmed) {
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_id: std::borrow::Cow<'_, str> = if let Some(rest) = strip_arxiv_scheme_prefix(trimmed) {
+        if rest.contains("://")
+            || rest.contains(['?', '#', ':'])
+            || rest.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        std::borrow::Cow::Borrowed(rest)
+    } else if trimmed.contains("://") || has_ascii_uri_scheme(trimmed) {
         let parsed = Url::parse(trimmed).ok()?;
-        if !is_arxiv_host(parsed.host_str()) {
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !is_arxiv_host(parsed.host_str())
+        {
             return None;
         }
         let path = parsed.path();
-        if !path.starts_with("/abs/") && !path.starts_with("/pdf/") {
+        let rest = path
+            .strip_prefix("/abs/")
+            .or_else(|| path.strip_prefix("/pdf/"))
+            .or_else(|| path.strip_prefix("/html/"))?;
+        std::borrow::Cow::Owned(rest.to_owned())
+    } else {
+        if trimmed.contains(['?', '#', ':']) || trimmed.chars().any(char::is_whitespace) {
             return None;
         }
-    }
-    let stripped_oai = trimmed
-        .strip_prefix("oai:arXiv.org:")
-        .or_else(|| trimmed.strip_prefix("arXiv:"))
-        .or_else(|| trimmed.strip_prefix("arxiv:"))
-        .unwrap_or(trimmed);
+        std::borrow::Cow::Borrowed(trimmed)
+    };
 
-    let id_part = stripped_oai
-        .find("/abs/")
-        .map(|idx| &stripped_oai[idx + "/abs/".len()..])
-        .or_else(|| stripped_oai.find("/pdf/").map(|idx| &stripped_oai[idx + "/pdf/".len()..]))
-        .unwrap_or(stripped_oai);
-
-    let cleaned = id_part.split(&['?', '#'][..]).next().unwrap_or(id_part);
-    let cleaned = if cleaned.len() > 4
-        && cleaned.as_bytes()[cleaned.len() - 4..].eq_ignore_ascii_case(b".pdf")
+    let trimmed_slashes = raw_id.trim_matches('/');
+    let cleaned = if trimmed_slashes.len() > 4
+        && trimmed_slashes.as_bytes()[trimmed_slashes.len() - 4..].eq_ignore_ascii_case(b".pdf")
     {
-        &cleaned[..cleaned.len() - 4]
+        &trimmed_slashes[..trimmed_slashes.len() - 4]
     } else {
-        cleaned
-    }
-    .trim_matches('/');
+        trimmed_slashes
+    };
 
-    is_valid_arxiv_id(cleaned).then(|| cleaned.to_string())
+    (is_valid_arxiv_id(cleaned) && looks_like_arxiv_id_token(cleaned)).then(|| cleaned.to_owned())
 }
 
 /// Strips a trailing arXiv version suffix (`v1`, `v2`, ...) from an arXiv identifier
@@ -133,19 +199,28 @@ pub fn canonical_arxiv_abstract_url(raw_url: &Url) -> Option<Url> {
     Url::parse(&format!("https://arxiv.org/abs/{versionless}")).ok()
 }
 
+/// Builds the official arXiv HTML5+`MathML` URL (`https://arxiv.org/html/<id>`) from an arXiv
+/// identifier or arXiv paper URL (`/abs/`, `/pdf/`, or `/html/`).
+#[must_use]
+pub fn arxiv_html_url(url_or_id: &str) -> Option<Url> {
+    let aid = extract_arxiv_id(url_or_id)?;
+    Url::parse(&format!("https://arxiv.org/html/{aid}")).ok()
+}
+
 #[must_use]
 pub(crate) fn arxiv_pdf_url(paper_url: &Url) -> Option<Url> {
-    if !is_arxiv_host(paper_url.host_str()) {
+    if !matches!(paper_url.scheme(), "http" | "https")
+        || !paper_url.username().is_empty()
+        || paper_url.password().is_some()
+        || !is_arxiv_host(paper_url.host_str())
+    {
         return None;
     }
     let path = paper_url.path();
-    if !path.starts_with("/abs/") && !path.starts_with("/pdf/") {
+    if !path.starts_with("/abs/") && !path.starts_with("/pdf/") && !path.starts_with("/html/") {
         return None;
     }
     let arxiv_id = extract_arxiv_id(paper_url.as_str())?;
-    if !is_valid_arxiv_id(&arxiv_id) {
-        return None;
-    }
     Url::parse(&format!("https://arxiv.org/pdf/{arxiv_id}.pdf")).ok()
 }
 
@@ -756,6 +831,53 @@ mod tests {
         // Multi-byte UTF-8 inputs where `len - 4` falls inside a UTF-8 sequence must never panic
         assert!(extract_arxiv_id("https://arxiv.org/abs/fo€ab").is_none());
         assert!(extract_arxiv_id("2407.12ééa").is_none());
+    }
+
+    #[test]
+    fn test_extract_arxiv_id_and_html_url_strict_validation() {
+        for (input, expected_id) in [
+            ("https://arxiv.org/abs/2612.32252", "2612.32252"),
+            ("https://arxiv.org/pdf/2612.32252v1.pdf", "2612.32252v1"),
+            ("https://arxiv.org/pdf/2612.32252.pdf/", "2612.32252"),
+            ("https://arxiv.org/html/2612.32252", "2612.32252"),
+            ("https://arxiv.org/html/2612.32252v2/", "2612.32252v2"),
+            ("https://arxiv.org/abs/hep-th/9901001v2", "hep-th/9901001v2"),
+            ("https://arxiv.org/pdf/2612.32252?ref=/abs/9999.99999", "2612.32252"),
+            ("https://arxiv.org/pdf/2612.32252#/abs/9999.99999", "2612.32252"),
+            ("oai:arXiv.org:2612.32252v1", "2612.32252v1"),
+            ("arXiv:hep-th/9901001", "hep-th/9901001"),
+            ("2612.32252", "2612.32252"),
+        ] {
+            assert_eq!(extract_arxiv_id(input).as_deref(), Some(expected_id), "input={input}");
+            assert_eq!(
+                arxiv_html_url(input).as_ref().map(Url::as_str),
+                Some(format!("https://arxiv.org/html/{expected_id}").as_str()),
+                "html_url input={input}"
+            );
+        }
+
+        let html_url = Url::parse("https://arxiv.org/html/2612.32252v1").expect("valid url");
+        assert_eq!(
+            arxiv_pdf_url(&html_url).as_ref().map(Url::as_str),
+            Some("https://arxiv.org/pdf/2612.32252v1.pdf")
+        );
+
+        for rejected in [
+            "ftp://evil.com/abs/2612.32252",
+            "ftp://arxiv.org/abs/2612.32252",
+            "example.com/abs/2612.32252",
+            "javascript:alert(1)//abs/2612.32252",
+            "https://user:pass@arxiv.org/abs/2612.32252",
+            "https://arxiv.org/pdf/foo/abs/9999.99999",
+            "https://arxiv.org/abs/2612.32252/extra",
+            "https://arxiv.org/abs/a/.b",
+            "example.com",
+            "hello-world",
+            "foo/bar",
+        ] {
+            assert_eq!(extract_arxiv_id(rejected), None, "must reject {rejected}");
+            assert_eq!(arxiv_html_url(rejected), None, "html_url must reject {rejected}");
+        }
     }
 
     #[test]

@@ -456,7 +456,12 @@ class LocalOpmlImportAndHydrationTest {
                     testInboxItem("skip-aud", "https://media.example.com/track/1", "audio", "A"),
                     testInboxItem("skip-pod", "https://media.example.com/ep/1", "podcast", "P"),
                     testInboxItem("skip-pdf", "https://docs.example.com/report", "pdf", "D"),
-                    testInboxItem("skip-paper", ARXIV_ABS_URL, "paper", "Paper"),
+                    testInboxItem(
+                        "skip-paper",
+                        "https://dl.acm.org/doi/10.1145/12345",
+                        "paper",
+                        "Paper",
+                    ),
                     testInboxItem(
                         id = "skip-yt",
                         url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",

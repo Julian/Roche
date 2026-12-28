@@ -1693,20 +1693,76 @@ impl ItemRepo<'_> {
 
     /// Saves lazily extracted reader HTML (e.g. reflowed PDF prose + `MathML`) when `entry_content`
     /// does not already store body HTML. Does not modify bibliographic metadata or `edited_hlc`.
+    #[cfg(test)]
     pub async fn save_extracted_content_html_if_empty(&self, id: &str, html: &str) -> Result<bool> {
+        self.save_paper_reader_html(id, html, false).await
+    }
+
+    /// Persists full paper reader HTML (official arXiv HTML5+`MathML` or reflowed PDF prose),
+    /// filling empty `entry_content` and, when `upgrade_abstract_only` is `true`, upgrading legacy
+    /// abstract-only stubs or short RSS teaser blurbs without touching bibliographic metadata or
+    /// `edited_hlc`.
+    pub async fn save_paper_reader_html(
+        &self,
+        id: &str,
+        html: &str,
+        upgrade_abstract_only: bool,
+    ) -> Result<bool> {
         if html.trim().is_empty() {
             return Ok(false);
         }
+        // Precompute a bounded excerpt length of the incoming HTML *before* acquiring the global
+        // DB write lock so a multi-megabyte arXiv HTML5 document never stalls concurrent writers.
+        let incoming_excerpt_len = if upgrade_abstract_only {
+            let owned = html.to_owned();
+            tokio::task::spawn_blocking(move || {
+                roche_core::html::HtmlSanitizer::plain_text_excerpt_from_clean(&owned, 900)
+                    .chars()
+                    .count()
+            })
+            .await
+            .unwrap_or(0)
+        } else {
+            0
+        };
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let Some((canon_id, kind)) =
-            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, false).await?
+            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, true).await?
         else {
             return Ok(false);
         };
-        let saved =
-            Self::upsert_entry_content_with_hlc_in_tx(&mut tx, &canon_id, kind, html, false, now)
-                .await?;
+        let overwrite = if upgrade_abstract_only {
+            let existing_html =
+                crate::db::content_codec::select_entry_content_html_in_tx(tx.conn(), &canon_id)
+                    .await?;
+            match existing_html.as_deref().filter(|s| !s.trim().is_empty()) {
+                None => true,
+                Some(cur_html) => {
+                    let summary: Option<String> =
+                        sqlx::query_scalar("SELECT summary FROM entries WHERE id = ?")
+                            .bind(&canon_id)
+                            .fetch_optional(tx.conn())
+                            .await?
+                            .flatten();
+                    match roche_core::html::classify_paper_reader_html(cur_html, summary.as_deref())
+                    {
+                        roche_core::html::PaperHtmlClassification::Empty
+                        | roche_core::html::PaperHtmlClassification::AbstractOnly => true,
+                        roche_core::html::PaperHtmlClassification::FullBody => false,
+                        roche_core::html::PaperHtmlClassification::ShortTeaser { plain_chars } => {
+                            incoming_excerpt_len >= plain_chars.saturating_mul(2).max(200)
+                        }
+                    }
+                }
+            }
+        } else {
+            false
+        };
+        let saved = Self::upsert_entry_content_with_hlc_in_tx(
+            &mut tx, &canon_id, kind, html, overwrite, now,
+        )
+        .await?;
         if saved {
             let _ = entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await?;
         }
