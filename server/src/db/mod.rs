@@ -26,6 +26,8 @@ mod simulcast;
 mod sync;
 mod tags;
 #[cfg(test)]
+mod test_template;
+#[cfg(test)]
 mod tests;
 mod tv_devices;
 pub mod tx;
@@ -207,6 +209,11 @@ pub struct Db {
     write_lock: WriteLock,
     memberships_digest_cache: sync::MembershipDigestCache,
     read_caches: read_cache::DbReadCaches,
+    // Declared last so `pool` drops before this guard reference; `PoolInner` also holds a clone
+    // via `after_connect` so the per-test directory outlives every `SqlitePool` clone, active
+    // connection, transaction, and spawned `return_to_pool()` task even after `Db` drops.
+    #[cfg(test)]
+    test_dir: Option<std::sync::Arc<test_template::TestDirGuard>>,
 }
 
 impl Db {
@@ -216,21 +223,25 @@ impl Db {
 
     /// Connects to the SQLite database at `database_path` and runs all embedded migrations.
     pub async fn connect(database_path: impl AsRef<Path>) -> Result<Self> {
-        Self::connect_with_options(database_path, true).await
+        Self::connect_with_options(database_path.as_ref(), true).await
     }
 
     /// Connects and runs migrations + data upgrades without running the automatic startup `VACUUM`,
     /// intended for `roche db compact` so compaction runs one single `VACUUM` with accurate before
     /// and after metrics.
     pub async fn connect_without_auto_vacuum(database_path: impl AsRef<Path>) -> Result<Self> {
-        Self::connect_with_options(database_path, false).await
+        Self::connect_with_options(database_path.as_ref(), false).await
     }
 
-    async fn connect_with_options(
-        database_path: impl AsRef<Path>,
-        run_auto_vacuum_upgrade: bool,
-    ) -> Result<Self> {
-        let path = database_path.as_ref();
+    async fn connect_with_options(path: &Path, run_auto_vacuum_upgrade: bool) -> Result<Self> {
+        #[cfg(test)]
+        if run_auto_vacuum_upgrade && test_template::is_in_memory_shortcut(path) {
+            return test_template::connect_from_template().await;
+        }
+        Self::connect_direct(path, run_auto_vacuum_upgrade).await
+    }
+
+    async fn connect_direct(path: &Path, run_auto_vacuum_upgrade: bool) -> Result<Self> {
         let is_in_memory =
             path.to_str().is_some_and(|s| s.contains(":memory:") || s.contains("mode=memory"));
         let file_path_for_perms = match path.to_str() {
@@ -297,6 +308,8 @@ impl Db {
             write_lock: WriteLock::new(),
             memberships_digest_cache: sync::MembershipDigestCache::default(),
             read_caches: read_cache::DbReadCaches::default(),
+            #[cfg(test)]
+            test_dir: None,
         };
         maintenance::run_startup_maintenance(
             &db.pool,
@@ -307,6 +320,26 @@ impl Db {
         .await?;
 
         Ok(db)
+    }
+
+    #[cfg(test)]
+    fn from_test_template(
+        pool: SqlitePool,
+        test_dir: std::sync::Arc<test_template::TestDirGuard>,
+    ) -> Self {
+        Self {
+            pool,
+            write_lock: WriteLock::new(),
+            memberships_digest_cache: sync::MembershipDigestCache::default(),
+            read_caches: read_cache::DbReadCaches::default(),
+            test_dir: Some(test_dir),
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    fn test_dir_path(&self) -> Option<&Path> {
+        self.test_dir.as_deref().map(test_template::TestDirGuard::path)
     }
 
     #[cfg(test)]

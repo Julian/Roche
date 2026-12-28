@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -8,17 +9,21 @@ import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
+import org.gradle.process.ExecSpec
 
 plugins { alias(libs.plugins.android.library) }
 
@@ -47,7 +52,45 @@ android {
 }
 
 private object FfiBuildHelpers {
+    private const val PAGE_ALIGN_RUSTFLAG = "-C link-arg=-Wl,-z,max-page-size=16384"
+    private val SCRUBBED_CARGO_ENV_KEYS =
+        setOf(
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_TARGET",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        )
+
     data class RustToolchain(val cargo: String, val rustc: String?)
+
+    data class AndroidTargetConfig(
+        val rustTriple: String,
+        val androidAbi: String,
+        val upperTriple: String,
+        val lowerTriple: String,
+        val clang: File,
+        val rustFlags: String,
+    )
+
+    // Scrub ambient Cargo/Rustup overrides that either take precedence over
+    // `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` (dropping 16 KB page alignment) or silently vary
+    // `@CacheableTask` outputs outside declared inputs.
+    fun sanitizeCargoEnv(execSpec: ExecSpec) {
+        execSpec.environment.keys.removeAll { key ->
+            val upper = key.uppercase()
+            upper in SCRUBBED_CARGO_ENV_KEYS ||
+                upper.startsWith("CARGO_PROFILE_ANDROID_FFI_") ||
+                upper.startsWith("CARGO_PROFILE_RELEASE_") ||
+                upper.startsWith("CARGO_PROFILE_DEV_") ||
+                (upper.startsWith("CARGO_TARGET_") && upper.endsWith("_RUSTFLAGS"))
+        }
+    }
 
     fun resolveRustToolchain(execOps: ExecOperations, repoRoot: File): RustToolchain {
         val home = System.getProperty("user.home").orEmpty()
@@ -66,6 +109,7 @@ private object FfiBuildHelpers {
             return try {
                 val result = execOps.exec {
                     workingDir = repoRoot
+                    sanitizeCargoEnv(this)
                     commandLine(rustupBin, "which", tool)
                     standardOutput = out
                     errorOutput = err
@@ -118,11 +162,11 @@ private object FfiBuildHelpers {
         return a.compareTo(b)
     }
 
-    fun resolveNdkDir(
+    fun resolveNdkDirOrNull(
         sdkDir: File?,
         ndkHomeEnv: String?,
         ndkRootEnv: String?,
-    ): File {
+    ): File? {
         val sdkNdkParent = sdkDir?.resolve("ndk")
         if (sdkNdkParent != null && sdkNdkParent.isDirectory) {
             val best =
@@ -135,15 +179,42 @@ private object FfiBuildHelpers {
             if (best != null) return best
         }
         for (candidate in listOfNotNull(ndkHomeEnv, ndkRootEnv)) {
-            val dir = File(candidate)
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) continue
+            val dir = File(trimmed)
             if (dir.isDirectory && dir.resolve("toolchains/llvm/prebuilt").isDirectory) {
                 return dir
             }
         }
-        throw GradleException(
-            "Android NDK not found under ${sdkNdkParent?.absolutePath ?: "<unset sdkDir>/ndk"} " +
-                "or ANDROID_NDK_HOME/ANDROID_NDK_ROOT."
-        )
+        return null
+    }
+
+    fun resolveNdkDir(
+        sdkDir: File?,
+        ndkHomeEnv: String?,
+        ndkRootEnv: String?,
+    ): File =
+        resolveNdkDirOrNull(sdkDir = sdkDir, ndkHomeEnv = ndkHomeEnv, ndkRootEnv = ndkRootEnv)
+            ?: throw GradleException(
+                "Android NDK not found under ${sdkDir?.resolve("ndk")?.absolutePath ?: "<unset sdkDir>/ndk"} " +
+                    "or ANDROID_NDK_HOME/ANDROID_NDK_ROOT."
+            )
+
+    fun readNdkRevision(ndkDir: File): String {
+        val sourcePropsFile = ndkDir.resolve("source.properties")
+        if (sourcePropsFile.isFile) {
+            val revision =
+                try {
+                    Properties()
+                        .apply { sourcePropsFile.inputStream().use { load(it) } }
+                        .getProperty("Pkg.Revision")
+                        ?.trim()
+                } catch (_: Exception) {
+                    null
+                }
+            if (!revision.isNullOrEmpty()) return revision
+        }
+        return ndkDir.name.ifBlank { "unset" }
     }
 
     fun resolveNdkPrebuiltBinDir(ndkDir: File): File {
@@ -180,8 +251,60 @@ private object FfiBuildHelpers {
                 "No executable ${rustTriple}<api>-clang (API 24..37) found in $prebuiltBinDir"
             )
     }
+
+    fun resolveAndroidTargets(
+        specs: List<String>,
+        prebuiltBinDir: File,
+        rustFlagsByEnv: Map<String, String>,
+    ): List<AndroidTargetConfig> {
+        require(specs.isNotEmpty()) { "targetSpecs must not be empty" }
+        return specs.map { spec ->
+            val parts = spec.split(':')
+            require(parts.size == 2) { "Invalid target spec '$spec'; expected '<triple>:<abi>'" }
+            val rustTriple = parts[0]
+            val androidAbi = parts[1]
+            val clang = resolveTargetClang(prebuiltBinDir, rustTriple)
+            val upperTriple = rustTriple.uppercase().replace('-', '_')
+            val lowerTriple = rustTriple.replace('-', '_')
+            val existingRustFlags =
+                rustFlagsByEnv["CARGO_TARGET_${upperTriple}_RUSTFLAGS"].orEmpty()
+            val rustFlags =
+                if (existingRustFlags.isBlank()) {
+                    PAGE_ALIGN_RUSTFLAG
+                } else {
+                    "$existingRustFlags $PAGE_ALIGN_RUSTFLAG"
+                }
+            AndroidTargetConfig(
+                rustTriple = rustTriple,
+                androidAbi = androidAbi,
+                upperTriple = upperTriple,
+                lowerTriple = lowerTriple,
+                clang = clang,
+                rustFlags = rustFlags,
+            )
+        }
+    }
 }
 
+abstract class NdkRevisionValueSource : ValueSource<String, NdkRevisionValueSource.Parameters> {
+    interface Parameters : ValueSourceParameters {
+        val sdkDir: DirectoryProperty
+        val ndkHomeEnv: Property<String>
+        val ndkRootEnv: Property<String>
+    }
+
+    override fun obtain(): String {
+        val ndkDir =
+            FfiBuildHelpers.resolveNdkDirOrNull(
+                sdkDir = parameters.sdkDir.orNull?.asFile,
+                ndkHomeEnv = parameters.ndkHomeEnv.orNull,
+                ndkRootEnv = parameters.ndkRootEnv.orNull,
+            ) ?: return "unset"
+        return FfiBuildHelpers.readNdkRevision(ndkDir)
+    }
+}
+
+@CacheableTask
 abstract class BuildHostFfiLibTask : DefaultTask() {
     @get:Inject abstract val execOperations: ExecOperations
 
@@ -190,6 +313,8 @@ abstract class BuildHostFfiLibTask : DefaultTask() {
     @get:Internal abstract val repoRoot: DirectoryProperty
 
     @get:Internal abstract val cargoTargetDirEnv: Property<String>
+
+    @get:Input abstract val hostPlatform: Property<String>
 
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -204,6 +329,7 @@ abstract class BuildHostFfiLibTask : DefaultTask() {
         val toolchain = FfiBuildHelpers.resolveRustToolchain(execOperations, root)
         execOperations.exec {
             workingDir = root
+            FfiBuildHelpers.sanitizeCargoEnv(this)
             commandLine(
                 toolchain.cargo,
                 "build",
@@ -229,6 +355,7 @@ abstract class BuildHostFfiLibTask : DefaultTask() {
     }
 }
 
+@CacheableTask
 abstract class GenerateUniffiBindingsTask : DefaultTask() {
     @get:Inject abstract val execOperations: ExecOperations
 
@@ -261,6 +388,7 @@ abstract class GenerateUniffiBindingsTask : DefaultTask() {
         val toolchain = FfiBuildHelpers.resolveRustToolchain(execOperations, root)
         execOperations.exec {
             workingDir = root
+            FfiBuildHelpers.sanitizeCargoEnv(this)
             commandLine(
                 toolchain.cargo,
                 "run",
@@ -288,6 +416,7 @@ abstract class GenerateUniffiBindingsTask : DefaultTask() {
     }
 }
 
+@CacheableTask
 abstract class BuildAndroidFfiLibsTask : DefaultTask() {
     @get:Inject abstract val execOperations: ExecOperations
 
@@ -297,11 +426,15 @@ abstract class BuildAndroidFfiLibsTask : DefaultTask() {
 
     @get:Internal abstract val sdkDir: DirectoryProperty
 
-    @get:Input @get:Optional abstract val ndkHomeEnv: Property<String>
+    @get:Internal abstract val ndkHomeEnv: Property<String>
 
-    @get:Input @get:Optional abstract val ndkRootEnv: Property<String>
+    @get:Internal abstract val ndkRootEnv: Property<String>
+
+    @get:Input abstract val ndkVersion: Property<String>
 
     @get:Input abstract val targetSpecs: ListProperty<String>
+
+    @get:Input abstract val targetRustFlags: MapProperty<String, String>
 
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -326,55 +459,52 @@ abstract class BuildAndroidFfiLibsTask : DefaultTask() {
             throw GradleException("Expected executable llvm-ar at ${llvmAr.absolutePath}")
         }
 
+        val resolvedTargets =
+            FfiBuildHelpers.resolveAndroidTargets(
+                specs = targetSpecs.get(),
+                prebuiltBinDir = prebuiltBin,
+                rustFlagsByEnv = targetRustFlags.get(),
+            )
+        val cargoArgs = buildList {
+            add(toolchain.cargo)
+            add("build")
+            add("-p")
+            add("roche-core-ffi")
+            add("--lib")
+            for (target in resolvedTargets) {
+                add("--target")
+                add(target.rustTriple)
+            }
+            add("--profile")
+            add("android-ffi")
+            add("--locked")
+            add("--target-dir")
+            add(targetDir.absolutePath)
+        }
+
         val outDir = outputDir.get().asFile
         if (outDir.exists()) outDir.deleteRecursively()
         outDir.mkdirs()
 
-        for (spec in targetSpecs.get()) {
-            val parts = spec.split(':')
-            require(parts.size == 2) { "Invalid target spec '$spec'; expected '<triple>:<abi>'" }
-            val rustTriple = parts[0]
-            val androidAbi = parts[1]
-            val clang = FfiBuildHelpers.resolveTargetClang(prebuiltBin, rustTriple)
-            val upperTriple = rustTriple.uppercase().replace('-', '_')
-            val lowerTriple = rustTriple.replace('-', '_')
-            val existingRustFlags = System.getenv("CARGO_TARGET_${upperTriple}_RUSTFLAGS").orEmpty()
-            val pageAlignFlag = "-C link-arg=-Wl,-z,max-page-size=16384"
-            val rustFlags =
-                if (existingRustFlags.isBlank()) {
-                    pageAlignFlag
-                } else {
-                    "$existingRustFlags $pageAlignFlag"
-                }
-
-            execOperations.exec {
-                workingDir = root
-                commandLine(
-                    toolchain.cargo,
-                    "build",
-                    "-p",
-                    "roche-core-ffi",
-                    "--lib",
-                    "--target",
-                    rustTriple,
-                    "--profile",
-                    "android-ffi",
-                    "--locked",
-                    "--target-dir",
-                    targetDir.absolutePath,
-                )
-                toolchain.rustc?.let { environment("RUSTC", it) }
-                environment("CARGO_TARGET_${upperTriple}_LINKER", clang.absolutePath)
-                environment("CARGO_TARGET_${upperTriple}_RUSTFLAGS", rustFlags)
-                environment("CC_$lowerTriple", clang.absolutePath)
-                environment("AR_$lowerTriple", llvmAr.absolutePath)
+        execOperations.exec {
+            workingDir = root
+            FfiBuildHelpers.sanitizeCargoEnv(this)
+            commandLine(cargoArgs)
+            toolchain.rustc?.let { environment("RUSTC", it) }
+            for (target in resolvedTargets) {
+                environment("CARGO_TARGET_${target.upperTriple}_LINKER", target.clang.absolutePath)
+                environment("CARGO_TARGET_${target.upperTriple}_RUSTFLAGS", target.rustFlags)
+                environment("CC_${target.lowerTriple}", target.clang.absolutePath)
+                environment("AR_${target.lowerTriple}", llvmAr.absolutePath)
             }
+        }
 
-            val builtSo = targetDir.resolve("$rustTriple/android-ffi/libroche_core_ffi.so")
+        for (target in resolvedTargets) {
+            val builtSo = targetDir.resolve("${target.rustTriple}/android-ffi/libroche_core_ffi.so")
             if (!builtSo.isFile) {
                 throw GradleException("Expected Android FFI library at ${builtSo.absolutePath}")
             }
-            val abiDir = outDir.resolve(androidAbi)
+            val abiDir = outDir.resolve(target.androidAbi)
             abiDir.mkdirs()
             builtSo.copyTo(abiDir.resolve("libroche_core_ffi.so"), overwrite = true)
         }
@@ -405,15 +535,22 @@ abstract class SyncDirectoryTask : DefaultTask() {
 
 val repoRootDir = layout.projectDirectory.dir("../..")
 val rustFfiInputs =
-    files(
-        repoRootDir.file("Cargo.toml"),
-        repoRootDir.file("Cargo.lock"),
-        repoRootDir.file("rust-toolchain.toml"),
-        fileTree(repoRootDir.dir("core")) { include("Cargo.toml", "build.rs", "src/**") },
-        fileTree(repoRootDir.dir("core-ffi")) {
-            include("Cargo.toml", "build.rs", "uniffi.toml", "src/**")
-        },
-    )
+    fileTree(repoRootDir) {
+        include(
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/**",
+            "core/Cargo.toml",
+            "core/build.rs",
+            "core/uniffi.toml",
+            "core/src/**",
+            "core-ffi/Cargo.toml",
+            "core-ffi/build.rs",
+            "core-ffi/uniffi.toml",
+            "core-ffi/src/**",
+        )
+    }
 
 val androidRootDir: File = rootProject.projectDir
 val prebuiltFfiRootDir: File? =
@@ -427,6 +564,12 @@ val prebuiltFfiRootDir: File? =
             if (f.isAbsolute) f else androidRootDir.resolve(raw)
         }
 val cargoTargetDirEnvProvider = providers.environmentVariable("CARGO_TARGET_DIR")
+val hostPlatformProvider =
+    providers.systemProperty("os.name").orElse("unknown").zip(
+        providers.systemProperty("os.arch").orElse("unknown")
+    ) { os, arch ->
+        "$os:$arch"
+    }
 val uniffiBuildRoot = layout.buildDirectory.dir("generated/uniffi")
 
 val buildHostFfiLib =
@@ -435,6 +578,7 @@ val buildHostFfiLib =
         description = "Builds host native libroche_core_ffi for bindgen and JVM unit tests."
         repoRoot.set(repoRootDir)
         cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
+        hostPlatform.set(hostPlatformProvider)
         rustSources.from(rustFfiInputs)
         outputDir.set(uniffiBuildRoot.map { it.dir("hostLib") })
     }
@@ -463,17 +607,36 @@ val generatedJniLibsDirProvider =
                 group = "build"
                 description =
                     "Cross-compiles Android arm64-v8a and x86_64 libroche_core_ffi.so via Cargo + NDK."
-                repoRoot.set(repoRootDir)
-                cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
-                sdkDir.set(androidComponents.sdkComponents.sdkDirectory)
-                ndkHomeEnv.set(providers.environmentVariable("ANDROID_NDK_HOME"))
-                ndkRootEnv.set(providers.environmentVariable("ANDROID_NDK_ROOT"))
-                targetSpecs.set(
+                val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
+                val ndkHomeProvider = providers.environmentVariable("ANDROID_NDK_HOME")
+                val ndkRootProvider = providers.environmentVariable("ANDROID_NDK_ROOT")
+                val androidTargetSpecs =
                     listOf(
                         "aarch64-linux-android:arm64-v8a",
                         "x86_64-linux-android:x86_64",
                     )
+                repoRoot.set(repoRootDir)
+                cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
+                sdkDir.set(sdkDirProvider)
+                ndkHomeEnv.set(ndkHomeProvider)
+                ndkRootEnv.set(ndkRootProvider)
+                ndkVersion.set(
+                    providers.of(NdkRevisionValueSource::class.java) {
+                        parameters.sdkDir.set(sdkDirProvider)
+                        parameters.ndkHomeEnv.set(ndkHomeProvider)
+                        parameters.ndkRootEnv.set(ndkRootProvider)
+                    }
                 )
+                targetSpecs.set(androidTargetSpecs)
+                for (spec in androidTargetSpecs) {
+                    val rustTriple = spec.substringBefore(':')
+                    val upperTriple = rustTriple.uppercase().replace('-', '_')
+                    val envName = "CARGO_TARGET_${upperTriple}_RUSTFLAGS"
+                    targetRustFlags.put(
+                        envName,
+                        providers.environmentVariable(envName).orElse(""),
+                    )
+                }
                 rustSources.from(rustFfiInputs)
                 outputDir.set(uniffiBuildRoot.map { it.dir("jniLibs") })
             }

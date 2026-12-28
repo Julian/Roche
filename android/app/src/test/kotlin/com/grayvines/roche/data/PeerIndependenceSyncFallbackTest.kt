@@ -652,6 +652,7 @@ internal fun createPeerTestRepository(
     serverCallCount: AtomicInteger = AtomicInteger(0),
     rssCallCount: AtomicInteger = AtomicInteger(0),
     hnStoriesJson: () -> String = { HN_STORIES_ONE_JSON },
+    mutationDebounceMs: Long = 0L,
     serverBehavior: () -> ServerBehavior,
 ): RocheRepository {
     val transport =
@@ -675,6 +676,7 @@ internal fun createPeerTestRepository(
         backgroundScope = backgroundScope,
         publicWebFetcher = PublicWebFetcher(transport),
         clockMs = clockMs,
+        mutationDebounceMs = mutationDebounceMs,
     )
 }
 

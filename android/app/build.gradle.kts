@@ -66,6 +66,10 @@ val keychainPassword =
     }
 val releasePassword = providers.gradleProperty("rocheStorePassword").orElse(keychainPassword)
 
+val isCi = providers.environmentVariable("CI").isPresent
+val maxUnitTestForks =
+    (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, if (isCi) 2 else 4)
+
 android {
     namespace = "com.grayvines.roche"
     compileSdk {
@@ -128,6 +132,10 @@ android {
         checkAllWarnings = true
         abortOnError = true
         checkDependencies = true
+        // `:app:lintDebug` runs on every build with `checkAllWarnings`, `warningsAsErrors`, and
+        // `checkDependencies`; skip implicit `lintVitalRelease` during `assembleRelease` and run
+        // `:app:lintRelease` explicitly in the release-tag workflow instead.
+        checkReleaseBuilds = false
         disable += "NewerVersionAvailable"
         disable += "GradleDependency"
         disable += "AndroidGradlePluginVersion"
@@ -138,6 +146,8 @@ android {
         animationsDisabled = true
         unitTests.all {
             it.useJUnitPlatform()
+            it.maxHeapSize = "512m"
+            it.maxParallelForks = maxUnitTestForks
             it.testLogging {
                 events("failed")
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

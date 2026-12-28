@@ -106,6 +106,7 @@ fun mockRepository(
     maxOfflineCacheBytes: Long = DEFAULT_MAX_OFFLINE_CACHE_BYTES,
     dispatchers: RocheDispatchers = RocheDispatchers.Default,
     beforeDomainLoad: (suspend () -> Unit)? = null,
+    mutationDebounceMs: Long = 0L,
 ): RocheRepository =
     RocheRepository.create(
         database = database,
@@ -117,6 +118,7 @@ fun mockRepository(
         backgroundScope = backgroundScope,
         albumStreamingResolver = albumStreamingResolver,
         maxOfflineCacheBytes = maxOfflineCacheBytes,
+        mutationDebounceMs = mutationDebounceMs,
         dispatchers = dispatchers,
         beforeDomainLoad = beforeDomainLoad,
     )

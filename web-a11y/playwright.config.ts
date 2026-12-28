@@ -1,9 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
+import os from 'node:os';
 
 export default defineConfig({
   testDir: './tests',
+  globalSetup: './tests/fixtures/globalSetup.ts',
   fullyParallel: false,
-  workers: 1,
+  workers: process.env.CI ? Math.min(4, Math.max(2, os.availableParallelism())) : undefined,
   retries: 0,
   timeout: 60_000,
   reporter: process.env.CI

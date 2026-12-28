@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,14 +136,20 @@ class DeArrowRepositoryTest {
 
     @TempDir lateinit var tempDir: File
 
-    private suspend fun waitForCacheFile(dir: File): File {
+    private suspend fun waitForCacheFile(dir: File, vararg expectedTokens: String): File {
         val cacheFile = File(dir, "dearrow_branding_cache.json")
         withTimeout(WAIT_TIMEOUT_MS) {
-            while (!cacheFile.isFile) {
-                delay(50L)
+            while (!isCacheFileReady(cacheFile, expectedTokens)) {
+                delay(10L)
             }
         }
         return cacheFile
+    }
+
+    private fun isCacheFileReady(cacheFile: File, expectedTokens: Array<out String>): Boolean {
+        if (!cacheFile.isFile) return false
+        val contents = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
+        return contents != null && expectedTokens.all { it in contents }
     }
 
     private fun newRepo(
@@ -150,6 +157,7 @@ class DeArrowRepositoryTest {
         transport: HttpTransport,
         clock: AtomicLong,
         initialEnabled: Boolean = true,
+        diskSaveDebounceMs: Long = 0L,
     ): DeArrowRepository =
         DeArrowRepository(
             publicWebFetcher = PublicWebFetcher(transport),
@@ -158,6 +166,7 @@ class DeArrowRepositoryTest {
             ioDispatcher = Dispatchers.IO,
             clockMs = clock::get,
             initialEnabled = initialEnabled,
+            diskSaveDebounceMs = diskSaveDebounceMs,
         )
 
     @Test
@@ -227,7 +236,8 @@ class DeArrowRepositoryTest {
                 repo.requestVideoId(TEST_VIDEO_ID)
                 assertEquals(2, callCount.get())
 
-                waitForCacheFile(tempDir)
+                val missPrefix = requireNotNull(dearrowVideoHashPrefix(MISS_VIDEO_ID))
+                waitForCacheFile(tempDir, TEST_VIDEO_ID, "\"$missPrefix\":")
                 offline.set(true)
 
                 val reloaded = newRepo(scope, transport, clock)
@@ -242,6 +252,18 @@ class DeArrowRepositoryTest {
                 scope.coroutineContext[Job]?.cancelAndJoin()
             }
         }
+
+    private suspend fun awaitFetchSettled(
+        repo: DeArrowRepository,
+        callCount: AtomicInteger,
+        minCalls: Int,
+    ) {
+        withTimeout(WAIT_TIMEOUT_MS) {
+            while (callCount.get() < minCalls || repo.hasInFlightPrefixesForTest()) {
+                delay(10L)
+            }
+        }
+    }
 
     @Test
     fun `repeated offline retries preserve stale branding and disk cache`() = runBlocking {
@@ -263,14 +285,12 @@ class DeArrowRepositoryTest {
             withTimeout(WAIT_TIMEOUT_MS) {
                 repo.observeVideoState(TEST_VIDEO_ID).first { it.branding != null }
             }
-            waitForCacheFile(tempDir)
+            waitForCacheFile(tempDir, TEST_VIDEO_ID)
 
             offline.set(true)
             clock.addAndGet(TWO_HOURS_MS)
             repo.requestVideoId(TEST_VIDEO_ID)
-            withTimeout(WAIT_TIMEOUT_MS) {
-                while (callCount.get() < 2) delay(25L)
-            }
+            awaitFetchSettled(repo, callCount, minCalls = 2)
             assertEquals(
                 "Cached Offline Title",
                 repo.currentVideoState(TEST_VIDEO_ID).branding?.title,
@@ -279,9 +299,7 @@ class DeArrowRepositoryTest {
             // Second offline retry after transient backoff must STILL preserve stale branding!
             clock.addAndGet(THREE_MINUTES_MS)
             repo.requestVideoId(TEST_VIDEO_ID)
-            withTimeout(WAIT_TIMEOUT_MS) {
-                while (callCount.get() < 3) delay(25L)
-            }
+            awaitFetchSettled(repo, callCount, minCalls = 3)
             assertEquals(
                 "Cached Offline Title",
                 repo.currentVideoState(TEST_VIDEO_ID).branding?.title,
@@ -313,10 +331,7 @@ class DeArrowRepositoryTest {
         try {
             val repo = newRepo(scope, transport, clock)
             repo.requestVideoId(TEST_VIDEO_ID)
-            withTimeout(WAIT_TIMEOUT_MS) {
-                while (callCount.get() < 1) delay(25L)
-            }
-            delay(100L)
+            awaitFetchSettled(repo, callCount, minCalls = 1)
             assertFalse(repo.currentVideoState(TEST_VIDEO_ID).brandingLoaded)
             assertNull(repo.currentVideoState(TEST_VIDEO_ID).branding)
 
@@ -357,14 +372,16 @@ class DeArrowRepositoryTest {
         try {
             val repo = newRepo(scope, transport, clock)
             repo.requestVideoId(TEST_VIDEO_ID)
-            withTimeout(WAIT_TIMEOUT_MS) {
-                while (callCount.get() < 1) delay(25L)
-            }
-            delay(80L)
+            awaitFetchSettled(repo, callCount, minCalls = 1)
 
             // Different prefix during 60s cooldown must NOT hit upstream.
+            val missPrefix = requireNotNull(dearrowVideoHashPrefix(MISS_VIDEO_ID))
             repo.requestVideoId(MISS_VIDEO_ID)
-            delay(120L)
+            withTimeout(WAIT_TIMEOUT_MS) {
+                while (!repo.hasCachedPrefixForTest(missPrefix)) {
+                    delay(10L)
+                }
+            }
             assertEquals(1, callCount.get())
 
             // After cooldown expires, upstream resumes.
@@ -406,17 +423,18 @@ class DeArrowRepositoryTest {
             try {
                 val repo = newRepo(scope, transport, clock)
                 val firstVideoEmissions = AtomicInteger(0)
+                val sawFirstBranding = CompletableDeferred<Unit>()
                 val collector = scope.launch {
-                    repo.observeVideoState(TEST_VIDEO_ID).collect {
+                    repo.observeVideoState(TEST_VIDEO_ID).collect { state ->
                         firstVideoEmissions.incrementAndGet()
+                        if (state.branding != null) {
+                            sawFirstBranding.complete(Unit)
+                        }
                     }
                 }
 
                 repo.requestVideoId(TEST_VIDEO_ID)
-                withTimeout(WAIT_TIMEOUT_MS) {
-                    repo.observeVideoState(TEST_VIDEO_ID).first { it.branding != null }
-                }
-                delay(60L)
+                withTimeout(WAIT_TIMEOUT_MS) { sawFirstBranding.await() }
                 val emissionsBeforeOther = firstVideoEmissions.get()
 
                 // Fetching a completely different video must not re-emit on TEST_VIDEO_ID.

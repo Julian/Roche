@@ -127,6 +127,7 @@ internal constructor(
         val clockMs: () -> Long,
         val serverConnectivity: ServerConnectivityState,
         val localPeerIdProvider: suspend () -> String,
+        val mutationDebounceMs: Long = DEFAULT_MUTATION_DEBOUNCE_MS,
         val dispatchers: RocheDispatchers = RocheDispatchers.Default,
         val beforeDomainLoad: (suspend () -> Unit)? = null,
         val peekBoardPreviewThumbnail: (String) -> String? = { null },
@@ -161,6 +162,7 @@ internal constructor(
                     isVpnActive = networkTierProvider::isVpnTransportActive,
                     clockMs = clockMs,
                 ),
+            mutationDebounceMs: Long = DEFAULT_MUTATION_DEBOUNCE_MS,
             dispatchers: RocheDispatchers = RocheDispatchers.Default,
             beforeDomainLoad: (suspend () -> Unit)? = null,
             peekBoardPreviewThumbnail: (String) -> String? = { null },
@@ -180,6 +182,7 @@ internal constructor(
                     clockMs = clockMs,
                     serverConnectivity = serverConnectivity,
                     localPeerIdProvider = settings::currentLocalPeerId,
+                    mutationDebounceMs = mutationDebounceMs,
                     dispatchers = dispatchers,
                     beforeDomainLoad = beforeDomainLoad,
                     peekBoardPreviewThumbnail = peekBoardPreviewThumbnail,
@@ -218,6 +221,7 @@ internal constructor(
                     backgroundScope = inputs.backgroundScope,
                     clockMs = inputs.clockMs,
                     serverConnectivity = inputs.serverConnectivity,
+                    mutationDebounceMs = inputs.mutationDebounceMs,
                     dispatchers = inputs.dispatchers,
                 )
             val catalog =

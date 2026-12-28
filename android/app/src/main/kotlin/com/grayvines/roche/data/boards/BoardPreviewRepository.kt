@@ -29,7 +29,9 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -211,6 +213,8 @@ internal constructor(
     @Volatile private var diskLoaded = false
     private var flushJob: Job? = null
     private var saveJob: Job? = null
+    private var saveGeneration: Long = 0L
+    private var persistedSaveGeneration: Long = 0L
 
     private val _previewsByCanonicalUrl = MutableStateFlow<Map<String, String?>>(emptyMap())
 
@@ -612,20 +616,33 @@ internal constructor(
 
     private suspend fun scheduleDiskSave() {
         stateMutex.withLock {
+            val scheduledGeneration = ++saveGeneration
             saveJob?.cancel()
             saveJob =
                 scope.launch(dispatchers.io) {
                     delay(PREVIEW_DISK_SAVE_DEBOUNCE_MS)
-                    val nowMs = clockMs()
-                    val snapshot = stateMutex.withLock {
+                    persistDiskSnapshotIfNeeded(scheduledGeneration)
+                }
+        }
+    }
+
+    private suspend fun persistDiskSnapshotIfNeeded(scheduledGeneration: Long) {
+        diskWriteMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (persistedSaveGeneration >= scheduledGeneration) return
+            val (targetGeneration, snapshot) =
+                stateMutex.withLock {
+                    saveGeneration to
                         buildMap<String, PersistedBoardPreview> {
                             memoryCache.forEach { (url, rec) ->
                                 rec.toPersisted()?.let { put(url, it) }
                             }
                         }
-                    }
-                    diskWriteMutex.withLock { diskCache.save(snapshot, nowMs) }
                 }
+            if (persistedSaveGeneration < targetGeneration) {
+                diskCache.save(snapshot, clockMs())
+                persistedSaveGeneration = targetGeneration
+            }
         }
     }
 }

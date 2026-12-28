@@ -40,46 +40,57 @@ export function describeRocheA11y(
   test.describe(suiteName, () => {
     let running: RunningRocheServer | undefined;
     let pageErrors: string[] = [];
+    let cspViolations: string[] = [];
     let unexpectedExternalRequests: string[] = [];
-    let allowedMockedPredicates: Array<(req: Request) => boolean> = [];
+    let allowedMockedEntries: Array<{ page: Page; predicate: (req: Request) => boolean }> = [];
     let mockedCleanups: Array<() => Promise<void>> = [];
 
     test.beforeAll(async ({ browser }) => {
-      running = await startSeededRocheServer(browser, seedFixtures);
+      running = await startSeededRocheServer(browser, {
+        useDefaultSeedTemplate: true,
+        fallbackSeed: seedFixtures,
+      });
     });
 
     test.beforeEach(async ({ context, page }) => {
       pageErrors = [];
+      cspViolations = [];
       unexpectedExternalRequests = [];
-      allowedMockedPredicates = [];
+      allowedMockedEntries = [];
       mockedCleanups = [];
       await installOfflineBrowserGuard(
         context,
         running!.baseUrl,
         unexpectedExternalRequests,
-        (req) => allowedMockedPredicates.some((pred) => pred(req))
+        (req) => {
+          let reqPage: Page | null = null;
+          try {
+            reqPage = req.frame().page();
+          } catch {
+            return false;
+          }
+          return allowedMockedEntries.some(
+            (entry) => entry.page === reqPage && entry.predicate(req)
+          );
+        }
       );
       page.on('pageerror', (err) => {
         pageErrors.push(`pageerror: ${err.message}`);
       });
+      await page.exposeFunction('__rocheReportCspViolation', (violation: string) => {
+        cspViolations.push(violation);
+      });
       await page.addInitScript(() => {
-        (window as unknown as { __rocheCspViolations?: string[] }).__rocheCspViolations = [];
         document.addEventListener('securitypolicyviolation', (ev) => {
-          (window as unknown as { __rocheCspViolations?: string[] }).__rocheCspViolations?.push(
-            `${ev.violatedDirective}: ${ev.blockedURI || '(inline)'}`
-          );
+          const reporter = (
+            window as unknown as { __rocheReportCspViolation?: (msg: string) => void }
+          ).__rocheReportCspViolation;
+          reporter?.(`${ev.violatedDirective}: ${ev.blockedURI || '(inline)'}`);
         });
       });
     });
 
-    test.afterEach(async ({ context, page }, testInfo) => {
-      const cspViolations = await page
-        .evaluate(
-          () =>
-            (window as unknown as { __rocheCspViolations?: string[] }).__rocheCspViolations ?? []
-        )
-        .catch(() => [] as string[]);
-
+    test.afterEach(async ({ context }, testInfo) => {
       if (testInfo.status !== testInfo.expectedStatus && running) {
         const diag = running.formatDiagnostics();
         await testInfo.attach('roche-server-diagnostics', {
@@ -128,10 +139,15 @@ export function describeRocheA11y(
         await page.context().addCookies(handle.server.sessionCookies);
       },
       mockExternalRoute: async (page, predicate, handler) => {
-        allowedMockedPredicates.push(predicate);
+        const entry = { page, predicate };
+        allowedMockedEntries.push(entry);
         const routeHandler = async (route: Route) => {
           if (!predicate(route.request())) {
-            await route.fallback();
+            try {
+              await route.fallback();
+            } catch {
+              // Ignore benign route races when a page or context closes with requests in flight.
+            }
             return;
           }
           await handler({
@@ -140,13 +156,18 @@ export function describeRocheA11y(
             abort: route.abort.bind(route),
           });
         };
-        await page.route('**/*', routeHandler);
+        try {
+          await page.route('**/*', routeHandler);
+        } catch (err) {
+          allowedMockedEntries = allowedMockedEntries.filter((e) => e !== entry);
+          throw err;
+        }
         let cleaned = false;
         const cleanup = async () => {
           if (cleaned) return;
           cleaned = true;
           await page.unroute('**/*', routeHandler).catch(() => {});
-          allowedMockedPredicates = allowedMockedPredicates.filter((p) => p !== predicate);
+          allowedMockedEntries = allowedMockedEntries.filter((e) => e !== entry);
         };
         mockedCleanups.push(cleanup);
         return cleanup;

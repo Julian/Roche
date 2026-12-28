@@ -137,6 +137,7 @@ class DeArrowDiskCacheAndConcurrencyTest {
                     ioDispatcher = Dispatchers.IO,
                     clockMs = clock::get,
                     initialEnabled = true,
+                    diskSaveDebounceMs = 0L,
                 )
             repo.setEnabled(false)
             repo.setEnabled(true)
@@ -179,6 +180,7 @@ class DeArrowDiskCacheAndConcurrencyTest {
                         ioDispatcher = Dispatchers.IO,
                         clockMs = clock::get,
                         initialEnabled = true,
+                        diskSaveDebounceMs = 0L,
                     )
                 videos.forEach { (vid, _) -> repo.requestVideoId(vid) }
                 assertTrue(enteredBatch.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
@@ -222,6 +224,7 @@ class DeArrowDiskCacheAndConcurrencyTest {
                         ioDispatcher = Dispatchers.IO,
                         clockMs = clock::get,
                         initialEnabled = true,
+                        diskSaveDebounceMs = 0L,
                     )
                 repo.requestVideoId(vid1)
                 assertTrue(fetchStarted.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
@@ -290,6 +293,7 @@ class DeArrowDiskCacheAndConcurrencyTest {
                     ioDispatcher = Dispatchers.IO,
                     clockMs = clock::get,
                     initialEnabled = true,
+                    diskSaveDebounceMs = 0L,
                 )
             repo.requestVideoId(vid200)
             assertTrue(okStarted.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
@@ -359,6 +363,7 @@ class DeArrowDiskCacheAndConcurrencyTest {
                         ioDispatcher = Dispatchers.IO,
                         clockMs = clock::get,
                         initialEnabled = true,
+                        diskSaveDebounceMs = 0L,
                     )
                 repo.requestVideoId(vid)
 

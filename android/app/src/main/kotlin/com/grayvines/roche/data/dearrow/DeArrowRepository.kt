@@ -9,7 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -104,6 +106,7 @@ internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = System::currentTimeMillis,
     initialEnabled: Boolean = false,
+    private val diskSaveDebounceMs: Long = DISK_SAVE_DEBOUNCE_MS,
 ) {
     private val stateMutex = Mutex()
     private val diskLoadMutex = Mutex()
@@ -120,6 +123,8 @@ internal constructor(
     @Volatile private var diskLoaded = false
     private var flushJob: Job? = null
     private var saveJob: Job? = null
+    private var saveGeneration: Long = 0L
+    private var persistedSaveGeneration: Long = 0L
     private var hostBackoffUntilMs: Long = 0L
 
     private val _enabled = MutableStateFlow(initialEnabled)
@@ -241,9 +246,9 @@ internal constructor(
     private suspend fun enqueueVideoId(videoId: String, prefix: String) {
         ensureDiskCacheLoaded()
         if (!_enabled.value) return
-        val nowMs = clockMs()
         stateMutex.withLock {
             if (_enabled.value) {
+                val nowMs = clockMs()
                 val cached = prefixBuckets[prefix]
                 if (cached != null && cached.hasAuthoritativeData) {
                     publishVideoBrandingLocked(mapOf(videoId to cached.entries[videoId]))
@@ -291,8 +296,7 @@ internal constructor(
         var committed = false
         try {
             if (!_enabled.value) return
-            val nowBeforeFetch = clockMs()
-            val inBackoff = stateMutex.withLock { nowBeforeFetch < hostBackoffUntilMs }
+            val inBackoff = stateMutex.withLock { clockMs() < hostBackoffUntilMs }
             val outcome =
                 if (inBackoff) {
                     PrefixFetchOutcome(skippedDueToBackoff = true)
@@ -301,12 +305,7 @@ internal constructor(
                 }
             if (outcome.abortedBecauseDisabled || !_enabled.value) return
             val shouldPersistDisk =
-                commitPrefixResult(
-                    prefix = prefix,
-                    initialIds = initialIds,
-                    nowMs = clockMs(),
-                    outcome = outcome,
-                )
+                commitPrefixResult(prefix = prefix, initialIds = initialIds, outcome = outcome)
             committed = true
             if (_enabled.value && shouldPersistDisk) {
                 scheduleDiskSave()
@@ -332,8 +331,10 @@ internal constructor(
             if (!_enabled.value) {
                 return PrefixFetchOutcome(abortedBecauseDisabled = true)
             }
-            fetchStartedAtMs = clockMs()
-            val inBackoff = stateMutex.withLock { fetchStartedAtMs < hostBackoffUntilMs }
+            val inBackoff = stateMutex.withLock {
+                fetchStartedAtMs = clockMs()
+                fetchStartedAtMs < hostBackoffUntilMs
+            }
             if (inBackoff) {
                 return PrefixFetchOutcome(skippedDueToBackoff = true)
             }
@@ -344,9 +345,8 @@ internal constructor(
             val statusCode = (result?.exceptionOrNull() as? HttpStatusException)?.statusCode
             if (statusCode == HTTP_TOO_MANY_REQUESTS || statusCode == HTTP_SERVICE_UNAVAILABLE) {
                 // Establish happens-before for semaphore waiters before releasing the permit.
-                val backoffUntil = clockMs() + HOST_BACKOFF_MS
                 stateMutex.withLock {
-                    hostBackoffUntilMs = maxOf(hostBackoffUntilMs, backoffUntil)
+                    hostBackoffUntilMs = maxOf(hostBackoffUntilMs, clockMs() + HOST_BACKOFF_MS)
                 }
             }
             result
@@ -370,13 +370,24 @@ internal constructor(
     private suspend fun commitPrefixResult(
         prefix: String,
         initialIds: Set<String>,
-        nowMs: Long,
         outcome: PrefixFetchOutcome,
     ): Boolean = stateMutex.withLock {
-        val allRequested = LinkedHashSet(initialIds)
-        pendingByPrefix.remove(prefix)?.let { allRequested.addAll(it) }
+        val nowMs = clockMs()
         inFlightPrefixes.remove(prefix)
+        updateHostBackoffLocked(outcome, nowMs)
+        val persistDisk =
+            if (outcome.skippedDueToBackoff && hostBackoffUntilMs <= nowMs) {
+                false
+            } else {
+                commitBucketLocked(prefix, initialIds, nowMs, outcome)
+            }
+        if (_enabled.value && pendingByPrefix.any { it.key !in inFlightPrefixes }) {
+            scheduleFlushLocked()
+        }
+        persistDisk
+    }
 
+    private fun updateHostBackoffLocked(outcome: PrefixFetchOutcome, nowMs: Long) {
         if (outcome.hitRateLimit) {
             hostBackoffUntilMs = maxOf(hostBackoffUntilMs, nowMs + HOST_BACKOFF_MS)
         } else if (
@@ -385,23 +396,29 @@ internal constructor(
         ) {
             hostBackoffUntilMs = 0L
         }
+    }
 
+    private fun commitBucketLocked(
+        prefix: String,
+        initialIds: Set<String>,
+        nowMs: Long,
+        outcome: PrefixFetchOutcome,
+    ): Boolean {
+        val allRequested = LinkedHashSet(initialIds)
+        pendingByPrefix.remove(prefix)?.let { allRequested.addAll(it) }
         val transientRetryUntil =
             if (outcome.skippedDueToBackoff && hostBackoffUntilMs > nowMs) {
                 hostBackoffUntilMs
             } else {
                 nowMs + TRANSIENT_ERROR_TTL_MS
             }
-        val (nextBucket, persistDisk) =
+        val (nextBucket, shouldPersist) =
             resolveNextBucket(prefixBuckets[prefix], outcome, nowMs, transientRetryUntil)
         prefixBuckets[prefix] = nextBucket
-        if (_enabled.value && pendingByPrefix.any { it.key !in inFlightPrefixes }) {
-            scheduleFlushLocked()
-        }
         if (_enabled.value && nextBucket.hasAuthoritativeData) {
             publishVideoBrandingLocked(allRequested.associateWith { id -> nextBucket.entries[id] })
         }
-        persistDisk
+        return shouldPersist
     }
 
     private fun resolveNextBucket(
@@ -470,21 +487,44 @@ internal constructor(
 
     private suspend fun scheduleDiskSave() {
         stateMutex.withLock {
+            val scheduledGeneration = ++saveGeneration
             saveJob?.cancel()
             saveJob =
                 scope.launch(ioDispatcher) {
-                    delay(DISK_SAVE_DEBOUNCE_MS)
-                    val nowMs = clockMs()
-                    val snapshot = stateMutex.withLock {
+                    if (diskSaveDebounceMs > 0L) {
+                        delay(diskSaveDebounceMs)
+                    }
+                    persistDiskSnapshotIfNeeded(scheduledGeneration)
+                }
+        }
+    }
+
+    private suspend fun persistDiskSnapshotIfNeeded(scheduledGeneration: Long) {
+        diskWriteMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (persistedSaveGeneration >= scheduledGeneration) return
+            val (targetGeneration, snapshot) =
+                stateMutex.withLock {
+                    saveGeneration to
                         buildMap<String, PersistedDeArrowBucket> {
                             prefixBuckets.forEach { (prefix, bucket) ->
                                 bucket.toPersisted()?.let { put(prefix, it) }
                             }
                         }
-                    }
-                    diskWriteMutex.withLock { diskCache.save(snapshot, nowMs) }
                 }
+            if (persistedSaveGeneration < targetGeneration) {
+                diskCache.save(snapshot, clockMs())
+                persistedSaveGeneration = targetGeneration
+            }
         }
+    }
+
+    internal suspend fun hasInFlightPrefixesForTest(): Boolean = stateMutex.withLock {
+        inFlightPrefixes.isNotEmpty()
+    }
+
+    internal suspend fun hasCachedPrefixForTest(prefix: String): Boolean = stateMutex.withLock {
+        prefix in prefixBuckets && prefix !in inFlightPrefixes && prefix !in pendingByPrefix
     }
 
     private fun extractVideoState(snapshot: DeArrowUiSnapshot, videoId: String): DeArrowVideoState =

@@ -20,6 +20,7 @@ permissions: {}
 
 env:
   CARGO_NET_RETRY: "5"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   web:
@@ -59,6 +60,8 @@ jobs:
     needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,19 +78,103 @@ jobs:
             test "$attempt" -lt 3 || exit 1
             sleep 5
           done
-          for attempt in 1 2 3; do
-            cargo install --locked prek cargo-deny cargo-machete && break
-            test "$attempt" -lt 3 || exit 1
-            sleep 5
-          done
+
+          mkdir -p "$HOME/.cargo/bin"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          install_tool() {
+            local bin_name="$1"
+            local url="$2"
+            local expected_sha256="$3"
+            local attempt tmpdir archive bin_path
+
+            tmpdir="$(mktemp -d)"
+            archive="$tmpdir/$bin_name.tar.gz"
+            for attempt in 1 2 3; do
+              rm -f "$archive"
+              if curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 120 "$url" -o "$archive" \
+                && printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum -c -; then
+                break
+              fi
+              test "$attempt" -lt 3 || { rm -rf "$tmpdir"; return 1; }
+              sleep 5
+            done
+            tar -xzf "$archive" -C "$tmpdir"
+            bin_path="$(find "$tmpdir" -maxdepth 3 -type f -executable -name "$bin_name" -print -quit)"
+            if [ -z "$bin_path" ]; then
+              bin_path="$(find "$tmpdir" -maxdepth 3 -type f -name "$bin_name" -print -quit)"
+            fi
+            if [ -z "$bin_path" ]; then
+              echo "::error::Binary $bin_name not found in $url"
+              rm -rf "$tmpdir"
+              return 1
+            fi
+            install -m 0755 "$bin_path" "$HOME/.cargo/bin/$bin_name"
+            rm -rf "$tmpdir"
+          }
+
+          install_tool prek \
+            "https://github.com/j178/prek/releases/download/v0.6.2/prek-x86_64-unknown-linux-gnu.tar.gz" \
+            "fb79ab5581e7aec52bb13c5e00903c71f8e2e7502af9d4b0a5428229cd735e00"
+          install_tool cargo-deny \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
+            "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+          install_tool cargo-machete \
+            "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz" \
+            "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
+
+          prek --version
+          cargo deny --version
+          cargo machete --version
+      - name: Restore Rust cache
+        id: rust-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-lint-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'server/Cargo.toml') }}
+          restore-keys: |
+            rust-lint-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Clear stale Cargo target on main cache miss
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf target
       - name: Run prek
         run: prek run --all-files --skip web-check
+      - name: Prune workspace artifacts before saving Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: >
+          rm -rf
+          target/*/build/roche-* target/*/*/build/roche-*
+          target/*/incremental target/*/*/incremental
+          target/debug/roche-* target/debug/libroche_* target/debug/uniffi-bindgen*
+          target/release/roche-* target/release/libroche_*
+          target/*/android-ffi/libroche_*
+          target/*/deps/roche_* target/*/deps/libroche_*
+          target/*/*/deps/roche_* target/*/*/deps/libroche_*
+          target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
+      - name: Save Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-lint-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'server/Cargo.toml') }}
 
   test:
     name: Rust server tests
     needs: [web]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,10 +191,48 @@ jobs:
             test "$attempt" -lt 3 || exit 1
             sleep 5
           done
+      - name: Restore Rust cache
+        id: rust-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-test-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'server/Cargo.toml') }}
+          restore-keys: |
+            rust-test-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Clear stale Cargo target on main cache miss
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf target
       - name: Run tests
         env:
           SQLX_OFFLINE: "true"
         run: cargo test --workspace --locked
+      - name: Prune workspace artifacts before saving Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: >
+          rm -rf
+          target/*/build/roche-* target/*/*/build/roche-*
+          target/*/incremental target/*/*/incremental
+          target/debug/roche-* target/debug/libroche_* target/debug/uniffi-bindgen*
+          target/release/roche-* target/release/libroche_*
+          target/*/android-ffi/libroche_*
+          target/*/deps/roche_* target/*/deps/libroche_*
+          target/*/*/deps/roche_* target/*/*/deps/libroche_*
+          target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
+      - name: Save Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-test-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'server/Cargo.toml') }}
 
   build-server:
     name: Build Rust server release binary
@@ -130,6 +255,22 @@ jobs:
             test "$attempt" -lt 3 || exit 1
             sleep 5
           done
+      - name: Restore Rust cache
+        id: rust-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
+          restore-keys: |
+            rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Clear stale Cargo target on main cache miss
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf target
       - name: Build server release binary
         env:
           SQLX_OFFLINE: "true"
@@ -140,6 +281,28 @@ jobs:
           path: target/release/roche-server
           retention-days: 1
           if-no-files-found: error
+      - name: Prune workspace artifacts before saving Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: >
+          rm -rf
+          target/*/build/roche-* target/*/*/build/roche-*
+          target/*/incremental target/*/*/incremental
+          target/debug/roche-* target/debug/libroche_* target/debug/uniffi-bindgen*
+          target/release/roche-* target/release/libroche_*
+          target/*/android-ffi/libroche_*
+          target/*/deps/roche_* target/*/deps/libroche_*
+          target/*/*/deps/roche_* target/*/*/deps/libroche_*
+          target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
+      - name: Save Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
 
   web-a11y:
     name: Web accessibility (Playwright + axe-core)
@@ -218,9 +381,10 @@ jobs:
             sleep 5
           done
       - name: Ensure Android NDK is available
+        id: ndk
         run: |
           sdk_dir="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [ ! -d "$sdk_dir/ndk" ] || [ -z "$(find "$sdk_dir/ndk" -maxdepth 8 -path '*/toolchains/llvm/prebuilt/*/bin/llvm-ar' 2>/dev/null | head -n1)" ]; then
+          if [ ! -d "$sdk_dir/ndk" ] || [ -z "$(find "$sdk_dir/ndk" -maxdepth 8 -path '*/toolchains/llvm/prebuilt/*/bin/llvm-ar' -print -quit 2>/dev/null)" ]; then
             sdkmanager="$sdk_dir/cmdline-tools/latest/bin/sdkmanager"
             for attempt in 1 2 3; do
               set +e +o pipefail
@@ -232,6 +396,39 @@ jobs:
               sleep 5
             done
           fi
+          ndk_dir="$(
+            for d in "$sdk_dir"/ndk/*; do
+              if [ -d "$d/toolchains/llvm/prebuilt" ]; then
+                printf '%s\n' "$d"
+              fi
+            done | sort -V | tail -n 1
+          )"
+          test -n "$ndk_dir" || { echo "::error::Failed to resolve Android NDK directory under $sdk_dir/ndk"; exit 1; }
+          ndk_version=""
+          if [ -f "$ndk_dir/source.properties" ]; then
+            ndk_version="$(awk -F'=' '/^Pkg\.Revision[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$ndk_dir/source.properties")"
+          fi
+          if [ -z "$ndk_version" ]; then
+            ndk_version="$(basename "$ndk_dir")"
+          fi
+          echo "Resolved Android NDK: $ndk_version ($ndk_dir)"
+          printf 'version=%s\n' "$ndk_version" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-checks-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.ndk.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'android/core-ffi/build.gradle.kts') }}
+          restore-keys: |
+            rust-checks-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.ndk.outputs.version }}-
+      - name: Clear stale Cargo target on main cache miss
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf target
       - name: Prefetch Gradle distribution, plugins, and dependencies
         run: |
           extra_flags=""
@@ -241,9 +438,9 @@ jobs:
             extra_flags="--refresh-dependencies --stacktrace"
             sleep $((attempt * 10))
           done
-      - name: Formatting, detekt, lint, unit tests, release and test builds
+      - name: Formatting, detekt, lint, unit tests, and test builds
         env:
-          EXTRA_RELEASE_TASK: ${{ github.ref_type != 'tag' && ':app:assembleRelease' || '' }}
+          FFI_RERUN_FLAGS: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true' && ':core-ffi:buildHostFfiLib --rerun :core-ffi:generateUniffiBindings --rerun :core-ffi:buildAndroidFfiLibs --rerun' || '' }}
         run: >
           ./android/gradlew -p android
           spotlessCheck detekt :app:lintDebug :app:testDebugUnitTest
@@ -251,7 +448,7 @@ jobs:
           :app:compileDebugAndroidTestKotlin
           :baselineprofile:compileNonMinifiedReleaseKotlin
           :releasesmoke:compileReleaseKotlin
-          $EXTRA_RELEASE_TASK
+          $FFI_RERUN_FLAGS
       - name: Upload prebuilt Android UniFFI bindings and native libraries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -261,18 +458,52 @@ jobs:
             android/core-ffi/build/generated/uniffi/jniLibs/
           retention-days: 1
           if-no-files-found: error
-      - name: Package Gradle distribution and dependencies for downstream release jobs
+      - name: Prune workspace artifacts before saving Rust cache
+        id: rust-cache-prep
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf \
+            target/*/build/roche-* target/*/*/build/roche-* \
+            target/*/incremental target/*/*/incremental \
+            target/debug/roche-* target/debug/libroche_* target/debug/uniffi-bindgen* \
+            target/release/roche-* target/release/libroche_* \
+            target/*/android-ffi/libroche_* \
+            target/*/deps/roche_* target/*/deps/libroche_* target/*/deps/uniffi_bindgen* \
+            target/*/*/deps/roche_* target/*/*/deps/libroche_* \
+            target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
+          has_units() { [ -d "$1/build" ] || [ -d "$1/deps" ]; }
+          if has_units target/debug \
+            && has_units target/aarch64-linux-android/android-ffi \
+            && has_units target/x86_64-linux-android/android-ffi; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache-prep.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-checks-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.ndk.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'android/core-ffi/build.gradle.kts') }}
+      - name: Package Gradle distribution, dependencies, and build cache for downstream release jobs
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         run: |
           ./android/gradlew -p android --stop
           gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          gradle_paths=(wrapper/dists caches/modules-2)
+          if [ -d "$gradle_home/caches/build-cache-1" ]; then
+            gradle_paths+=(caches/build-cache-1)
+          fi
           tar -cf "$RUNNER_TEMP/gradle-deps.tar" \
             -C "$gradle_home" \
             --exclude='*.lock' \
             --exclude='*.lck' \
             --exclude='gc.properties' \
-            wrapper/dists \
-            caches/modules-2
+            "${gradle_paths[@]}"
       - name: Upload Gradle distribution and dependencies
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -282,11 +513,54 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  android-release-check:
+    name: Android release build check
+    if: github.ref_type != 'tag'
+    needs: [checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+          cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
+      - name: Download prebuilt Android UniFFI bindings and native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roche-core-ffi-android
+          path: ${{ runner.temp }}/roche-core-ffi-android
+      - name: Assemble unsigned Android release APK
+        run: |
+          extra_flags=""
+          for attempt in 1 2 3; do
+            ./android/gradlew -p android :app:assembleRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            test "$attempt" -lt 3 || exit 1
+            extra_flags="--refresh-dependencies"
+            sleep 5
+          done
+
   instrumented:
-    name: Instrumented tests (Pixel 10 Pro, API 37)
+    name: Instrumented tests (Pixel 10 Pro, API 37 — shard ${{ matrix.label }})
     needs: [checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 0
+            label: "1 of 3"
+          - shard: 1
+            label: "2 of 3"
+          - shard: 2
+            label: "3 of 3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,14 +608,41 @@ jobs:
             sleep 5
           done
       - name: Run instrumented tests on the managed device
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
         run: >
           ./android/gradlew -p android :app:pixel10ProApi37DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.numShards=3
+          -Pandroid.testInstrumentationRunnerArguments.shardIndex="$SHARD_INDEX"
           -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+      - name: Verify instrumented shard executed tests
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_LABEL: ${{ matrix.label }}
+        run: |
+          count="$(python3 -c '
+          import pathlib, xml.etree.ElementTree as ET
+          root = pathlib.Path("android/app/build/outputs/androidTest-results")
+          total = 0
+          for path in sorted(root.rglob("TEST-*.xml")):
+              tree = ET.parse(path).getroot()
+              suites = [tree] if tree.tag == "testsuite" else tree.findall(".//testsuite")
+              for suite in suites:
+                  total += int(suite.attrib.get("tests", "0"))
+          print(total)
+          ')"
+          echo "Shard $SHARD_INDEX ($SHARD_LABEL) ran $count tests"
+          echo "Shard $SHARD_INDEX ($SHARD_LABEL) ran $count tests" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::Shard $SHARD_INDEX ($SHARD_LABEL) ran 0 instrumented tests"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() || cancelled()
         with:
-          name: instrumented-test-report
+          name: instrumented-test-report-shard-${{ matrix.shard }}
+          retention-days: 7
           path: |
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
@@ -497,7 +798,7 @@ jobs:
         run: |
           extra_flags=""
           for attempt in 1 2 3; do
-            ./android/gradlew -p android :app:assembleRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            ./android/gradlew -p android :app:lintRelease :app:assembleRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
             test "$attempt" -lt 3 || exit 1
             extra_flags="--refresh-dependencies"
             sleep 5

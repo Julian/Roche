@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.disk.DiskCache
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.resolveFaviconCandidates
+import com.grayvines.roche.data.DEFAULT_MUTATION_DEBOUNCE_MS
 import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.catalog.generatorFor
@@ -2237,6 +2238,7 @@ class MainViewModelTest {
                     cacheDir = File(tempDir, "notes_collect_latest_cache"),
                     backgroundScope = backgroundScope,
                     dispatchers = testDispatchers(testDispatcher),
+                    mutationDebounceMs = DEFAULT_MUTATION_DEBOUNCE_MS,
                 )
             val localVm =
                 MainViewModel(

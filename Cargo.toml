@@ -22,11 +22,18 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
 # Keep debug builds snappy for local development without slowing down incremental compiles
-# of the workspace crates themselves: optimize SQLite, HTML/XML parsing, and compression.
+# of the workspace crates themselves: optimize SQLite/SQLx, hashing, HTML/XML parsing, and
+# compression.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
 
+[profile.dev.package.sqlx-core]
+opt-level = 2
+
 [profile.dev.package.sqlx-sqlite]
+opt-level = 2
+
+[profile.dev.package.sha2]
 opt-level = 2
 
 [profile.dev.package.ammonia]
@@ -48,6 +55,12 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.zlib-rs]
 opt-level = 2
 
 # Size-optimized Android FFI shared library profile.

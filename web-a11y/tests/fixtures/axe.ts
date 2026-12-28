@@ -14,14 +14,20 @@ export async function flushCssTransitions(page: Page): Promise<void> {
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
+        let finishedAny = false;
         for (const anim of document.getAnimations()) {
           if (anim instanceof CSSTransition) {
+            finishedAny = true;
             try {
               anim.finish();
             } catch {
               // Ignore transitions whose timeline/effect cannot be synchronously finished.
             }
           }
+        }
+        if (!finishedAny) {
+          resolve();
+          return;
         }
         void document.documentElement.offsetHeight;
         let settled = false;
@@ -68,6 +74,7 @@ function formatViolations(
 }
 
 export async function assertAccessible(page: Page, routeLabel: string): Promise<void> {
+  await flushCssTransitions(page);
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   expect(
     results.violations,
@@ -84,6 +91,14 @@ export async function assertNoHorizontalOverflow(page: Page, label: string): Pro
     scrollWidth,
     `${label}: horizontal overflow (${scrollWidth} > ${clientWidth})`
   ).toBeLessThanOrEqual(clientWidth);
+}
+
+export async function clearViewModeStorage(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage)) {
+      if (k.startsWith('roche_view_mode_v1:')) localStorage.removeItem(k);
+    }
+  });
 }
 
 export async function gotoAndAssertOk(

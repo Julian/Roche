@@ -6,6 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 const MAX_LOG_BYTES = 16 * 1024;
+const WORKER_PORT_BASE = 16_000;
+const WORKER_PORT_STRIDE = 500;
+const WORKER_PORT_BUCKETS = 32; // 16_000..31_999 (disjoint from Linux 32768+ & macOS 49152+ ephemeral ranges)
+const usedPortsInWorker = new Set<number>();
+
+// Prefixed with `ROCHE_` so `rocheTestEnv` strips them before spawning `roche-server`.
+export const SEED_TEMPLATE_DIR_ENV = 'ROCHE_A11Y_SEED_TEMPLATE_DIR';
+export const SEED_TEMPLATE_BIN_ENV = 'ROCHE_A11Y_SEED_TEMPLATE_BIN';
+
 const FORBIDDEN_SERVER_LOG_PATTERNS = [
   'Blocked outbound HTTP request in offline mode',
   'Blocked outbound yt-dlp download in offline mode',
@@ -13,9 +22,9 @@ const FORBIDDEN_SERVER_LOG_PATTERNS = [
   'Board poll failed',
 ] as const;
 
-function resolveServerBinary(): string {
+export function resolveServerBinary(): string {
   if (process.env.ROCHE_SERVER_BIN) {
-    return process.env.ROCHE_SERVER_BIN;
+    return path.resolve(process.env.ROCHE_SERVER_BIN);
   }
   const repoRoot = path.resolve(__dirname, '..', '..', '..');
   const candidates = [
@@ -33,21 +42,67 @@ function resolveServerBinary(): string {
   );
 }
 
-async function getFreePort(): Promise<number> {
+export function serverBinaryFingerprint(serverBin: string): string {
+  const realPath = fs.realpathSync(path.resolve(serverBin));
+  const stat = fs.statSync(realPath, { bigint: true });
+  return `${realPath}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+}
+
+function tryBindPort(port: number): Promise<number | null> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (port !== 0 && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+        resolve(null);
+        return;
+      }
+      reject(err);
+    });
+    server.listen(port, '127.0.0.1', () => {
       const addr = server.address();
       if (addr && typeof addr === 'object') {
-        const { port } = addr;
-        server.close(() => resolve(port));
+        const boundPort = addr.port;
+        server.close(() => resolve(boundPort));
       } else {
         server.close(() => reject(new Error('Failed to allocate ephemeral port')));
       }
     });
   });
+}
+
+async function getFreePort(): Promise<number> {
+  const rawParallelIndex = Number.parseInt(process.env.TEST_PARALLEL_INDEX ?? '0', 10);
+  const bucket =
+    Number.isFinite(rawParallelIndex) && rawParallelIndex >= 0
+      ? rawParallelIndex % WORKER_PORT_BUCKETS
+      : 0;
+  const bucketStart = WORKER_PORT_BASE + bucket * WORKER_PORT_STRIDE;
+
+  const triedInCall = new Set<number>();
+  let bindProbes = 0;
+  const maxBindProbes = 12;
+  const maxSelections = Math.min(WORKER_PORT_STRIDE, maxBindProbes * 4);
+  for (let selection = 0; selection < maxSelections && bindProbes < maxBindProbes; selection++) {
+    const candidate = bucketStart + Math.floor(Math.random() * WORKER_PORT_STRIDE);
+    if (usedPortsInWorker.has(candidate) || triedInCall.has(candidate)) {
+      continue;
+    }
+    triedInCall.add(candidate);
+    bindProbes += 1;
+    const bound = await tryBindPort(candidate);
+    if (bound !== null) {
+      usedPortsInWorker.add(bound);
+      return bound;
+    }
+  }
+
+  const fallback = await tryBindPort(0);
+  if (fallback === null) {
+    throw new Error('Failed to allocate ephemeral port');
+  }
+  usedPortsInWorker.add(fallback);
+  return fallback;
 }
 
 function appendBounded(current: string, chunk: Buffer): string {
@@ -133,16 +188,26 @@ async function waitForServer(
   try {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (exitReason) {
-        throw new Error(`roche-server ${exitReason}\n--- server output ---\n${getLogs()}`);
+      if (exitReason || child.exitCode !== null || child.signalCode !== null) {
+        const reason =
+          exitReason ?? `exited prematurely (code=${child.exitCode}, signal=${child.signalCode})`;
+        throw new Error(`roche-server ${reason}\n--- server output ---\n${getLogs()}`);
       }
+      let res: Response | undefined;
       try {
-        const res = await fetch(`${baseUrl}/login`);
-        if (res.ok) return;
+        const fetchTimeoutMs = Math.min(2_000, Math.max(100, deadline - Date.now()));
+        res = await fetch(`${baseUrl}/login`, {
+          signal: AbortSignal.timeout(fetchTimeoutMs),
+        });
+        if (res.ok && !exitReason && child.exitCode === null && child.signalCode === null) {
+          return;
+        }
       } catch {
-        // Server not listening yet
+        // Server not listening yet (or readiness probe timed out)
+      } finally {
+        await res?.body?.cancel().catch(() => {});
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(
       `Timed out waiting for Roche server at ${baseUrl}\n--- server output ---\n${getLogs()}`
@@ -229,10 +294,11 @@ export function runServerCli(
   const violations = `${stdout}\n${stderr}`
     .split(/\r?\n/)
     .filter((line) => matchesForbiddenServerLog(line));
-  expect(
-    violations,
-    `CLI command \`roche-server ${args.join(' ')}\` attempted outbound network access:\n${violations.join('\n')}`
-  ).toEqual([]);
+  if (violations.length > 0) {
+    throw new Error(
+      `CLI command \`roche-server ${args.join(' ')}\` attempted outbound network access:\n${violations.join('\n')}`
+    );
+  }
   return stdout;
 }
 
@@ -368,9 +434,34 @@ export interface RunningRocheServer {
   stop: () => Promise<void>;
 }
 
+export type SeedSource =
+  | ((serverBin: string, dataDir: string) => void)
+  | {
+      /**
+       * Copy the read-only pre-seeded DB template prepared by `globalSetup` when its binary
+       * fingerprint matches, falling back to `fallbackSeed` if no matching template is available.
+       */
+      useDefaultSeedTemplate: true;
+      fallbackSeed: (serverBin: string, dataDir: string) => void;
+    };
+
+function tryCopySeedTemplate(serverBin: string, dataDir: string): boolean {
+  const templateDir = process.env[SEED_TEMPLATE_DIR_ENV];
+  const templateFingerprint = process.env[SEED_TEMPLATE_BIN_ENV];
+  if (!templateDir || templateFingerprint !== serverBinaryFingerprint(serverBin)) {
+    return false;
+  }
+  const templateDb = path.join(templateDir, 'roche.db');
+  if (!fs.existsSync(templateDb)) {
+    return false;
+  }
+  fs.copyFileSync(templateDb, path.join(dataDir, 'roche.db'));
+  return true;
+}
+
 export async function startSeededRocheServer(
   browser: Browser,
-  seed: (serverBin: string, dataDir: string) => void
+  seedSource: SeedSource
 ): Promise<RunningRocheServer> {
   const serverBin = resolveServerBinary();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roche-web-a11y-'));
@@ -383,7 +474,11 @@ export async function startSeededRocheServer(
   let sessionCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
 
   try {
-    seed(serverBin, dataDir);
+    if (typeof seedSource === 'function') {
+      seedSource(serverBin, dataDir);
+    } else if (!tryCopySeedTemplate(serverBin, dataDir)) {
+      seedSource.fallbackSeed(serverBin, dataDir);
+    }
 
     // Mint the initial pairing code before spawning `serve` to avoid concurrent startup SQLite writes.
     const pairingCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
@@ -430,10 +525,15 @@ export async function startSeededRocheServer(
         serverProcess = undefined;
         serverClosedPromise = undefined;
         logTracker.flush();
-        if (attempt < maxStartAttempts && isAddrInUseError(err, logTracker.getRecentLogs())) {
+        const logs = logTracker.getRecentLogs();
+        if (attempt < maxStartAttempts && isAddrInUseError(err, logs)) {
           continue;
         }
-        throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Failed to start roche-server at ${baseUrl}: ${msg}\n${formatServerDiagnostics(child, serverExitInfo, logs)}`,
+          { cause: err }
+        );
       }
     }
 
