@@ -588,16 +588,26 @@ const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
     }
 }
 
+#[must_use]
+fn decode_ip_bytes(bytes: &[u8]) -> Option<IpAddr> {
+    match bytes {
+        [a, b, c, d] => Some(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d))),
+        slice => <[u8; 16]>::try_from(slice).ok().map(|v6| IpAddr::V6(Ipv6Addr::from(v6))),
+    }
+}
+
+/// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a globally routable public
+/// IP address (returns `false` for unrecognized address byte lengths).
+#[must_use]
+pub fn is_global_ip_bytes(bytes: &[u8]) -> bool {
+    decode_ip_bytes(bytes).is_some_and(is_global_ip)
+}
+
 /// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a disallowed server
 /// endpoint address (or an unrecognized address byte length).
 #[must_use]
 pub fn is_disallowed_server_ip_bytes(bytes: &[u8]) -> bool {
-    match bytes {
-        [a, b, c, d] => is_disallowed_server_ip(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d))),
-        slice => <[u8; 16]>::try_from(slice)
-            .ok()
-            .is_none_or(|v6| is_disallowed_server_ip(IpAddr::V6(Ipv6Addr::from(v6)))),
-    }
+    decode_ip_bytes(bytes).is_none_or(is_disallowed_server_ip)
 }
 
 /// Trims trailing sentence punctuation and unmatched closing delimiters (`)`, `]`, `}`) from a
@@ -1351,5 +1361,16 @@ mod tests {
         assert!(resolve_public_url("/about", Some(&local_base)).is_none());
         assert!(resolve_public_url("http://127.0.0.1/doc", None).is_none());
         assert!(resolve_public_url("javascript:alert(1)", None).is_none());
+    }
+
+    #[test]
+    fn test_is_global_ip_bytes() {
+        assert!(is_global_ip_bytes(&[93, 184, 216, 34]));
+        assert!(!is_global_ip_bytes(&[127, 0, 0, 1]));
+        assert!(!is_global_ip_bytes(&[10, 0, 0, 1]));
+        assert!(is_global_ip_bytes(&Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 1).octets()));
+        assert!(!is_global_ip_bytes(&Ipv6Addr::LOCALHOST.octets()));
+        assert!(!is_global_ip_bytes(&[1, 2, 3]));
+        assert!(!is_global_ip_bytes(&[]));
     }
 }

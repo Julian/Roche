@@ -11,7 +11,7 @@ use jiff::SignedDuration;
 use roche_core::UtcDateTime;
 use roche_core::{
     crdt::tombstone_beats_record,
-    hlc::{HlcTimestamp, MAX_CLOCK_DRIFT_MS, MAX_HLC_WALL_MS, compare_hlc},
+    hlc::{HlcTimestamp, compare_hlc, effective_clamped_wall_counter, max_allowed_wall_ms},
     hrw::{
         MAX_CELLULAR_PEER_WEIGHT, MAX_PEER_WEIGHT, NetworkTier, SERVER_PEER_ID, bound_peer_weight,
     },
@@ -1549,41 +1549,6 @@ impl SyncRepo<'_> {
     }
 }
 
-/// Zero-allocation HLC validation matching [`HlcTimestamp::parse`] so scanning up to ~155k
-/// incoming HLC strings off the write lock allocates no `String` per timestamp.
-fn parse_valid_hlc_wall_counter(raw: &str) -> Option<(i64, u16)> {
-    const WALL_WIDTH: usize = 15;
-    const COUNTER_WIDTH: usize = 4;
-    let trimmed = raw.trim();
-    if trimmed.len() < WALL_WIDTH + 1 + COUNTER_WIDTH + 2 {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.get(WALL_WIDTH) != Some(&b'-')
-        || bytes.get(WALL_WIDTH + 1 + COUNTER_WIDTH) != Some(&b'-')
-    {
-        return None;
-    }
-    let wall_str = trimmed.get(..WALL_WIDTH)?;
-    if !wall_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let wall_ms = wall_str.parse::<i64>().ok()?;
-    let counter_str = trimmed.get(WALL_WIDTH + 1..WALL_WIDTH + 1 + COUNTER_WIDTH)?;
-    if !counter_str.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return None;
-    }
-    let counter = u16::from_str_radix(counter_str, 16).ok()?;
-    let node_id = trimmed.get(WALL_WIDTH + 1 + COUNTER_WIDTH + 1..)?.trim();
-    if node_id.is_empty()
-        || node_id.len() > 64
-        || !node_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
-    {
-        return None;
-    }
-    Some((wall_ms, counter))
-}
-
 /// Finds the single maximum valid HLC string across the entire peer sync request after applying
 /// the exact future-drift clamping rules of [`roche_core::hlc::HlcClock::witness`].
 fn find_max_request_hlc<'a>(
@@ -1592,21 +1557,15 @@ fn find_max_request_hlc<'a>(
     prepared_boards: &'a [PreparedSyncBoard],
     now_ms: i64,
 ) -> Option<&'a str> {
-    let phys = now_ms.clamp(0, MAX_HLC_WALL_MS);
-    let max_allowed_wall = phys.saturating_add(MAX_CLOCK_DRIFT_MS).min(MAX_HLC_WALL_MS);
+    let max_allowed_wall = max_allowed_wall_ms(now_ms);
     let mut best: Option<((i64, u16), &'a str)> = None;
 
     let mut consider = |raw: &'a str| {
         if raw.is_empty() {
             return;
         }
-        let Some((wall_ms, counter)) = parse_valid_hlc_wall_counter(raw) else {
+        let Some(eff) = effective_clamped_wall_counter(raw, max_allowed_wall) else {
             return;
-        };
-        let eff = if wall_ms > max_allowed_wall {
-            (max_allowed_wall, 0)
-        } else {
-            (wall_ms.clamp(0, MAX_HLC_WALL_MS), counter)
         };
         if best.is_none_or(|(best_eff, _)| eff > best_eff) {
             best = Some((eff, raw));

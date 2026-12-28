@@ -6,7 +6,6 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.local.CatalogStampRow
-import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
@@ -509,9 +508,6 @@ internal constructor(
             }
         }
 
-    internal suspend fun resolveCollectionSpec(idOrSlug: String): CollectionSpecEntity? =
-        resolveCollectionSpecInDao(dao, idOrSlug)
-
     internal suspend fun followMergedId(entryId: String): String? =
         followMergedIdInDao(dao, entryId)
 
@@ -524,11 +520,6 @@ internal constructor(
 
     internal fun peekCachedGlobalTiers(catalogStamp: CatalogStampRow): GlobalTierIndex? =
         snapshotCache.peekCachedGlobalTiers(catalogStamp)
-
-    internal fun peekCachedLocalEp(
-        scopeCollectionId: String,
-        catalogStamp: CatalogStampRow,
-    ): CachedEpScores? = snapshotCache.peekCachedLocalEp(scopeCollectionId, catalogStamp)
 
     internal suspend fun prewarmEpInBackgroundIfNeeded(): Boolean =
         snapshotCache.prewarmEpInBackgroundIfNeeded()

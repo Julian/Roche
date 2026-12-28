@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ApiError, buildQuery } from '../lib/api/client';
+  import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { ListDetailPayload, ListStatusFilter, TierLetter } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -328,7 +328,7 @@
       );
       await loadDetail();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to add work.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to add work.'), { isError: true });
     } finally {
       addBusy = false;
     }
@@ -345,7 +345,7 @@
       });
       await loadDetail();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to remove entry.', {
+      toast.show(apiErrorMessage(err, 'Unable to remove entry.'), {
         isError: true,
       });
     }
@@ -359,7 +359,7 @@
       toast.show(enabled ? 'Enabled collection draw' : 'Paused collection draw');
       await loadDetail();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update draw.', {
+      toast.show(apiErrorMessage(err, 'Unable to update draw.'), {
         isError: true,
       });
     } finally {

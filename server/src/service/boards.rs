@@ -10,8 +10,8 @@ use roche_core::{
     },
     identity::canonicalize_sync_url,
     media_urls::{
-        extract_arxiv_id, extract_youtube_video_id, is_valid_arxiv_id,
-        resolve_and_validate_thumbnail_url, youtube_thumbnail_url,
+        extract_arxiv_id, is_valid_arxiv_id, resolve_and_validate_thumbnail_url,
+        youtube_thumbnail_url,
     },
     url_guard::parse_public_url,
 };
@@ -20,7 +20,8 @@ use url::Url;
 
 use super::{
     ActiveRefreshGuard, AppError, ArticleSnapshotError, RocheService,
-    enrich::{HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+    enrich::{SavedItemBackgroundEnrichSpec, enrich_saved_item_in_background},
+    items::select_saved_item_html_enrich_policy,
     link_preview::canonicalize_preview_url,
     refresh::{SourceRefreshRunner, map_poll_error, map_source_url_error, validate_poll_interval},
 };
@@ -1130,19 +1131,13 @@ impl BoardService<'_> {
     ) {
         let detected_arxiv_id = extract_arxiv_id(item_url.as_str());
         let arxiv_id = (!skip_arxiv_atom).then_some(detected_arxiv_id.as_deref()).flatten();
-        let is_youtube_video =
-            content_type == ContentType::Video && extract_youtube_video_id(item_url).is_some();
-        let html_policy = if detected_arxiv_id.is_some() {
-            HtmlEnrichPolicy::Skip
-        } else if needs_html {
-            HtmlEnrichPolicy::FullSnapshot
-        } else if is_youtube_video {
-            HtmlEnrichPolicy::VideoMetadata
-        } else if !matches!(content_type, ContentType::Pdf | ContentType::Audio) {
-            HtmlEnrichPolicy::MetadataOnly
-        } else {
-            HtmlEnrichPolicy::Skip
-        };
+        let html_policy = select_saved_item_html_enrich_policy(
+            item_url,
+            content_type,
+            detected_arxiv_id.as_deref(),
+            needs_html,
+            true,
+        );
 
         enrich_saved_item_in_background(
             service,

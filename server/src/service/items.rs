@@ -43,6 +43,29 @@ pub struct ItemDetail {
     pub metadata: Option<serde_json::Value>,
 }
 
+pub(super) fn select_saved_item_html_enrich_policy(
+    item_url: &Url,
+    content_type: ContentType,
+    arxiv_id: Option<&str>,
+    needs_full_snapshot: bool,
+    allow_metadata_only: bool,
+) -> HtmlEnrichPolicy {
+    let is_youtube_video = content_type == ContentType::Video
+        && crate::util::media_urls::extract_youtube_video_id(item_url).is_some();
+    if arxiv_id.is_some() {
+        HtmlEnrichPolicy::Skip
+    } else if needs_full_snapshot {
+        HtmlEnrichPolicy::FullSnapshot
+    } else if is_youtube_video {
+        HtmlEnrichPolicy::VideoMetadata
+    } else if allow_metadata_only && !matches!(content_type, ContentType::Pdf | ContentType::Audio)
+    {
+        HtmlEnrichPolicy::MetadataOnly
+    } else {
+        HtmlEnrichPolicy::Skip
+    }
+}
+
 pub struct ItemService<'a> {
     pub(super) service: &'a RocheService,
 }
@@ -73,10 +96,6 @@ impl ItemService<'_> {
         self.fetch_full_content_with_options(id, false, false).await
     }
 
-    /// Variant of [`Self::fetch_full_content`] that also resets teaser scroll progress (and, when
-    /// `undo_auto_finish` is `true`, reverses a recent un-noted teaser auto-finish so the user can
-    /// read and finish the real article). State changes only run after full-article extraction
-    /// succeeds.
     async fn resolve_effective_arxiv_id(
         &self,
         detail: &ItemDetail,
@@ -108,6 +127,10 @@ impl ItemService<'_> {
         None
     }
 
+    /// Fetches and extracts full article content for `id`, resetting teaser scroll progress
+    /// (and, when `undo_auto_finish` is `true`, reversing a recent un-noted teaser auto-finish so
+    /// the user can read and finish the real article). State changes only run after full-article
+    /// extraction succeeds.
     pub async fn fetch_full_content_with_options(
         &self,
         id: &str,
@@ -421,21 +444,13 @@ impl ItemService<'_> {
         arxiv_id: Option<&str>,
         has_explicit_title: bool,
     ) {
-        let is_youtube_video = content_type == ContentType::Video
-            && crate::util::media_urls::extract_youtube_video_id(item_url).is_some();
-        let html_policy = if arxiv_id.is_some() {
-            HtmlEnrichPolicy::Skip
-        } else if content_type == ContentType::Article {
-            HtmlEnrichPolicy::FullSnapshot
-        } else if is_youtube_video {
-            HtmlEnrichPolicy::VideoMetadata
-        } else if !has_explicit_title
-            && !matches!(content_type, ContentType::Pdf | ContentType::Audio)
-        {
-            HtmlEnrichPolicy::MetadataOnly
-        } else {
-            HtmlEnrichPolicy::Skip
-        };
+        let html_policy = select_saved_item_html_enrich_policy(
+            item_url,
+            content_type,
+            arxiv_id,
+            content_type == ContentType::Article,
+            !has_explicit_title,
+        );
 
         enrich_saved_item_in_background(
             service,

@@ -701,6 +701,46 @@ impl ItemRepo<'_> {
         Ok(true)
     }
 
+    async fn clear_consumed_and_restore_siblings_in_tx(
+        tx: &mut WriteTx<'_>,
+        id: &str,
+        now: UtcDateTime,
+    ) -> Result<bool> {
+        let deleted_own = CatalogRepo::delete_consumed_logs_for_entry_in_tx(tx, id, now).await?;
+        let sibling_ids =
+            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
+        let rebroadcast_satisfying_ids =
+            crate::db::RebroadcastRepo::list_satisfying_rebroadcast_ids_in_tx(tx.conn(), id)
+                .await?;
+        let mut cleared_siblings = HashSet::new();
+        for sib_id in &sibling_ids {
+            if CatalogRepo::delete_consumed_logs_for_entry_in_tx(tx, sib_id, now).await? > 0 {
+                cleared_siblings.insert(sib_id.clone());
+            }
+        }
+        if deleted_own == 0
+            && cleared_siblings.is_empty()
+            && !rebroadcast_satisfying_ids.is_empty()
+            && crate::db::RebroadcastRepo::any_entry_has_consumed_log_in_tx(
+                tx.conn(),
+                &rebroadcast_satisfying_ids,
+            )
+            .await?
+        {
+            return Err(crate::db::DbError::InvalidInput(
+                "Finished status is inherited from another linked rebroadcast edition; open that edition or unlink this rebroadcast to change it."
+                    .to_owned(),
+            ));
+        }
+        // Always restore dismissed feed siblings (and satisfying rebroadcast editions whose
+        // dismissal would otherwise keep `id` hidden) and reset progress/read_at on siblings
+        // whose consumed logs were cleared.
+        let mut restore_ids = sibling_ids;
+        restore_ids.extend(rebroadcast_satisfying_ids);
+        restore_dismissed_linked_siblings_in_tx(tx, &restore_ids, &cleared_siblings, now).await?;
+        Ok(deleted_own > 0 || !cleared_siblings.is_empty())
+    }
+
     /// Atomically undoes reader completion in a single SQLite write transaction:
     /// deletes `consumed` diary logs on `id` AND any live linked siblings (recording sync
     /// tombstones) and resets `progress = 0.0` / `read_at = NULL`.
@@ -722,40 +762,7 @@ impl ItemRepo<'_> {
             return Ok(false);
         }
 
-        let deleted_own =
-            CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
-        let sibling_ids =
-            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
-        let rebroadcast_satisfying_ids =
-            crate::db::RebroadcastRepo::list_satisfying_rebroadcast_ids_in_tx(tx.conn(), id)
-                .await?;
-        let mut cleared_siblings = HashSet::new();
-        for sib_id in &sibling_ids {
-            if CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, sib_id, now).await? > 0 {
-                cleared_siblings.insert(sib_id.clone());
-            }
-        }
-        if deleted_own == 0
-            && cleared_siblings.is_empty()
-            && !rebroadcast_satisfying_ids.is_empty()
-            && crate::db::RebroadcastRepo::any_entry_has_consumed_log_in_tx(
-                tx.conn(),
-                &rebroadcast_satisfying_ids,
-            )
-            .await?
-        {
-            return Err(crate::db::DbError::InvalidInput(
-                "Finished status is inherited from another linked rebroadcast edition; open that edition or unlink this rebroadcast to change it."
-                    .to_owned(),
-            ));
-        }
-        // Always restore dismissed feed siblings (and satisfying rebroadcast editions whose
-        // dismissal would otherwise keep `id` hidden) and reset progress/read_at on siblings
-        // whose consumed logs were cleared, regardless of `requeue_non_feed`.
-        let mut restore_ids = sibling_ids;
-        restore_ids.extend(rebroadcast_satisfying_ids);
-        restore_dismissed_linked_siblings_in_tx(&mut tx, &restore_ids, &cleared_siblings, now)
-            .await?;
+        let _ = Self::clear_consumed_and_restore_siblings_in_tx(&mut tx, id, now).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1086,34 +1093,8 @@ impl ItemRepo<'_> {
     pub async fn unarchive(&self, id: &str) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let deleted_logs =
-            CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, id, now).await?;
-        let sibling_ids =
-            crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
-        let rebroadcast_satisfying_ids =
-            crate::db::RebroadcastRepo::list_satisfying_rebroadcast_ids_in_tx(tx.conn(), id)
-                .await?;
-        let mut cleared_siblings = HashSet::new();
-        for sib_id in &sibling_ids {
-            if CatalogRepo::delete_consumed_logs_for_entry_in_tx(&mut tx, sib_id, now).await? > 0 {
-                cleared_siblings.insert(sib_id.clone());
-            }
-        }
-        if deleted_logs == 0
-            && cleared_siblings.is_empty()
-            && !rebroadcast_satisfying_ids.is_empty()
-            && crate::db::RebroadcastRepo::any_entry_has_consumed_log_in_tx(
-                tx.conn(),
-                &rebroadcast_satisfying_ids,
-            )
-            .await?
-        {
-            return Err(crate::db::DbError::InvalidInput(
-                "Finished status is inherited from another linked rebroadcast edition; open that edition or unlink this rebroadcast to change it."
-                    .to_owned(),
-            ));
-        }
-        let progress_patch = (deleted_logs > 0 || !cleared_siblings.is_empty()).then_some(0.0);
+        let cleared_any = Self::clear_consumed_and_restore_siblings_in_tx(&mut tx, id, now).await?;
+        let progress_patch = cleared_any.then_some(0.0);
         let found = Self::update_in_tx(
             &mut tx,
             id,
@@ -1129,10 +1110,6 @@ impl ItemRepo<'_> {
         if !found {
             return Ok(false);
         }
-        let mut restore_ids = sibling_ids;
-        restore_ids.extend(rebroadcast_satisfying_ids);
-        restore_dismissed_linked_siblings_in_tx(&mut tx, &restore_ids, &cleared_siblings, now)
-            .await?;
         tx.commit().await?;
         Ok(true)
     }

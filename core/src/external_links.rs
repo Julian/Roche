@@ -43,7 +43,7 @@ pub const EXTERNAL_ID_DISPLAY_ORDER: [&str; 24] = [
 ];
 
 #[must_use]
-pub fn external_identifier_label(scheme: &str) -> &str {
+pub(crate) fn external_identifier_label(scheme: &str) -> &str {
     match scheme {
         "imdb" => "IMDb",
         "tmdb_movie" | "tmdb_tv" | "tmdb" => "TMDB",

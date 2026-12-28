@@ -283,6 +283,30 @@ pub struct LinkCandidateRow {
     pub duration: Option<i64>,
 }
 
+/// Appends the shared 14-column `SELECT` projection matching [`LinkCandidateRow`] onto `qb`.
+///
+/// Expects `i` (`entries`), `ec` (`entry_content`), `fs_primary` (`feed_sources`), and
+/// `fe_primary` (`entries` for the primary feed collection) to be in scope.
+pub(super) fn push_link_candidate_select(qb: &mut QueryBuilder<Sqlite>) {
+    qb.push(
+        "SELECT i.id AS entry_id,
+                i.title,
+                i.url,
+                i.thumbnail_url,
+                fs_primary.collection_id AS feed_id,
+                COALESCE(NULLIF(TRIM(fs_primary.feed_title), ''), NULLIF(TRIM(fe_primary.title), ''), fs_primary.feed_url) AS feed_title,
+                fs_primary.source_type AS feed_type,
+                fe_primary.thumbnail_url AS feed_thumbnail_url,
+                fs_primary.feed_url AS feed_url,
+                fs_primary.site_url AS feed_site_url,
+                i.kind AS entry_kind, ",
+    )
+    .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
+    .push(" AS content_type, i.published_at, ")
+    .push(ENTRY_DURATION_SUBQUERY_SQL_I)
+    .push(" AS duration");
+}
+
 macro_rules! feed_link_view_select_sql {
     () => {
         "SELECT fl.feed_a_id,
@@ -1131,31 +1155,15 @@ impl<'a> SimulcastRepo<'a> {
                  LIMIT ",
             )
             .push_bind(cap)
-            .push(
-                ") c_inner)
-             SELECT i.id AS entry_id,
-                    i.title,
-                    i.url,
-                    i.thumbnail_url,
-                    fs_primary.collection_id AS feed_id,
-                    COALESCE(NULLIF(TRIM(fs_primary.feed_title), ''), NULLIF(TRIM(fe_primary.title), ''), fs_primary.feed_url) AS feed_title,
-                    fs_primary.source_type AS feed_type,
-                    fe_primary.thumbnail_url AS feed_thumbnail_url,
-                    fs_primary.feed_url AS feed_url,
-                    fs_primary.site_url AS feed_site_url,
-                    i.kind AS entry_kind, ",
-            )
-            .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
-            .push(" AS content_type, i.published_at, ")
-            .push(ENTRY_DURATION_SUBQUERY_SQL_I)
-            .push(
-                " AS duration
-             FROM candidate_ids c
+            .push(") c_inner) ");
+        push_link_candidate_select(&mut qb);
+        qb.push(
+            " FROM candidate_ids c
              JOIN entries i ON i.id = c.id
              LEFT JOIN entry_content ec ON ec.entry_id = i.id ",
-            )
-            .push(ENTRY_PRIMARY_FEED_JOIN_SQL_I)
-            .push(" ORDER BY c.ord ASC");
+        )
+        .push(ENTRY_PRIMARY_FEED_JOIN_SQL_I)
+        .push(" ORDER BY c.ord ASC");
 
         Ok(qb.build_query_as::<LinkCandidateRow>().fetch_all(&mut *conn).await?)
     }
@@ -1805,14 +1813,12 @@ impl<'a> SimulcastRepo<'a> {
         Ok(rows)
     }
 
-    /// Returns `(all_existing_pairs, active_linked_pairs)` from `feed_links` (canonical `(a < b)`).
-    pub async fn list_existing_feed_link_pairs(
+    async fn list_existing_link_pairs_from_sql(
         &self,
+        sql: &'static str,
     ) -> DbResult<(HashSet<(String, String)>, HashSet<(String, String)>)> {
         let rows: Vec<(String, String, LinkStatus)> =
-            sqlx::query_as("SELECT feed_a_id, feed_b_id, status FROM feed_links")
-                .fetch_all(self.pool)
-                .await?;
+            sqlx::query_as(sql).fetch_all(self.pool).await?;
         let mut all_pairs = HashSet::with_capacity(rows.len());
         let mut active_pairs = HashSet::new();
         for (first, second, status) in rows {
@@ -1826,25 +1832,24 @@ impl<'a> SimulcastRepo<'a> {
         Ok((all_pairs, active_pairs))
     }
 
+    /// Returns `(all_existing_pairs, active_linked_pairs)` from `feed_links` (canonical `(a < b)`).
+    pub async fn list_existing_feed_link_pairs(
+        &self,
+    ) -> DbResult<(HashSet<(String, String)>, HashSet<(String, String)>)> {
+        self.list_existing_link_pairs_from_sql(
+            "SELECT feed_a_id, feed_b_id, status FROM feed_links",
+        )
+        .await
+    }
+
     /// Returns `(all_existing_pairs, active_linked_pairs)` from `entry_links` (canonical `(a < b)`).
     pub async fn list_existing_entry_link_pairs(
         &self,
     ) -> DbResult<(HashSet<(String, String)>, HashSet<(String, String)>)> {
-        let rows: Vec<(String, String, LinkStatus)> =
-            sqlx::query_as("SELECT entry_a_id, entry_b_id, status FROM entry_links")
-                .fetch_all(self.pool)
-                .await?;
-        let mut all_pairs = HashSet::with_capacity(rows.len());
-        let mut active_pairs = HashSet::new();
-        for (first, second, status) in rows {
-            if let Some(pair) = canonical_link_pair(&first, &second) {
-                if status == LinkStatus::Linked {
-                    active_pairs.insert(pair.clone());
-                }
-                all_pairs.insert(pair);
-            }
-        }
-        Ok((all_pairs, active_pairs))
+        self.list_existing_link_pairs_from_sql(
+            "SELECT entry_a_id, entry_b_id, status FROM entry_links",
+        )
+        .await
     }
 
     /// Returns `(paired_in_first, paired_in_second)` containing entry IDs that ALREADY have an

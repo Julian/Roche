@@ -412,22 +412,18 @@ impl RocheServer {
     }
 
     pub async fn issue_pairing_code(cfg: &config::Config) -> anyhow::Result<String> {
-        let service = Self::connect_service(cfg).await?;
-        Ok(service.auth().issue_pairing_code().await?)
+        let db = Self::connect_db(cfg).await?;
+        Ok(service::create_pairing_code(db.auth(), cfg.auth.pairing_code_ttl).await?)
     }
 
     pub async fn list_devices(cfg: &config::Config) -> anyhow::Result<Vec<db::DeviceToken>> {
-        let service = Self::connect_service(cfg).await?;
-        Ok(service.auth().list_devices().await?)
+        let db = Self::connect_db(cfg).await?;
+        Ok(db.auth().list_devices().await?)
     }
 
     pub async fn revoke_device(cfg: &config::Config, device_id: &str) -> anyhow::Result<bool> {
-        let service = Self::connect_service(cfg).await?;
-        match service.auth().revoke_device(device_id).await {
-            Ok(()) => Ok(true),
-            Err(service::AppError::NotFound(_)) => Ok(false),
-            Err(other) => Err(other.into()),
-        }
+        let db = Self::connect_db(cfg).await?;
+        Ok(db.auth().revoke_device(device_id).await?)
     }
 
     pub async fn import_opml_file(
@@ -479,8 +475,8 @@ impl RocheServer {
     }
 
     pub async fn export_opml(cfg: &config::Config) -> anyhow::Result<String> {
-        let service = Self::connect_service(cfg).await?;
-        Ok(service.feeds().export_opml().await?)
+        let db = Self::connect_db(cfg).await?;
+        Ok(service::FeedService::export_opml_from_db(&db).await?)
     }
 
     pub async fn import_local_documents(

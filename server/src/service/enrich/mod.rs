@@ -632,11 +632,8 @@ impl EnrichService<'_> {
             return;
         }
 
-        let ran_doc_enrich = if book_should_auto_run_document_enrichment(detail) {
-            self.run_document_enrichment(detail, false).await
-        } else {
-            false
-        };
+        let ran_doc_enrich = book_should_auto_run_document_enrichment(detail)
+            && self.run_document_enrichment(detail, false).await;
         let still_missing_summary =
             detail.entry.summary.as_deref().map(str::trim).is_none_or(str::is_empty);
         let should_run_media_art = has_media_art_enrichment_source(detail)
@@ -762,8 +759,8 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
                 .into_iter()
                 .collect();
             let persisted =
-                if wiki_thumb.is_some() || wiki_extract.is_some() || !wiki_idents.is_empty() {
-                    service
+                (wiki_thumb.is_some() || wiki_extract.is_some() || !wiki_idents.is_empty())
+                    && service
                         .db()
                         .catalog()
                         .apply_artist_enrichment(
@@ -774,10 +771,7 @@ pub async fn enrich_artist_detail_with_fetcher<M>(
                             force_refresh,
                         )
                         .await
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
+                        .unwrap_or(false);
             (wiki_slug, wiki_summary, persisted)
         } else {
             (None, None, false)
@@ -1322,21 +1316,6 @@ fn should_attempt_media_art_enrichment(detail: &EntryDetailView) -> bool {
         return false;
     }
     !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref())
-}
-
-pub(super) fn normalize_artist_tokens(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_space = true;
-    for ch in raw.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            out.push(ch);
-            prev_space = false;
-        } else if !prev_space && !matches!(ch, '\'' | '\u{2019}') {
-            out.push(' ');
-            prev_space = true;
-        }
-    }
-    out.trim().to_owned()
 }
 
 pub(super) fn strip_leading_the(s: &str) -> &str {

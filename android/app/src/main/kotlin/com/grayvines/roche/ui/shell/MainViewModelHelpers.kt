@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.savedstate.serialization.decodeFromSavedState
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.toSqlFormatMode
 import com.grayvines.roche.data.toSqlStatusMode
@@ -32,9 +31,7 @@ import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
@@ -230,28 +227,6 @@ private fun closeActiveReaders(
     readerFeature.closeReader()
     boardsFeature.cancelBoardReaderLoad()
     boardsFeature.clearBoardReaderState()
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun observeSettledStarEntriesNarrow(
-    transientState: StateFlow<TransientUiState>,
-    domainStreams: DomainStreams,
-    finishTick: StateFlow<Long>,
-    onCheckSettlement: () -> Unit,
-) {
-    transientState
-        .map { it.optimisticFavorites.isNotEmpty() }
-        .distinctUntilChanged()
-        .flatMapLatest { hasOptimistic ->
-            if (!hasOptimistic) {
-                emptyFlow()
-            } else {
-                combine(domainStreams.hydrationRevision, finishTick) { hydration, tick ->
-                    hydration to tick
-                }
-            }
-        }
-        .collect { onCheckSettlement() }
 }
 
 internal suspend fun findMissingRestoredSelectionNarrow(

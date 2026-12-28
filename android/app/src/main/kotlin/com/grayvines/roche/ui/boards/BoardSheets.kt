@@ -75,7 +75,7 @@ import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberEntryThumbnailState
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -675,11 +675,12 @@ private fun BoardStoryContextHeader(item: BoardItemView) {
     val previewThumb = rememberBoardPreviewThumbnail(item.url, item.thumbnailUrl)
     val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
     val thumbPainter =
-        rememberEntryThumbnailPainter(
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-        )
+        rememberEntryThumbnailState(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            )
+            .painter
     val metaLine = remember(item) { formatBoardStoryMetadata(item) }
     Row(
         modifier = Modifier.fillMaxWidth(),

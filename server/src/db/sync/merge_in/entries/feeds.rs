@@ -1047,15 +1047,12 @@ impl SyncRepo<'_> {
         } else {
             candidate_id.to_owned()
         };
-        let existed_in_entries = if track_echo {
-            sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+        let existed_in_entries = track_echo
+            && sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
                 .bind(&local_id)
                 .fetch_optional(tx.conn())
                 .await?
-                .is_some()
-        } else {
-            false
-        };
+                .is_some();
         let created_at = clamp_incoming_timestamp(rec_created_at.unwrap_or(now), now);
         let clamped_polled_at = clamp_incoming_timestamp_opt(fs.last_polled_at, now);
         let podcast_settings = fs.sanitized_podcast_settings();

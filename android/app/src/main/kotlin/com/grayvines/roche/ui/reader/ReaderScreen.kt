@@ -96,8 +96,6 @@ import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 private data class ReaderLayoutMetrics(
     val isLocalPdf: Boolean,
     val hasPdfPages: Boolean,
-    val showAudioBar: Boolean,
-    val showVideoHero: Boolean,
     val showUncachedPdfCard: Boolean,
     val sectionBlockOffset: Int,
     val pdfFirstItemIndex: Int,
@@ -160,8 +158,6 @@ private fun resolveReaderLayoutMetrics(
     return ReaderLayoutMetrics(
         isLocalPdf = isLocalPdf,
         hasPdfPages = hasPdfPages,
-        showAudioBar = showAudioBar,
-        showVideoHero = showVideoHero,
         showUncachedPdfCard = showUncachedPdfCard,
         sectionBlockOffset = sectionBlockOffset,
         pdfFirstItemIndex = sectionBlockOffset + bodyItemCount,

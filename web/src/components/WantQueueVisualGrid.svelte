@@ -222,7 +222,7 @@
       {#snippet captionMeta()}
         <div class="visual-grid-meta want-meta-row">
           {#if showPriorityRank}
-            <span class="want-rank-num">#{rankNum}</span>
+            <span class="visual-grid-rank-num want-rank-num">#{rankNum}</span>
           {/if}
           <span class="visual-grid-meta-text want-meta-text">
             {#if row.entry.creators.length > 0}<CreatorLinks
@@ -286,14 +286,6 @@
 
   :global(.visual-grid-caption.want-caption) {
     gap: 0.18rem;
-  }
-
-  .want-rank-num {
-    font-family: var(--mono);
-    font-size: 0.72rem;
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
   }
 
   .want-card-actions {

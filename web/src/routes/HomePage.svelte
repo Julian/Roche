@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { ApiError, buildQuery } from '../lib/api/client';
+  import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import { fetchFeedsList } from '../lib/api/feedsLoader';
   import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
@@ -614,12 +614,11 @@
     void loadStream({ preserveSelection: true, preserveLoadedWindow: true });
   }
 
-  watchDataRevision(reloadInPlace);
+  watchDataRevision(reloadInPlace, { onRefreshComplete: true });
 
   onMount(() => {
     void loadHomeWidgets();
     void loadFeedsAndTags({ force: false });
-    const unsub = refresh.onRefreshComplete(reloadInPlace);
     const onKeyDown = (e: KeyboardEvent) => {
       handleListKeyDown(e, {
         items: visibleStreamItems,
@@ -673,7 +672,6 @@
       isModalOpen: () => modals.anyOpen,
     });
     return () => {
-      unsub();
       unsubViewShortcut();
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -708,7 +706,7 @@
       ]);
     } catch (err) {
       if (!streamFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+        toast.show(apiErrorMessage(err, 'Unable to update feed setting.'), {
           isError: true,
         });
       }

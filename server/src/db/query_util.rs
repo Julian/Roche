@@ -83,7 +83,7 @@ where
 pub async fn fetch_chunked_scalar_with_builder<T, S, F>(
     conn: &mut SqliteConnection,
     ids: &[S],
-    mut build_query: F,
+    build_query: F,
 ) -> std::result::Result<Vec<T>, sqlx::Error>
 where
     (T,): for<'r> FromRow<'r, SqliteRow> + Send + Unpin,
@@ -91,17 +91,8 @@ where
     S: AsRef<str> + Sync,
     F: FnMut(&[S]) -> QueryBuilder<Sqlite> + Send,
 {
-    let mut out = Vec::new();
-    for chunk in ids.chunks(SQLITE_BIND_CHUNK) {
-        let mut qb = build_query(chunk);
-        let rows: Vec<T> = qb
-            .build_query_scalar()
-            .persistent(chunk.len() == SQLITE_BIND_CHUNK)
-            .fetch_all(&mut *conn)
-            .await?;
-        out.extend(rows);
-    }
-    Ok(out)
+    let rows: Vec<(T,)> = fetch_chunked_with_builder(conn, ids, build_query).await?;
+    Ok(rows.into_iter().map(|(value,)| value).collect())
 }
 
 /// Executes a caller-constructed chunked `UPDATE` / `INSERT` / `DELETE` across all chunks of `ids`,

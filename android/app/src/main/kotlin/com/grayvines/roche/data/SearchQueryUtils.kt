@@ -1,5 +1,7 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.HTTPS_URL_PREFIX
+import com.grayvines.roche.core.HTTP_URL_PREFIX
 import com.grayvines.roche.data.local.MAX_FTS_QUERY_TOKENS
 import java.text.Normalizer
 import java.util.Locale
@@ -7,8 +9,6 @@ import java.util.Locale
 internal const val MAX_SEARCH_QUERY_CHARS = 256
 private const val NUL_CHAR = "\u0000"
 private const val EMPTY_TEXT = ""
-private const val SCHEME_HTTPS = "https://"
-private const val SCHEME_HTTP = "http://"
 private const val DEFAULT_SAVED_LINK_TITLE = "Saved Link"
 private const val DIACRITIC_MAIN_START = 0x0300
 private const val DIACRITIC_MAIN_END = 0x036F
@@ -75,9 +75,10 @@ internal fun collapseFoldedWhitespace(raw: String): String =
 internal fun stripUrlScheme(url: String): String {
     val trimmed = url.trim()
     return when {
-        trimmed.startsWith(SCHEME_HTTPS, ignoreCase = true) ->
-            trimmed.substring(SCHEME_HTTPS.length)
-        trimmed.startsWith(SCHEME_HTTP, ignoreCase = true) -> trimmed.substring(SCHEME_HTTP.length)
+        trimmed.startsWith(HTTPS_URL_PREFIX, ignoreCase = true) ->
+            trimmed.substring(HTTPS_URL_PREFIX.length)
+        trimmed.startsWith(HTTP_URL_PREFIX, ignoreCase = true) ->
+            trimmed.substring(HTTP_URL_PREFIX.length)
         else -> trimmed
     }
 }

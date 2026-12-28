@@ -75,11 +75,6 @@ internal class ComponentDigest(
     }
 }
 
-internal class EpDigestHasher {
-    fun digest(component: EpRankingEngine.EpComponent): ComponentDigest =
-        computeComponentDigest(component)
-}
-
 internal fun computeComponentDigest(component: EpRankingEngine.EpComponent): ComponentDigest {
     val ffiComponent =
         FfiEpComponent(

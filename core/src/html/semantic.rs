@@ -571,12 +571,10 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
     preprocess_parsed_dom(root, &HashMap::new(), base_url, PreprocessDomOptions::default()).html
 }
 
-/// Parses `raw_html` once via `html5ever`, strips clean-content containers, rewrites recognized
-/// video embeds, lifts semantic typographic styles/classes, and returns the transformed DOM tree.
-#[must_use]
-pub(super) fn preprocess_semantic_fragment_nodes(
+fn preprocess_fragment_nodes(
     raw_html: &str,
     base_url: Option<&Url>,
+    preserve_img_class: bool,
 ) -> Vec<DomNode> {
     if raw_html.is_empty() {
         return Vec::new();
@@ -592,7 +590,7 @@ pub(super) fn preprocess_semantic_fragment_nodes(
     rewrite_video_embeds(&mut root, base_url);
     pre_prose::reflow_prose_pre_nodes(&mut root);
     let empty_rules = HashMap::new();
-    let config = TransformConfig { css_rules: &empty_rules, preserve_img_class: false };
+    let config = TransformConfig { css_rules: &empty_rules, preserve_img_class };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
         transform_node(
@@ -607,6 +605,16 @@ pub(super) fn preprocess_semantic_fragment_nodes(
     transformed
 }
 
+/// Parses `raw_html` once via `html5ever`, strips clean-content containers, rewrites recognized
+/// video embeds, lifts semantic typographic styles/classes, and returns the transformed DOM tree.
+#[must_use]
+pub(super) fn preprocess_semantic_fragment_nodes(
+    raw_html: &str,
+    base_url: Option<&Url>,
+) -> Vec<DomNode> {
+    preprocess_fragment_nodes(raw_html, base_url, false)
+}
+
 /// Parses `raw_html` once via `html5ever` and applies reader semantic preprocessing directly to
 /// the DOM tree without an intermediate HTML serialization/re-parse round-trip.
 #[cfg(any(feature = "uniffi", test))]
@@ -615,33 +623,8 @@ pub(super) fn preprocess_reader_fragment_nodes(
     raw_html: &str,
     base_url: Option<&Url>,
 ) -> Vec<DomNode> {
-    if raw_html.is_empty() {
-        return Vec::new();
-    }
-    if let Some(reflowed) = pre_prose::try_reflow_raw_plain_text_fragment(raw_html) {
-        return reflowed;
-    }
-    if !raw_html.contains(['<', '&']) {
-        return vec![DomNode::Text(raw_html.to_owned())];
-    }
     let valid_base = base_url.filter(|base| validate_public_url(base).is_ok());
-    let mut root = parse_html_fragment(raw_html);
-    strip_clean_content_tags(&mut root);
-    rewrite_video_embeds(&mut root, valid_base);
-    pre_prose::reflow_prose_pre_nodes(&mut root);
-    let config = TransformConfig { css_rules: &HashMap::new(), preserve_img_class: true };
-    let mut transformed = Vec::with_capacity(root.len());
-    for node in root {
-        transform_node(
-            node,
-            config,
-            TypographicFlags::default(),
-            AncestorContext::default(),
-            None,
-            &mut transformed,
-        );
-    }
-    transformed
+    preprocess_fragment_nodes(raw_html, valid_base, true)
 }
 
 /// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and

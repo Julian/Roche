@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionGeneratorState, WebExternalLink } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
@@ -157,7 +157,7 @@
         `/rank/${encodeURIComponent(listSlug)}?focus=${encodeURIComponent(res.completed_entry.id)}`,
       );
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to finish draw.', {
+      toast.show(apiErrorMessage(err, 'Unable to finish draw.'), {
         isError: true,
       });
     } finally {
@@ -182,7 +182,7 @@
       );
       await onUpdated?.();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to skip draw.', {
+      toast.show(apiErrorMessage(err, 'Unable to skip draw.'), {
         isError: true,
       });
     } finally {

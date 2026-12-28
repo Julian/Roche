@@ -88,7 +88,7 @@ import com.grayvines.roche.ui.components.PodcastSpeedStrip
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberEntryThumbnailState
 import com.grayvines.roche.ui.queue.AudioUpNextEpisodeRow
 import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
 import com.grayvines.roche.ui.queue.moveItemInList
@@ -435,7 +435,7 @@ private fun PlayerChapterRow(
     val colors = LocalRocheColors.current
     val safeImageUrl = remember(chapter.imageUrl) { sanitizePublicHttpUrl(chapter.imageUrl) }
     val safeLink = remember(chapter.link) { sanitizePublicHttpUrl(chapter.link) }
-    val chapterThumb = rememberEntryThumbnailPainter(thumbnailUrl = safeImageUrl)
+    val chapterThumb = rememberEntryThumbnailState(thumbnailUrl = safeImageUrl).painter
     Row(
         modifier =
             Modifier.fillMaxWidth()

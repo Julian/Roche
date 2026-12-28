@@ -823,12 +823,13 @@ impl CatalogRepo<'_> {
         }
 
         let has_up_next = dup_memberships.iter().any(|(cid, _, _, _)| cid == UP_NEXT_COLLECTION_ID);
-        let canon_is_terminal_for_up_next = if has_up_next {
-            Self::is_canonical_terminal_for_up_next_in_tx(tx.conn(), canon_resolved, dup_resolved)
-                .await?
-        } else {
-            false
-        };
+        let canon_is_terminal_for_up_next = has_up_next
+            && Self::is_canonical_terminal_for_up_next_in_tx(
+                tx.conn(),
+                canon_resolved,
+                dup_resolved,
+            )
+            .await?;
 
         for (collection_id, dup_pos, dup_added_at, dup_hlc) in dup_memberships {
             if collection_id == UP_NEXT_COLLECTION_ID && canon_is_terminal_for_up_next {

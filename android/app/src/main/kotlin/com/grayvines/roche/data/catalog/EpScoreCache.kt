@@ -786,12 +786,11 @@ internal fun buildScopeSnapshot(
     if (orderings.isEmpty()) return ScopeOrderingsSnapshot.EMPTY
     val comparedIds = orderings.asSequence().flatten().flatten().distinct().toList()
     val rawComponents = EpRankingEngine.extractEpComponents(comparedIds, orderings)
-    val hasher = EpDigestHasher()
     val indexed = ArrayList<IndexedEpComponent>(rawComponents.size)
     val itemToComp = HashMap<String, Int>(comparedIds.size)
     for (comp in rawComponents) {
         val compIdx = indexed.size
-        val digest = hasher.digest(comp)
+        val digest = computeComponentDigest(comp)
         for (item in comp.items) {
             itemToComp[item] = compIdx
         }

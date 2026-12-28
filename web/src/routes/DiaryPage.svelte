@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ApiError, buildQuery } from '../lib/api/client';
+  import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
     ConsumptionLogView,
@@ -205,7 +205,7 @@
       toast.show('Deleted diary entry');
       await loadDiary();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to delete entry.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to delete entry.'), { isError: true });
     } finally {
       busy = false;
     }

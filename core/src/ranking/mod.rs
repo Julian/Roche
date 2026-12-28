@@ -79,6 +79,11 @@ pub(super) const fn sanitize_score(score: Score) -> Score {
     }
 }
 
+#[allow(clippy::cast_precision_loss)]
+pub(super) const fn usize_to_f64(value: usize) -> f64 {
+    value as f64
+}
+
 #[must_use]
 pub const fn tier_label(quantile: usize) -> char {
     if quantile < N_QUANTILES { TIER_LETTERS[quantile] } else { 'S' }

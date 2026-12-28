@@ -71,6 +71,12 @@
     get feedType() {
       return feedType;
     },
+    get feedAffinity() {
+      return feedAffinity;
+    },
+    get showFeedAffinity() {
+      return !singleFeedMode;
+    },
     get returnTo() {
       return returnTo;
     },
@@ -88,31 +94,11 @@
     },
   });
 
-  let activeAffinity = $derived(
-    !singleFeedMode &&
-      !ctrl.isFinished &&
-      !ctrl.isDismissed &&
-      feedAffinity &&
-      feedAffinity.intensity > 0
-      ? feedAffinity
-      : null,
-  );
-  let affinityTier = $derived(activeAffinity?.tier ?? 'none');
-  let feedLinkTitle = $derived(feedAffinity?.summary ?? undefined);
-
   let dateLabel = $derived(formatRelativeAge(item.published_at ?? item.created_at));
   let rebBadge = $derived(rebroadcastBadgeLabel(item));
   let sleeveKicker = $derived(
     [ctrl.feedTitleText, dateLabel].filter(Boolean).join(' · ') || 'Item',
   );
-  let sleeveSubtitle = $derived.by(() => {
-    const rawAuthor = item.author?.trim() ?? '';
-    if (!rawAuthor) return '';
-    if (ctrl.feedTitleText && rawAuthor.toLowerCase() === ctrl.feedTitleText.toLowerCase()) {
-      return '';
-    }
-    return rawAuthor;
-  });
 
   let gridMenuActions = $derived(
     ctrl.buildMenuActions({
@@ -147,7 +133,9 @@
 
 {#snippet itemActions(variant: 'grid' | 'gallery')}
   {@const btnClass =
-    variant === 'gallery' ? 'art-overlay-btn' : 'btn btn-small btn-ghost btn-icon stream-act-btn'}
+    variant === 'gallery'
+      ? 'art-overlay-btn'
+      : 'btn btn-small btn-ghost btn-icon visual-grid-act-btn stream-act-btn'}
   {#if ctrl.hasAudio}
     <button
       type="button"
@@ -231,7 +219,7 @@
   class={[
     selected && 'is-selected',
     ctrl.isFinished && 'is-finished',
-    activeAffinity !== null && 'has-feed-affinity',
+    ctrl.activeAffinity !== null && 'has-feed-affinity',
   ]}
   href={ctrl.primaryHref}
   opensExternally={ctrl.opensExternally}
@@ -241,33 +229,35 @@
   canCastTv={ctrl.canCastYouTube}
   {galleryAriaLabel}
   data-item-id={item.id}
-  data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
-  style={activeAffinity ? `--affinity-strength: ${activeAffinity.intensity.toFixed(3)}` : undefined}
+  data-feed-affinity={ctrl.affinityTier !== 'none' ? ctrl.affinityTier : undefined}
+  style={ctrl.activeAffinity
+    ? `--affinity-strength: ${ctrl.activeAffinity.intensity.toFixed(3)}`
+    : undefined}
   artwork={{
     src: ctrl.rowThumbnailUrl,
     fallbackSrc: ctrl.rowThumbnailFallbackUrl,
     aspect,
-    hasTopEndDot: affinityTier === 'high',
+    hasTopEndDot: ctrl.affinityTier === 'high',
     kicker: sleeveKicker,
-    subtitle: sleeveSubtitle,
+    subtitle: ctrl.distinctAuthor,
   }}
   duration={ctrl.durationText}
   progressPct={ctrl.hasInProgress ? ctrl.progressPct : null}
-  artworkOverlay={!showLabels && affinityTier === 'high' ? affinityPip : undefined}
+  artworkOverlay={!showLabels && ctrl.affinityTier === 'high' ? affinityPip : undefined}
 >
   {#snippet captionMeta()}
-    <div class="stream-meta-row">
-      <div class="stream-meta-info">
+    <div class="visual-grid-meta-row stream-meta-row">
+      <div class="visual-grid-meta-info stream-meta-info">
         {#if !singleFeedMode && ctrl.feedTitleText && ctrl.feedLinkHref}
           <a
             class="stream-feed-link"
-            class:is-affinity-warm={affinityTier === 'warm'}
-            class:is-affinity-high={affinityTier === 'high'}
+            class:is-affinity-warm={ctrl.affinityTier === 'warm'}
+            class:is-affinity-high={ctrl.affinityTier === 'high'}
             href={ctrl.feedLinkHref}
-            title={feedLinkTitle}
+            title={ctrl.feedLinkTitle}
           >
             <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
-            <span class="stream-feed-name">{ctrl.feedTitleText}</span>
+            <span class="text-ellipsis stream-feed-name">{ctrl.feedTitleText}</span>
           </a>
         {/if}
         {#if dateLabel}
@@ -305,7 +295,7 @@
         {/if}
       </div>
 
-      <div class="stream-card-actions">
+      <div class="visual-grid-card-actions stream-card-actions">
         {@render itemActions('grid')}
       </div>
     </div>
@@ -319,8 +309,8 @@
     {#if !singleFeedMode && ctrl.feedTitleText}
       <span
         class="visual-scrim-sub"
-        class:is-affinity-warm={affinityTier === 'warm'}
-        class:is-affinity-high={affinityTier === 'high'}
+        class:is-affinity-warm={ctrl.affinityTier === 'warm'}
+        class:is-affinity-high={ctrl.affinityTier === 'high'}
       >
         {ctrl.feedTitleText}
       </span>
@@ -388,36 +378,8 @@
     font-size: 0.94rem;
   }
 
-  :global(ul.visual-grid-list.is-grid[data-tile-density='compact']) .stream-meta-info {
-    font-size: 0.7rem;
-  }
-
-  :global(ul.visual-grid-list.is-grid[data-tile-density='micro']) .stream-meta-info {
-    font-size: 0.65rem;
-  }
-
   :global(.stream-tile.is-finished .stream-title-link) {
     color: var(--ink-soft);
-  }
-
-  .stream-meta-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.3rem 0.45rem;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-
-  .stream-meta-info {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.2rem 0.4rem;
-    min-width: 0;
-    font-size: 0.76rem;
-    line-height: 1.3;
-    color: var(--ink-faint);
   }
 
   .stream-feed-link {
@@ -446,31 +408,8 @@
     text-decoration: underline;
   }
 
-  .stream-feed-name {
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .stream-meta-part {
     white-space: nowrap;
-  }
-
-  .stream-card-actions {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    max-width: 100%;
-    gap: 0.12rem;
-    flex-shrink: 0;
-  }
-
-  .stream-act-btn {
-    padding: 0.14rem 0.3rem;
-    min-width: 24px;
-    min-height: 24px;
-    color: var(--ink-soft);
   }
 
   /* Gallery tile */
@@ -545,13 +484,6 @@
       background: Highlight;
       border: 1px solid Canvas;
       box-shadow: none;
-    }
-  }
-
-  @media (pointer: coarse) {
-    .stream-act-btn {
-      min-width: 44px;
-      min-height: 44px;
     }
   }
 </style>

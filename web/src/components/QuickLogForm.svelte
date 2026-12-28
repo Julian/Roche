@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { EntryKind, QuickLogRequest, QuickLogResponse } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -177,7 +177,7 @@
         await onSaved?.(res);
       }
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Unable to save entry.';
+      const msg = apiErrorMessage(err, 'Unable to save entry.');
       if (errorMode === 'callback') {
         onError?.(msg);
       } else {

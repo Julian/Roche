@@ -2,7 +2,10 @@ use std::path::Path;
 
 use super::FeedService;
 use crate::{
-    db::Feed, domain::OpmlOutline, feeds::OpmlDocument, import_antennapod::ImportAntennaPodError,
+    db::{Db, Feed},
+    domain::OpmlOutline,
+    feeds::OpmlDocument,
+    import_antennapod::ImportAntennaPodError,
     service::AppError,
 };
 
@@ -30,8 +33,8 @@ impl FeedService<'_> {
             })
     }
 
-    pub async fn export_opml(&self) -> Result<String, AppError> {
-        let feeds = self.list().await?;
+    pub async fn export_opml_from_db(db: &Db) -> Result<String, AppError> {
+        let feeds = db.feeds().list().await?;
         let outlines: Vec<OpmlOutline> = feeds
             .into_iter()
             .map(|f| OpmlOutline {
@@ -43,5 +46,9 @@ impl FeedService<'_> {
             })
             .collect();
         Ok(OpmlDocument::to_xml(&outlines))
+    }
+
+    pub async fn export_opml(&self) -> Result<String, AppError> {
+        Self::export_opml_from_db(&self.service.db).await
     }
 }

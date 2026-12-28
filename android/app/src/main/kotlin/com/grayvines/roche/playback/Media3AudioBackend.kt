@@ -131,7 +131,6 @@ private class RealMediaControllerClient(
 internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
     private var positionMs: Long = 0L
     private var durationMs: Long = DEFAULT_FALLBACK_DURATION_MS
-    private var playing: Boolean = false
     private var listener: AudioBackendListener? = null
 
     override fun bindListener(listener: AudioBackendListener?) {
@@ -140,23 +139,17 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         if (request.source.isBlank()) {
-            playing = false
             listener?.onError()
             return
         }
         durationMs = request.fallbackDurationMs.takeIf { it > 0L } ?: DEFAULT_FALLBACK_DURATION_MS
         positionMs = request.initialPositionMs.coerceIn(0L, durationMs)
-        playing = request.playWhenReady
         listener?.onPrepared(durationMs)
     }
 
-    override fun play() {
-        playing = true
-    }
+    override fun play() = Unit
 
-    override fun pause() {
-        playing = false
-    }
+    override fun pause() = Unit
 
     override fun seekTo(positionMs: Long) {
         this.positionMs = positionMs.coerceIn(0L, durationMs)
@@ -170,11 +163,7 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
 
     override fun currentPositionMs(): Long = positionMs
 
-    override fun isPlaying(): Boolean = playing
-
-    override fun release() {
-        playing = false
-    }
+    override fun release() = Unit
 }
 
 class Media3AudioBackend
@@ -220,7 +209,6 @@ internal constructor(
 
     @Volatile internal var cachedPositionMs: Long = 0L
     @Volatile internal var cachedDurationMs: Long = DEFAULT_FALLBACK_DURATION_MS
-    @Volatile internal var cachedIsPlaying: Boolean = false
     @Volatile internal var listener: AudioBackendListener? = null
 
     private val playerListener: Player.Listener = Media3BackendPlayerListener(this)
@@ -280,7 +268,6 @@ internal constructor(
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         if (!isSafeAudioPlaybackSource(request.source, allowedLocalDirs)) {
-            cachedIsPlaying = false
             listener?.onError()
             return
         }
@@ -308,7 +295,6 @@ internal constructor(
             loadId = loadGeneration.incrementAndGet()
             cachedDurationMs = safeFallback
             cachedPositionMs = clampedInitial
-            cachedIsPlaying = request.playWhenReady
             targetScope = activeBackendScopeLocked()
         }
         targetScope.launch { startLoadOnMain(pending, loadId) }
@@ -335,14 +321,12 @@ internal constructor(
             .getOrNull()
         if (loadGeneration.get() != loadId) return
         if (client == null) {
-            cachedIsPlaying = false
             listener?.onError()
             return
         }
         runCatching { applyMediaItemOnMain(client, pending, loadId) }
             .onFailure {
                 if (loadGeneration.get() == loadId) {
-                    cachedIsPlaying = false
                     activeLoadId = 0L
                     notifiedReadyLoadId = -1L
                 }
@@ -391,14 +375,12 @@ internal constructor(
 
     internal fun handlePlayerEnded() {
         if (activeLoadId == 0L) return
-        cachedIsPlaying = false
         activeLoadId = 0L
         notifiedReadyLoadId = -1L
         listener?.onCompletion()
     }
 
     override fun play() {
-        cachedIsPlaying = true
         activeBackendScope().launch {
             desiredPlayWhenReady = true
             val player = connectedClient?.player
@@ -422,7 +404,6 @@ internal constructor(
     }
 
     override fun pause() {
-        cachedIsPlaying = false
         activeBackendScope().launch {
             desiredPlayWhenReady = false
             connectedClient?.player?.let { player ->
@@ -478,8 +459,6 @@ internal constructor(
 
     override fun currentPositionMs(): Long = cachedPositionMs
 
-    override fun isPlaying(): Boolean = cachedIsPlaying
-
     override fun release() {
         releaseInternal(stopService = true)
     }
@@ -493,7 +472,6 @@ internal constructor(
         val scopeToCancel: CoroutineScope
         synchronized(scopeLock) {
             generationAtRelease = loadGeneration.incrementAndGet()
-            cachedIsPlaying = false
             scopeToCancel = rotateBackendScopeLocked()
         }
         if (scopeToCancel.coroutineContext[Job]?.isActive != true) return
@@ -506,7 +484,6 @@ internal constructor(
     }
 
     internal fun shutdownBackend() {
-        cachedIsPlaying = false
         val scopeToCancel = synchronized(scopeLock) { backendScope }
         val dispatchScope = CoroutineScope(SupervisorJob() + mainDispatcher)
         dispatchScope.launch {
@@ -518,7 +495,6 @@ internal constructor(
     }
 
     private fun clearAndDisconnectOnMain(stopService: Boolean) {
-        cachedIsPlaying = false
         desiredPlayWhenReady = false
         activeLoadId = 0L
         activeEntryId = null
@@ -723,7 +699,6 @@ internal constructor(
                 cachedDurationMs = dur
             }
         }
-        cachedIsPlaying = isActivelyPlayingOrBuffering(player)
     }
 
     internal fun emitPlayState(player: Player) {
@@ -803,7 +778,6 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
     }
 
     override fun onPlayerError(error: PlaybackException) {
-        backend.cachedIsPlaying = false
         backend.activeLoadId = 0L
         backend.notifiedReadyLoadId = -1L
         backend.listener?.onError()

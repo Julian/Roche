@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
@@ -26,7 +26,7 @@ export async function toggleItemStar(
     return true;
   } catch (err) {
     callbacks.onRevert?.(prev);
-    toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', { isError: true });
+    toast.show(apiErrorMessage(err, 'Unable to update star.'), { isError: true });
     return false;
   }
 }
@@ -72,7 +72,7 @@ export async function toggleItemQueue(
     return true;
   } catch (err) {
     callbacks.onRevert?.(prev);
-    toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
+    toast.show(apiErrorMessage(err, 'Unable to update queue.'), {
       isError: true,
     });
     return false;
@@ -115,7 +115,7 @@ export async function dismissItem(
     });
     return true;
   } catch (err) {
-    toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss item.', {
+    toast.show(apiErrorMessage(err, 'Unable to dismiss item.'), {
       isError: true,
     });
     return false;
@@ -132,7 +132,7 @@ export async function restoreItem(
     toast.show(item.feed_id === null ? 'Put back to Queue' : 'Put back to Inbox');
     return true;
   } catch (err) {
-    toast.show(err instanceof ApiError ? err.message : 'Unable to restore item.', {
+    toast.show(apiErrorMessage(err, 'Unable to restore item.'), {
       isError: true,
     });
     return false;
@@ -189,7 +189,7 @@ export async function finishItem(
     );
     return true;
   } catch (err) {
-    toast.show(err instanceof ApiError ? err.message : 'Unable to finish item.', {
+    toast.show(apiErrorMessage(err, 'Unable to finish item.'), {
       isError: true,
     });
     return false;
@@ -234,7 +234,7 @@ export async function unfinishItem(
     toast.show('Marked unfinished');
     return true;
   } catch (err) {
-    toast.show(err instanceof ApiError ? err.message : 'Unable to mark item unfinished.', {
+    toast.show(apiErrorMessage(err, 'Unable to mark item unfinished.'), {
       isError: true,
     });
     return false;

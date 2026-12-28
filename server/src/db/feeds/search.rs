@@ -124,7 +124,7 @@ fn rank_feed_candidate(
         3
     };
 
-    let sort_title = real_title.map_or_else(|| row.feed_url, strip_inline_math_delimiters);
+    let sort_title = real_title.map_or(row.feed_url, strip_inline_math_delimiters);
 
     Some(RankedFeedCandidate { id: row.collection_id, tier, is_active: row.is_active, sort_title })
 }

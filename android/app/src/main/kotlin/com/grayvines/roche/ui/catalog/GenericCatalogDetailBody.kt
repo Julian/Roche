@@ -37,7 +37,7 @@ import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.rememberGridCoverState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -211,12 +211,13 @@ private fun GenericCatalogHeroCover(
 @Composable
 private fun GenericPortraitHeroCover(entry: CatalogEntryItem, deArrow: DeArrowUiResult) {
     val painter =
-        rememberGridCoverPainter(
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-            contentScale = ContentScale.Crop,
-        )
+        rememberGridCoverState(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                contentScale = ContentScale.Crop,
+            )
+            .painter
     CoverArtworkFrame(
         aspectRatio = CoverAspectBucket.PORTRAIT.ratio,
         painter = painter,

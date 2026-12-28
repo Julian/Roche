@@ -120,7 +120,7 @@ function sanitizeMediaImageHref(raw: string | null | undefined): string | null {
   return href && !isIconAssetUrl(href) ? href : null;
 }
 
-export function isArxivPaperUrl(rawUrl: string | null | undefined): boolean {
+function isArxivPaperUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   try {
     const parsed = new URL(rawUrl.trim());
@@ -135,7 +135,7 @@ export function isArxivPaperUrl(rawUrl: string | null | undefined): boolean {
   }
 }
 
-export function isPaperReaderPayload(data: ItemReaderPayload | null): boolean {
+function isPaperReaderPayload(data: ItemReaderPayload | null): boolean {
   if (!data) return false;
   return (
     data.detail.entry_kind === 'paper' ||

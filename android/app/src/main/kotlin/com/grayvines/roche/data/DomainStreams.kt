@@ -170,9 +170,6 @@ internal constructor(
     internal val latestInbox: Pair<InboxWindowQuery, InboxWindowData>?
         get() = latestInboxEmission?.let { it.query to it.data }
 
-    internal val latestInboxBatchDismissSummary: CachedInboxBatchDismissSummary?
-        get() = batchDismissSummaryCache.latest
-
     internal val latestHome: HomeDomainData?
         get() = prewarmCache.latestHome
 
@@ -258,8 +255,6 @@ internal constructor(
     }
         .flowOn(dispatchers.default)
 
-    internal val home: Flow<HomeDomainData> = homeStamped.map { it.first }
-
     internal val feeds: Flow<FeedsDomainData> =
         throttledStampFlow
             .map { it.toFeedsStamp() }
@@ -334,8 +329,6 @@ internal constructor(
     }
         .flowOn(dispatchers.default)
 
-    internal val queue: Flow<QueueDomainData> = queueStamped.map { it.first }
-
     internal val starredStamped: Flow<Pair<StarredDomainData, ArchiveRevisionStamp>> =
         throttledStampFlow
             .map { it.toStarredStamp() }
@@ -348,8 +341,6 @@ internal constructor(
                 loaded to stamp.toArchiveRevisionStamp()
             }
             .flowOn(dispatchers.default)
-
-    internal val starred: Flow<StarredDomainData> = starredStamped.map { it.first }
 
     internal val searchStamped: Flow<Pair<SearchDomainData, ArchiveRevisionStamp>> =
         throttledStampFlow
@@ -522,9 +513,6 @@ internal constructor(
                 loaded to stamp.toArchiveRevisionStamp()
             }
             .flowOn(dispatchers.default)
-
-    internal fun offline(inFlightIdsFlow: Flow<Set<String>>): Flow<OfflineDomainData> =
-        offlineStamped(inFlightIdsFlow).map { it.first }
 
     internal fun readerStamped(
         targetSpecFlow: Flow<ReaderTargetSpec>,

@@ -565,4 +565,81 @@ describe('createStreamItemController', () => {
     await expect(ctrl.handlePlayNext()).rejects.toThrow('queue failed');
     expect(ctrl.busyAudioQueue).toBe(false);
   });
+
+  it('derives gated feed affinity state and suppresses author when identical to feed title', () => {
+    const warmAffinity = {
+      score: 0.65,
+      intensity: 0.5,
+      tier: 'warm' as const,
+      denominator: 10,
+      entryCount: 10,
+      consumedCount: 8,
+      summary: '8 of 10 consumed (80%)',
+    };
+    let item = makeItem({ feed_title: 'Systems Podcast', author: '  systems podcast  ' });
+    let showFeedAffinity = true;
+
+    const ctrl = createStreamItemController({
+      get item() {
+        return item;
+      },
+      get feedAffinity() {
+        return warmAffinity;
+      },
+      get showFeedAffinity() {
+        return showFeedAffinity;
+      },
+    });
+
+    expect(ctrl.activeAffinity).toEqual(warmAffinity);
+    expect(ctrl.affinityTier).toBe('warm');
+    expect(ctrl.feedLinkTitle).toBe('8 of 10 consumed (80%)');
+    expect(ctrl.distinctAuthor).toBe('');
+
+    // Distinct author is trimmed and exposed.
+    item = makeItem({ feed_title: 'Systems Podcast', author: '  Jane Doe  ' });
+    expect(ctrl.distinctAuthor).toBe('Jane Doe');
+
+    // Finished or dismissed items suppress activeAffinity while keeping feedLinkTitle tooltip.
+    item = makeItem({ is_finished: true });
+    expect(ctrl.activeAffinity).toBeNull();
+    expect(ctrl.affinityTier).toBe('none');
+    expect(ctrl.feedLinkTitle).toBe('8 of 10 consumed (80%)');
+
+    item = makeItem({ status: 'archived', is_finished: false });
+    expect(ctrl.activeAffinity).toBeNull();
+    expect(ctrl.affinityTier).toBe('none');
+
+    // Explicit showFeedAffinity = false (single-feed or non-stream variants) suppresses activeAffinity.
+    item = makeItem();
+    showFeedAffinity = false;
+    expect(ctrl.activeAffinity).toBeNull();
+    expect(ctrl.affinityTier).toBe('none');
+    expect(ctrl.feedLinkTitle).toBe('8 of 10 consumed (80%)');
+
+    // Non-null feedAffinity with intensity === 0 suppresses activeAffinity while keeping tooltip.
+    const zeroIntensityAffinity = {
+      score: 0.2,
+      intensity: 0,
+      tier: 'none' as const,
+      denominator: 10,
+      entryCount: 10,
+      consumedCount: 2,
+      summary: '2 of 10 consumed (20%)',
+    };
+    const zeroCtrl = createStreamItemController({
+      get item() {
+        return makeItem();
+      },
+      get feedAffinity() {
+        return zeroIntensityAffinity;
+      },
+      get showFeedAffinity() {
+        return true;
+      },
+    });
+    expect(zeroCtrl.activeAffinity).toBeNull();
+    expect(zeroCtrl.affinityTier).toBe('none');
+    expect(zeroCtrl.feedLinkTitle).toBe('2 of 10 consumed (20%)');
+  });
 });

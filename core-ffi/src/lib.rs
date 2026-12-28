@@ -13,11 +13,21 @@ pub mod simulcast;
 pub mod sync;
 pub mod urls;
 
+use std::cmp::Ordering;
+
 use roche_core::UtcDateTime;
 
 pub(crate) fn epoch_millis_to_utc(ms: i64) -> UtcDateTime {
     let fallback = if ms < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
     UtcDateTime::from_unix_millis(ms).unwrap_or(fallback)
+}
+
+pub(crate) const fn ordering_to_i32(ord: Ordering) -> i32 {
+    match ord {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
 }
 
 uniffi::setup_scaffolding!();

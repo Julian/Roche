@@ -316,19 +316,26 @@ pub(crate) fn is_block_or_break_tag(tag: &str) -> bool {
     tag == "br" || is_block_tag(tag)
 }
 
+fn matches_ascii_tag_lowercase<const MAX_LEN: usize>(
+    tag: &str,
+    predicate: impl FnOnce(&str) -> bool,
+) -> bool {
+    let bytes = tag.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_LEN || !bytes.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; MAX_LEN];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(predicate)
+}
+
 /// ASCII case-insensitive variant of [`is_block_or_break_tag`] without heap allocation.
 #[must_use]
 pub(crate) fn is_block_or_break_tag_ignore_ascii_case(tag: &str) -> bool {
     // 10 is the exact max byte length across `is_block_tag` (`blockquote` / `figcaption`).
-    let bytes = tag.as_bytes();
-    if bytes.is_empty() || bytes.len() > 10 || !bytes.is_ascii() {
-        return false;
-    }
-    let mut buf = [0u8; 10];
-    for (dst, &src) in buf.iter_mut().zip(bytes) {
-        *dst = src.to_ascii_lowercase();
-    }
-    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(is_block_or_break_tag)
+    matches_ascii_tag_lowercase::<10>(tag, is_block_or_break_tag)
 }
 
 /// Returns `true` for core prose HTML block container tags (`p`, `div`, `ul`, `ol`, `li`,
@@ -339,15 +346,7 @@ pub(crate) fn is_block_or_break_tag_ignore_ascii_case(tag: &str) -> bool {
 #[must_use]
 pub(crate) fn is_core_prose_block_tag_ignore_ascii_case(tag: &str) -> bool {
     // 10 is the exact max byte length in this set (`blockquote`).
-    let bytes = tag.as_bytes();
-    if bytes.is_empty() || bytes.len() > 10 || !bytes.is_ascii() {
-        return false;
-    }
-    let mut buf = [0u8; 10];
-    for (dst, &src) in buf.iter_mut().zip(bytes) {
-        *dst = src.to_ascii_lowercase();
-    }
-    std::str::from_utf8(&buf[..bytes.len()]).is_ok_and(|lower| {
+    matches_ascii_tag_lowercase::<10>(tag, |lower| {
         matches!(
             lower,
             "p" | "div"

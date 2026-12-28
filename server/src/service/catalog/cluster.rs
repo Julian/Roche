@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    future::Future,
-};
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 use super::ranking::RankedCollectionView;
@@ -11,7 +8,7 @@ use super::{
     ranking::{RankedEntryRow, count_relevant_comparisons_with_set},
 };
 use crate::{
-    db::{CatalogEntry, CatalogRepo, CollectionSummary},
+    db::{CatalogEntry, CollectionSummary},
     domain::{ListStatusFilter, default_list_status_filter},
     ranking::{
         ClusterRng, FocusedSessionContext, FocusedSettlementReason, MAX_K_DEFAULT,
@@ -139,8 +136,8 @@ struct ClusterPickRequest<'a> {
     max_covered_retries: usize,
 }
 
-struct ClusterPickResult<T> {
-    cluster: Option<T>,
+struct ClusterPickResult {
+    cluster: Option<SelectedCluster>,
     used_skip_fallback: bool,
     exhausted_covered: bool,
 }
@@ -483,8 +480,7 @@ impl CatalogService<'_> {
             bypass_settlement: req.skip_count > 0,
             session_faced_ids: &session_faced_ids,
         });
-        let mut acceptor = IdClusterAcceptor { is_covered: &is_covered };
-        let pick_res = pick_uncovered_cluster_async(
+        let pick_res = pick_uncovered_cluster(
             &ClusterPickRequest {
                 all_member_ids: ctx.member_ids,
                 scores: ctx.compared_scores,
@@ -500,9 +496,8 @@ impl CatalogService<'_> {
                 focused,
                 max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
             },
-            &mut acceptor,
-        )
-        .await?;
+            &is_covered,
+        );
         let selected = pick_res.cluster.unwrap_or(SelectedCluster {
             ordered_ids: Vec::new(),
             priority_ids: Vec::new(),
@@ -730,19 +725,11 @@ impl CatalogService<'_> {
         &self,
         selected: SelectedCluster,
     ) -> Result<PrioritizedCluster, AppError> {
-        if selected.ordered_ids.is_empty() {
+        if selected.ordered_ids.len() < MIN_K {
             return Ok(PrioritizedCluster::default());
         }
         let mut by_id = self.repo.load_entries_by_ids(&selected.ordered_ids).await?;
-        let entries: Vec<CatalogEntry> =
-            selected.ordered_ids.iter().filter_map(|id| by_id.remove(id)).collect();
-        let entry_set: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        let priority_ids: Vec<String> = selected
-            .priority_ids
-            .into_iter()
-            .filter(|id| entry_set.contains(id.as_str()))
-            .collect();
-        Ok(PrioritizedCluster { entries, priority_ids })
+        Ok(materialize_prioritized_cluster_from_map(selected, &mut by_id))
     }
 
     async fn find_missing_focus_ids_in_full_collection(
@@ -776,7 +763,7 @@ impl CatalogService<'_> {
         is_covered: F,
     ) -> Result<PrioritizedCluster, AppError>
     where
-        F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
+        F: Fn(&[String]) -> bool,
     {
         let raw_members: Vec<CatalogEntry> = ranked.rows.iter().map(|r| r.entry.clone()).collect();
         let members = self.filter_cluster_members(raw_members, filter).await?;
@@ -798,10 +785,9 @@ impl CatalogService<'_> {
         let (focused, unfocused_seed_pool) =
             split_filter_focus_and_seed_pool(filter, seed_pool.as_deref(), &session_faced_ids);
         let all_member_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-        let by_id: HashMap<String, CatalogEntry> =
+        let mut by_id: HashMap<String, CatalogEntry> =
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
-        let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered: &is_covered };
-        Ok(pick_uncovered_cluster_async(
+        let selected = pick_uncovered_cluster(
             &ClusterPickRequest {
                 all_member_ids: &all_member_ids,
                 scores: &scores,
@@ -817,11 +803,10 @@ impl CatalogService<'_> {
                 focused,
                 max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
             },
-            &mut acceptor,
+            &is_covered,
         )
-        .await?
-        .cluster
-        .unwrap_or_default())
+        .cluster;
+        Ok(selected.map_or_default(|sel| materialize_prioritized_cluster_from_map(sel, &mut by_id)))
     }
 
     #[cfg(test)]
@@ -845,7 +830,7 @@ impl CatalogService<'_> {
         is_covered: F,
     ) -> Result<(CollectionSummary, Vec<CatalogEntry>, HashMap<String, Score>), AppError>
     where
-        F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
+        F: Fn(&[String]) -> bool,
     {
         self.select_next_cluster_with_retries(
             slug_or_id,
@@ -866,7 +851,7 @@ impl CatalogService<'_> {
         is_covered: F,
     ) -> Result<(CollectionSummary, Vec<CatalogEntry>, HashMap<String, Score>), AppError>
     where
-        F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
+        F: Fn(&[String]) -> bool,
     {
         let has_creator_filter =
             filter.by_creator.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
@@ -877,13 +862,13 @@ impl CatalogService<'_> {
                     want,
                     filter,
                     max_covered_retries,
-                    &is_covered,
+                    is_covered,
                 )
                 .await;
         }
 
-        // Fast path: load ONLY rankable member IDs and lazily hydrate (with per-call caching)
-        // ONLY the small candidate clusters evaluated by `is_covered`.
+        // Fast path: load ONLY rankable member IDs, pick the winning cluster purely on IDs,
+        // and hydrate only the single winning cluster once at the end.
         let mut inputs = self.repo.load_collection_rankable_ids(slug_or_id, want).await?;
         let is_priority = inputs.is_priority_scope;
 
@@ -917,12 +902,7 @@ impl CatalogService<'_> {
             member_ids.retain(|id| child_ids.contains(id));
         }
 
-        let mut acceptor = LazyHydrateClusterAcceptor {
-            repo: self.repo,
-            cache: HashMap::new(),
-            is_covered: &is_covered,
-        };
-        let (cluster_entries, scores) = self
+        let (selected, scores) = self
             .run_filtered_cluster_selection(
                 &FilteredClusterSelectionRequest {
                     collection: &inputs.collection,
@@ -933,10 +913,14 @@ impl CatalogService<'_> {
                     seed_pool: seed_pool.as_deref(),
                     max_covered_retries,
                 },
-                &mut acceptor,
+                is_covered,
             )
             .await?;
-        Ok((inputs.collection, cluster_entries.unwrap_or_default(), scores))
+        let cluster_entries = match selected {
+            Some(sel) => self.materialize_prioritized_cluster(sel).await?.entries,
+            None => Vec::new(),
+        };
+        Ok((inputs.collection, cluster_entries, scores))
     }
 
     async fn select_cluster_with_creator_filter<F>(
@@ -945,10 +929,10 @@ impl CatalogService<'_> {
         want: bool,
         filter: &ClusterSelectFilter,
         max_covered_retries: usize,
-        is_covered: &F,
+        is_covered: F,
     ) -> Result<(CollectionSummary, Vec<CatalogEntry>, HashMap<String, Score>), AppError>
     where
-        F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
+        F: Fn(&[String]) -> bool,
     {
         let mut inputs = self.repo.load_collection_ranking_inputs(slug_or_id, want).await?;
         let is_priority = inputs.is_priority_scope;
@@ -986,9 +970,8 @@ impl CatalogService<'_> {
 
         let members = self.filter_cluster_members(inputs.members, filter).await?;
         let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-        let by_id: HashMap<String, CatalogEntry> =
+        let mut by_id: HashMap<String, CatalogEntry> =
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
-        let mut acceptor = MapClusterAcceptor { by_id: &by_id, is_covered };
         let (picked, scores) = self
             .run_filtered_cluster_selection(
                 &FilteredClusterSelectionRequest {
@@ -1000,17 +983,23 @@ impl CatalogService<'_> {
                     seed_pool: seed_pool.as_deref(),
                     max_covered_retries,
                 },
-                &mut acceptor,
+                is_covered,
             )
             .await?;
-        Ok((inputs.collection, picked.unwrap_or_default().entries, scores))
+        let entries = picked.map_or_default(|sel| {
+            materialize_prioritized_cluster_from_map(sel, &mut by_id).entries
+        });
+        Ok((inputs.collection, entries, scores))
     }
 
-    async fn run_filtered_cluster_selection<A: ClusterAcceptor>(
+    async fn run_filtered_cluster_selection<F>(
         &self,
         req: &FilteredClusterSelectionRequest<'_>,
-        acceptor: &mut A,
-    ) -> Result<(Option<A::Output>, HashMap<String, Score>), AppError> {
+        is_covered: F,
+    ) -> Result<(Option<SelectedCluster>, HashMap<String, Score>), AppError>
+    where
+        F: Fn(&[String]) -> bool,
+    {
         let filtered_set: HashSet<&str> = req.member_ids.iter().map(String::as_str).collect();
         let compared_in_filtered: Vec<String> = req
             .scope
@@ -1032,7 +1021,7 @@ impl CatalogService<'_> {
             .await?;
         let (focused, unfocused_seed_pool) =
             split_filter_focus_and_seed_pool(req.filter, req.seed_pool, &session_faced_ids);
-        let picked = pick_uncovered_cluster_async(
+        let picked = pick_uncovered_cluster(
             &ClusterPickRequest {
                 all_member_ids: req.member_ids,
                 scores: &scope_scores,
@@ -1048,9 +1037,8 @@ impl CatalogService<'_> {
                 focused,
                 max_covered_retries: req.max_covered_retries,
             },
-            acceptor,
+            &is_covered,
         )
-        .await?
         .cluster;
         let scores: HashMap<String, Score> = req
             .member_ids
@@ -1247,181 +1235,51 @@ const fn split_filter_focus_and_seed_pool<'a>(
     (None, seed_pool)
 }
 
-enum ClusterCheckOutcome<T> {
-    Accepted(T),
+fn materialize_prioritized_cluster_from_map(
+    selected: SelectedCluster,
+    by_id: &mut HashMap<String, CatalogEntry>,
+) -> PrioritizedCluster {
+    if selected.ordered_ids.len() < MIN_K {
+        return PrioritizedCluster::default();
+    }
+    let entries: Vec<CatalogEntry> =
+        selected.ordered_ids.iter().filter_map(|id| by_id.remove(id)).collect();
+    if entries.len() < MIN_K {
+        return PrioritizedCluster::default();
+    }
+    let entry_set: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    let priority_ids: Vec<String> =
+        selected.priority_ids.into_iter().filter(|id| entry_set.contains(id.as_str())).collect();
+    PrioritizedCluster { entries, priority_ids }
+}
+
+enum ClusterCheckOutcome {
+    Accepted(SelectedCluster),
     TooShort,
     Covered(Vec<String>),
 }
 
-trait ClusterAcceptor: Send {
-    type Output: Send;
-
-    fn evaluate(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<ClusterCheckOutcome<Self::Output>, AppError>> + Send;
-
-    fn accept_fallback(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<Option<Self::Output>, AppError>> + Send;
-}
-
-struct IdClusterAcceptor<'a, F> {
-    is_covered: &'a F,
-}
-
-impl<F> ClusterAcceptor for IdClusterAcceptor<'_, F>
+fn evaluate_cluster<F>(selected: SelectedCluster, is_covered: &F) -> ClusterCheckOutcome
 where
-    F: Fn(&[String]) -> bool + Send + Sync,
+    F: Fn(&[String]) -> bool,
 {
-    type Output = SelectedCluster;
-
-    fn evaluate(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<ClusterCheckOutcome<Self::Output>, AppError>> + Send {
-        std::future::ready(if selected.ordered_ids.len() < MIN_K {
-            Ok(ClusterCheckOutcome::TooShort)
-        } else if (self.is_covered)(&selected.ordered_ids) {
-            Ok(ClusterCheckOutcome::Covered(selected.ordered_ids))
-        } else {
-            Ok(ClusterCheckOutcome::Accepted(selected))
-        })
-    }
-
-    fn accept_fallback(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<Option<Self::Output>, AppError>> + Send {
-        std::future::ready(Ok((selected.ordered_ids.len() >= MIN_K).then_some(selected)))
+    if selected.ordered_ids.len() < MIN_K {
+        ClusterCheckOutcome::TooShort
+    } else if is_covered(&selected.ordered_ids) {
+        ClusterCheckOutcome::Covered(selected.ordered_ids)
+    } else {
+        ClusterCheckOutcome::Accepted(selected)
     }
 }
 
-struct MapClusterAcceptor<'a, F> {
-    by_id: &'a HashMap<String, CatalogEntry>,
-    is_covered: &'a F,
-}
-
-impl<F> ClusterAcceptor for MapClusterAcceptor<'_, F>
-where
-    F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
-{
-    type Output = PrioritizedCluster;
-
-    fn evaluate(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<ClusterCheckOutcome<Self::Output>, AppError>> + Send {
-        if selected.ordered_ids.len() < MIN_K {
-            return std::future::ready(Ok(ClusterCheckOutcome::TooShort));
-        }
-        let entries: Vec<CatalogEntry> =
-            selected.ordered_ids.iter().filter_map(|id| self.by_id.get(id).cloned()).collect();
-        std::future::ready(if entries.len() < MIN_K {
-            Ok(ClusterCheckOutcome::TooShort)
-        } else if (self.is_covered)(&entries) {
-            let ids = entries.into_iter().map(|e| e.id).collect();
-            Ok(ClusterCheckOutcome::Covered(ids))
-        } else {
-            Ok(ClusterCheckOutcome::Accepted(PrioritizedCluster {
-                entries,
-                priority_ids: selected.priority_ids,
-            }))
-        })
-    }
-
-    fn accept_fallback(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> impl Future<Output = Result<Option<Self::Output>, AppError>> + Send {
-        if selected.ordered_ids.len() < MIN_K {
-            return std::future::ready(Ok(None));
-        }
-        let entries: Vec<CatalogEntry> =
-            selected.ordered_ids.iter().filter_map(|id| self.by_id.get(id).cloned()).collect();
-        std::future::ready(Ok((entries.len() >= MIN_K)
-            .then_some(PrioritizedCluster { entries, priority_ids: selected.priority_ids })))
-    }
-}
-
-struct LazyHydrateClusterAcceptor<'a, F> {
-    repo: CatalogRepo<'a>,
-    cache: HashMap<String, Option<CatalogEntry>>,
-    is_covered: &'a F,
-}
-
-impl<F> LazyHydrateClusterAcceptor<'_, F>
-where
-    F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
-{
-    async fn hydrate_ordered_ids(
-        &mut self,
-        ordered_ids: &[String],
-    ) -> Result<Vec<CatalogEntry>, AppError> {
-        let missing: Vec<String> = ordered_ids
-            .iter()
-            .filter(|id| !self.cache.contains_key(id.as_str()))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            let mut loaded = self.repo.load_entries_by_ids(&missing).await?;
-            for id in missing {
-                let entry = loaded.remove(&id);
-                self.cache.insert(id, entry);
-            }
-        }
-        Ok(ordered_ids
-            .iter()
-            .filter_map(|id| self.cache.get(id).and_then(Option::as_ref).cloned())
-            .collect())
-    }
-}
-
-impl<F> ClusterAcceptor for LazyHydrateClusterAcceptor<'_, F>
-where
-    F: Fn(&[CatalogEntry]) -> bool + Send + Sync,
-{
-    type Output = Vec<CatalogEntry>;
-
-    async fn evaluate(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> Result<ClusterCheckOutcome<Self::Output>, AppError> {
-        if selected.ordered_ids.len() < MIN_K {
-            return Ok(ClusterCheckOutcome::TooShort);
-        }
-        let entries = self.hydrate_ordered_ids(&selected.ordered_ids).await?;
-        if entries.len() < MIN_K {
-            Ok(ClusterCheckOutcome::TooShort)
-        } else if (self.is_covered)(&entries) {
-            let ids = entries.into_iter().map(|e| e.id).collect();
-            Ok(ClusterCheckOutcome::Covered(ids))
-        } else {
-            Ok(ClusterCheckOutcome::Accepted(entries))
-        }
-    }
-
-    async fn accept_fallback(
-        &mut self,
-        selected: SelectedCluster,
-    ) -> Result<Option<Self::Output>, AppError> {
-        if selected.ordered_ids.len() < MIN_K {
-            return Ok(None);
-        }
-        let entries = self.hydrate_ordered_ids(&selected.ordered_ids).await?;
-        Ok((entries.len() >= MIN_K).then_some(entries))
-    }
-}
-
-enum FocusedAttemptOutcome<T> {
-    Accepted(T),
+enum FocusedAttemptOutcome {
+    Accepted(SelectedCluster),
     Settled(FocusedSettlementReason),
     Exhausted { fallback: Option<SelectedCluster>, had_covered: bool },
 }
 
-enum UnfocusedAttemptOutcome<T> {
-    Accepted(T),
+enum UnfocusedAttemptOutcome {
+    Accepted(SelectedCluster),
     Exhausted { fallback: Option<SelectedCluster>, had_covered: bool },
 }
 
@@ -1481,45 +1339,48 @@ fn build_unfocused_cluster_req(
     }
 }
 
-async fn pick_uncovered_cluster_async<A: ClusterAcceptor>(
-    req: &ClusterPickRequest<'_>,
-    acceptor: &mut A,
-) -> Result<ClusterPickResult<A::Output>, AppError> {
+fn pick_uncovered_cluster<F>(req: &ClusterPickRequest<'_>, is_covered: &F) -> ClusterPickResult
+where
+    F: Fn(&[String]) -> bool,
+{
     let max_k = if req.raw_max_k == 0 { MAX_K_DEFAULT } else { req.raw_max_k.max(MIN_K) };
 
     if let Some(ref focused) = req.focused {
-        return pick_focused_with_fallback_async(req, focused, max_k, acceptor).await;
+        return pick_focused_with_fallback(req, focused, max_k, is_covered);
     }
 
-    pick_unfocused_with_fallback_async(req, max_k, acceptor).await
+    pick_unfocused_with_fallback(req, max_k, is_covered)
 }
 
-async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
+fn pick_focused_with_fallback<F>(
     req: &ClusterPickRequest<'_>,
     focused: &FocusedPickParams<'_>,
     max_k: usize,
-    acceptor: &mut A,
-) -> Result<ClusterPickResult<A::Output>, AppError> {
+    is_covered: &F,
+) -> ClusterPickResult
+where
+    F: Fn(&[String]) -> bool,
+{
     let mut best_fallback: Option<SelectedCluster> = None;
     let mut any_covered = false;
     if !req.excluded_ids.is_empty() {
-        match pick_uncovered_focused_async(req, focused, req.excluded_ids, max_k, acceptor).await? {
+        match pick_uncovered_focused(req, focused, req.excluded_ids, max_k, is_covered) {
             FocusedAttemptOutcome::Accepted(out) => {
-                return Ok(ClusterPickResult {
+                return ClusterPickResult {
                     cluster: Some(out),
                     used_skip_fallback: false,
                     exhausted_covered: false,
-                });
+                };
             }
             FocusedAttemptOutcome::Settled(reason)
                 if reason != FocusedSettlementReason::InsufficientItems
                     && !focused.bypass_settlement =>
             {
-                return Ok(ClusterPickResult {
+                return ClusterPickResult {
                     cluster: None,
                     used_skip_fallback: false,
                     exhausted_covered: false,
-                });
+                };
             }
             FocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
                 any_covered |= had_covered;
@@ -1532,27 +1393,27 @@ async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
     }
 
     let empty = HashSet::new();
-    match pick_uncovered_focused_async(req, focused, &empty, max_k, acceptor).await? {
-        FocusedAttemptOutcome::Accepted(out) => Ok(ClusterPickResult {
+    match pick_uncovered_focused(req, focused, &empty, max_k, is_covered) {
+        FocusedAttemptOutcome::Accepted(out) => ClusterPickResult {
             cluster: Some(out),
             used_skip_fallback: false,
             exhausted_covered: false,
-        }),
-        FocusedAttemptOutcome::Settled(_) => Ok(ClusterPickResult {
+        },
+        FocusedAttemptOutcome::Settled(_) => ClusterPickResult {
             cluster: None,
             used_skip_fallback: false,
             exhausted_covered: any_covered,
-        }),
+        },
         FocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
             any_covered |= had_covered;
             let allow_covered_fallback =
                 req.is_skip || focused.session_round < focused.min_rounds_before_settle;
             if !allow_covered_fallback {
-                return Ok(ClusterPickResult {
+                return ClusterPickResult {
                     cluster: None,
                     used_skip_fallback: false,
                     exhausted_covered: any_covered,
-                });
+                };
             }
             let fallback_sel = best_fallback.or(fallback).unwrap_or_else(|| {
                 let mut fallback_req = build_focused_cluster_req(req, focused, &empty, max_k);
@@ -1565,31 +1426,34 @@ async fn pick_focused_with_fallback_async<A: ClusterAcceptor>(
                 let mut rng = ClusterRng::from_seed(rand::random());
                 select_rank_cluster(&fallback_req, &mut rng)
             });
-            let cluster = acceptor.accept_fallback(fallback_sel).await?;
-            Ok(ClusterPickResult {
+            let cluster = (fallback_sel.ordered_ids.len() >= MIN_K).then_some(fallback_sel);
+            ClusterPickResult {
                 used_skip_fallback: req.is_skip && cluster.is_some(),
                 cluster,
                 exhausted_covered: any_covered,
-            })
+            }
         }
     }
 }
 
-async fn pick_unfocused_with_fallback_async<A: ClusterAcceptor>(
+fn pick_unfocused_with_fallback<F>(
     req: &ClusterPickRequest<'_>,
     max_k: usize,
-    acceptor: &mut A,
-) -> Result<ClusterPickResult<A::Output>, AppError> {
+    is_covered: &F,
+) -> ClusterPickResult
+where
+    F: Fn(&[String]) -> bool,
+{
     let mut best_fallback: Option<SelectedCluster> = None;
     let mut any_covered = false;
     if !req.excluded_ids.is_empty() {
-        match pick_uncovered_unfocused_async(req, req.excluded_ids, max_k, acceptor).await? {
+        match pick_uncovered_unfocused(req, req.excluded_ids, max_k, is_covered) {
             UnfocusedAttemptOutcome::Accepted(out) => {
-                return Ok(ClusterPickResult {
+                return ClusterPickResult {
                     cluster: Some(out),
                     used_skip_fallback: false,
                     exhausted_covered: false,
-                });
+                };
             }
             UnfocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
                 any_covered |= had_covered;
@@ -1599,20 +1463,20 @@ async fn pick_unfocused_with_fallback_async<A: ClusterAcceptor>(
     }
 
     let empty = HashSet::new();
-    match pick_uncovered_unfocused_async(req, &empty, max_k, acceptor).await? {
-        UnfocusedAttemptOutcome::Accepted(out) => Ok(ClusterPickResult {
+    match pick_uncovered_unfocused(req, &empty, max_k, is_covered) {
+        UnfocusedAttemptOutcome::Accepted(out) => ClusterPickResult {
             cluster: Some(out),
             used_skip_fallback: false,
             exhausted_covered: false,
-        }),
+        },
         UnfocusedAttemptOutcome::Exhausted { fallback, had_covered } => {
             any_covered |= had_covered;
             if !req.is_skip {
-                return Ok(ClusterPickResult {
+                return ClusterPickResult {
                     cluster: None,
                     used_skip_fallback: false,
                     exhausted_covered: any_covered,
-                });
+                };
             }
             let fallback_sel = best_fallback.or(fallback).unwrap_or_else(|| {
                 let mut fallback_req = build_unfocused_cluster_req(req, &empty, max_k);
@@ -1622,29 +1486,24 @@ async fn pick_unfocused_with_fallback_async<A: ClusterAcceptor>(
                 let mut rng = ClusterRng::from_seed(rand::random());
                 select_rank_cluster(&fallback_req, &mut rng)
             });
-            let cluster = acceptor.accept_fallback(fallback_sel).await?;
-            Ok(ClusterPickResult {
+            let cluster = (fallback_sel.ordered_ids.len() >= MIN_K).then_some(fallback_sel);
+            ClusterPickResult {
                 used_skip_fallback: cluster.is_some(),
                 cluster,
                 exhausted_covered: any_covered,
-            })
+            }
         }
     }
 }
 
-struct ProbeState<T> {
+#[derive(Default)]
+struct ProbeState {
     best_covered: Option<SelectedCluster>,
-    short_uncovered: Option<T>,
+    short_uncovered: Option<SelectedCluster>,
     covered_ids: Vec<String>,
 }
 
-impl<T> Default for ProbeState<T> {
-    fn default() -> Self {
-        Self { best_covered: None, short_uncovered: None, covered_ids: Vec::new() }
-    }
-}
-
-impl<T> ProbeState<T> {
+impl ProbeState {
     fn record_covered(&mut self, cand: SelectedCluster, ids: Vec<String>) {
         if self
             .best_covered
@@ -1659,13 +1518,16 @@ impl<T> ProbeState<T> {
     }
 }
 
-async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
+fn pick_uncovered_focused<F>(
     req: &ClusterPickRequest<'_>,
     focused: &FocusedPickParams<'_>,
     base_excluded: &HashSet<String>,
     max_k: usize,
-    acceptor: &mut A,
-) -> Result<FocusedAttemptOutcome<A::Output>, AppError> {
+    is_covered: &F,
+) -> FocusedAttemptOutcome
+where
+    F: Fn(&[String]) -> bool,
+{
     let eligible_len = req
         .all_member_ids
         .iter()
@@ -1685,10 +1547,9 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
     // Pass 1: standard focused selection (respecting `MIN_CONFUSABILITY` and `session_faced_ids`).
     let mut cluster_req = build_focused_cluster_req(req, focused, base_excluded, max_k);
     if let Some(outcome) =
-        probe_focused_full_swap_pass_async(&mut cluster_req, probe_cfg, &mut state, acceptor)
-            .await?
+        probe_focused_full_swap_pass(&mut cluster_req, probe_cfg, &mut state, is_covered)
     {
-        return Ok(outcome);
+        return outcome;
     }
 
     // Pass 2 (Skip only): relax `min_confusability` to 0.0 while STILL avoiding all
@@ -1701,22 +1562,19 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
         }
         let relaxed_cfg = FocusedProbeConfig { is_skip: true, ..probe_cfg };
         if let Some(FocusedAttemptOutcome::Accepted(out)) =
-            probe_focused_full_swap_pass_async(&mut relaxed_req, relaxed_cfg, &mut state, acceptor)
-                .await?
+            probe_focused_full_swap_pass(&mut relaxed_req, relaxed_cfg, &mut state, is_covered)
         {
-            return Ok(FocusedAttemptOutcome::Accepted(out));
+            return FocusedAttemptOutcome::Accepted(out);
         }
 
         // Pass 3 (Skip only): partial-swap dropping one skipped opponent at a time so near-small
         // lists (e.g. 6 items at k=5) stay at full width instead of shrinking to 2.
-        if let Some(out) = pick_focused_partial_swap_async(
+        if let Some(out) = pick_focused_partial_swap(
             &FocusedPartialSwapContext { req, focused, base_excluded, max_k, desired_k },
             &mut state,
-            acceptor,
-        )
-        .await?
-        {
-            return Ok(FocusedAttemptOutcome::Accepted(out));
+            is_covered,
+        ) {
+            return FocusedAttemptOutcome::Accepted(out);
         }
     }
 
@@ -1724,36 +1582,37 @@ async fn pick_uncovered_focused_async<A: ClusterAcceptor>(
     // (respecting `MIN_CONFUSABILITY` when not skipping or extending refinement).
     if req.is_skip || extending_refinement || !state.covered_ids.is_empty() {
         let require_min_conf = !req.is_skip && !extending_refinement;
-        if let Some(out) = pick_unblocked_focused_fallback_async(
+        if let Some(out) = pick_unblocked_focused_fallback(
             req,
             focused,
             base_excluded,
             desired_k,
             require_min_conf,
-            acceptor,
-        )
-        .await?
-        {
-            return Ok(FocusedAttemptOutcome::Accepted(out));
+            is_covered,
+        ) {
+            return FocusedAttemptOutcome::Accepted(out);
         }
     }
 
     if let Some(short) = state.short_uncovered.take() {
-        return Ok(FocusedAttemptOutcome::Accepted(short));
+        return FocusedAttemptOutcome::Accepted(short);
     }
 
-    Ok(FocusedAttemptOutcome::Exhausted {
+    FocusedAttemptOutcome::Exhausted {
         had_covered: !state.covered_ids.is_empty(),
         fallback: state.best_covered,
-    })
+    }
 }
 
-async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
+fn probe_focused_full_swap_pass<F>(
     cluster_req: &mut RankClusterRequest,
     cfg: FocusedProbeConfig<'_>,
-    state: &mut ProbeState<A::Output>,
-    acceptor: &mut A,
-) -> Result<Option<FocusedAttemptOutcome<A::Output>>, AppError> {
+    state: &mut ProbeState,
+    is_covered: &F,
+) -> Option<FocusedAttemptOutcome>
+where
+    F: Fn(&[String]) -> bool,
+{
     let initial = {
         let mut rng = ClusterRng::from_seed(rand::random());
         select_rank_cluster(cluster_req, &mut rng)
@@ -1761,38 +1620,41 @@ async fn probe_focused_full_swap_pass_async<A: ClusterAcceptor>(
     if let Some(reason) = initial.settlement_reason
         && initial.ordered_ids.len() < MIN_K
     {
-        return Ok(Some(FocusedAttemptOutcome::Settled(reason)));
+        return Some(FocusedAttemptOutcome::Settled(reason));
     }
 
     let initial_len = initial.ordered_ids.len();
     let initial_backup = initial.clone();
-    let pass_covered_ids = match acceptor.evaluate(initial).await? {
+    let pass_covered_ids = match evaluate_cluster(initial, is_covered) {
         ClusterCheckOutcome::Accepted(out) => {
             if cfg.is_skip && initial_len < cfg.desired_k && cfg.desired_k > MIN_K {
                 if state.short_uncovered.is_none() {
                     state.short_uncovered = Some(out);
                 }
-                return Ok(None);
+                return None;
             }
-            return Ok(Some(FocusedAttemptOutcome::Accepted(out)));
+            return Some(FocusedAttemptOutcome::Accepted(out));
         }
-        ClusterCheckOutcome::TooShort => return Ok(None),
+        ClusterCheckOutcome::TooShort => return None,
         ClusterCheckOutcome::Covered(ids) => {
             state.record_covered(initial_backup, ids.clone());
             ids
         }
     };
 
-    retry_covered_focused_async(cluster_req, cfg, pass_covered_ids, state, acceptor).await
+    retry_covered_focused(cluster_req, cfg, pass_covered_ids, state, is_covered)
 }
 
-async fn retry_covered_focused_async<A: ClusterAcceptor>(
+fn retry_covered_focused<F>(
     cluster_req: &mut RankClusterRequest,
     cfg: FocusedProbeConfig<'_>,
     mut pass_covered_ids: Vec<String>,
-    state: &mut ProbeState<A::Output>,
-    acceptor: &mut A,
-) -> Result<Option<FocusedAttemptOutcome<A::Output>>, AppError> {
+    state: &mut ProbeState,
+    is_covered: &F,
+) -> Option<FocusedAttemptOutcome>
+where
+    F: Fn(&[String]) -> bool,
+{
     let mut retry_excluded: HashSet<String> = cfg.base_excluded.clone();
     if cfg.desired_k == MIN_K
         && let Some(ref fctx) = cluster_req.focused
@@ -1828,16 +1690,16 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
         let cand_len = cand.ordered_ids.len();
         let cand_backup = cand.clone();
         if cfg.is_skip && cand_len < cfg.desired_k && cfg.desired_k > MIN_K {
-            if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await?
+            if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered)
                 && state.short_uncovered.is_none()
             {
                 state.short_uncovered = Some(out);
             }
             break;
         }
-        match acceptor.evaluate(cand).await? {
+        match evaluate_cluster(cand, is_covered) {
             ClusterCheckOutcome::Accepted(out) => {
-                return Ok(Some(FocusedAttemptOutcome::Accepted(out)));
+                return Some(FocusedAttemptOutcome::Accepted(out));
             }
             ClusterCheckOutcome::TooShort => break,
             ClusterCheckOutcome::Covered(ids) => {
@@ -1846,14 +1708,17 @@ async fn retry_covered_focused_async<A: ClusterAcceptor>(
             }
         }
     }
-    Ok(None)
+    None
 }
 
-async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
+fn pick_focused_partial_swap<F>(
     ctx: &FocusedPartialSwapContext<'_>,
-    state: &mut ProbeState<A::Output>,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    state: &mut ProbeState,
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     let mut seen_drops: HashSet<&str> = HashSet::new();
     let mut drop_ids: Vec<&str> = Vec::new();
     for id in ctx.focused.session_faced_ids.iter().chain(state.covered_ids.iter()) {
@@ -1886,24 +1751,27 @@ async fn pick_focused_partial_swap_async<A: ClusterAcceptor>(
         if cand_len < MIN_K {
             continue;
         }
-        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+        if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
             if cand_len >= ctx.desired_k {
-                return Ok(Some(out));
+                return Some(out);
             }
             if state.short_uncovered.is_none() {
                 state.short_uncovered = Some(out);
             }
         }
     }
-    Ok(None)
+    None
 }
 
-async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
+fn pick_uncovered_unfocused<F>(
     req: &ClusterPickRequest<'_>,
     base_excluded: &HashSet<String>,
     max_k: usize,
-    acceptor: &mut A,
-) -> Result<UnfocusedAttemptOutcome<A::Output>, AppError> {
+    is_covered: &F,
+) -> UnfocusedAttemptOutcome
+where
+    F: Fn(&[String]) -> bool,
+{
     let eligible_len =
         req.all_member_ids.iter().filter(|id| !base_excluded.contains(id.as_str())).count();
     let desired_k = max_k.min(eligible_len);
@@ -1915,9 +1783,9 @@ async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
         select_rank_cluster(&cluster_req, &mut rng)
     };
     if let Some(out) =
-        evaluate_unfocused_candidate(initial, req.is_skip, desired_k, &mut state, acceptor).await?
+        evaluate_unfocused_candidate(initial, req.is_skip, desired_k, &mut state, is_covered)
     {
-        return Ok(UnfocusedAttemptOutcome::Accepted(out));
+        return UnfocusedAttemptOutcome::Accepted(out);
     }
 
     if req.max_covered_retries > 0 {
@@ -1929,10 +1797,9 @@ async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
                 select_rank_cluster(&cluster_req, &mut rng)
             };
             if let Some(out) =
-                evaluate_unfocused_candidate(cand, req.is_skip, desired_k, &mut state, acceptor)
-                    .await?
+                evaluate_unfocused_candidate(cand, req.is_skip, desired_k, &mut state, is_covered)
             {
-                return Ok(UnfocusedAttemptOutcome::Accepted(out));
+                return UnfocusedAttemptOutcome::Accepted(out);
             }
         }
     }
@@ -1948,87 +1815,90 @@ async fn pick_uncovered_unfocused_async<A: ClusterAcceptor>(
                 select_rank_cluster(&cluster_req, &mut rng)
             };
             if let Some(out) =
-                evaluate_unfocused_candidate(cand, req.is_skip, desired_k, &mut state, acceptor)
-                    .await?
+                evaluate_unfocused_candidate(cand, req.is_skip, desired_k, &mut state, is_covered)
             {
-                return Ok(UnfocusedAttemptOutcome::Accepted(out));
+                return UnfocusedAttemptOutcome::Accepted(out);
             }
         }
     }
 
     if req.is_skip
-        && let Some(out) = pick_unfocused_partial_swap_async(
+        && let Some(out) = pick_unfocused_partial_swap(
             req,
             base_excluded,
             max_k,
             desired_k,
             &mut state,
-            acceptor,
+            is_covered,
         )
-        .await?
     {
-        return Ok(UnfocusedAttemptOutcome::Accepted(out));
+        return UnfocusedAttemptOutcome::Accepted(out);
     }
 
     if (req.is_skip || !state.covered_ids.is_empty())
-        && let Some(out) = pick_unblocked_unfocused_fallback_async(
+        && let Some(out) = pick_unblocked_unfocused_fallback(
             req,
             base_excluded,
             desired_k,
             &state.covered_ids,
-            acceptor,
+            is_covered,
         )
-        .await?
     {
-        return Ok(UnfocusedAttemptOutcome::Accepted(out));
+        return UnfocusedAttemptOutcome::Accepted(out);
     }
 
     if let Some(short) = state.short_uncovered.take() {
-        return Ok(UnfocusedAttemptOutcome::Accepted(short));
+        return UnfocusedAttemptOutcome::Accepted(short);
     }
 
-    Ok(UnfocusedAttemptOutcome::Exhausted {
+    UnfocusedAttemptOutcome::Exhausted {
         had_covered: !state.covered_ids.is_empty(),
         fallback: state.best_covered,
-    })
+    }
 }
 
-async fn evaluate_unfocused_candidate<A: ClusterAcceptor>(
+fn evaluate_unfocused_candidate<F>(
     cand: SelectedCluster,
     is_skip: bool,
     desired_k: usize,
-    state: &mut ProbeState<A::Output>,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    state: &mut ProbeState,
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     let cand_len = cand.ordered_ids.len();
     let backup = cand.clone();
-    match acceptor.evaluate(cand).await? {
+    match evaluate_cluster(cand, is_covered) {
         ClusterCheckOutcome::Accepted(out) => {
             if is_skip && cand_len < desired_k && desired_k > MIN_K {
                 if state.short_uncovered.is_none() {
                     state.short_uncovered = Some(out);
                 }
-                Ok(None)
+                None
             } else {
-                Ok(Some(out))
+                Some(out)
             }
         }
         ClusterCheckOutcome::Covered(ids) => {
             state.record_covered(backup, ids);
-            Ok(None)
+            None
         }
-        ClusterCheckOutcome::TooShort => Ok(None),
+        ClusterCheckOutcome::TooShort => None,
     }
 }
 
-async fn pick_unfocused_partial_swap_async<A: ClusterAcceptor>(
+fn pick_unfocused_partial_swap<F>(
     req: &ClusterPickRequest<'_>,
     base_excluded: &HashSet<String>,
     max_k: usize,
     desired_k: usize,
-    state: &mut ProbeState<A::Output>,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    state: &mut ProbeState,
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     let mut seen_drops: HashSet<&str> = HashSet::new();
     for drop_id in state.covered_ids.iter().take(MAX_PARTIAL_SWAP_PROBES) {
         if base_excluded.contains(drop_id.as_str()) || !seen_drops.insert(drop_id.as_str()) {
@@ -2047,16 +1917,16 @@ async fn pick_unfocused_partial_swap_async<A: ClusterAcceptor>(
         if cand_len < MIN_K {
             continue;
         }
-        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
+        if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
             if cand_len >= desired_k {
-                return Ok(Some(out));
+                return Some(out);
             }
             if state.short_uncovered.is_none() {
                 state.short_uncovered = Some(out);
             }
         }
     }
-    Ok(None)
+    None
 }
 
 fn score_standardized_gap(a: Score, b: Score) -> f64 {
@@ -2259,16 +2129,19 @@ fn insert_bounded_sorted_gap(gaps: &mut Vec<f64>, gap: f64, max_peers: usize) {
     }
 }
 
-async fn pick_unblocked_focused_fallback_async<A: ClusterAcceptor>(
+fn pick_unblocked_focused_fallback<F>(
     req: &ClusterPickRequest<'_>,
     focused: &FocusedPickParams<'_>,
     base_excluded: &HashSet<String>,
     desired_k: usize,
     require_min_conf: bool,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
-    if desired_k < MIN_K {
-        return Ok(None);
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
+    if desired_k < MIN_K || !req.all_member_ids.iter().any(|id| id == focused.focus_id) {
+        return None;
     }
     let focus_score = req.scores.get(focused.focus_id).copied().unwrap_or_default();
     let faced_set: HashSet<&str> = focused.session_faced_ids.iter().map(String::as_str).collect();
@@ -2296,7 +2169,7 @@ async fn pick_unblocked_focused_fallback_async<A: ClusterAcceptor>(
         fa.cmp(&fb).then_with(|| ga.total_cmp(&gb)).then_with(|| a.cmp(b))
     });
     if opponents.is_empty() {
-        return Ok(None);
+        return None;
     }
 
     let needed = (desired_k - 1).min(opponents.len());
@@ -2310,15 +2183,15 @@ async fn pick_unblocked_focused_fallback_async<A: ClusterAcceptor>(
                 priority_ids.push(opponents[idx].to_owned());
             }
             let cand = build_selected_from_priority(priority_ids, req.scores);
-            if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-                return Ok(Some(out));
+            if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+                return Some(out);
             }
             if !advance_combo_indices(&mut indices, pool_len) {
                 break;
             }
         }
         if !require_min_conf {
-            return Ok(None);
+            return None;
         }
     }
 
@@ -2327,22 +2200,25 @@ async fn pick_unblocked_focused_fallback_async<A: ClusterAcceptor>(
             vec![focused.focus_id.to_owned(), opp.to_owned()],
             req.scores,
         );
-        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-            return Ok(Some(out));
+        if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+            return Some(out);
         }
     }
-    Ok(None)
+    None
 }
 
-async fn pick_unblocked_unfocused_fallback_async<A: ClusterAcceptor>(
+fn pick_unblocked_unfocused_fallback<F>(
     req: &ClusterPickRequest<'_>,
     base_excluded: &HashSet<String>,
     desired_k: usize,
     covered_ids: &[String],
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     if desired_k < MIN_K {
-        return Ok(None);
+        return None;
     }
     let avoid_set: HashSet<&str> = covered_ids.iter().map(String::as_str).collect();
     let seed_pool_set: Option<HashSet<&str>> =
@@ -2355,7 +2231,7 @@ async fn pick_unblocked_unfocused_fallback_async<A: ClusterAcceptor>(
         .filter(|id| !base_excluded.contains(*id) && seen.insert(*id))
         .collect();
     if eligible.len() < desired_k {
-        return Ok(None);
+        return None;
     }
     eligible.sort_by(|a, b| {
         let sp_a = seed_pool_set.as_ref().is_some_and(|s| !s.contains(a));
@@ -2374,42 +2250,38 @@ async fn pick_unblocked_unfocused_fallback_async<A: ClusterAcceptor>(
     let index = MeanNeighborIndex::build(eligible, req.scores);
 
     if desired_k == MIN_K {
-        return pick_unblocked_unfocused_pair_async(
+        return pick_unblocked_unfocused_pair(
             &index,
             req.scores,
             &avoid_set,
             seed_pool_set.as_ref(),
             require_min_conf,
-            acceptor,
-        )
-        .await;
+            is_covered,
+        );
     }
 
-    if let Some(out) = pick_unblocked_unfocused_tuple_async(
+    if let Some(out) = pick_unblocked_unfocused_tuple(
         &index,
         req.scores,
         &avoid_set,
         seed_pool_set.as_ref(),
         desired_k,
         require_min_conf,
-        acceptor,
-    )
-    .await?
-    {
-        return Ok(Some(out));
+        is_covered,
+    ) {
+        return Some(out);
     }
 
     if require_min_conf {
         // Fall back to a single remaining confusable pair instead of dropping confusability.
-        return pick_unblocked_unfocused_pair_async(
+        return pick_unblocked_unfocused_pair(
             &index,
             req.scores,
             &avoid_set,
             seed_pool_set.as_ref(),
             true,
-            acceptor,
-        )
-        .await;
+            is_covered,
+        );
     }
 
     let pool_len = index.eligible.len().min(MAX_FALLBACK_COMBO_POOL);
@@ -2418,25 +2290,28 @@ async fn pick_unblocked_unfocused_fallback_async<A: ClusterAcceptor>(
         let priority_ids: Vec<String> =
             indices.iter().map(|&i| index.eligible[i].to_owned()).collect();
         let cand = build_selected_from_priority(priority_ids, req.scores);
-        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-            return Ok(Some(out));
+        if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+            return Some(out);
         }
         if !advance_combo_indices(&mut indices, pool_len) {
             break;
         }
     }
-    Ok(None)
+    None
 }
 
-async fn pick_unblocked_unfocused_tuple_async<A: ClusterAcceptor>(
+fn pick_unblocked_unfocused_tuple<F>(
     index: &MeanNeighborIndex<'_>,
     scores: &HashMap<String, Score>,
     avoid_set: &HashSet<&str>,
     seed_pool_set: Option<&HashSet<&str>>,
     desired_k: usize,
     require_min_conf: bool,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     let needed = desired_k - 1;
     let seed_limit = if require_min_conf {
         index.eligible.len()
@@ -2469,8 +2344,8 @@ async fn pick_unblocked_unfocused_tuple_async<A: ClusterAcceptor>(
                 priority_ids.push(index.eligible[peers[pi].0].to_owned());
             }
             let cand = build_selected_from_priority(priority_ids, scores);
-            if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-                return Ok(Some(out));
+            if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+                return Some(out);
             }
             if !advance_combo_indices(&mut indices, peers.len()) {
                 break;
@@ -2480,17 +2355,20 @@ async fn pick_unblocked_unfocused_tuple_async<A: ClusterAcceptor>(
             break;
         }
     }
-    Ok(None)
+    None
 }
 
-async fn pick_unblocked_unfocused_pair_async<A: ClusterAcceptor>(
+fn pick_unblocked_unfocused_pair<F>(
     index: &MeanNeighborIndex<'_>,
     scores: &HashMap<String, Score>,
     avoid_set: &HashSet<&str>,
     seed_pool_set: Option<&HashSet<&str>>,
     require_min_conf: bool,
-    acceptor: &mut A,
-) -> Result<Option<A::Output>, AppError> {
+    is_covered: &F,
+) -> Option<SelectedCluster>
+where
+    F: Fn(&[String]) -> bool,
+{
     let seed_limit = if require_min_conf {
         index.eligible.len()
     } else {
@@ -2535,8 +2413,8 @@ async fn pick_unblocked_unfocused_pair_async<A: ClusterAcceptor>(
             vec![index.eligible[a_idx].to_owned(), index.eligible[b_idx].to_owned()],
             scores,
         );
-        if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-            return Ok(Some(out));
+        if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+            return Some(out);
         }
     }
 
@@ -2550,18 +2428,18 @@ async fn pick_unblocked_unfocused_pair_async<A: ClusterAcceptor>(
             }
             for j in (i + 1)..pool_len {
                 if checks >= MAX_FALLBACK_COMBO_CHECKS {
-                    return Ok(None);
+                    return None;
                 }
                 checks += 1;
                 let cand = build_selected_from_priority(
                     vec![index.eligible[i].to_owned(), index.eligible[j].to_owned()],
                     scores,
                 );
-                if let ClusterCheckOutcome::Accepted(out) = acceptor.evaluate(cand).await? {
-                    return Ok(Some(out));
+                if let ClusterCheckOutcome::Accepted(out) = evaluate_cluster(cand, is_covered) {
+                    return Some(out);
                 }
             }
         }
     }
-    Ok(None)
+    None
 }

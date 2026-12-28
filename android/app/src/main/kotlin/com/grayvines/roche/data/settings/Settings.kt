@@ -193,8 +193,8 @@ internal fun tailscaleDiscoveryUrls(tailnetDomains: List<String> = emptyList()):
             .map { it.trim().trim('.').lowercase() }
             .filter { isValidDnsName(it) }
             .distinct()
-            .forEach { domain -> add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE.$domain") }
-        add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE")
+            .forEach { domain -> add("$HTTPS_URL_PREFIX$HOST_ROCHE.$domain") }
+        add("$HTTPS_URL_PREFIX$HOST_ROCHE")
     }
     .distinct()
 
@@ -205,17 +205,17 @@ internal fun tailscaleHttpsUpgrades(rawServerUrl: String): List<String> {
     val suffix = extractTsNetSuffix(host)?.let { "$it$TS_NET_SUFFIX" }
     return buildList {
         if (suffix != null) {
-            add("$SCHEME_HTTPS_PREFIX$HOST_ROCHE.$suffix")
+            add("$HTTPS_URL_PREFIX$HOST_ROCHE.$suffix")
         }
-        add("$SCHEME_HTTPS_PREFIX$host")
-        add("$SCHEME_HTTPS_PREFIX$host:$FALLBACK_ROCHE_HTTPS_PORT")
+        add("$HTTPS_URL_PREFIX$host")
+        add("$HTTPS_URL_PREFIX$host:$FALLBACK_ROCHE_HTTPS_PORT")
     }
         .distinct()
 }
 
 internal fun keepTokenOnDiscovery(previousUrl: String, discoveredUrl: String): Boolean {
     if (previousUrl == discoveredUrl) return true
-    if (!discoveredUrl.startsWith(SCHEME_HTTPS_PREFIX)) return false
+    if (!discoveredUrl.startsWith(HTTPS_URL_PREFIX)) return false
     val prevHost = runCatching { URI(previousUrl).host?.lowercase() }.getOrNull().orEmpty()
     val nextHost = runCatching { URI(discoveredUrl).host?.lowercase() }.getOrNull().orEmpty()
     return prevHost.isNotEmpty() && prevHost == nextHost
@@ -236,15 +236,15 @@ internal fun validateCanonicalDiscoveryUrl(
 ): String? {
     val trimmed = rawCanonical.trim().trimEnd('/')
     val lower = trimmed.lowercase()
-    if (!lower.startsWith(SCHEME_HTTP_PREFIX) && !lower.startsWith(SCHEME_HTTPS_PREFIX)) {
+    if (!lower.startsWith(HTTP_URL_PREFIX) && !lower.startsWith(HTTPS_URL_PREFIX)) {
         return null
     }
     val cleanCanonical = parseCleanOriginUri(trimmed) ?: return null
     val cleanProbed = parseCleanOriginUri(probedBaseUrl.trim().trimEnd('/')) ?: return null
     val probedHost = runCatching { URI(cleanProbed).host?.lowercase() }.getOrNull() ?: return null
     val isLocalProbe = probedHost in LOCAL_HTTP_PROBE_HOSTS
-    val requiresHttps = cleanProbed.startsWith(SCHEME_HTTPS_PREFIX) || !isLocalProbe
-    if (requiresHttps && !cleanCanonical.startsWith(SCHEME_HTTPS_PREFIX)) return null
+    val requiresHttps = cleanProbed.startsWith(HTTPS_URL_PREFIX) || !isLocalProbe
+    if (requiresHttps && !cleanCanonical.startsWith(HTTPS_URL_PREFIX)) return null
     val canonicalHost =
         runCatching { URI(cleanCanonical).host?.lowercase() }.getOrNull() ?: return null
     return if (isTrustedCanonicalHost(canonicalHost, probedHost)) cleanCanonical else null
@@ -289,8 +289,6 @@ private const val HOST_LOCALHOST = "localhost"
 private const val HOST_LOOPBACK_V4 = "127.0.0.1"
 private const val HOST_LOOPBACK_V6 = "[::1]"
 private const val HOST_EMULATOR = "10.0.2.2"
-private const val SCHEME_HTTP_PREFIX = HTTP_URL_PREFIX
-private const val SCHEME_HTTPS_PREFIX = HTTPS_URL_PREFIX
 private const val TS_NET_SUFFIX = ".ts.net"
 private val LOCAL_HTTP_PROBE_HOSTS = buildSet {
     add(HOST_LOOPBACK_V4)

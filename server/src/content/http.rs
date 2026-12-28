@@ -316,6 +316,8 @@ const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, applica
 const JSON_ACCEPT: &str = "application/json, */*;q=0.5";
 const HTML_ACCEPT: &str = "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8";
 const HTML_HEAD_PREFIX_ACCEPT: &str = "text/html, application/xhtml+xml;q=0.9, */*;q=0.1";
+const FAVICON_PROBE_ACCEPT: &str =
+    "image/avif, image/webp, image/apng, image/svg+xml, image/*, */*;q=0.5";
 const DEFAULT_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 
 fn is_tls_certificate_error_message(lower: &str) -> bool {
@@ -761,22 +763,28 @@ impl SafeHttpClient {
         ))
     }
 
+    fn build_identity_get_request(
+        &self,
+        client: &reqwest::Client,
+        url: &Url,
+        accept: &'static str,
+    ) -> reqwest::RequestBuilder {
+        client
+            .get(url.clone())
+            .timeout(self.timeout)
+            .header(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static(accept))
+            .header(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            )
+    }
+
     fn build_html_head_prefix_request(
         &self,
         client: &reqwest::Client,
         url: &Url,
     ) -> reqwest::RequestBuilder {
-        client
-            .get(url.clone())
-            .timeout(self.timeout)
-            .header(
-                reqwest::header::ACCEPT,
-                reqwest::header::HeaderValue::from_static(HTML_HEAD_PREFIX_ACCEPT),
-            )
-            .header(
-                reqwest::header::ACCEPT_ENCODING,
-                reqwest::header::HeaderValue::from_static("identity"),
-            )
+        self.build_identity_get_request(client, url, HTML_HEAD_PREFIX_ACCEPT)
     }
 
     async fn read_html_head_prefix_response(
@@ -893,19 +901,7 @@ impl SafeHttpClient {
         client: &reqwest::Client,
         url: &Url,
     ) -> reqwest::RequestBuilder {
-        client
-            .get(url.clone())
-            .timeout(self.timeout)
-            .header(
-                reqwest::header::ACCEPT,
-                reqwest::header::HeaderValue::from_static(
-                    "image/avif, image/webp, image/apng, image/svg+xml, image/*, */*;q=0.5",
-                ),
-            )
-            .header(
-                reqwest::header::ACCEPT_ENCODING,
-                reqwest::header::HeaderValue::from_static("identity"),
-            )
+        self.build_identity_get_request(client, url, FAVICON_PROBE_ACCEPT)
     }
 
     async fn inspect_favicon_response(

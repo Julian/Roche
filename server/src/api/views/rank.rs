@@ -92,9 +92,6 @@ pub(in crate::api) struct RankSessionApiQuery {
     excluded: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
-    add_covered: Option<String>,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     add_skipped: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
@@ -136,7 +133,6 @@ pub(in crate::api) struct RankSessionPayload {
     covered: String,
     skipped: String,
     excluded: String,
-    skip_covered: String,
     skip_skipped: String,
     skip_notice: Option<String>,
     skip_exhausted: bool,
@@ -257,16 +253,8 @@ fn parse_csv_ids(raw: Option<&str>) -> Vec<&str> {
 }
 
 fn resolve_rank_session_tokens(q: &RankSessionApiQuery) -> (String, String, String) {
-    let add_covered_ids = parse_csv_ids(q.add_covered.as_deref());
-    let effective_covered = if add_covered_ids.is_empty() {
-        append_cluster_signature(q.covered.as_deref(), "", MAX_COVERED_CLUSTERS)
-    } else {
-        append_cluster_signature(
-            q.covered.as_deref(),
-            &cluster_signature_from_ids(&add_covered_ids),
-            MAX_COVERED_CLUSTERS,
-        )
-    };
+    let effective_covered =
+        append_cluster_signature(q.covered.as_deref(), "", MAX_COVERED_CLUSTERS);
     let add_skipped_ids = parse_csv_ids(q.add_skipped.as_deref());
     let effective_skipped = if add_skipped_ids.is_empty() {
         append_cluster_signature(q.skipped.as_deref(), "", MAX_SKIPPED_CLUSTERS)
@@ -381,8 +369,6 @@ pub(in crate::api) async fn rank_session_get(
     let settled = session.cluster.entries.len() < 2;
     let dealt_ids: Vec<&str> = session.cluster.entries.iter().map(|e| e.id.as_str()).collect();
     let dealt_sig = cluster_signature_from_ids(&dealt_ids);
-    let skip_covered =
-        append_cluster_signature(Some(&effective_covered), &dealt_sig, MAX_COVERED_CLUSTERS);
     let skip_skipped =
         append_cluster_signature(Some(&effective_skipped), &dealt_sig, MAX_SKIPPED_CLUSTERS);
     let (meta, open_urls) = hydrate_and_sanitize_rank_session(&service, &mut session).await;
@@ -421,7 +407,6 @@ pub(in crate::api) async fn rank_session_get(
         covered: effective_covered,
         skipped: effective_skipped,
         excluded: effective_excluded,
-        skip_covered,
         skip_skipped,
         skip_notice: session.skip_notice,
         skip_exhausted: session.skip_exhausted,
@@ -703,8 +688,8 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri(format!(
-                "/api/v1/catalog/rank/math-papers/session?excluded=paper000&add_covered={},{}&round_excluded={}&active_ids={}",
-                ids[1], ids[0], ids[2], ids[0]
+                "/api/v1/catalog/rank/math-papers/session?excluded=paper000&covered=paper000.paper100&round_excluded={}&active_ids={}",
+                ids[2], ids[0]
             ))
             .header(header::AUTHORIZATION, &auth)
             .body(Body::empty())
@@ -720,9 +705,8 @@ mod tests {
         assert_eq!(json["excluded"], "paper200");
         let cluster = json["cluster"].as_array().expect("cluster array");
         assert!(cluster.len() >= 2, "expected rankable cluster of at least 2 entries");
-        assert!(
-            json["skip_covered"].as_str().expect("skip_covered").starts_with("paper000.paper100")
-        );
+        assert!(json.get("skip_covered").is_none());
+        assert_ne!(json["skip_skipped"].as_str().expect("skip_skipped"), "");
         // Verify title_plain strips inline LaTeX accurately for dealt entries.
         for entry in cluster {
             let id = entry["id"].as_str().expect("entry id");

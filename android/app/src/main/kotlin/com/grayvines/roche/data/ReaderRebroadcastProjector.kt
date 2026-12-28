@@ -14,7 +14,6 @@ import com.grayvines.roche.model.ReaderRebroadcastEdition
 import com.grayvines.roche.model.ReaderStandaloneRebroadcast
 import com.grayvines.roche.model.RebroadcastCueStatus
 import com.grayvines.roche.model.RebroadcastLinkOrigin
-import com.grayvines.roche.model.parseJsonStringList
 import java.time.Instant
 import uniffi.roche_core_ffi.rebroadcastCompareChronology
 
@@ -120,9 +119,7 @@ private suspend fun loadStandaloneCueProjection(
     } else {
         val standalone =
             ReaderStandaloneRebroadcast(
-                cues = parseJsonStringList(cue.cuesJson),
                 hasUpdates = cue.hasUpdates,
-                updateReasons = parseJsonStringList(cue.updateReasonsJson),
                 originalAirHint = cue.originalAirHint?.takeIf { it.isNotBlank() },
             )
         ProjectedReaderRebroadcast(
@@ -262,7 +259,6 @@ private fun buildEditionRows(
                 null
             }
         val hasUpdates = incomingEdge?.hasUpdates == true
-        val reasons = incomingEdge?.let { parseJsonStringList(it.updateReasonsJson) }.orEmpty()
         val origin = incomingEdge?.let { RebroadcastLinkOrigin.fromWireValue(it.origin) }
         ReaderRebroadcastEdition(
             entryId = entry.id,
@@ -273,7 +269,6 @@ private fun buildEditionRows(
             isLatest = entry.id == latestId,
             isConsumed = entry.isFinished,
             hasUpdates = hasUpdates,
-            updateReasons = reasons,
             linkOrigin = origin,
         )
     }

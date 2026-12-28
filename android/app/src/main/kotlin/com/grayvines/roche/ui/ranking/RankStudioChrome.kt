@@ -1016,14 +1016,6 @@ private fun ExcludedCandidateChip(
     }
 }
 
-internal fun elevatedCardSurfaceColor(colors: RocheColors, isFocused: Boolean): Color =
-    when {
-        isFocused && colors.isDark -> DARK_FOCUSED_CARD_SURFACE
-        isFocused -> LIGHT_FOCUSED_CARD_SURFACE
-        colors.isDark -> DARK_CARD_SURFACE
-        else -> LIGHT_CARD_SURFACE
-    }
-
 internal fun elevatedCardSurfaceBrush(colors: RocheColors, isFocused: Boolean): Brush =
     when {
         isFocused && colors.isDark ->

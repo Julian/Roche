@@ -157,8 +157,6 @@ interface AudioPlayerBackend {
 
     fun currentPositionMs(): Long
 
-    fun isPlaying(): Boolean
-
     fun release()
 
     /**

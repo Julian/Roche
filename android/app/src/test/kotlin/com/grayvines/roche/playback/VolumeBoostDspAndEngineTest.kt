@@ -401,21 +401,15 @@ private class FakeLoudnessEnhancerHandle(val sessionId: Int) : LoudnessEnhancerH
 private class RecordingVolumeBoostBackend : AudioPlayerBackend {
     var lastLoaded: AudioLoadRequest? = null
     var appliedVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
-    private var playing: Boolean = false
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         lastLoaded = request
         appliedVolumeBoost = request.volumeBoost
-        playing = request.playWhenReady
     }
 
-    override fun play() {
-        playing = true
-    }
+    override fun play() = Unit
 
-    override fun pause() {
-        playing = false
-    }
+    override fun pause() = Unit
 
     override fun seekTo(positionMs: Long) = Unit
 
@@ -427,9 +421,5 @@ private class RecordingVolumeBoostBackend : AudioPlayerBackend {
 
     override fun currentPositionMs(): Long = 0L
 
-    override fun isPlaying(): Boolean = playing
-
-    override fun release() {
-        playing = false
-    }
+    override fun release() = Unit
 }

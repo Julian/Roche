@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import {
   IN_PROGRESS_MIN_PROGRESS,
@@ -129,7 +129,7 @@ export async function toggleBoardStoryStar(
     return true;
   } catch (err) {
     options.onRevert?.(prev);
-    toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', {
+    toast.show(apiErrorMessage(err, 'Unable to update star.'), {
       isError: true,
     });
     return false;
@@ -211,7 +211,7 @@ export async function toggleBoardStoryQueue(
     return true;
   } catch (err) {
     options.onRevert?.(prev);
-    toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
+    toast.show(apiErrorMessage(err, 'Unable to update queue.'), {
       isError: true,
     });
     return false;
@@ -283,7 +283,7 @@ export async function finishBoardStory(
     return true;
   } catch (err) {
     options.onRevert?.();
-    toast.show(err instanceof ApiError ? err.message : 'Unable to mark story finished.', {
+    toast.show(apiErrorMessage(err, 'Unable to mark story finished.'), {
       isError: true,
     });
     return false;
@@ -320,7 +320,7 @@ export async function unfinishBoardStory(
     toast.show('Marked unfinished');
     return true;
   } catch (err) {
-    toast.show(err instanceof ApiError ? err.message : 'Unable to mark story unfinished.', {
+    toast.show(apiErrorMessage(err, 'Unable to mark story unfinished.'), {
       isError: true,
     });
     return false;

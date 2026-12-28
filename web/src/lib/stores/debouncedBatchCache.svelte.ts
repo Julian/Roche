@@ -78,13 +78,13 @@ export class DebouncedBatchCache<TValue> {
     const prev = this.#authenticated;
     this.#authenticated = next;
     if (!next && prev) {
-      this.resetSession();
+      this.#resetSession();
     } else if (!next) {
       this.#abortAndCancelNetwork();
     }
   }
 
-  resetSession(): void {
+  #resetSession(): void {
     this.#epoch += 1;
     this.#abortAndCancelNetwork();
     this.#entries.clear();

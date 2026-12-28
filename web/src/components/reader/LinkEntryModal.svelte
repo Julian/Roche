@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { ApiError } from '../../lib/api/client';
+  import { apiErrorMessage } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { LinkCandidateItem } from '../../lib/api/types';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
@@ -127,8 +127,7 @@
     } catch (err) {
       if (myGen !== fetchGen || ac.signal.aborted) return;
       lastSearchedQuery = trimmed;
-      searchErrorMsg =
-        err instanceof ApiError ? err.message : 'Unable to search link candidates.';
+      searchErrorMsg = apiErrorMessage(err, 'Unable to search link candidates.');
       candidates = [];
       activeIndex = -1;
     } finally {

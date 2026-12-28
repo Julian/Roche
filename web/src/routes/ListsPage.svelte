@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ApiError, buildQuery } from '../lib/api/client';
+  import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CollectionSummary, ListsOverviewPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -182,7 +182,7 @@
       toast.show(`Created list '${created.title}'`);
       router.navigate(`/lists/${encodeURIComponent(created.slug ?? created.id)}`);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to create list.', {
+      toast.show(apiErrorMessage(err, 'Unable to create list.'), {
         isError: true,
       });
     } finally {

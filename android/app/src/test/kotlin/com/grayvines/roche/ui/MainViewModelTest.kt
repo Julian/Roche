@@ -2375,7 +2375,7 @@ class MainViewModelTest {
 
         override fun currentPositionMs(): Long = positionMs
 
-        override fun isPlaying(): Boolean = playing
+        fun isPlaying(): Boolean = playing
 
         override fun release() {
             playing = false

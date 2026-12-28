@@ -1,8 +1,6 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use std::cmp::Ordering;
-
 use roche_core::{
     UtcDateTime,
     rebroadcast::{
@@ -15,7 +13,7 @@ use roche_core::{
     simulcast::LinkStatus,
 };
 
-use crate::epoch_millis_to_utc;
+use crate::{epoch_millis_to_utc, ordering_to_i32};
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiRebroadcastLinkMergeSnapshot {
@@ -201,18 +199,14 @@ pub fn rebroadcast_compare_chronology(
     b_created_at: String,
     b_id: String,
 ) -> i32 {
-    match compare_rebroadcast_chronology(
+    ordering_to_i32(compare_rebroadcast_chronology(
         a_published_at.as_deref(),
         &a_created_at,
         &a_id,
         b_published_at.as_deref(),
         &b_created_at,
         &b_id,
-    ) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
+    ))
 }
 
 #[cfg(test)]

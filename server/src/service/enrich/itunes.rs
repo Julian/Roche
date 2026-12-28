@@ -1,17 +1,14 @@
 use std::collections::HashMap;
 
-use roche_core::{
-    discography::{
-        canonical_release_type,
-        classify_and_clean_release_title as core_classify_and_clean_release_title,
-        fold_clean_release_title_key, normalize_album_match_key, release_type_sort_rank,
-    },
-    identity_norm::fold_latin_diacritics_lowercase,
+use roche_core::discography::{
+    canonical_release_type,
+    classify_and_clean_release_title as core_classify_and_clean_release_title,
+    fold_clean_match_key, fold_clean_release_title_key, normalize_album_match_key,
+    release_type_sort_rank,
 };
 use serde_json::Value;
 use url::Url;
 
-use super::{normalize_artist_tokens, strip_leading_the};
 use crate::content::TextFetcher;
 use crate::{
     db::{CatalogEntry, EntryDetailView, strip_album_edition_suffix},
@@ -421,7 +418,7 @@ fn parse_itunes_artist_discography_bundle_checked(
 ) -> Option<ItunesArtistDiscography> {
     let val = serde_json::from_str::<Value>(json_str).ok()?;
     let results = val.get("results").and_then(Value::as_array)?;
-    let target_artist = fold_artist_match_key(artist_name);
+    let target_artist = fold_clean_match_key(artist_name);
     if target_artist.is_empty() {
         return Some(ItunesArtistDiscography::default());
     }
@@ -438,7 +435,7 @@ fn parse_itunes_artist_discography_bundle_checked(
         let Some(found_artist) = item.get("artistName").and_then(Value::as_str) else {
             continue;
         };
-        if fold_artist_match_key(found_artist) != target_artist {
+        if fold_clean_match_key(found_artist) != target_artist {
             continue;
         }
         let Some(raw_title) = item.get("collectionName").and_then(Value::as_str).map(str::trim)
@@ -577,11 +574,6 @@ pub(super) fn has_searchable_album_identity(entry: &CatalogEntry) -> bool {
     !entry.title.trim().is_empty() && primary_searchable_album_artist(&entry.creators).is_some()
 }
 
-fn fold_artist_match_key(raw: &str) -> String {
-    let folded = fold_latin_diacritics_lowercase(raw).replace('&', " and ");
-    strip_leading_the(&normalize_artist_tokens(&folded)).to_owned()
-}
-
 pub(super) async fn resolve_itunes_album_match<M: TextFetcher>(
     album_title: &str,
     creators: &[String],
@@ -621,14 +613,13 @@ pub fn parse_itunes_album_search_match(
         .iter()
         .map(String::as_str)
         .filter(|c| !c.trim().is_empty() && !c.trim().eq_ignore_ascii_case("various artists"))
-        .map(fold_artist_match_key)
+        .map(fold_clean_match_key)
         .filter(|k| !k.is_empty())
         .collect();
     if target_artist_keys.is_empty() {
         return None;
     }
-    let joined_artist_key =
-        (creators.len() > 1).then(|| fold_artist_match_key(&creators.join(" ")));
+    let joined_artist_key = (creators.len() > 1).then(|| fold_clean_match_key(&creators.join(" ")));
 
     let mut best: Option<DiscographyAlbum> = None;
     for item in results {
@@ -641,7 +632,7 @@ pub fn parse_itunes_album_search_match(
         let Some(found_artist) = item.get("artistName").and_then(Value::as_str) else {
             continue;
         };
-        let found_artist_key = fold_artist_match_key(found_artist);
+        let found_artist_key = fold_clean_match_key(found_artist);
         let artist_matches = target_artist_keys.contains(&found_artist_key)
             || joined_artist_key.as_deref() == Some(found_artist_key.as_str());
         if !artist_matches {

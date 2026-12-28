@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { ConsumptionStatus } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
@@ -81,7 +81,7 @@
       toast.show('Updated diary entry');
       await onSaved?.();
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
+      toast.show(apiErrorMessage(err, 'Unable to update entry.'), {
         isError: true,
       });
     } finally {

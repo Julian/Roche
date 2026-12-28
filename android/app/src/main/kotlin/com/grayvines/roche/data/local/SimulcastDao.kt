@@ -155,21 +155,7 @@ private const val ENTRY_SIMULCAST_PROJECTION_TAIL =
         "GROUP BY pairs.srcId"
 
 private const val LINK_CANDIDATE_QUERY =
-    "SELECT e.id AS entryId, " +
-        "e.title AS title, " +
-        "e.url AS url, " +
-        "fs_p.collectionId AS feedId, " +
-        "COALESCE(NULLIF(TRIM(fs_p.feedTitle), ''), NULLIF(TRIM(fe_p.title), ''), " +
-        "fs_p.feedUrl, ec.fallbackFeedTitle) AS feedTitle, " +
-        "fs_p.sourceType AS feedType, " +
-        "e.kind AS entryKind, " +
-        "$CONTENT_TYPE_EXPR AS contentType, " +
-        "e.publishedAt AS publishedAt, " +
-        "ec.duration AS duration, " +
-        "e.thumbnailUrl AS thumbnailUrl, " +
-        "fe_p.thumbnailUrl AS feedThumbnailUrl, " +
-        "fs_p.siteUrl AS feedSiteUrl, " +
-        "fs_p.feedUrl AS feedUrl " +
+    "SELECT $LINK_CANDIDATE_SELECT_COLUMNS " +
         "FROM entries e " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +
         "LEFT JOIN entry_content ec ON ec.entryId = e.id " +

@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.shell
 
-import com.grayvines.roche.core.KeyedMutexMap
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
@@ -22,9 +21,7 @@ import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.search.SearchFeatureModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 
 internal class MainInboxReaderDelegate(
     private val host: MainViewModel,
@@ -33,8 +30,18 @@ internal class MainInboxReaderDelegate(
     private val searchFeature: SearchFeatureModel,
     private val boardsFeature: BoardsFeatureModel,
 ) {
-    private val starCoordinator = OptimisticStarCoordinator(host)
-    private val archiveCoordinator = OptimisticArchiveCoordinator(host)
+    private val starCoordinator =
+        OptimisticStampTracker(
+            host = host,
+            readOverlayMap = { it.optimisticFavorites },
+            updateOverlayMap = { current, next -> current.copy(optimisticFavorites = next) },
+        )
+    private val archiveCoordinator =
+        OptimisticStampTracker(
+            host = host,
+            readOverlayMap = { it.optimisticArchives },
+            updateOverlayMap = { current, next -> current.copy(optimisticArchives = next) },
+        )
 
     internal val archiveSettlementTick: StateFlow<Long>
         get() = archiveCoordinator.finishTick
@@ -121,7 +128,7 @@ internal class MainInboxReaderDelegate(
         }
         val pending = claimed ?: return null
         val startedSeq = host.currentTransientState().messageSequence
-        val opId = starCoordinator.begin(pending.entryId, targetFavorite = true)
+        val opId = starCoordinator.begin(pending.entryId, target = true)
         host.updateTransient { current ->
             current.copy(
                 optimisticFavorites = current.optimisticFavorites + (pending.entryId to true)
@@ -262,7 +269,7 @@ internal class MainInboxReaderDelegate(
     ) {
         val activeOpId =
             opId
-                ?: starCoordinator.begin(entryId, targetFavorite = true).also {
+                ?: starCoordinator.begin(entryId, target = true).also {
                     host.updateTransient { current ->
                         current.copy(
                             optimisticFavorites = current.optimisticFavorites + (entryId to true)
@@ -303,7 +310,7 @@ internal class MainInboxReaderDelegate(
     ) {
         var finished = false
         try {
-            starCoordinator.withEntryLock(entryId) { latestTarget ->
+            starCoordinator.withEntryLockWithTarget(entryId) { latestTarget ->
                 var forceClear = true
                 var requiredStamp = ArchiveRevisionStamp.ZERO
                 try {
@@ -331,7 +338,7 @@ internal class MainInboxReaderDelegate(
                     starCoordinator.finish(
                         entryId = entryId,
                         opId = opId,
-                        expectedFavorite = expectedFavorite,
+                        expectedValue = expectedFavorite,
                         forceClear = forceClear,
                         requiredStamp = requiredStamp,
                     )
@@ -342,7 +349,7 @@ internal class MainInboxReaderDelegate(
                 starCoordinator.finish(
                     entryId = entryId,
                     opId = opId,
-                    expectedFavorite = expectedFavorite,
+                    expectedValue = expectedFavorite,
                     forceClear = true,
                     requiredStamp = ArchiveRevisionStamp.ZERO,
                 )
@@ -703,146 +710,6 @@ internal suspend fun finishArchiveVisibleEntries(
             kind = UndoActionKind.RestoreBatchArchive(snapshots),
         )
     )
-}
-
-internal class OptimisticStarCoordinator(private val host: MainViewModel) {
-    private val stateLock = Any()
-    private var nextOpId = 0L
-    private val inFlightCounts = HashMap<String, Int>()
-    private val latestTargets = HashMap<String, Boolean>()
-    private val latestOpIds = HashMap<String, Long>()
-    private val requiredStamps = HashMap<String, ArchiveRevisionStamp>()
-    private val entryLocks = KeyedMutexMap<String>()
-    private val _finishTick = MutableStateFlow(0L)
-    val finishTick: StateFlow<Long> = _finishTick
-
-    fun begin(entryId: String, targetFavorite: Boolean): Long =
-        synchronized(stateLock) {
-            nextOpId += 1L
-            val id = nextOpId
-            inFlightCounts[entryId] = (inFlightCounts[entryId] ?: 0) + 1
-            latestTargets[entryId] = targetFavorite
-            latestOpIds[entryId] = id
-            requiredStamps.remove(entryId)
-            id
-        }
-
-    suspend fun <T> withEntryLock(entryId: String, block: suspend (Boolean?) -> T): T =
-        entryLocks.withKeyLock(entryId) {
-            val latest = synchronized(stateLock) { latestTargets[entryId] }
-            block(latest)
-        }
-
-    fun isCurrentTarget(entryId: String, opId: Long): Boolean =
-        synchronized(stateLock) { latestOpIds[entryId] == opId }
-
-    fun finish(
-        entryId: String,
-        opId: Long,
-        expectedFavorite: Boolean,
-        forceClear: Boolean = false,
-        requiredStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
-    ) {
-        val (remaining, wasLatestOp) =
-            synchronized(stateLock) {
-                recordFinishStateLocked(entryId, opId, forceClear, requiredStamp)
-            }
-        if (remaining == 0) {
-            if (forceClear && wasLatestOp) {
-                clearFavoriteIfIdle(entryId, expectedFavorite)
-            } else {
-                _finishTick.update { it + 1L }
-                reconcile()
-            }
-        }
-    }
-
-    private fun recordFinishStateLocked(
-        entryId: String,
-        opId: Long,
-        forceClear: Boolean,
-        requiredStamp: ArchiveRevisionStamp,
-    ): Pair<Int, Boolean> {
-        val wasLatestOp = latestOpIds[entryId] == opId
-        val next = ((inFlightCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
-        if (!forceClear && !requiredStamp.isZero) {
-            val prev = requiredStamps[entryId]
-            requiredStamps[entryId] = prev?.maxWith(requiredStamp) ?: requiredStamp
-        }
-        if (next == 0) {
-            inFlightCounts.remove(entryId)
-            latestTargets.remove(entryId)
-            latestOpIds.remove(entryId)
-            if (forceClear && wasLatestOp) {
-                requiredStamps.remove(entryId)
-            } else if (entryId !in requiredStamps) {
-                requiredStamps[entryId] = ArchiveRevisionStamp.ZERO
-            }
-        } else {
-            inFlightCounts[entryId] = next
-        }
-        return next to wasLatestOp
-    }
-
-    fun reconcile() {
-        val removedStamps = HashMap<String, ArchiveRevisionStamp>()
-        host.updateTransient { current ->
-            removedStamps.clear()
-            val currentOpt = current.optimisticFavorites
-            if (currentOpt.isEmpty()) {
-                current
-            } else {
-                collectSettledStamps(currentOpt.keys, removedStamps)
-                if (removedStamps.isEmpty()) {
-                    current
-                } else {
-                    current.copy(optimisticFavorites = currentOpt - removedStamps.keys)
-                }
-            }
-        }
-        if (removedStamps.isNotEmpty()) {
-            synchronized(stateLock) {
-                for ((id, stamp) in removedStamps) {
-                    requiredStamps.remove(id, stamp)
-                }
-            }
-        }
-    }
-
-    private fun collectSettledStamps(
-        keys: Set<String>,
-        out: MutableMap<String, ArchiveRevisionStamp>,
-    ) {
-        val streams = host.repository.domainStreams
-        synchronized(stateLock) {
-            for (id in keys) {
-                val required = requiredStamps[id]
-                val settled =
-                    inFlightCounts[id] ?: 0 == 0 &&
-                        required != null &&
-                        streams.areActiveArchiveSlicesHydratedAt(required)
-                if (settled) {
-                    out[id] = checkNotNull(required)
-                }
-            }
-        }
-    }
-
-    private fun clearFavoriteIfIdle(entryId: String, expectedFavorite: Boolean) {
-        host.updateTransient { current ->
-            val canClear =
-                synchronized(stateLock) {
-                    inFlightCounts[entryId] ?: 0 == 0 &&
-                        requiredStamps[entryId] == null &&
-                        current.optimisticFavorites[entryId] == expectedFavorite
-                }
-            if (canClear) {
-                current.copy(optimisticFavorites = current.optimisticFavorites - entryId)
-            } else {
-                current
-            }
-        }
-    }
 }
 
 internal suspend fun executeUndoKind(

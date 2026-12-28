@@ -9,19 +9,64 @@ pub const MAX_CLOCK_DRIFT_MS: i64 = 3_600_000;
 const WALL_WIDTH: usize = 15;
 const COUNTER_WIDTH: usize = 4;
 
-/// Computes the maximum allowed wall-clock timestamp (`phys_ms + MAX_CLOCK_DRIFT_MS`), clamped
+/// Computes the maximum allowed wall-clock timestamp (`now_ms + MAX_CLOCK_DRIFT_MS`), clamped
 /// to `[0, MAX_HLC_WALL_MS]`.
 #[must_use]
-const fn compute_max_allowed_wall(phys_ms: i64) -> i64 {
-    let clamped = if phys_ms < 0 {
+pub const fn max_allowed_wall_ms(now_ms: i64) -> i64 {
+    let clamped = if now_ms < 0 {
         0
-    } else if phys_ms > MAX_HLC_WALL_MS {
+    } else if now_ms > MAX_HLC_WALL_MS {
         MAX_HLC_WALL_MS
     } else {
-        phys_ms
+        now_ms
     };
     let sum = clamped.saturating_add(MAX_CLOCK_DRIFT_MS);
     if sum > MAX_HLC_WALL_MS { MAX_HLC_WALL_MS } else { sum }
+}
+
+/// Zero-allocation HLC parser matching [`HlcTimestamp::parse`]'s exact validation rules.
+///
+/// Validates `<15-digit-utc-ms>-<4-lowercase-hex-counter>-<node_id>` (with `node_id` trimmed and
+/// constrained to `1..=64` ASCII alphanumeric / `-` / `_` / `.` / `:` characters) and returns
+/// `(wall_ms, counter, node_id)`.
+#[must_use]
+pub fn parse_parts(raw: &str) -> Option<(i64, u16, &str)> {
+    let trimmed = raw.trim();
+    if trimmed.len() < WALL_WIDTH + 1 + COUNTER_WIDTH + 2 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.get(WALL_WIDTH) != Some(&b'-')
+        || bytes.get(WALL_WIDTH + 1 + COUNTER_WIDTH) != Some(&b'-')
+    {
+        return None;
+    }
+    let wall_str = trimmed.get(..WALL_WIDTH)?;
+    if !wall_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let wall_ms = wall_str.parse::<i64>().ok()?;
+    let counter_str = trimmed.get(WALL_WIDTH + 1..WALL_WIDTH + 1 + COUNTER_WIDTH)?;
+    if !counter_str.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let counter = u16::from_str_radix(counter_str, 16).ok()?;
+    let node_id = trimmed.get(WALL_WIDTH + 1 + COUNTER_WIDTH + 1..)?.trim();
+    if node_id.is_empty() || node_id.len() > 64 || !node_id.chars().all(is_valid_hlc_node_char) {
+        return None;
+    }
+    Some((wall_ms, counter, node_id))
+}
+
+/// Parses `raw` via [`parse_parts`] and returns its drift-clamped `(wall_ms, counter)`.
+///
+/// Future wall-clock values exceeding `max_allowed_wall` are clamped to `(max_allowed_wall, 0)`,
+/// matching [`HlcClock::witness`] and [`HlcClock::witness_batch`].
+#[must_use]
+pub fn effective_clamped_wall_counter(raw: &str, max_allowed_wall: i64) -> Option<(i64, u16)> {
+    let (wall_ms, counter, _) = parse_parts(raw)?;
+    let max_wall = max_allowed_wall.clamp(0, MAX_HLC_WALL_MS);
+    if wall_ms > max_wall { Some((max_wall, 0)) } else { Some((wall_ms, counter)) }
 }
 
 const fn advance_on_counter_overflow(wall_ms: i64) -> (i64, u16) {
@@ -92,31 +137,7 @@ impl HlcTimestamp {
 
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.len() < WALL_WIDTH + 1 + COUNTER_WIDTH + 2 {
-            return None;
-        }
-        let bytes = trimmed.as_bytes();
-        if bytes.get(WALL_WIDTH) != Some(&b'-')
-            || bytes.get(WALL_WIDTH + 1 + COUNTER_WIDTH) != Some(&b'-')
-        {
-            return None;
-        }
-        let wall_str = trimmed.get(..WALL_WIDTH)?;
-        if !wall_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let wall_ms = wall_str.parse::<i64>().ok()?;
-        let counter_str = trimmed.get(WALL_WIDTH + 1..WALL_WIDTH + 1 + COUNTER_WIDTH)?;
-        if !counter_str.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return None;
-        }
-        let counter = u16::from_str_radix(counter_str, 16).ok()?;
-        let node_id = trimmed.get(WALL_WIDTH + 1 + COUNTER_WIDTH + 1..)?.trim();
-        if node_id.is_empty() || node_id.len() > 64 || !node_id.chars().all(is_valid_hlc_node_char)
-        {
-            return None;
-        }
+        let (wall_ms, counter, node_id) = parse_parts(raw)?;
         Some(Self { wall_ms, counter, node_id: node_id.to_owned() })
     }
 
@@ -129,7 +150,7 @@ impl HlcTimestamp {
     /// resetting `counter` to `0` when future drift is clamped.
     #[must_use]
     fn clamp_for_drift(&self, now_ms: i64) -> Self {
-        let max_allowed = compute_max_allowed_wall(now_ms);
+        let max_allowed = max_allowed_wall_ms(now_ms);
         let clamped_wall = self.wall_ms.clamp(0, MAX_HLC_WALL_MS);
         if clamped_wall > max_allowed {
             Self::new(max_allowed, 0, self.node_id.clone())
@@ -195,7 +216,7 @@ impl HlcClock {
     /// `self.last` and `remote` at wall-clock `now_ms`, enforcing `MAX_CLOCK_DRIFT_MS`.
     pub fn witness(&mut self, remote: &HlcTimestamp, now_ms: i64) -> HlcTimestamp {
         let phys = now_ms.clamp(0, MAX_HLC_WALL_MS);
-        let max_allowed_wall = phys.saturating_add(MAX_CLOCK_DRIFT_MS).min(MAX_HLC_WALL_MS);
+        let max_allowed_wall = max_allowed_wall_ms(now_ms);
         let (rem_ms, rem_counter) = if remote.wall_ms > max_allowed_wall {
             (max_allowed_wall, 0)
         } else {
@@ -257,18 +278,13 @@ impl HlcClock {
         remotes: impl IntoIterator<Item = &'a str>,
         now_ms: i64,
     ) -> HlcTimestamp {
-        let max_allowed_wall = compute_max_allowed_wall(now_ms);
+        let max_allowed_wall = max_allowed_wall_ms(now_ms);
         let mut max_clamped: Option<(i64, u16)> = None;
         for raw in remotes {
-            if let Some(parsed) = HlcTimestamp::parse(raw) {
-                let candidate = if parsed.wall_ms > max_allowed_wall {
-                    (max_allowed_wall, 0)
-                } else {
-                    (parsed.wall_ms.clamp(0, MAX_HLC_WALL_MS), parsed.counter)
-                };
-                if max_clamped.is_none_or(|cur| candidate > cur) {
-                    max_clamped = Some(candidate);
-                }
+            if let Some(candidate) = effective_clamped_wall_counter(raw, max_allowed_wall)
+                && max_clamped.is_none_or(|cur| candidate > cur)
+            {
+                max_clamped = Some(candidate);
             }
         }
         if let Some((max_ms, max_counter)) = max_clamped {
@@ -283,7 +299,7 @@ impl HlcClock {
 /// and falling back to lexicographical ordering when neither parses as a valid HLC.
 #[must_use]
 pub fn compare_hlc(a: &str, b: &str) -> std::cmp::Ordering {
-    match (HlcTimestamp::parse(a), HlcTimestamp::parse(b)) {
+    match (parse_parts(a), parse_parts(b)) {
         (Some(pa), Some(pb)) => pa.cmp(&pb),
         (Some(_), None) => std::cmp::Ordering::Greater,
         (None, Some(_)) => std::cmp::Ordering::Less,
@@ -348,9 +364,30 @@ mod tests {
         assert_eq!(max_hlc(newer, older), newer);
 
         let now_ms = 1_750_000_000_000_i64;
-        let max_allowed = compute_max_allowed_wall(now_ms);
+        let max_allowed = max_allowed_wall_ms(now_ms);
         assert_eq!(max_allowed, now_ms + MAX_CLOCK_DRIFT_MS);
-        assert_eq!(compute_max_allowed_wall(MAX_HLC_WALL_MS), MAX_HLC_WALL_MS);
+        assert_eq!(max_allowed_wall_ms(MAX_HLC_WALL_MS), MAX_HLC_WALL_MS);
+        assert_eq!(max_allowed_wall_ms(-100), MAX_CLOCK_DRIFT_MS);
+
+        assert_eq!(
+            parse_parts("  001750000000000-001a-peer_1:ok  "),
+            Some((1_750_000_000_000, 0x1a, "peer_1:ok"))
+        );
+        assert_eq!(parse_parts("001750000000000-001A-peer"), None);
+        assert_eq!(parse_parts("001750000000000-0000-"), None);
+        assert_eq!(parse_parts(&format!("001750000000000-0000-{}", "a".repeat(65))), None);
+        assert_eq!(
+            effective_clamped_wall_counter("001750000000000-000a-peer", max_allowed),
+            Some((1_750_000_000_000, 10))
+        );
+        assert_eq!(
+            effective_clamped_wall_counter(
+                &HlcTimestamp::new(max_allowed + 120_000, 99, "skew").encode(),
+                max_allowed
+            ),
+            Some((max_allowed, 0))
+        );
+        assert_eq!(effective_clamped_wall_counter("invalid", max_allowed), None);
 
         let far_future = HlcTimestamp::new(now_ms + MAX_CLOCK_DRIFT_MS + 90_000, 42, "srv");
         let clamped = far_future.clamp_for_drift(now_ms);
@@ -372,7 +409,7 @@ mod tests {
     fn test_witness_batch_selects_max_clamped_without_counter_runaway() {
         let now_ms = 1_750_000_000_000_i64;
         let ahead_ms = now_ms + 5_000;
-        let max_allowed = compute_max_allowed_wall(now_ms);
+        let max_allowed = max_allowed_wall_ms(now_ms);
 
         // 5,000 older historical HLCs following an ahead-of-now server_hlc must advance
         // the logical counter by at most 1 (never overflowing u16::MAX).

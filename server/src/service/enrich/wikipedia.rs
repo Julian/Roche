@@ -1,10 +1,12 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use roche_core::{html::HtmlSanitizer, identity_norm::is_wikipedia_host};
+use roche_core::{
+    discography::normalize_alnum_tokens, html::HtmlSanitizer, identity_norm::is_wikipedia_host,
+};
 use serde_json::Value;
 use url::Url;
 
-use super::{normalize_artist_tokens, strip_leading_the, truncate_summary};
+use super::{strip_leading_the, truncate_summary};
 use crate::{
     content::TextFetcher,
     db::{CatalogEntry, EntryDetailView, strip_album_edition_suffix},
@@ -338,13 +340,13 @@ pub fn select_best_artist_wikipedia_slug(
     if artist_name.trim().eq_ignore_ascii_case("various artists") {
         return None;
     }
-    let norm_artist = normalize_artist_tokens(artist_name);
+    let norm_artist = normalize_alnum_tokens(artist_name);
     if norm_artist.is_empty() || hits.is_empty() {
         return None;
     }
     let norm_children: Vec<String> = child_titles
         .iter()
-        .map(|t| normalize_artist_tokens(&strip_album_edition_suffix(t)))
+        .map(|t| normalize_alnum_tokens(&strip_album_edition_suffix(t)))
         .filter(|t| t.len() >= 3)
         .collect();
 
@@ -370,13 +372,13 @@ pub fn score_artist_wikipedia_hit_for_artist(
     if artist_name.trim().eq_ignore_ascii_case("various artists") {
         return 0;
     }
-    let norm_artist = normalize_artist_tokens(artist_name);
+    let norm_artist = normalize_alnum_tokens(artist_name);
     if norm_artist.is_empty() {
         return 0;
     }
     let norm_children: Vec<String> = child_titles
         .iter()
-        .map(|t| normalize_artist_tokens(&strip_album_edition_suffix(t)))
+        .map(|t| normalize_alnum_tokens(&strip_album_edition_suffix(t)))
         .filter(|t| t.len() >= 3)
         .collect();
     score_artist_wikipedia_hit(hit, &norm_artist, &norm_children)
@@ -399,7 +401,7 @@ fn score_artist_wikipedia_hit(
         return 0;
     }
 
-    let norm_base = normalize_artist_tokens(base_title);
+    let norm_base = normalize_alnum_tokens(base_title);
     let exact_base = norm_base == norm_artist;
     let the_equivalent = strip_leading_the(&norm_base) == strip_leading_the(norm_artist)
         && !strip_leading_the(&norm_base).is_empty();
@@ -407,13 +409,13 @@ fn score_artist_wikipedia_hit(
         return 0;
     }
 
-    let norm_disambig = normalize_artist_tokens(disambiguator);
+    let norm_disambig = normalize_alnum_tokens(disambiguator);
     if REJECTED_DISAMBIG_WORDS.iter().any(|w| contains_word(&norm_disambig, w)) {
         return 0;
     }
 
     let clean_snippet = HtmlSanitizer::plain_text_excerpt(&hit.snippet, 1_024);
-    let norm_snippet = normalize_artist_tokens(&clean_snippet);
+    let norm_snippet = normalize_alnum_tokens(&clean_snippet);
     if disambiguator.is_empty() && is_work_opening_clause("", &clean_snippet) {
         return 0;
     }
@@ -520,7 +522,7 @@ pub fn parse_wikipedia_artist_summary_json(
             return None;
         }
         let norm_lead =
-            normalize_artist_tokens(&format!("{} {}", base.description, base.extract_raw));
+            normalize_alnum_tokens(&format!("{} {}", base.description, base.extract_raw));
         let is_music_bio = MUSIC_BIO_WORDS.iter().any(|w| contains_word(&norm_lead, w))
             || norm_lead.contains("hip hop")
             || norm_lead.contains("multi instrumentalist");
@@ -541,7 +543,7 @@ pub fn parse_wikipedia_artist_summary_json(
 }
 
 fn is_work_opening_clause(description: &str, extract: &str) -> bool {
-    let norm_desc = normalize_artist_tokens(description);
+    let norm_desc = normalize_alnum_tokens(description);
     if !norm_desc.is_empty() {
         let desc_words: Vec<&str> = norm_desc.split_whitespace().collect();
         if WORK_OPENING_PHRASES.iter().any(|phrase| contains_word_sequence(&desc_words, phrase))
@@ -556,7 +558,7 @@ fn is_work_opening_clause(description: &str, extract: &str) -> bool {
 
     let first_sentence = extract.split(". ").next().unwrap_or(extract);
     let bounded: String = first_sentence.chars().take(MAX_LEAD_SENTENCE_CHARS).collect();
-    let norm_open = normalize_artist_tokens(&bounded);
+    let norm_open = normalize_alnum_tokens(&bounded);
     let open_words: Vec<&str> = norm_open.split_whitespace().collect();
     WORK_OPENING_PHRASES.iter().any(|phrase| contains_word_sequence(&open_words, phrase))
 }

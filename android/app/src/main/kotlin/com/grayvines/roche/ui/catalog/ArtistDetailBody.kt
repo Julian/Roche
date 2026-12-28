@@ -55,7 +55,7 @@ import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
 import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
-import com.grayvines.roche.ui.components.rememberGridCoverPainter
+import com.grayvines.roche.ui.components.rememberGridCoverState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -173,7 +173,7 @@ private fun ArtistDetailHero(
 @Composable
 private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
     val painter =
-        rememberGridCoverPainter(thumbnailUrl = portraitUrl, contentScale = ContentScale.Crop)
+        rememberGridCoverState(thumbnailUrl = portraitUrl, contentScale = ContentScale.Crop).painter
     CoverArtworkFrame(
         aspectRatio = 1f,
         painter = painter,
@@ -383,7 +383,8 @@ private fun ArtistDiscographyGrid(
 @Composable
 private fun DiscographyLibraryArt(title: String, thumbnailUrl: String?) {
     val painter =
-        rememberGridCoverPainter(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+        rememberGridCoverState(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+            .painter
     CoverArtworkFrame(
         aspectRatio = 1f,
         painter = painter,
@@ -446,7 +447,8 @@ private fun DiscographyExternalArt(title: String, thumbnailUrl: String?) {
     val colors = LocalRocheColors.current
     val pillShape = RocheShapes.Control
     val painter =
-        rememberGridCoverPainter(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+        rememberGridCoverState(thumbnailUrl = thumbnailUrl, contentScale = ContentScale.Crop)
+            .painter
     CoverArtworkFrame(
         aspectRatio = 1f,
         painter = painter,

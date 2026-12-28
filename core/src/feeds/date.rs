@@ -442,61 +442,84 @@ fn parse_numeric_offset(raw: &str) -> Option<i32> {
 #[must_use]
 pub fn is_weekday_token(raw: &str) -> bool {
     let clean = raw.trim_end_matches('.');
+    if clean.len() > 9 || !clean.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 9];
+    for (dst, &src) in buf.iter_mut().zip(clean.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
     matches!(
-        clean.to_ascii_lowercase().as_str(),
-        "mon"
-            | "monday"
-            | "tue"
-            | "tues"
-            | "tuesday"
-            | "wed"
-            | "weds"
-            | "wednesday"
-            | "thu"
-            | "thur"
-            | "thurs"
-            | "thursday"
-            | "fri"
-            | "friday"
-            | "sat"
-            | "saturday"
-            | "sun"
-            | "sunday"
+        &buf[..clean.len()],
+        b"mon"
+            | b"monday"
+            | b"tue"
+            | b"tues"
+            | b"tuesday"
+            | b"wed"
+            | b"weds"
+            | b"wednesday"
+            | b"thu"
+            | b"thur"
+            | b"thurs"
+            | b"thursday"
+            | b"fri"
+            | b"friday"
+            | b"sat"
+            | b"saturday"
+            | b"sun"
+            | b"sunday"
     )
 }
 
 #[must_use]
 pub fn parse_day_token(raw: &str) -> Option<u32> {
-    let lower = raw.to_ascii_lowercase();
-    let stripped = lower
-        .strip_suffix("st")
-        .or_else(|| lower.strip_suffix("nd"))
-        .or_else(|| lower.strip_suffix("rd"))
-        .or_else(|| lower.strip_suffix("th"))
-        .unwrap_or(&lower);
-    if stripped.is_empty() || stripped.len() > 2 {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || bytes.len() > 4 || !raw.is_ascii() {
         return None;
     }
-    let day = parse_u32_digits(stripped)?;
+    let digits = if bytes.len() >= 3
+        && matches!(
+            [
+                bytes[bytes.len() - 2].to_ascii_lowercase(),
+                bytes[bytes.len() - 1].to_ascii_lowercase(),
+            ],
+            [b's', b't'] | [b'n' | b'r', b'd'] | [b't', b'h']
+        ) {
+        &raw[..raw.len() - 2]
+    } else {
+        raw
+    };
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    let day = parse_u32_digits(digits)?;
     (1..=31).contains(&day).then_some(day)
 }
 
 #[must_use]
 pub fn parse_month_token(raw: &str) -> Option<u32> {
     let clean = raw.trim_end_matches('.');
-    match clean.to_ascii_lowercase().as_str() {
-        "jan" | "january" => Some(1),
-        "feb" | "february" => Some(2),
-        "mar" | "march" => Some(3),
-        "apr" | "april" => Some(4),
-        "may" => Some(5),
-        "jun" | "june" => Some(6),
-        "jul" | "july" => Some(7),
-        "aug" | "august" => Some(8),
-        "sep" | "sept" | "september" => Some(9),
-        "oct" | "october" => Some(10),
-        "nov" | "november" => Some(11),
-        "dec" | "december" => Some(12),
+    if clean.len() > 9 || !clean.is_ascii() {
+        return None;
+    }
+    let mut buf = [0u8; 9];
+    for (dst, &src) in buf.iter_mut().zip(clean.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match &buf[..clean.len()] {
+        b"jan" | b"january" => Some(1),
+        b"feb" | b"february" => Some(2),
+        b"mar" | b"march" => Some(3),
+        b"apr" | b"april" => Some(4),
+        b"may" => Some(5),
+        b"jun" | b"june" => Some(6),
+        b"jul" | b"july" => Some(7),
+        b"aug" | b"august" => Some(8),
+        b"sep" | b"sept" | b"september" => Some(9),
+        b"oct" | b"october" => Some(10),
+        b"nov" | b"november" => Some(11),
+        b"dec" | b"december" => Some(12),
         _ => None,
     }
 }
@@ -660,5 +683,77 @@ mod tests {
         ] {
             assert_eq!(parse_feed_date(bad), None, "expected None for '{bad}'");
         }
+    }
+
+    #[test]
+    fn calendar_token_parsers_cover_all_names_abbreviations_and_ordinals() {
+        for w in [
+            "mon",
+            "Monday",
+            "tue",
+            "tues.",
+            "Tuesday",
+            "wed",
+            "weds",
+            "Wednesday",
+            "thu",
+            "thur",
+            "thurs.",
+            "Thursday",
+            "fri",
+            "Friday",
+            "sat",
+            "Saturday",
+            "sun",
+            "Sunday",
+        ] {
+            assert!(is_weekday_token(w), "expected weekday for '{w}'");
+        }
+        assert!(!is_weekday_token("funday"));
+        assert!(!is_weekday_token(""));
+        assert!(!is_weekday_token("wednesdays"));
+
+        for (tok, expected) in [
+            ("jan", 1),
+            ("January", 1),
+            ("feb.", 2),
+            ("february", 2),
+            ("mar", 3),
+            ("march", 3),
+            ("apr", 4),
+            ("april", 4),
+            ("may", 5),
+            ("jun", 6),
+            ("june", 6),
+            ("jul", 7),
+            ("july", 7),
+            ("aug", 8),
+            ("august", 8),
+            ("sep", 9),
+            ("sept.", 9),
+            ("september", 9),
+            ("oct", 10),
+            ("october", 10),
+            ("nov", 11),
+            ("november", 11),
+            ("dec", 12),
+            ("december", 12),
+        ] {
+            assert_eq!(parse_month_token(tok), Some(expected), "month mismatch for '{tok}'");
+        }
+        assert_eq!(parse_month_token("januarys"), None);
+        assert_eq!(parse_month_token("nonmonth"), None);
+
+        assert_eq!(parse_day_token("1"), Some(1));
+        assert_eq!(parse_day_token("1st"), Some(1));
+        assert_eq!(parse_day_token("2ND"), Some(2));
+        assert_eq!(parse_day_token("3rd"), Some(3));
+        assert_eq!(parse_day_token("04th"), Some(4));
+        assert_eq!(parse_day_token("31st"), Some(31));
+        assert_eq!(parse_day_token("0"), None);
+        assert_eq!(parse_day_token("32"), None);
+        assert_eq!(parse_day_token("st"), None);
+        assert_eq!(parse_day_token("100st"), None);
+        assert_eq!(parse_day_token("1é"), None);
     }
 }

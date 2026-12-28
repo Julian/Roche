@@ -4,7 +4,6 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.grayvines.roche.core.ExtractedDocumentMetadata
 import com.grayvines.roche.core.encodeDoiUrlPath
-import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.extractArxivIdFromText
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDoiFromText
@@ -83,10 +82,8 @@ private suspend fun fetchArxivMetadata(
     arxivId: String,
     publicWebFetcher: PublicWebFetcher,
 ): ExtractedDocumentMetadata? {
-    val queryUrl = "https://export.arxiv.org/api/query?id_list=${encodeQueryValue(arxivId)}"
-    val xml = publicWebFetcher.fetchFeedXml(queryUrl).getOrNull() ?: return null
-    val parsed = runCatching { LocalFeedPoller.parseFeedXml(xml, queryUrl, "arxiv") }.getOrNull()
-    val candidate = parsed?.items?.firstOrNull() ?: return null
+    val candidate =
+        fetchArxivAtomMetadataResult(publicWebFetcher, arxivId).getOrNull() ?: return null
     val cleanTitle = normalizeWhitespace(candidate.title).takeIf { it.isNotEmpty() }
     val authors = candidate.authors.ifEmpty { candidate.author?.let(::splitAuthorNames).orEmpty() }
     val cleanSummary = candidate.summary.trim().takeIf { it.isNotEmpty() && it != cleanTitle }

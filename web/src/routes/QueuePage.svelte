@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
     CollectionSummary,
@@ -401,21 +401,20 @@
     });
   }
 
-  watchDataRevision(() => {
-    void audioQueue.load(true);
-    void loadQueues(sort, true);
-  });
+  watchDataRevision(
+    (trigger) => {
+      void audioQueue.load(true);
+      if (trigger === 'revision' || Object.keys(finishedRows).length === 0) {
+        void loadQueues(sort, true);
+      }
+    },
+    { onRefreshComplete: true },
+  );
 
   onMount(() => {
     router.setTitle('Queue');
     void loadQueues(sort);
     void audioQueue.load(true);
-    const unsub = refresh.onRefreshComplete(() => {
-      void audioQueue.load(true);
-      if (Object.keys(finishedRows).length === 0) {
-        void loadQueues(sort, true);
-      }
-    });
     const unsubViewShortcut = registerViewModeShortcut({
       getCurrentMode: () => {
         const { targets } = resolveShortcutContext();
@@ -443,7 +442,6 @@
       isModalOpen: () => modals.anyOpen,
     });
     return () => {
-      unsub();
       unsubViewShortcut();
     };
   });
@@ -522,7 +520,7 @@
         await loadQueues(sort, true);
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to complete item.', {
+      toast.show(apiErrorMessage(err, 'Unable to complete item.'), {
         isError: true,
       });
     } finally {
@@ -556,7 +554,7 @@
         await loadQueues(sort, true);
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to remove from queue.', {
+      toast.show(apiErrorMessage(err, 'Unable to remove from queue.'), {
         isError: true,
       });
     } finally {

@@ -1,5 +1,5 @@
 import { onDestroy, tick } from 'svelte';
-import { ApiError, sendProgressBeacon } from '../api/client';
+import { apiErrorMessage, sendProgressBeacon } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type {
   FetchFullContentRequest,
@@ -144,20 +144,12 @@ export class ReaderController {
     });
   };
 
-  dismissAutoFinishToast = (): void => {
-    this.#autoFinish.dismissToast();
-  };
-
   resetForNavigation(): void {
     this.#autoFinish.resetForNavigation();
   }
 
   abortLoad(): void {
     this.#readerFetch.abort();
-  }
-
-  abortFetchFull(): void {
-    this.#fetchFull.reset();
   }
 
   destroy(): void {
@@ -228,7 +220,7 @@ export class ReaderController {
     this.#autoFinish.resetForReload();
     this.#readerProgress.reset(0);
     this.#editionParam = editionParam ?? null;
-    this.abortFetchFull();
+    this.#fetchFull.reset();
     this.#hooks.onBeforeLoad?.();
     await this.#readerFetch.run(
       (signal) =>
@@ -399,7 +391,7 @@ export class ReaderController {
       );
     } catch (err) {
       if (!this.#readerFetch.destroyed && this.data?.feed?.id === feedId) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+        toast.show(apiErrorMessage(err, 'Unable to update feed setting.'), {
           isError: true,
         });
       }
@@ -426,7 +418,7 @@ export class ReaderController {
       );
     } catch (err) {
       if (!this.#readerFetch.destroyed && this.data?.feed?.id === feedId) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to update feed setting.', {
+        toast.show(apiErrorMessage(err, 'Unable to update feed setting.'), {
           isError: true,
         });
       }
@@ -479,7 +471,7 @@ export class ReaderController {
       if (this.data && this.data.detail.id === snapId) {
         this.data = { ...this.data, detail: { ...this.data.detail, in_want_to_read: prev } };
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', {
+      toast.show(apiErrorMessage(err, 'Unable to update queue.'), {
         isError: true,
       });
     }
@@ -540,7 +532,7 @@ export class ReaderController {
         }
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update finished state.', {
+      toast.show(apiErrorMessage(err, 'Unable to update finished state.'), {
         isError: true,
       });
     } finally {
@@ -589,7 +581,7 @@ export class ReaderController {
         });
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update item.', {
+      toast.show(apiErrorMessage(err, 'Unable to update item.'), {
         isError: true,
       });
     } finally {
@@ -675,7 +667,7 @@ export class ReaderController {
       await opts.run(markMutated);
       toast.show(opts.successMsg);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : opts.errorFallback, {
+      toast.show(apiErrorMessage(err, opts.errorFallback), {
         isError: true,
       });
     } finally {
@@ -727,7 +719,7 @@ export class ReaderController {
       });
       return { ok: true };
     } catch (err) {
-      const error = err instanceof ApiError ? err.message : 'Unable to link counterpart.';
+      const error = apiErrorMessage(err, 'Unable to link counterpart.');
       return { ok: false, error };
     } finally {
       this.linkBusy = false;
@@ -757,7 +749,7 @@ export class ReaderController {
       });
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to unlink source.', {
+        toast.show(apiErrorMessage(err, 'Unable to unlink source.'), {
           isError: true,
         });
       }
@@ -797,7 +789,7 @@ export class ReaderController {
       });
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to split entry.', {
+        toast.show(apiErrorMessage(err, 'Unable to split entry.'), {
           isError: true,
         });
       }
@@ -865,7 +857,7 @@ export class ReaderController {
       });
       return { ok: true };
     } catch (err) {
-      const error = err instanceof ApiError ? err.message : 'Unable to link rebroadcast edition.';
+      const error = apiErrorMessage(err, 'Unable to link rebroadcast edition.');
       return { ok: false, error };
     } finally {
       this.linkBusy = false;
@@ -928,7 +920,7 @@ export class ReaderController {
       });
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to unlink rebroadcast.', {
+        toast.show(apiErrorMessage(err, 'Unable to unlink rebroadcast.'), {
           isError: true,
         });
       }
@@ -960,7 +952,7 @@ export class ReaderController {
       toast.show('Dismissed rebroadcast label');
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss rebroadcast label.', {
+        toast.show(apiErrorMessage(err, 'Unable to dismiss rebroadcast label.'), {
           isError: true,
         });
       }

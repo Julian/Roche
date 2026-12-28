@@ -187,10 +187,6 @@ internal class InboxBatchDismissSummaryCache(
     private var latestArchiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO
     private val byScope = LinkedHashMap<InboxBatchDismissScopeKey, CachedInboxBatchDismissSummary>()
 
-    @Volatile
-    var latest: CachedInboxBatchDismissSummary? = null
-        private set
-
     fun get(
         stamp: InboxInputStamp,
         scope: InboxBatchDismissScopeKey,
@@ -199,7 +195,7 @@ internal class InboxBatchDismissSummaryCache(
             if (activeStamp != stamp) return null
             val hit = byScope[scope] ?: return null
             if (isExpired(hit, nowMillis())) {
-                evictScopeLocked(scope, hit)
+                byScope.remove(scope)
                 null
             } else {
                 byScope.remove(scope)
@@ -231,7 +227,6 @@ internal class InboxBatchDismissSummaryCache(
             if (current != stamp) {
                 activeStamp = stamp
                 byScope.clear()
-                latest = null
             }
             latestArchiveStamp = latestArchiveStamp.maxWith(archiveStamp)
             byScope.remove(scope)
@@ -240,7 +235,6 @@ internal class InboxBatchDismissSummaryCache(
                 val eldest = byScope.entries.iterator().next().key
                 byScope.remove(eldest)
             }
-            latest = entry
         }
         return entry
     }
@@ -257,7 +251,7 @@ internal class InboxBatchDismissSummaryCache(
             }
             val entry = byScope[scope] ?: return null
             if (isExpired(entry, nowMillis())) {
-                evictScopeLocked(scope, entry)
+                byScope.remove(scope)
                 null
             } else {
                 val effectiveMin = minArchiveStamp.maxWith(latestArchiveStamp)
@@ -267,16 +261,6 @@ internal class InboxBatchDismissSummaryCache(
 
     private fun isExpired(entry: CachedInboxBatchDismissSummary, now: Long): Boolean =
         abs(now - entry.computedAtEpochMillis) >= MAX_BATCH_DISMISS_SUMMARY_AGE_MS
-
-    private fun evictScopeLocked(
-        scope: InboxBatchDismissScopeKey,
-        entry: CachedInboxBatchDismissSummary,
-    ) {
-        byScope.remove(scope)
-        if (latest == entry) {
-            latest = null
-        }
-    }
 }
 
 internal data class BoardsInputStamp(

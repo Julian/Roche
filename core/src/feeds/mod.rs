@@ -129,24 +129,14 @@ impl FeedSource {
             },
             Self::Url(url) => {
                 let is_yt_feed = is_youtube_feed_url(&url);
+                if matches!(requested_type, FeedType::Youtube | FeedType::Rss | FeedType::Podcast)
+                    && !is_yt_feed
+                    && let Some(resolved) = Self::resolve_youtube_collection_feed_url(&url)?
+                {
+                    return Ok(resolved);
+                }
                 match requested_type {
                     FeedType::Youtube => {
-                        if !is_yt_feed
-                            && let Some(channel_id) = extract_youtube_channel_id(url.as_str())
-                        {
-                            return Ok((
-                                FeedType::Youtube,
-                                youtube_feed_url_for_channel_id(&channel_id)?,
-                            ));
-                        }
-                        if !is_yt_feed
-                            && let Some(playlist_id) = extract_youtube_playlist_id(url.as_str())
-                        {
-                            return Ok((
-                                FeedType::Youtube,
-                                youtube_feed_url_for_playlist_id(&playlist_id)?,
-                            ));
-                        }
                         if !is_youtube_host(url.host_str()) {
                             anyhow::bail!("YouTube feed URL must point to youtube.com or youtu.be");
                         }
@@ -160,22 +150,6 @@ impl FeedSource {
                         Ok((FeedType::Arxiv, url))
                     }
                     FeedType::Rss | FeedType::Podcast => {
-                        if !is_yt_feed
-                            && let Some(channel_id) = extract_youtube_channel_id(url.as_str())
-                        {
-                            return Ok((
-                                FeedType::Youtube,
-                                youtube_feed_url_for_channel_id(&channel_id)?,
-                            ));
-                        }
-                        if !is_yt_feed
-                            && let Some(playlist_id) = extract_youtube_playlist_id(url.as_str())
-                        {
-                            return Ok((
-                                FeedType::Youtube,
-                                youtube_feed_url_for_playlist_id(&playlist_id)?,
-                            ));
-                        }
                         if is_yt_feed {
                             return Ok((FeedType::Youtube, url));
                         }
@@ -191,6 +165,16 @@ impl FeedSource {
                 }
             }
         }
+    }
+
+    fn resolve_youtube_collection_feed_url(url: &Url) -> Result<Option<(FeedType, Url)>> {
+        if let Some(channel_id) = extract_youtube_channel_id(url.as_str()) {
+            return Ok(Some((FeedType::Youtube, youtube_feed_url_for_channel_id(&channel_id)?)));
+        }
+        if let Some(playlist_id) = extract_youtube_playlist_id(url.as_str()) {
+            return Ok(Some((FeedType::Youtube, youtube_feed_url_for_playlist_id(&playlist_id)?)));
+        }
+        Ok(None)
     }
 
     fn validate_arxiv_feed_url(url: &Url) -> Result<()> {

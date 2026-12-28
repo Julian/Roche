@@ -195,11 +195,19 @@ pub fn item_select_query_builder(proj: ItemContentProjection) -> QueryBuilder<Sq
 #[serde(transparent)]
 pub struct TagNames(pub Vec<String>);
 
+impl std::str::FromStr for TagNames {
+    type Err = serde_json::Error;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        serde_json::from_str(value).map(Self)
+    }
+}
+
 impl TryFrom<&str> for TagNames {
     type Error = serde_json::Error;
 
     fn try_from(value: &str) -> std::result::Result<Self, Self::Error> {
-        serde_json::from_str(value).map(Self)
+        value.parse()
     }
 }
 

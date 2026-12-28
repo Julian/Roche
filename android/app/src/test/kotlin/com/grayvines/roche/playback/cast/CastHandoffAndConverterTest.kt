@@ -230,8 +230,6 @@ class CastHandoffAndConverterTest {
 
         override fun setSpeed(speed: Float) = Unit
 
-        override fun isPlaying(): Boolean = false
-
         override fun currentPositionMs(): Long = 0L
 
         override fun release() = Unit

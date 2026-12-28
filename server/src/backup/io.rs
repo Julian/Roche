@@ -50,19 +50,26 @@ pub(super) async fn compress_file_zstd(
     .map_err(|e| anyhow::anyhow!("Zstandard compression task failed: {e}"))?
 }
 
+fn write_private_file_synced<R: Read>(
+    reader: &mut R,
+    dst: &Path,
+    flush_context: &str,
+) -> Result<u64> {
+    let out_file = create_private_file_sync(dst)?;
+    let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, out_file);
+    let written = std::io::copy(reader, &mut writer)?;
+    writer.flush()?;
+    let out_file =
+        writer.into_inner().map_err(|e| anyhow::anyhow!("{flush_context}: {}", e.error()))?;
+    out_file.sync_all()?;
+    Ok(written)
+}
+
 pub(super) async fn decompress_file_zstd(src: PathBuf, dst: PathBuf) -> Result<u64> {
     tokio::task::spawn_blocking(move || -> Result<u64> {
         let reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(&src)?);
         let mut decoder = zstd::stream::Decoder::new(reader)?;
-        let out_file = create_private_file_sync(&dst)?;
-        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, out_file);
-        let written = std::io::copy(&mut decoder, &mut writer)?;
-        writer.flush()?;
-        let out_file = writer
-            .into_inner()
-            .map_err(|e| anyhow::anyhow!("Failed to flush decompressed backup: {}", e.error()))?;
-        out_file.sync_all()?;
-        Ok(written)
+        write_private_file_synced(&mut decoder, &dst, "Failed to flush decompressed backup")
     })
     .await
     .map_err(|e| anyhow::anyhow!("Zstandard decompression task failed: {e}"))?
@@ -71,15 +78,7 @@ pub(super) async fn decompress_file_zstd(src: PathBuf, dst: PathBuf) -> Result<u
 pub(super) async fn copy_private_file_synced(src: PathBuf, dst: PathBuf) -> Result<u64> {
     tokio::task::spawn_blocking(move || -> Result<u64> {
         let mut reader = BufReader::with_capacity(IO_BUF_BYTES, File::open(&src)?);
-        let out_file = create_private_file_sync(&dst)?;
-        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, out_file);
-        let written = std::io::copy(&mut reader, &mut writer)?;
-        writer.flush()?;
-        let out_file = writer
-            .into_inner()
-            .map_err(|e| anyhow::anyhow!("Failed to flush copied backup: {}", e.error()))?;
-        out_file.sync_all()?;
-        Ok(written)
+        write_private_file_synced(&mut reader, &dst, "Failed to flush copied backup")
     })
     .await
     .map_err(|e| anyhow::anyhow!("Backup copy task failed: {e}"))?

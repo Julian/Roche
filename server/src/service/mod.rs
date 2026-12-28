@@ -34,7 +34,7 @@ use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
 pub use self::{
-    auth::{MIN_TOKEN_BYTES, WEB_SESSION_MAX_AGE_SECS},
+    auth::{MIN_TOKEN_BYTES, WEB_SESSION_MAX_AGE_SECS, create_pairing_code},
     boards::{
         BoardDismissOutcome, BoardItemsPage, BoardPromoteResult, BoardReaderCache, BoardReaderView,
         BoardService, CreateBoardInput, ListBoardItemsParams,
@@ -71,7 +71,7 @@ pub use self::{
 };
 
 #[cfg(test)]
-pub use self::auth::{create_device_token, create_pairing_code};
+pub use self::auth::create_device_token;
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
 #[cfg(test)]

@@ -120,7 +120,7 @@ where
         .map_err(|err| DbError::Internal(format!("Simulcast matching task failed: {err}")))
 }
 
-fn plain_title(raw: &str) -> String {
+pub(super) fn plain_title(raw: &str) -> String {
     strip_inline_math_delimiters(raw)
 }
 
@@ -223,11 +223,14 @@ async fn load_feed_candidates_with_thumbs(db: &Db) -> DbResult<LoadedScanFeeds> 
     Ok(LoadedScanFeeds { candidates, thumbnails })
 }
 
-async fn load_feed_candidates(db: &Db) -> DbResult<Vec<FeedMatchCandidate>> {
+pub(super) async fn load_feed_candidates(db: &Db) -> DbResult<Vec<FeedMatchCandidate>> {
     Ok(load_feed_candidates_with_thumbs(db).await?.candidates)
 }
 
-fn resolve_target_feed_id(feeds: &[FeedMatchCandidate], raw_ref: &str) -> DbResult<String> {
+pub(super) fn resolve_target_feed_id(
+    feeds: &[FeedMatchCandidate],
+    raw_ref: &str,
+) -> DbResult<String> {
     let trimmed = raw_ref.trim();
     if trimmed.is_empty() {
         return Err(DbError::InvalidInput("Feed filter must be non-empty".to_owned()));

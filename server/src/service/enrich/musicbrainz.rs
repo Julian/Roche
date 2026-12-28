@@ -4,14 +4,17 @@ use std::{
 };
 
 use governor::DefaultDirectRateLimiter;
-use roche_core::identity_norm::{
-    fold_latin_diacritics_lowercase, is_valid_musicbrainz_uuid, normalize_isrc,
-    strip_album_edition_suffix,
+use roche_core::{
+    discography::fold_clean_match_key,
+    identity_norm::{
+        fold_latin_diacritics_lowercase, is_valid_musicbrainz_uuid, normalize_isrc,
+        strip_album_edition_suffix,
+    },
 };
 use serde_json::Value;
 use url::Url;
 
-use super::{normalize_artist_tokens, spotify::MAX_SPOTIFY_HTML_BYTES, strip_leading_the};
+use super::spotify::MAX_SPOTIFY_HTML_BYTES;
 use crate::{
     content::{TextFetchError, TextFetcher, retry_async},
     util::rate_limit::{interval_limiter, wait_for_limiter},
@@ -157,7 +160,7 @@ pub fn has_benign_edition_suffix(title: &str) -> bool {
 /// duplicate songs prior to strict canonical Deezer/`MusicBrainz`/ISRC resolution.
 #[must_use]
 pub fn normalize_song_candidate_key(artist: &str, title: &str) -> Option<(String, String)> {
-    let artist_norm = normalize_artist_component(artist);
+    let artist_norm = fold_clean_match_key(artist);
     let stripped = strip_song_candidate_suffixes(title);
     let title_norm = normalize_candidate_text(&stripped);
     (!artist_norm.is_empty() && !title_norm.is_empty()).then_some((artist_norm, title_norm))
@@ -210,8 +213,8 @@ pub const fn durations_compatible(a_ms: Option<u64>, b_ms: Option<u64>) -> bool 
 /// partial-word matches (e.g. `"Bush"` vs `"Kate Bush"` or `"The Who"` vs `"The Guess Who"`).
 #[must_use]
 pub fn artists_compatible(expected_artist: &str, returned_artist: &str) -> bool {
-    let exp_full = normalize_artist_component(expected_artist);
-    let ret_full = normalize_artist_component(returned_artist);
+    let exp_full = fold_clean_match_key(expected_artist);
+    let ret_full = fold_clean_match_key(returned_artist);
     if exp_full.is_empty() || ret_full.is_empty() {
         return false;
     }
@@ -241,13 +244,6 @@ pub fn titles_compatible(query_title: &str, mb_title: &str) -> bool {
     !q_norm.is_empty() && q_norm == mb_norm
 }
 
-fn normalize_artist_component(raw: &str) -> String {
-    let folded = fold_latin_diacritics_lowercase(raw);
-    let with_and = folded.replace('&', " and ");
-    let norm = normalize_artist_tokens(&with_and);
-    strip_leading_the(&norm).to_owned()
-}
-
 fn split_artist_collaborators(raw: &str) -> Vec<String> {
     let mut normalized = format!(" {} ", normalize_candidate_text(raw));
     for sep in [
@@ -267,7 +263,7 @@ fn split_artist_collaborators(raw: &str) -> Vec<String> {
     ] {
         normalized = normalized.replace(sep, "\0");
     }
-    normalized.split('\0').map(normalize_artist_component).filter(|s| !s.is_empty()).collect()
+    normalized.split('\0').map(fold_clean_match_key).filter(|s| !s.is_empty()).collect()
 }
 
 fn strip_song_candidate_suffixes_info(title: &str) -> (&str, bool) {
@@ -1124,7 +1120,7 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
     ) -> Vec<DeezerTrackRecord> {
         let mode_prefix = if strict_fields { "strict:" } else { "plain:" };
         let cache_key = (
-            format!("{mode_prefix}{}", normalize_artist_component(artist)),
+            format!("{mode_prefix}{}", fold_clean_match_key(artist)),
             normalize_title_for_match(base_title),
         );
         if let Some(cached) = self.deezer_search_cache.get(&cache_key) {
@@ -1161,7 +1157,7 @@ impl<F: TextFetcher> CanonicalSongResolver<F> {
         artist: &str,
         base_title: &str,
     ) -> Vec<MbRecordingRecord> {
-        let cache_key = (normalize_artist_component(artist), normalize_title_for_match(base_title));
+        let cache_key = (fold_clean_match_key(artist), normalize_title_for_match(base_title));
         if let Some(cached) = self.mb_search_cache.get(&cache_key) {
             return cached.clone();
         }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    identity::canonicalize_url_match_key,
+    identity::{append_sorted_filtered_query, canonicalize_url_match_key},
     simulcast::sanitize_link_confidence,
     simulcast_match::{
         ParsedEntryTitle, ShowAffixVocab, TitleDate, build_show_affix_vocab_from_iter,
@@ -16,9 +16,9 @@ use crate::{
         extract_cross_link_urls, fold_and_clean_text, has_conflicting_part_number,
         has_conflicting_podcast_label, has_conflicting_season_episode,
         has_conflicting_season_number, has_conflicting_title_date, has_non_latin_script,
-        has_preview_or_clip_marker, is_content_stopword, make_civil_date, parse_calendar_day,
-        parse_calendar_month, parse_calendar_year, parse_date_affix_segment, parse_entry_title,
-        split_title_segments, tokenize_alnum,
+        has_preview_or_clip_marker, is_content_stopword, is_root_homepage_url, make_civil_date,
+        parse_calendar_day, parse_calendar_month, parse_calendar_year, parse_date_affix_segment,
+        parse_entry_title, parse_small_roman_numeral, split_title_segments, tokenize_alnum,
     },
     url_guard::clean_display_host,
 };
@@ -717,7 +717,7 @@ fn is_audio_noise_query_key(raw_key: &str) -> bool {
 /// Normalizes a podcast enclosure audio URL by unwrapping known analytics/DAI redirect prefixes
 /// and stripping tracking/cachebuster query params while preserving identifying query parameters.
 #[must_use]
-pub fn canonicalize_podcast_audio_url(raw: &str) -> Option<String> {
+fn canonicalize_podcast_audio_url(raw: &str) -> Option<String> {
     let mut current = Url::parse(raw.trim()).ok()?;
     if !matches!(current.scheme(), "http" | "https") {
         return None;
@@ -734,34 +734,8 @@ pub fn canonicalize_podcast_audio_url(raw: &str) -> Option<String> {
     if path.len() < 4 || path == "/" {
         return None;
     }
-    let mut kept_params: Vec<(&str, Option<&str>)> = current.query().map_or_default(|q| {
-        q.split('&')
-            .filter(|seg| !seg.is_empty())
-            .filter_map(|seg| {
-                let (k, v) = match seg.split_once('=') {
-                    Some((k, v)) => (k, Some(v)),
-                    None => (seg, None),
-                };
-                (!is_audio_noise_query_key(k)).then_some((k, v))
-            })
-            .collect()
-    });
-    kept_params.sort_unstable();
-
     let mut out = format!("https://{host}{path}");
-    if !kept_params.is_empty() {
-        out.push('?');
-        for (idx, (k, v)) in kept_params.into_iter().enumerate() {
-            if idx > 0 {
-                out.push('&');
-            }
-            out.push_str(k);
-            if let Some(val) = v {
-                out.push('=');
-                out.push_str(val);
-            }
-        }
-    }
+    append_sorted_filtered_query(&mut out, current.query(), |k, _| !is_audio_noise_query_key(k));
     Some(out)
 }
 
@@ -915,6 +889,29 @@ fn extract_bracket_air_date_hint(
     is_hint_strictly_older_than_entry(hint, entry_date).then_some(hint)
 }
 
+fn try_record_bracket_tag(
+    inner: &str,
+    show_tokens: &HashSet<String>,
+    entry_date: Option<Date>,
+    analysis: &mut TitleAffixAnalysis,
+) -> bool {
+    let hint = extract_bracket_air_date_hint(inner, entry_date);
+    let (has_re, has_up, pure) = segment_rebroadcast_and_update_flags(inner, show_tokens, true);
+    if !((pure && (has_re || has_up)) || hint.is_some()) {
+        return false;
+    }
+    if has_re || hint.is_some() {
+        analysis.rebroadcast_cues.push(format!("title_tag:{inner}"));
+    }
+    if has_up {
+        analysis.update_cues.push(format!("title_update_tag:{inner}"));
+    }
+    if analysis.air_date_hint.is_none() {
+        analysis.air_date_hint = hint;
+    }
+    true
+}
+
 fn strip_bracketed_tags(
     folded: &str,
     show_tokens: &HashSet<String>,
@@ -938,23 +935,12 @@ fn strip_bracketed_tags(
         {
             let inner = trimmed[open_idx + 1..trimmed.len() - 1].trim();
             let base = trimmed[..open_idx].trim();
-            if !base.is_empty() && !is_only_show_or_ep_prefix(base, show_tokens) {
-                let hint = extract_bracket_air_date_hint(inner, entry_date);
-                let (has_re, has_up, pure) =
-                    segment_rebroadcast_and_update_flags(inner, show_tokens, true);
-                if (pure && (has_re || has_up)) || hint.is_some() {
-                    if has_re || hint.is_some() {
-                        analysis.rebroadcast_cues.push(format!("title_tag:{inner}"));
-                    }
-                    if has_up {
-                        analysis.update_cues.push(format!("title_update_tag:{inner}"));
-                    }
-                    if analysis.air_date_hint.is_none() {
-                        analysis.air_date_hint = hint;
-                    }
-                    text = base.to_owned();
-                    changed = true;
-                }
+            if !base.is_empty()
+                && !is_only_show_or_ep_prefix(base, show_tokens)
+                && try_record_bracket_tag(inner, show_tokens, entry_date, analysis)
+            {
+                text = base.to_owned();
+                changed = true;
             }
         }
 
@@ -971,23 +957,10 @@ fn strip_bracketed_tags(
             let inner = trimmed2[1..close_idx].trim();
             let rest = trimmed2[close_idx + 1..]
                 .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '|'));
-            if !rest.is_empty() {
-                let hint = extract_bracket_air_date_hint(inner, entry_date);
-                let (has_re, has_up, pure) =
-                    segment_rebroadcast_and_update_flags(inner, show_tokens, true);
-                if (pure && (has_re || has_up)) || hint.is_some() {
-                    if has_re || hint.is_some() {
-                        analysis.rebroadcast_cues.push(format!("title_tag:{inner}"));
-                    }
-                    if has_up {
-                        analysis.update_cues.push(format!("title_update_tag:{inner}"));
-                    }
-                    if analysis.air_date_hint.is_none() {
-                        analysis.air_date_hint = hint;
-                    }
-                    text = rest.to_owned();
-                    changed = true;
-                }
+            if !rest.is_empty() && try_record_bracket_tag(inner, show_tokens, entry_date, analysis)
+            {
+                text = rest.to_owned();
+                changed = true;
             }
         }
 
@@ -1448,17 +1421,7 @@ fn extract_air_date_matching_phrases(
 ) -> Option<(OriginalAirDateHint, bool)> {
     let norm = normalize_prose_whitespace(folded_text);
     for &phrase in phrases {
-        let mut cursor = 0usize;
-        while cursor < norm.len() {
-            let Some(rel) = norm[cursor..].find(phrase) else {
-                break;
-            };
-            let start = cursor + rel;
-            let end = start + phrase.len();
-            cursor = end;
-            if !is_word_boundary_match(&norm, start, end) {
-                continue;
-            }
+        for (start, end) in word_boundary_matches(&norm, phrase) {
             if require_episode_context {
                 let sentence = sentence_containing_span(&norm, start, end);
                 if !has_episode_context_word(sentence)
@@ -1516,74 +1479,67 @@ struct ShowNotesAnalysis {
     air_date_hint: Option<OriginalAirDateHint>,
 }
 
+fn word_boundary_matches<'a>(
+    haystack: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut cursor = 0usize;
+    std::iter::from_fn(move || {
+        if needle.is_empty() {
+            return None;
+        }
+        while cursor < haystack.len() {
+            let rel = haystack[cursor..].find(needle)?;
+            let start = cursor + rel;
+            let end = start + needle.len();
+            cursor = end;
+            if is_word_boundary_match(haystack, start, end) {
+                return Some((start, end));
+            }
+        }
+        None
+    })
+}
+
+fn all_word_boundary_matches(
+    haystack: &str,
+    phrase: &str,
+    mut predicate: impl FnMut(usize, usize) -> bool,
+) -> bool {
+    let mut saw_any = false;
+    for (start, end) in word_boundary_matches(haystack, phrase) {
+        saw_any = true;
+        if !predicate(start, end) {
+            return false;
+        }
+    }
+    saw_any
+}
+
 /// Returns `true` when every word-boundary occurrence of `phrase` (`"first broadcast"` /
 /// `"originally broadcast"`) in `norm_600` is immediately followed by `" on "` + non-date network
 /// attribution (e.g., BBC World Service `"This programme was first broadcast on the BBC World
 /// Service."`), indicating an original broadcast-channel credit rather than a podcast rerun.
 fn is_broadcast_network_credit_only(norm_600: &str, phrase: &str, entry_year: Option<i16>) -> bool {
-    let mut cursor = 0usize;
-    let mut saw_any = false;
-    while cursor < norm_600.len() {
-        let Some(rel) = norm_600[cursor..].find(phrase) else {
-            break;
-        };
-        let start = cursor + rel;
-        let end = start + phrase.len();
-        cursor = end;
-        if !is_word_boundary_match(norm_600, start, end) {
-            continue;
-        }
-        saw_any = true;
+    all_word_boundary_matches(norm_600, phrase, |_, end| {
         let window = slice_to_sentence_end(&norm_600[end..], 60);
-        let is_channel_credit =
-            window.starts_with(" on ") && parse_first_date_in_window(window, entry_year).is_none();
-        if !is_channel_credit {
-            return false;
-        }
-    }
-    saw_any
+        window.starts_with(" on ") && parse_first_date_in_window(window, entry_year).is_none()
+    })
 }
 
 fn has_context_release_phrase(norm_600: &str) -> Option<&'static str> {
-    for &phrase in SHOW_NOTES_CONTEXT_RELEASE_PHRASES {
-        let mut cursor = 0usize;
-        while cursor < norm_600.len() {
-            let Some(rel) = norm_600[cursor..].find(phrase) else {
-                break;
-            };
-            let start = cursor + rel;
-            let end = start + phrase.len();
-            cursor = end;
-            if is_word_boundary_match(norm_600, start, end)
-                && has_episode_context_word(sentence_containing_span(norm_600, start, end))
+    SHOW_NOTES_CONTEXT_RELEASE_PHRASES.iter().copied().find(|&phrase| {
+        word_boundary_matches(norm_600, phrase).any(|(start, end)| {
+            has_episode_context_word(sentence_containing_span(norm_600, start, end))
                 && !is_non_rebroadcast_release_mention(norm_600, start, true)
-            {
-                return Some(phrase);
-            }
-        }
-    }
-    None
+        })
+    })
 }
 
 fn is_only_erratum_occurrence(norm_600: &str, phrase: &str) -> bool {
-    let mut cursor = 0usize;
-    let mut saw_any = false;
-    while cursor < norm_600.len() {
-        let Some(rel) = norm_600[cursor..].find(phrase) else {
-            break;
-        };
-        let start = cursor + rel;
-        let end = start + phrase.len();
-        cursor = end;
-        if !is_word_boundary_match(norm_600, start, end) {
-            continue;
-        }
-        saw_any = true;
-        if !is_non_rebroadcast_release_mention(norm_600, start, false) {
-            return false;
-        }
-    }
-    saw_any
+    all_word_boundary_matches(norm_600, phrase, |start, _| {
+        is_non_rebroadcast_release_mention(norm_600, start, false)
+    })
 }
 
 fn analyze_single_notes_opening(folded_notes: &str, entry_date: Option<Date>) -> ShowNotesAnalysis {
@@ -1818,8 +1774,7 @@ fn sorted_u64_intersection_count(a: &[u64], b: &[u64]) -> usize {
 }
 
 fn is_root_homepage_key(url_key: &str) -> bool {
-    Url::parse(url_key)
-        .is_ok_and(|u| u.path().trim_end_matches('/').is_empty() && u.query().is_none())
+    Url::parse(url_key).is_ok_and(|u| is_root_homepage_url(&u))
 }
 
 fn is_generic_transcript_url(url_key: &str) -> bool {
@@ -1911,22 +1866,6 @@ fn extract_explicit_episode_word_number(folded: &str) -> Option<u32> {
         }
     }
     None
-}
-
-fn parse_small_roman_numeral(tok: &str) -> Option<u32> {
-    match tok {
-        "i" => Some(1),
-        "ii" => Some(2),
-        "iii" => Some(3),
-        "iv" => Some(4),
-        "v" => Some(5),
-        "vi" => Some(6),
-        "vii" => Some(7),
-        "viii" => Some(8),
-        "ix" => Some(9),
-        "x" => Some(10),
-        _ => None,
-    }
 }
 
 /// Extracts extended multi-part ranges (`Parts 1-3` vs `Parts 4-6`), foreign part/chapter numbers

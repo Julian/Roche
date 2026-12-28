@@ -1441,15 +1441,7 @@ pub(super) fn append_dynamic_rule_sql_filters_opts(
     rule: &DynamicCollectionRule,
     suppress_kind_index: bool,
 ) {
-    let mut target_kinds: Vec<EntryKind> = Vec::new();
-    if let Some(k) = rule.kind {
-        target_kinds.push(k);
-    }
-    for &k in &rule.kinds {
-        if !target_kinds.contains(&k) {
-            target_kinds.push(k);
-        }
-    }
+    let target_kinds = rule.resolved_kinds();
     let kind_col = if suppress_kind_index { "+e.kind" } else { "e.kind" };
     if target_kinds.len() == 1 {
         qb.push(" AND ").push(kind_col).push(" = ").push_bind(target_kinds[0]);

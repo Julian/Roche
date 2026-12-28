@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { tick, untrack } from 'svelte';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
     Feed,
@@ -181,11 +181,14 @@
     });
   }
 
-  const revisionWatcher = watchDataRevision(() => {
-    if (feeds.length >= 2) {
-      void loadFeedLinks();
-    }
-  });
+  const revisionWatcher = watchDataRevision(
+    () => {
+      if (feeds.length >= 2) {
+        void loadFeedLinks();
+      }
+    },
+    { onRefreshComplete: true },
+  );
 
   function notifyWorkspaceChanged(panelAlive: boolean): void {
     refresh.invalidateData();
@@ -197,17 +200,6 @@
       void audioQueue.load(true);
     }
   }
-
-  onMount(() => {
-    const unsubRefresh = refresh.onRefreshComplete(() => {
-      if (feeds.length >= 2) {
-        void loadFeedLinks();
-      }
-    });
-    return () => {
-      unsubRefresh();
-    };
-  });
 
   $effect(() => {
     if (feeds.length < 2) {
@@ -315,8 +307,7 @@
     } catch (err) {
       if (!linksFetch.destroyed) {
         expanded = true;
-        actionError =
-          err instanceof ApiError ? err.message : 'Unable to scan for simulcast feeds.';
+        actionError = apiErrorMessage(err, 'Unable to scan for simulcast feeds.');
       }
     } finally {
       scanning = false;
@@ -341,10 +332,9 @@
       toast.show(formatRebroadcastScanToast(summary));
     } catch (err) {
       if (!linksFetch.destroyed) {
-        toast.show(
-          err instanceof ApiError ? err.message : 'Unable to scan for podcast rebroadcasts.',
-          { isError: true },
-        );
+        toast.show(apiErrorMessage(err, 'Unable to scan for podcast rebroadcasts.'), {
+          isError: true,
+        });
       }
     } finally {
       scanningRebroadcasts = false;
@@ -372,7 +362,7 @@
     } catch (err) {
       if (!linksFetch.destroyed) {
         onError?.();
-        actionError = err instanceof ApiError ? err.message : fallbackError;
+        actionError = apiErrorMessage(err, fallbackError);
       }
     } finally {
       releaseBusy();
@@ -521,10 +511,9 @@
             }
             toast.show(`Restored link between ${pairLabel}`);
           } catch (err) {
-            toast.show(
-              err instanceof ApiError ? err.message : 'Unable to restore feed link.',
-              { isError: true },
-            );
+            toast.show(apiErrorMessage(err, 'Unable to restore feed link.'), {
+              isError: true,
+            });
           } finally {
             undoInFlight = false;
             if (!linksFetch.destroyed) setPairBusy(key, false);

@@ -448,29 +448,6 @@ internal fun rememberEntryThumbnailState(
     )
 
 @Composable
-internal fun rememberEntryThumbnailPainter(
-    serverMediaId: String? = null,
-    thumbnailUrl: String? = null,
-    fallbackThumbnailUrl: String? = null,
-    secondaryFallbackThumbnailUrl: String? = null,
-    preferPrimaryPublicUrl: Boolean = false,
-    offlineItemId: String? = null,
-    contentScale: ContentScale = ContentScale.Crop,
-    filterQuality: FilterQuality = FilterQuality.Medium,
-): Painter? =
-    rememberEntryThumbnailState(
-            serverMediaId = serverMediaId,
-            thumbnailUrl = thumbnailUrl,
-            fallbackThumbnailUrl = fallbackThumbnailUrl,
-            secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
-            preferPrimaryPublicUrl = preferPrimaryPublicUrl,
-            offlineItemId = offlineItemId,
-            contentScale = contentScale,
-            filterQuality = filterQuality,
-        )
-        .painter
-
-@Composable
 internal fun rememberGridCoverState(
     serverMediaId: String? = null,
     thumbnailUrl: String? = null,
@@ -492,29 +469,6 @@ internal fun rememberGridCoverState(
         contentScale = contentScale,
         filterQuality = filterQuality,
     )
-
-@Composable
-internal fun rememberGridCoverPainter(
-    serverMediaId: String? = null,
-    thumbnailUrl: String? = null,
-    fallbackThumbnailUrl: String? = null,
-    secondaryFallbackThumbnailUrl: String? = null,
-    preferPrimaryPublicUrl: Boolean = false,
-    offlineItemId: String? = null,
-    contentScale: ContentScale = ContentScale.Crop,
-    filterQuality: FilterQuality = FilterQuality.Medium,
-): Painter? =
-    rememberGridCoverState(
-            serverMediaId = serverMediaId,
-            thumbnailUrl = thumbnailUrl,
-            fallbackThumbnailUrl = fallbackThumbnailUrl,
-            secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
-            preferPrimaryPublicUrl = preferPrimaryPublicUrl,
-            offlineItemId = offlineItemId,
-            contentScale = contentScale,
-            filterQuality = filterQuality,
-        )
-        .painter
 
 @Composable
 private fun rememberEntryImageState(

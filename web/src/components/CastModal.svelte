@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { modals } from '../lib/stores/modals.svelte';
@@ -45,7 +45,7 @@
       deviceName = '';
       statusMsg = `Linked ${linked.name}.`;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to link TV.';
+      errorMsg = apiErrorMessage(err, 'Unable to link TV.');
     } finally {
       pairing = false;
     }
@@ -58,8 +58,7 @@
       const status = await smartTube.refreshStatus(deviceId);
       statusMsg = status.online ? `${name} is online.` : `${name} is offline.`;
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : `Unable to reach ${name}.`;
-      errorMsg = msg;
+      errorMsg = apiErrorMessage(err, `Unable to reach ${name}.`);
     }
   }
 
@@ -79,7 +78,7 @@
       await smartTube.removeDevice(deviceId, { silent: true });
       statusMsg = `Removed ${name}.`;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Unable to remove TV.';
+      errorMsg = apiErrorMessage(err, 'Unable to remove TV.');
     } finally {
       removingId = null;
     }

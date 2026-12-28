@@ -2,6 +2,7 @@ package com.grayvines.roche.data.remote
 
 import android.security.NetworkSecurityPolicy
 import com.grayvines.roche.BuildConfig
+import com.grayvines.roche.core.HTTP_URL_PREFIX
 import com.grayvines.roche.core.isAllowedPublicPort
 import com.grayvines.roche.core.isDisallowedServerInetAddress
 import com.grayvines.roche.core.isLoopbackHost
@@ -45,7 +46,7 @@ internal object PublicUrlValidator {
         isCleartextPermitted: (String) -> Boolean = ::isCleartextAllowed,
     ): String {
         val trimmed = rawUrl.trim()
-        if (!trimmed.startsWith(HTTP_SCHEME_HTTP, ignoreCase = true)) {
+        if (!trimmed.startsWith(HTTP_URL_PREFIX, ignoreCase = true)) {
             return trimmed
         }
         val uri = runCatching { parseHttpUriOrThrow(trimmed) }.getOrNull() ?: return trimmed

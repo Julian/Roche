@@ -179,11 +179,7 @@ pub fn catalog_derive_collection_identity(
     title: String,
     role: String,
 ) -> Option<FfiDerivedCollectionId> {
-    let parsed_role = match role.trim().to_ascii_lowercase().as_str() {
-        "list" => CollectionRole::List,
-        "want" => CollectionRole::Want,
-        _ => return None,
-    };
+    let parsed_role = CollectionRole::parse_manual(&role)?;
     derive_manual_collection_slug_and_id(&title, None, parsed_role)
         .ok()
         .map(|(_, slug, collection_id)| FfiDerivedCollectionId { slug, collection_id })

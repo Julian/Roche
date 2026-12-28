@@ -1,14 +1,41 @@
 package com.grayvines.roche.model
 
 import java.util.Locale
+import kotlin.math.roundToLong
 import uniffi.roche_core.NewEpisodesAction as CoreNewEpisodesAction
 import uniffi.roche_core.PodcastFeedSettings as CorePodcastFeedSettings
 import uniffi.roche_core.VolumeBoost as CoreVolumeBoost
 import uniffi.roche_core_ffi.podcastSanitizeFeedSettings
 
+private const val MIN_PODCAST_PLAYBACK_SPEED = 0.5
+private const val MAX_PODCAST_PLAYBACK_SPEED = 3.5
+private const val PLAYBACK_SPEED_ROUND_SCALE = 100.0
 internal const val MAX_PODCAST_SKIP_SECONDS = 3_600
 internal const val MAX_PODCAST_FILTER_LENGTH = 1_024
 internal const val MAX_PODCAST_MIN_DURATION_SECONDS = 86_400
+
+private val UNICODE_EXTRA_WHITESPACE: Set<Char> =
+    setOf(
+        '\u0085',
+        '\u00A0',
+        '\u1680',
+        '\u2000',
+        '\u2001',
+        '\u2002',
+        '\u2003',
+        '\u2004',
+        '\u2005',
+        '\u2006',
+        '\u2007',
+        '\u2008',
+        '\u2009',
+        '\u200A',
+        '\u2028',
+        '\u2029',
+        '\u202F',
+        '\u205F',
+        '\u3000',
+    )
 
 private const val VOLUME_FACTOR_OFF = 1.0f
 private const val VOLUME_FACTOR_LIGHT_REDUCTION = 0.5f
@@ -152,17 +179,37 @@ internal fun CorePodcastFeedSettings.toDomain(): PodcastFeedSettings =
 fun PodcastFeedSettings.normalized(): PodcastFeedSettings =
     podcastSanitizeFeedSettings(toCore()).toDomain()
 
-internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? =
-    PodcastFeedSettings(customPlaybackSpeed = raw).normalized().customPlaybackSpeed
+internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? {
+    val value = raw?.toDouble()?.takeIf(Double::isFinite) ?: return null
+    val clamped = value.coerceIn(MIN_PODCAST_PLAYBACK_SPEED, MAX_PODCAST_PLAYBACK_SPEED)
+    return ((clamped * PLAYBACK_SPEED_ROUND_SCALE).roundToLong() / PLAYBACK_SPEED_ROUND_SCALE)
+        .toFloat()
+}
 
-internal fun sanitizePodcastSkipSeconds(raw: Int): Int =
-    PodcastFeedSettings(skipIntroSecs = raw).normalized().skipIntroSecs
+internal fun sanitizePodcastSkipSeconds(raw: Int): Int = raw.coerceIn(0, MAX_PODCAST_SKIP_SECONDS)
 
-internal fun sanitizePodcastFilter(raw: String?): String =
-    PodcastFeedSettings(includeFilter = raw.orEmpty()).normalized().includeFilter
+internal fun sanitizePodcastFilter(raw: String?): String {
+    if (raw.isNullOrEmpty()) return ""
+    val trimmed = raw.trim(::isRustUnicodeWhitespace)
+    return if (
+        trimmed.length <= MAX_PODCAST_FILTER_LENGTH ||
+            trimmed.codePointCount(0, trimmed.length) <= MAX_PODCAST_FILTER_LENGTH
+    ) {
+        trimmed
+    } else {
+        trimmed.substring(0, trimmed.offsetByCodePoints(0, MAX_PODCAST_FILTER_LENGTH))
+    }
+}
 
 internal fun sanitizePodcastMinDuration(raw: Int?): Int? =
-    PodcastFeedSettings(minDurationSecs = raw).normalized().minDurationSecs
+    raw?.takeIf { it > 0 }?.coerceAtMost(MAX_PODCAST_MIN_DURATION_SECONDS)
+
+private fun isRustUnicodeWhitespace(ch: Char): Boolean =
+    when {
+        ch == ' ' || ch in '\t'..'\r' -> true
+        ch < '\u0085' -> false
+        else -> ch in UNICODE_EXTRA_WHITESPACE
+    }
 
 val FeedItem.podcastSettings: PodcastFeedSettings
     get() =

@@ -180,11 +180,11 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
             skip_requested,
         );
         let (summary, cluster, _) = catalog
-            .select_next_uncovered_cluster(&args.target, effective_want, &filter, |cand| {
-                !cand.is_empty()
-                    && (judged_clusters.iter().any(|s| cand.iter().all(|c| s.contains(&c.id)))
+            .select_next_uncovered_cluster(&args.target, effective_want, &filter, |cand_ids| {
+                !cand_ids.is_empty()
+                    && (judged_clusters.iter().any(|s| cand_ids.iter().all(|id| s.contains(id)))
                         || skipped_clusters.iter().any(|s| {
-                            s.len() == cand.len() && cand.iter().all(|c| s.contains(&c.id))
+                            s.len() == cand_ids.len() && cand_ids.iter().all(|id| s.contains(id))
                         }))
             })
             .await?;

@@ -338,33 +338,27 @@ private suspend fun runConcurrentFeedAndBoardPolls(
     batchThrottle: CooperativePollBatchThrottle?,
 ): Pair<CooperativePollOutcome, CooperativePollOutcome> = coroutineScope {
     val sharedPermits = Semaphore(maxConcurrency.coerceAtLeast(1))
-    val feedDeferred = async {
-        pollCooperativeFeedsOnDevice(
+    val baseRuntime =
+        CooperativePollRuntime(
             dao = dao,
-            publicWebFetcher = publicWebFetcher,
             localPeerId = localPeerId,
             activePeers = activePeers,
             writeLock = writeLock,
             permits = sharedPermits,
             persistMeasuredWeight = false,
-            onProgressInit = { total -> tracker?.setLocalPollTotal(SyncEntityKind.FEEDS, total) },
-            onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.FEEDS) },
             batchThrottle = batchThrottle,
+        )
+    val feedDeferred = async {
+        pollCooperativeFeeds(
+            runtime = baseRuntime.withTracker(tracker, SyncEntityKind.FEEDS),
+            publicWebFetcher = publicWebFetcher,
         )
     }
     val boardDeferred = async {
-        pollCooperativeBoardsOnDevice(
-            dao = dao,
+        pollCooperativeBoards(
+            runtime = baseRuntime.withTracker(tracker, SyncEntityKind.BOARDS),
             publicWebFetcher = publicWebFetcher,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = writeLock,
             adapterRegistry = adapterRegistry,
-            permits = sharedPermits,
-            persistMeasuredWeight = false,
-            onProgressInit = { total -> tracker?.setLocalPollTotal(SyncEntityKind.BOARDS, total) },
-            onEntityPolled = { tracker?.onLocalSourcePolled(SyncEntityKind.BOARDS) },
-            batchThrottle = batchThrottle,
         )
     }
     feedDeferred.await() to boardDeferred.await()
@@ -1673,20 +1667,32 @@ internal suspend fun pollCooperativeFeedsOnDevice(
     batchThrottle: CooperativePollBatchThrottle? = null,
     throttleGuard: MultiPageThrottleGuard? = null,
 ): CooperativePollOutcome =
+    pollCooperativeFeeds(
+        runtime =
+            CooperativePollRuntime(
+                dao = dao,
+                localPeerId = localPeerId,
+                activePeers = activePeers,
+                writeLock = writeLock,
+                effectiveClock = resolvePollClock(nowInstant, clock),
+                onProgressInit = onProgressInit,
+                onEntityPolled = onEntityPolled,
+                permits = permits,
+                persistMeasuredWeight = persistMeasuredWeight,
+                batchThrottle = batchThrottle,
+                throttleGuard = throttleGuard,
+            ),
+        publicWebFetcher = publicWebFetcher,
+    )
+
+private suspend fun pollCooperativeFeeds(
+    runtime: CooperativePollRuntime,
+    publicWebFetcher: PublicWebFetcher,
+): CooperativePollOutcome =
     pollCooperativeEntities(
         CooperativePollConfig(
-            dao = dao,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = writeLock,
-            effectiveClock = resolvePollClock(nowInstant, clock),
-            onProgressInit = onProgressInit,
-            onEntityPolled = onEntityPolled,
-            permits = permits,
-            persistMeasuredWeight = persistMeasuredWeight,
-            batchThrottle = batchThrottle,
-            throttleGuard = throttleGuard,
-            loadCandidates = { dao.getAllFeeds() },
+            runtime = runtime,
+            loadCandidates = { runtime.dao.getAllFeeds() },
             entityId = { it.id },
             isDueForPeer = { cache, feed, peers, sliceNow ->
                 cache.shouldPollFeed(peers, feed, sliceNow)
@@ -1694,80 +1700,72 @@ internal suspend fun pollCooperativeFeedsOnDevice(
             isAutoDownloadCandidate = { feed -> feed.isActive && feed.autoDownloadEpisodes },
             pollOne = { feed, effectiveClock ->
                 LocalFeedPoller.pollFeed(
-                    dao = dao,
+                    dao = runtime.dao,
                     publicWebFetcher = publicWebFetcher,
                     feed = feed,
-                    localPeerId = localPeerId,
+                    localPeerId = runtime.localPeerId,
                     clock = effectiveClock,
-                    writeLock = writeLock,
+                    writeLock = runtime.writeLock,
                 )
             },
         )
     )
 
-internal suspend fun pollCooperativeBoardsOnDevice(
-    dao: RocheDao,
+private suspend fun pollCooperativeBoards(
+    runtime: CooperativePollRuntime,
     publicWebFetcher: PublicWebFetcher,
-    localPeerId: String,
-    activePeers: List<PeerNodeDto>,
-    writeLock: DbWriteLock,
     adapterRegistry: BoardAdapterRegistry = BoardAdapterRegistry.default(publicWebFetcher),
-    nowInstant: Instant? = null,
-    clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
-    onProgressInit: (Int) -> Unit = {},
-    onEntityPolled: () -> Unit = {},
-    permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
-    persistMeasuredWeight: Boolean = true,
-    batchThrottle: CooperativePollBatchThrottle? = null,
-    throttleGuard: MultiPageThrottleGuard? = null,
 ): CooperativePollOutcome =
     pollCooperativeEntities(
         CooperativePollConfig(
-            dao = dao,
-            localPeerId = localPeerId,
-            activePeers = activePeers,
-            writeLock = writeLock,
-            effectiveClock = resolvePollClock(nowInstant, clock),
-            onProgressInit = onProgressInit,
-            onEntityPolled = onEntityPolled,
-            permits = permits,
-            persistMeasuredWeight = persistMeasuredWeight,
-            batchThrottle = batchThrottle,
-            throttleGuard = throttleGuard,
-            loadCandidates = { dao.getActiveBoards() },
+            runtime = runtime,
+            loadCandidates = { runtime.dao.getActiveBoards() },
             entityId = { it.id },
             isDueForPeer = { cache, board, peers, sliceNow ->
                 cache.shouldPollBoard(peers, board, sliceNow.epochSecond)
             },
             pollOne = { board, effectiveClock ->
                 LocalBoardPoller.pollBoard(
-                    dao = dao,
+                    dao = runtime.dao,
                     publicWebFetcher = publicWebFetcher,
                     board = board,
-                    localPeerId = localPeerId,
+                    localPeerId = runtime.localPeerId,
                     adapterRegistry = adapterRegistry,
                     clock = effectiveClock,
-                    writeLock = writeLock,
+                    writeLock = runtime.writeLock,
                 )
             },
         )
     )
 
-private fun resolvePollClock(nowInstant: Instant?, clock: () -> Instant): () -> Instant =
-    nowInstant?.let { fixed -> { fixed } } ?: clock
-
-private data class CooperativePollConfig<T>(
+private data class CooperativePollRuntime(
     val dao: RocheDao,
     val localPeerId: String,
     val activePeers: List<PeerNodeDto>,
     val writeLock: DbWriteLock,
-    val effectiveClock: () -> Instant,
-    val onProgressInit: (Int) -> Unit,
-    val onEntityPolled: () -> Unit,
-    val permits: Semaphore,
-    val persistMeasuredWeight: Boolean,
+    val effectiveClock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+    val onProgressInit: (Int) -> Unit = {},
+    val onEntityPolled: () -> Unit = {},
+    val permits: Semaphore = Semaphore(COOPERATIVE_POLL_MAX_CONCURRENCY),
+    val persistMeasuredWeight: Boolean = true,
     val batchThrottle: CooperativePollBatchThrottle? = null,
     val throttleGuard: MultiPageThrottleGuard? = null,
+) {
+    fun withTracker(
+        tracker: SyncProgressTracker?,
+        kind: SyncEntityKind,
+    ): CooperativePollRuntime =
+        copy(
+            onProgressInit = { total -> tracker?.setLocalPollTotal(kind, total) },
+            onEntityPolled = { tracker?.onLocalSourcePolled(kind) },
+        )
+}
+
+private fun resolvePollClock(nowInstant: Instant?, clock: () -> Instant): () -> Instant =
+    nowInstant?.let { fixed -> { fixed } } ?: clock
+
+private data class CooperativePollConfig<T>(
+    val runtime: CooperativePollRuntime,
     val loadCandidates: suspend () -> List<T>,
     val entityId: (T) -> String,
     val isDueForPeer: (PeerPollDecisionCache, T, List<PeerNodeDto>, Instant) -> Boolean,
@@ -1788,36 +1786,42 @@ private class CooperativePollState(
     val samples = ArrayList<FeedPollSample>()
 }
 
+private suspend fun createCooperativePollState(
+    runtime: CooperativePollRuntime
+): CooperativePollState =
+    CooperativePollState(
+        currentPeers = runtime.activePeers,
+        ewmaWeight =
+            loadInitialThroughputWeight(runtime.dao, runtime.localPeerId, runtime.activePeers),
+        decisionCache = PeerPollDecisionCache(runtime.localPeerId, runtime.activePeers),
+    )
+
 private suspend fun <T> pollCooperativeEntities(
     rawConfig: CooperativePollConfig<T>
 ): CooperativePollOutcome {
     val ownedThrottle =
-        rawConfig.throttleGuard
-            ?.takeIf { rawConfig.batchThrottle == null }
+        rawConfig.runtime.throttleGuard
+            ?.takeIf { rawConfig.runtime.batchThrottle == null }
             ?.let(::CooperativePollBatchThrottle)
-    val config = ownedThrottle?.let { rawConfig.copy(batchThrottle = it) } ?: rawConfig
+    val runtime =
+        ownedThrottle?.let { rawConfig.runtime.copy(batchThrottle = it) } ?: rawConfig.runtime
+    val config = if (runtime === rawConfig.runtime) rawConfig else rawConfig.copy(runtime = runtime)
     return try {
-        val state =
-            CooperativePollState(
-                currentPeers = config.activePeers,
-                ewmaWeight =
-                    loadInitialThroughputWeight(config.dao, config.localPeerId, config.activePeers),
-                decisionCache = PeerPollDecisionCache(config.localPeerId, config.activePeers),
-            )
+        val state = createCooperativePollState(runtime)
         val allCandidates = config.loadCandidates()
-        var roundNow = config.effectiveClock()
+        var roundNow = runtime.effectiveClock()
         var roundPeers = state.currentPeers
         var roundCandidates = selectUnattemptedDueCandidates(allCandidates, state, roundNow, config)
         if (roundCandidates.isEmpty()) {
             return CooperativePollOutcome(0, 0, null)
         }
         var reportedTotal = roundCandidates.size
-        config.batchThrottle?.onDueSourcesDiscovered(reportedTotal)
-        config.onProgressInit(reportedTotal)
+        runtime.batchThrottle?.onDueSourcesDiscovered(reportedTotal)
+        runtime.onProgressInit(reportedTotal)
         while (roundCandidates.isNotEmpty()) {
             runCooperativePollPoolRound(
                 candidates = roundCandidates,
-                permits = config.permits,
+                permits = runtime.permits,
                 state = state,
                 roundPeers = roundPeers,
                 roundNow = roundNow,
@@ -1825,7 +1829,7 @@ private suspend fun <T> pollCooperativeEntities(
             )
             val (nextRound, updatedTotal) =
                 state.mutex.withLock {
-                    roundNow = config.effectiveClock()
+                    roundNow = runtime.effectiveClock()
                     roundPeers = state.currentPeers
                     val next =
                         selectUnattemptedDueCandidates(allCandidates, state, roundNow, config)
@@ -1834,25 +1838,25 @@ private suspend fun <T> pollCooperativeEntities(
                 }
             roundCandidates = nextRound
             if (roundCandidates.isNotEmpty() && updatedTotal != reportedTotal) {
-                reportedTotal = updateCooperativePollTotal(config, reportedTotal, updatedTotal)
+                reportedTotal = updateCooperativePollTotal(runtime, reportedTotal, updatedTotal)
             }
         }
         if (state.attemptedIds.size != reportedTotal) {
-            config.onProgressInit(state.attemptedIds.size)
+            runtime.onProgressInit(state.attemptedIds.size)
         }
-        finalizeCooperativePollOutcome(config, state)
+        finalizeCooperativePollOutcome(runtime, state)
     } finally {
         ownedThrottle?.close()
     }
 }
 
-private suspend fun <T> finalizeCooperativePollOutcome(
-    config: CooperativePollConfig<T>,
+private suspend fun finalizeCooperativePollOutcome(
+    runtime: CooperativePollRuntime,
     state: CooperativePollState,
 ): CooperativePollOutcome {
     val finalWeight = state.measuredWeight
-    if (config.persistMeasuredWeight && finalWeight != null) {
-        persistMeasuredThroughputWeight(config.dao, config.writeLock, finalWeight)
+    if (runtime.persistMeasuredWeight && finalWeight != null) {
+        persistMeasuredThroughputWeight(runtime.dao, runtime.writeLock, finalWeight)
     }
     return CooperativePollOutcome(
         polledFeedsCount = state.polledCount,
@@ -1863,16 +1867,16 @@ private suspend fun <T> finalizeCooperativePollOutcome(
     )
 }
 
-private fun <T> updateCooperativePollTotal(
-    config: CooperativePollConfig<T>,
+private fun updateCooperativePollTotal(
+    runtime: CooperativePollRuntime,
     previousTotal: Int,
     updatedTotal: Int,
 ): Int {
     val delta = (updatedTotal - previousTotal).coerceAtLeast(0)
     if (delta > 0) {
-        config.batchThrottle?.onDueSourcesDiscovered(delta)
+        runtime.batchThrottle?.onDueSourcesDiscovered(delta)
     }
-    config.onProgressInit(updatedTotal)
+    runtime.onProgressInit(updatedTotal)
     return updatedTotal
 }
 
@@ -1945,7 +1949,8 @@ private suspend fun <T> claimCooperativeCandidate(
 ): Boolean =
     state.mutex.withLock {
         val id = config.entityId(candidate)
-        val now = if (state.currentPeers === roundPeers) roundNow else config.effectiveClock()
+        val now =
+            if (state.currentPeers === roundPeers) roundNow else config.runtime.effectiveClock()
         val stillDue =
             id !in state.attemptedIds &&
                 config.isDueForPeer(state.decisionCache, candidate, state.currentPeers, now)
@@ -1957,8 +1962,9 @@ private suspend fun <T> pollSingleCooperativeEntity(
     state: CooperativePollState,
     config: CooperativePollConfig<T>,
 ) {
+    val runtime = config.runtime
     val startedNanos = System.nanoTime()
-    val outcome = config.pollOne(candidate, config.effectiveClock)
+    val outcome = config.pollOne(candidate, runtime.effectiveClock)
     val elapsedSeconds = (System.nanoTime() - startedNanos).toDouble() / NANOS_PER_SECOND
     val sample =
         outcome.getOrNull()?.let { itemsProcessed ->
@@ -1975,10 +1981,10 @@ private suspend fun <T> pollSingleCooperativeEntity(
             state.ewmaWeight = foldThroughputSamplesIntoEwma(state.ewmaWeight, listOf(sample))
             state.measuredWeight = state.ewmaWeight
             state.currentPeers =
-                updateLocalPeerWeight(state.currentPeers, config.localPeerId, state.ewmaWeight)
+                updateLocalPeerWeight(state.currentPeers, runtime.localPeerId, state.ewmaWeight)
         }
     }
-    config.onEntityPolled()
+    runtime.onEntityPolled()
 }
 
 private fun updateLocalPeerWeight(

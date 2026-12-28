@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { Board, BoardItemView, BoardPromoteViewResponse } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
@@ -349,7 +349,7 @@
       router.navigate(`/boards/${encodeURIComponent(created.id)}`);
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to add board.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to add board.'), { isError: true });
       return false;
     } finally {
       addBusy = false;
@@ -363,7 +363,7 @@
       refresh.startPolling();
       toast.show(`Refreshing '${displayBoardTitle(selectedBoard)}'…`);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to refresh board.', {
+      toast.show(apiErrorMessage(err, 'Unable to refresh board.'), {
         isError: true,
       });
     }
@@ -459,7 +459,7 @@
           revert.delete(extId);
           hiddenIds = revert;
         }
-        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss story.', {
+        toast.show(apiErrorMessage(err, 'Unable to dismiss story.'), {
           isError: true,
         });
         return;
@@ -516,7 +516,7 @@
         toast.show('Restored to board');
       } catch (err) {
         if (boardsFetch.destroyed) return;
-        toast.show(err instanceof ApiError ? err.message : 'Unable to restore story.', {
+        toast.show(apiErrorMessage(err, 'Unable to restore story.'), {
           isError: true,
         });
       }

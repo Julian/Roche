@@ -299,7 +299,7 @@ internal fun openPdfRendererSession(
 }
     .getOrNull()
 
-private fun isValidPdfFile(file: File): Boolean {
+internal fun isValidPdfFile(file: File): Boolean {
     if (!file.isFile || file.length() < PDF_MAGIC_BYTES.size) return false
     return runCatching {
             file.inputStream().use { stream ->

@@ -484,12 +484,15 @@ pub(super) fn scan_bounded_json_object(source: &str, max_bytes: usize) -> (Optio
     (None, source.floor_char_boundary(limit))
 }
 
-/// Searches `haystack` for up to [`MAX_JSON_SCAN_ATTEMPTS`] occurrences of `"key": "<json-str>"`
-/// and returns the first decoded value accepted by `map`.
-pub(super) fn extract_json_string_for_key_matching<T>(
+/// Searches `haystack` for up to [`MAX_JSON_SCAN_ATTEMPTS`] occurrences of `"key": <val>` and
+/// invokes `parse_val(val_start)` on the slice starting at `<val>`.
+///
+/// `parse_val` returns `(Some(found), _)` to stop and return `found`, or `(None, consumed)` to
+/// advance past `val_offset + consumed` when `consumed > 0` (otherwise past `after_key`).
+fn scan_json_key_values<T>(
     haystack: &str,
     key: &str,
-    mut map: impl FnMut(String) -> Option<T>,
+    mut parse_val: impl FnMut(&str) -> (Option<T>, usize),
 ) -> Option<T> {
     let needle = format!("\"{key}\"");
     let mut cursor = 0usize;
@@ -503,16 +506,12 @@ pub(super) fn extract_json_string_for_key_matching<T>(
         let rest = haystack[after_key..].trim_start();
         if let Some(after_colon) = rest.strip_prefix(':') {
             let val_start = after_colon.trim_start();
-            if val_start.starts_with('"') {
-                let val_offset = haystack.len() - val_start.len();
-                let (maybe_lit, consumed) =
-                    scan_bounded_json_string(val_start, MAX_JSON_STRING_WINDOW_BYTES);
-                if let Some(lit) = maybe_lit
-                    && let Ok(decoded) = serde_json::from_str::<String>(lit)
-                    && let Some(mapped) = map(decoded)
-                {
-                    return Some(mapped);
-                }
+            let val_offset = haystack.len() - val_start.len();
+            let (found, consumed) = parse_val(val_start);
+            if found.is_some() {
+                return found;
+            }
+            if consumed > 0 {
                 cursor = (val_offset + consumed).max(after_key);
                 continue;
             }
@@ -522,40 +521,44 @@ pub(super) fn extract_json_string_for_key_matching<T>(
     None
 }
 
+/// Searches `haystack` for up to [`MAX_JSON_SCAN_ATTEMPTS`] occurrences of `"key": "<json-str>"`
+/// and returns the first decoded value accepted by `map`.
+pub(super) fn extract_json_string_for_key_matching<T>(
+    haystack: &str,
+    key: &str,
+    mut map: impl FnMut(String) -> Option<T>,
+) -> Option<T> {
+    scan_json_key_values(haystack, key, |val_start| {
+        if !val_start.starts_with('"') {
+            return (None, 0);
+        }
+        let (maybe_lit, consumed) =
+            scan_bounded_json_string(val_start, MAX_JSON_STRING_WINDOW_BYTES);
+        let found =
+            maybe_lit.and_then(|lit| serde_json::from_str::<String>(lit).ok()).and_then(&mut map);
+        (found, consumed)
+    })
+}
+
 fn find_json_object_for_key_matching<T>(
     haystack: &str,
     object_key: &str,
     mut map: impl FnMut(Map<String, Value>) -> Option<T>,
 ) -> Option<T> {
-    let needle = format!("\"{object_key}\"");
-    let mut cursor = 0usize;
-    let mut attempts = 0usize;
-    while attempts < MAX_JSON_SCAN_ATTEMPTS
-        && cursor < haystack.len()
-        && let Some(rel) = haystack[cursor..].find(&needle)
-    {
-        attempts += 1;
-        let after_key = cursor + rel + needle.len();
-        let rest = haystack[after_key..].trim_start();
-        if let Some(after_colon) = rest.strip_prefix(':') {
-            let val_start = after_colon.trim_start();
-            if val_start.starts_with('{') {
-                let val_offset = haystack.len() - val_start.len();
-                let (maybe_obj, consumed) =
-                    scan_bounded_json_object(val_start, MAX_JSON_OBJECT_WINDOW_BYTES);
-                if let Some(obj_slice) = maybe_obj
-                    && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(obj_slice)
-                    && let Some(mapped) = map(obj)
-                {
-                    return Some(mapped);
-                }
-                cursor = (val_offset + consumed).max(after_key);
-                continue;
-            }
+    scan_json_key_values(haystack, object_key, |val_start| {
+        if !val_start.starts_with('{') {
+            return (None, 0);
         }
-        cursor = after_key;
-    }
-    None
+        let (maybe_obj, consumed) =
+            scan_bounded_json_object(val_start, MAX_JSON_OBJECT_WINDOW_BYTES);
+        let found = maybe_obj.and_then(|obj_slice| {
+            match serde_json::from_str::<Value>(obj_slice).ok()? {
+                Value::Object(obj) => map(obj),
+                _ => None,
+            }
+        });
+        (found, consumed)
+    })
 }
 
 fn extract_first_json_object_for_key(
@@ -584,41 +587,18 @@ fn json_u64_field(obj: &Map<String, Value>, key: &str) -> Option<u64> {
 }
 
 fn extract_json_u64_for_key(haystack: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let mut cursor = 0usize;
-    let mut attempts = 0usize;
-    while attempts < MAX_JSON_SCAN_ATTEMPTS
-        && cursor < haystack.len()
-        && let Some(rel) = haystack[cursor..].find(&needle)
-    {
-        attempts += 1;
-        let after_key = cursor + rel + needle.len();
-        let rest = haystack[after_key..].trim_start();
-        if let Some(after_colon) = rest.strip_prefix(':') {
-            let val = after_colon.trim_start();
-            if val.starts_with('"') {
-                let val_offset = haystack.len() - val.len();
-                let (maybe_lit, consumed) =
-                    scan_bounded_json_string(val, MAX_JSON_STRING_WINDOW_BYTES);
-                if let Some(lit) = maybe_lit
-                    && let Ok(decoded) = serde_json::from_str::<String>(lit)
-                    && let Ok(parsed) = decoded.trim().parse::<u64>()
-                {
-                    return Some(parsed);
-                }
-                cursor = (val_offset + consumed).max(after_key);
-                continue;
-            }
-            let digits_end = val.bytes().take_while(u8::is_ascii_digit).count();
-            if digits_end > 0
-                && let Ok(parsed) = val[..digits_end].parse::<u64>()
-            {
-                return Some(parsed);
-            }
+    scan_json_key_values(haystack, key, |val| {
+        if val.starts_with('"') {
+            let (maybe_lit, consumed) = scan_bounded_json_string(val, MAX_JSON_STRING_WINDOW_BYTES);
+            let found = maybe_lit
+                .and_then(|lit| serde_json::from_str::<String>(lit).ok())
+                .and_then(|decoded| decoded.trim().parse::<u64>().ok());
+            return (found, consumed);
         }
-        cursor = after_key;
-    }
-    None
+        let digits_end = val.bytes().take_while(u8::is_ascii_digit).count();
+        let found = (digits_end > 0).then(|| val[..digits_end].parse::<u64>().ok()).flatten();
+        (found, 0)
+    })
 }
 
 fn extract_json_channel_id_field(haystack: &str, key: &str) -> Option<String> {

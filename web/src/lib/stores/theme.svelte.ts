@@ -2,25 +2,22 @@ const THEME_STORAGE_KEY = 'roche_theme_v1';
 
 export type ThemeMode = 'light' | 'dark';
 
-function detectInitialTheme(): ThemeMode {
-  if (typeof document === 'undefined') return 'light';
-  const htmlAttr = document.documentElement.getAttribute('data-theme');
-  if (htmlAttr === 'dark' || htmlAttr === 'light') return htmlAttr;
+function parseThemeMode(raw: string | null): ThemeMode | null {
+  return raw === 'dark' || raw === 'light' ? raw : null;
+}
+
+function readStoredTheme(): ThemeMode | null {
   try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'dark' || saved === 'light') return saved;
+    return parseThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    // Ignore storage failures
+    return null;
   }
-  if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
 }
 
 function writeThemeCookie(mode: ThemeMode): void {
   if (typeof document === 'undefined') return;
-  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  const secure =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:' ? '; Secure' : '';
   document.cookie = `roche_theme=${mode}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
 }
 
@@ -28,29 +25,35 @@ class ThemeStore {
   mode = $state<ThemeMode>('light');
 
   init(): void {
-    const initial = detectInitialTheme();
-    this.mode = initial;
-    if (typeof document !== 'undefined') {
-      const explicitAttr = document.documentElement.getAttribute('data-theme');
-      let stored: string | null = null;
-      try {
-        stored = localStorage.getItem(THEME_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
-      if (stored === 'dark' || stored === 'light') {
-        document.documentElement.setAttribute('data-theme', stored);
-        this.mode = stored;
-        if (explicitAttr !== stored) {
-          writeThemeCookie(stored);
-        }
-      } else if (explicitAttr === 'dark' || explicitAttr === 'light') {
-        this.mode = explicitAttr;
-      }
+    if (typeof document === 'undefined') {
+      this.mode = 'light';
+      return;
     }
+
+    const explicitAttr = parseThemeMode(document.documentElement.getAttribute('data-theme'));
+    const stored = readStoredTheme();
+
+    if (stored) {
+      document.documentElement.setAttribute('data-theme', stored);
+      this.mode = stored;
+      if (explicitAttr !== stored) {
+        writeThemeCookie(stored);
+      }
+      return;
+    }
+
+    if (explicitAttr) {
+      this.mode = explicitAttr;
+      return;
+    }
+
+    this.mode =
+      typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
   }
 
-  set(next: ThemeMode): void {
+  #set(next: ThemeMode): void {
     this.mode = next;
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', next);
@@ -64,7 +67,7 @@ class ThemeStore {
   }
 
   toggle(): void {
-    this.set(this.mode === 'dark' ? 'light' : 'dark');
+    this.#set(this.mode === 'dark' ? 'light' : 'dark');
   }
 }
 

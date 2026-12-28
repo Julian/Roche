@@ -915,6 +915,22 @@ pub enum CollectionRole {
     Feed,
 }
 
+impl CollectionRole {
+    /// Parses a manual collection role wire string (`"list"` or `"want"`), ignoring leading/trailing
+    /// whitespace and ASCII case.
+    #[must_use]
+    pub fn parse_manual(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("list") {
+            Some(Self::List)
+        } else if trimmed.eq_ignore_ascii_case("want") {
+            Some(Self::Want)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1095,6 +1111,26 @@ pub struct DynamicCollectionRule {
     pub release_year: Option<i32>,
 }
 
+impl DynamicCollectionRule {
+    /// Returns the deduplicated list of target [`EntryKind`]s specified by `self.kind` and
+    /// `self.kinds`, preserving insertion order (`kind` first, followed by unique entries from
+    /// `kinds`).
+    #[must_use]
+    pub fn resolved_kinds(&self) -> Vec<EntryKind> {
+        let mut target_kinds =
+            Vec::with_capacity(self.kinds.len() + usize::from(self.kind.is_some()));
+        if let Some(k) = self.kind {
+            target_kinds.push(k);
+        }
+        for &k in &self.kinds {
+            if !target_kinds.contains(&k) {
+                target_kinds.push(k);
+            }
+        }
+        target_kinds
+    }
+}
+
 #[must_use]
 pub fn parse_dynamic_collection_rule(rule_json: Option<&str>) -> Option<DynamicCollectionRule> {
     let trimmed = rule_json.map(str::trim).filter(|s| !s.is_empty())?;
@@ -1111,15 +1147,7 @@ pub fn matches_dynamic_collection_rule(
     release_year: Option<i32>,
     statuses: &[ConsumptionStatus],
 ) -> bool {
-    let mut target_kinds: Vec<EntryKind> = Vec::new();
-    if let Some(k) = rule.kind {
-        target_kinds.push(k);
-    }
-    for &k in &rule.kinds {
-        if !target_kinds.contains(&k) {
-            target_kinds.push(k);
-        }
-    }
+    let target_kinds = rule.resolved_kinds();
     if !target_kinds.is_empty() && !target_kinds.contains(&kind) {
         return false;
     }
@@ -1601,5 +1629,26 @@ mod tests {
         assert_eq!(sanitized.include_filter.chars().count(), PODCAST_FILTER_MAX_CHARS);
         assert_eq!(sanitized.exclude_filter, "bonus");
         assert_eq!(sanitized.min_duration_secs, None);
+    }
+
+    #[test]
+    fn test_collection_role_parse_manual_and_resolved_kinds() {
+        assert_eq!(CollectionRole::parse_manual("list"), Some(CollectionRole::List));
+        assert_eq!(CollectionRole::parse_manual(" WANT "), Some(CollectionRole::Want));
+        assert_eq!(CollectionRole::parse_manual("system"), None);
+        assert_eq!(CollectionRole::parse_manual("tag"), None);
+        assert_eq!(CollectionRole::parse_manual("feed"), None);
+        assert_eq!(CollectionRole::parse_manual(""), None);
+
+        let rule = DynamicCollectionRule {
+            kind: Some(EntryKind::Album),
+            kinds: vec![EntryKind::Book, EntryKind::Album, EntryKind::Movie, EntryKind::Book],
+            ..Default::default()
+        };
+        assert_eq!(
+            rule.resolved_kinds(),
+            vec![EntryKind::Album, EntryKind::Book, EntryKind::Movie]
+        );
+        assert_eq!(DynamicCollectionRule::default().resolved_kinds(), Vec::<EntryKind>::new());
     }
 }

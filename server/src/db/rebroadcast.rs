@@ -21,15 +21,15 @@ use super::{
     audio_queue::{remove_entry_from_audio_queue_in_tx, replace_audio_queue_entry_in_tx},
     content_codec::{CONTENT_HTML_VALUE_SQL, DecodedContentHtml},
     entries_core::{
-        ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DEFAULT_CONTENT_TYPE_SQL,
-        ENTRY_DURATION_SUBQUERY_SQL_I, ENTRY_PRIMARY_FEED_JOIN_SQL_I, IS_GROUP_CONSUMED_SQL_I,
-        IS_LIVE_ITEM_SQL, IS_SIMULCAST_GROUP_CONSUMED_SQL_I, IS_SIMULCAST_GROUP_DISMISSED_SQL_I,
+        ENTRY_AUDIO_URL_SUBQUERY_SQL_I, ENTRY_DURATION_SUBQUERY_SQL_I,
+        ENTRY_PRIMARY_FEED_JOIN_SQL_I, IS_GROUP_CONSUMED_SQL_I, IS_LIVE_ITEM_SQL,
+        IS_SIMULCAST_GROUP_CONSUMED_SQL_I, IS_SIMULCAST_GROUP_DISMISSED_SQL_I,
         LINKED_SIBLING_COUNT_SQL_I,
     },
     escape_like_literal,
     items::MAX_SEARCH_QUERY_CHARS,
     query_util::{fetch_chunked_by_ids, fetch_chunked_scalar_with_builder, push_bound_id_list},
-    simulcast::LinkCandidateRow,
+    simulcast::{LinkCandidateRow, push_link_candidate_select},
 };
 use crate::util::clock::now_utc;
 
@@ -534,7 +534,6 @@ impl<'a> RebroadcastRepo<'a> {
     /// - When `newly_polled_ids` is provided (post-poll incremental hook), removes newly polled
     ///   rebroadcasts of already-consumed/dismissed episodes from Audio `Up Next` (so pure reruns
     ///   are auto-dismissed and updated rebroadcasts surface in Inbox only).
-    #[allow(clippy::too_many_lines)]
     pub async fn apply_feed_scan_results(
         &self,
         edges: &[AutoRebroadcastEdgeInput],
@@ -547,8 +546,102 @@ impl<'a> RebroadcastRepo<'a> {
 
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let mut outcome = ApplyRebroadcastScanOutcome::default();
 
+        let (existing_by_pair, meta_by_id) =
+            Self::load_scan_graph_in_tx(tx.conn(), edges, cues).await?;
+        let rejected_undirected = build_user_rejected_undirected_pairs(&existing_by_pair);
+        let mut direct_auto_by_pair =
+            filter_incoming_auto_edges(edges, &meta_by_id, &rejected_undirected);
+        let components = build_auto_scan_components(
+            &existing_by_pair,
+            &meta_by_id,
+            &rejected_undirected,
+            &mut direct_auto_by_pair,
+        );
+
+        let mut state = AutoChainWriteState {
+            existing_by_pair,
+            rejected_undirected,
+            direct_auto_by_pair,
+            now,
+            outcome: ApplyRebroadcastScanOutcome::default(),
+            newly_linked_rebroadcast_pairs: Vec::new(),
+        };
+        let mut linked_entry_ids: HashSet<String> = HashSet::new();
+        let mut touched_chains: Vec<(Vec<String>, Vec<bool>)> = Vec::new();
+
+        for mut members in components {
+            if members.len() < 2 {
+                continue;
+            }
+            members.sort_by(|a, b| {
+                let ta = meta_by_id[a].effective_ts();
+                let tb = meta_by_id[b].effective_ts();
+                ta.cmp(&tb).then_with(|| a.as_bytes().cmp(b.as_bytes()))
+            });
+            // Cap transitive expansion for oversized chains by keeping the newest window.
+            if members.len() > MAX_REBROADCAST_CHAIN_SIZE {
+                let drop_n = members.len() - MAX_REBROADCAST_CHAIN_SIZE;
+                members.drain(..drop_n);
+            }
+            // Only process components that touch at least one incoming auto edge.
+            let has_incoming = members.iter().enumerate().any(|(i, a)| {
+                members[i + 1..]
+                    .iter()
+                    .any(|b| state.direct_auto_by_pair.contains_key(&(a.clone(), b.clone())))
+            });
+            for m in &members {
+                linked_entry_ids.insert(m.clone());
+            }
+            if !has_incoming {
+                continue;
+            }
+
+            let step_updates = compute_auto_chain_step_updates(
+                &members,
+                &state.existing_by_pair,
+                &state.direct_auto_by_pair,
+            );
+            if Self::materialize_auto_chain_in_tx(&mut tx, &members, &step_updates, &mut state)
+                .await?
+            {
+                touched_chains.push((members, step_updates));
+            }
+        }
+
+        Self::persist_auto_scan_cues_in_tx(
+            &mut tx,
+            cues,
+            &linked_entry_ids,
+            &meta_by_id,
+            now,
+            &mut state.outcome,
+        )
+        .await?;
+
+        reconcile_scan_up_next_in_tx(
+            &mut tx,
+            &touched_chains,
+            &state.newly_linked_rebroadcast_pairs,
+            &meta_by_id,
+            newly_polled_ids,
+            now,
+            &mut state.outcome,
+        )
+        .await?;
+
+        tx.commit().await?;
+        Ok(state.outcome)
+    }
+
+    async fn load_scan_graph_in_tx(
+        conn: &mut SqliteConnection,
+        edges: &[AutoRebroadcastEdgeInput],
+        cues: &[AutoRebroadcastCueInput],
+    ) -> std::result::Result<
+        (HashMap<(String, String), RebroadcastLink>, HashMap<String, EntryChronoMeta>),
+        sqlx::Error,
+    > {
         // Collect all referenced entry IDs and expand one hop via existing links so transitive
         // closure seamlessly connects new editions to existing persisted chains.
         let mut seed_ids: HashSet<String> = HashSet::new();
@@ -567,7 +660,7 @@ impl<'a> RebroadcastRepo<'a> {
             }
         }
         let seed_vec: Vec<String> = seed_ids.iter().cloned().collect();
-        let mut existing_rows = Self::load_incident_links_in_tx(tx.conn(), &seed_vec).await?;
+        let mut existing_rows = Self::load_incident_links_in_tx(conn, &seed_vec).await?;
         let mut expanded_ids = seed_ids;
         for row in &existing_rows {
             expanded_ids.insert(row.original_entry_id.clone());
@@ -575,457 +668,221 @@ impl<'a> RebroadcastRepo<'a> {
         }
         let all_id_vec: Vec<String> = expanded_ids.iter().cloned().collect();
         if all_id_vec.len() > seed_vec.len() {
-            existing_rows = Self::load_incident_links_in_tx(tx.conn(), &all_id_vec).await?;
+            existing_rows = Self::load_incident_links_in_tx(conn, &all_id_vec).await?;
         }
-        let meta_by_id = Self::load_entry_chrono_meta_in_tx(tx.conn(), &all_id_vec).await?;
-
-        let mut existing_by_pair: HashMap<(String, String), RebroadcastLink> = existing_rows
+        let meta_by_id = Self::load_entry_chrono_meta_in_tx(conn, &all_id_vec).await?;
+        let existing_by_pair: HashMap<(String, String), RebroadcastLink> = existing_rows
             .into_iter()
             .map(|r| ((r.original_entry_id.clone(), r.rebroadcast_entry_id.clone()), r))
             .collect();
+        Ok((existing_by_pair, meta_by_id))
+    }
 
-        // Undirected pairs explicitly rejected by the user (ignoring resolved 2-cycles where one
-        // direction is `Linked` and only the opposite direction is `Rejected`).
-        let rejected_undirected: HashSet<(String, String)> =
-            build_user_rejected_undirected_pairs(&existing_by_pair);
+    async fn reject_stale_reverse_auto_link_in_tx(
+        tx: &mut WriteTx<'_>,
+        rev_pair: (String, String),
+        state: &mut AutoChainWriteState<'_>,
+    ) -> DbResult<()> {
+        let Some(rev_ex) = state.existing_by_pair.get(&rev_pair).cloned() else {
+            return Ok(());
+        };
+        if rev_ex.status != LinkStatus::Linked {
+            return Ok(());
+        }
+        let rev_hlc = tx.next_hlc().await?;
+        let rev_snap = RebroadcastLinkMergeSnapshot {
+            status: LinkStatus::Rejected,
+            origin: RebroadcastLinkOrigin::AutoMatch,
+            confidence: rev_ex.confidence,
+            match_tier: rev_ex.match_tier,
+            reasons_json: rev_ex.reasons_json.clone(),
+            has_updates: rev_ex.has_updates,
+            update_reasons_json: rev_ex.update_reasons_json.clone(),
+            updated_at: state.now,
+            hlc: rev_hlc.clone(),
+        };
+        Self::write_link_row_in_tx(tx.conn(), (&rev_pair.0, &rev_pair.1), None, &rev_snap).await?;
+        state.existing_by_pair.insert(
+            rev_pair,
+            RebroadcastLink {
+                status: LinkStatus::Rejected,
+                updated_at: state.now,
+                hlc: rev_hlc,
+                ..rev_ex
+            },
+        );
+        Ok(())
+    }
 
-        // Filter incoming edges against live entries and rejected/manual overrides.
-        let mut direct_auto_by_pair: BTreeMap<(String, String), &AutoRebroadcastEdgeInput> =
-            BTreeMap::new();
-        for edge in edges {
-            let Some((orig, reb)) = canonical_directed_rebroadcast_pair(
-                &edge.original_entry_id,
-                &edge.rebroadcast_entry_id,
-            ) else {
-                continue;
-            };
-            let (Some(m_orig), Some(m_reb)) = (meta_by_id.get(&orig), meta_by_id.get(&reb)) else {
-                continue;
-            };
-            if !m_orig.is_live_item
-                || !m_reb.is_live_item
-                || !m_orig.kind.is_reader_openable()
-                || !m_reb.kind.is_reader_openable()
+    async fn materialize_auto_chain_in_tx(
+        tx: &mut WriteTx<'_>,
+        members: &[String],
+        step_updates: &[bool],
+        state: &mut AutoChainWriteState<'_>,
+    ) -> DbResult<bool> {
+        let m_len = members.len();
+        let mut chain_changed = false;
+        for lo in 0..m_len {
+            for hi in (lo + 1)..m_len {
+                let pair = (members[lo].clone(), members[hi].clone());
+                let rev_pair = (pair.1.clone(), pair.0.clone());
+                // Never override rejected or manual rows (checking BOTH directions
+                // independently so an active `AutoMatch` forward row doesn't mask a
+                // `Manual` reverse row).
+                let forward_protected = state.existing_by_pair.get(&pair).is_some_and(|ex| {
+                    ex.status == LinkStatus::Rejected || ex.origin == RebroadcastLinkOrigin::Manual
+                });
+                let reverse_protected = state.existing_by_pair.get(&rev_pair).is_some_and(|ex| {
+                    (ex.status == LinkStatus::Linked && ex.origin == RebroadcastLinkOrigin::Manual)
+                        || (ex.status == LinkStatus::Rejected
+                            && state.rejected_undirected.contains(&pair))
+                });
+                if forward_protected || reverse_protected {
+                    continue;
+                }
+                // Reject any stale reverse-direction active edge to prevent 2-cycles.
+                Self::reject_stale_reverse_auto_link_in_tx(tx, rev_pair, state).await?;
+
+                let direct = state.direct_auto_by_pair.get(&pair).copied();
+                let cumulative_updates = step_updates[lo + 1..=hi].iter().any(|&u| u);
+                let (confidence, match_tier, reasons_json, update_reasons_json) =
+                    resolve_auto_pair_metadata(direct, state.existing_by_pair.get(&pair));
+
+                if let Some(ex) = state.existing_by_pair.get(&pair)
+                    && ex.status == LinkStatus::Linked
+                    && ex.has_updates == cumulative_updates
+                    && ex.reasons_json == reasons_json
+                    && ex.update_reasons_json == update_reasons_json
+                    && ex.match_tier == match_tier
+                {
+                    continue;
+                }
+
+                let next_hlc = tx.next_hlc().await?;
+                let snap = RebroadcastLinkMergeSnapshot {
+                    status: LinkStatus::Linked,
+                    origin: RebroadcastLinkOrigin::AutoMatch,
+                    confidence,
+                    match_tier,
+                    reasons_json,
+                    has_updates: cumulative_updates,
+                    update_reasons_json,
+                    updated_at: state.now,
+                    hlc: next_hlc.clone(),
+                };
+                let is_insert = !state.existing_by_pair.contains_key(&pair);
+                Self::write_link_row_in_tx(
+                    tx.conn(),
+                    (&pair.0, &pair.1),
+                    is_insert.then_some(state.now),
+                    &snap,
+                )
+                .await?;
+                if is_insert {
+                    state.outcome.links_created += 1;
+                    state.newly_linked_rebroadcast_pairs.push(pair.clone());
+                } else {
+                    state.outcome.links_updated += 1;
+                }
+                chain_changed = true;
+                state.existing_by_pair.insert(
+                    pair.clone(),
+                    RebroadcastLink {
+                        original_entry_id: pair.0,
+                        rebroadcast_entry_id: pair.1,
+                        status: snap.status,
+                        origin: snap.origin,
+                        confidence: snap.confidence,
+                        match_tier: snap.match_tier,
+                        reasons_json: snap.reasons_json,
+                        has_updates: snap.has_updates,
+                        update_reasons_json: snap.update_reasons_json,
+                        created_at: state.now,
+                        updated_at: state.now,
+                        hlc: next_hlc,
+                    },
+                );
+            }
+        }
+        Ok(chain_changed)
+    }
+
+    async fn persist_auto_scan_cues_in_tx(
+        tx: &mut WriteTx<'_>,
+        cues: &[AutoRebroadcastCueInput],
+        linked_entry_ids: &HashSet<String>,
+        meta_by_id: &HashMap<String, EntryChronoMeta>,
+        now: UtcDateTime,
+        outcome: &mut ApplyRebroadcastScanOutcome,
+    ) -> DbResult<()> {
+        if cues.is_empty() {
+            return Ok(());
+        }
+        let cue_ids: Vec<String> = cues
+            .iter()
+            .map(|c| c.entry_id.trim().to_owned())
+            .filter(|id| !id.is_empty() && !linked_entry_ids.contains(id))
+            .collect();
+        let existing_cues: HashMap<String, RebroadcastCue> = if cue_ids.is_empty() {
+            HashMap::new()
+        } else {
+            fetch_chunked_by_ids::<RebroadcastCue, _>(
+                tx.conn(),
+                &cue_ids,
+                "SELECT entry_id, status, cues_json, has_updates, update_reasons_json,
+                        original_air_hint, created_at, updated_at, hlc
+                 FROM rebroadcast_cues
+                 WHERE entry_id IN (",
+                ")",
+            )
+            .await?
+            .into_iter()
+            .map(|c| (c.entry_id.clone(), c))
+            .collect()
+        };
+
+        for cue in cues {
+            let eid = cue.entry_id.trim();
+            if eid.is_empty()
+                || linked_entry_ids.contains(eid)
+                || !meta_by_id.get(eid).is_some_and(|m| m.kind.is_reader_openable())
             {
                 continue;
             }
-            let Some((ord_orig, ord_reb)) = order_directed_rebroadcast_pair(
-                &orig,
-                m_orig.effective_ts(),
-                &reb,
-                m_reb.effective_ts(),
-            ) else {
+            let ex = existing_cues.get(eid);
+            if ex.is_some_and(|row| row.status == RebroadcastCueStatus::Rejected) {
                 continue;
+            }
+            let cues_json = serde_json::to_string(&cue.cues)
+                .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
+            let update_reasons_json = serde_json::to_string(&cue.update_reasons)
+                .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
+            let air_hint = sanitize_original_air_hint(cue.original_air_hint.as_deref());
+            if let Some(prev) = ex
+                && prev.status == RebroadcastCueStatus::Detected
+                && prev.cues_json == cues_json
+                && prev.has_updates == cue.has_updates
+                && prev.update_reasons_json == update_reasons_json
+                && prev.original_air_hint == air_hint
+            {
+                continue;
+            }
+            let next_hlc = tx.next_hlc().await?;
+            let snap = RebroadcastCueMergeSnapshot {
+                status: RebroadcastCueStatus::Detected,
+                cues_json,
+                has_updates: cue.has_updates,
+                update_reasons_json,
+                original_air_hint: air_hint,
+                updated_at: now,
+                hlc: next_hlc,
             };
-            if rejected_undirected.contains(&(ord_orig.clone(), ord_reb.clone())) {
-                continue;
-            }
-            direct_auto_by_pair.insert((ord_orig, ord_reb), edge);
-        }
-
-        // Union-find over active existing edges + accepted incoming auto edges, refusing to merge
-        // components across any user-rejected pair so partial cliques cannot form.
-        let mut node_list: Vec<String> = meta_by_id.keys().cloned().collect();
-        node_list.sort();
-        let node_idx: HashMap<&str, usize> =
-            node_list.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-        let mut parent: Vec<usize> = (0..node_list.len()).collect();
-        let mut comp_members: Vec<Vec<usize>> = (0..node_list.len()).map(|i| vec![i]).collect();
-
-        for ((a, b), row) in &existing_by_pair {
-            if row.status == LinkStatus::Linked {
-                union_rebroadcast_nodes(a, b, &node_idx, &mut parent, &mut comp_members);
+            Self::write_cue_row_in_tx(tx.conn(), eid, ex.is_none().then_some(now), &snap).await?;
+            if ex.is_none() {
+                outcome.cues_created += 1;
             }
         }
-        let mut sorted_auto_pairs: Vec<(String, String)> =
-            direct_auto_by_pair.keys().cloned().collect();
-        sorted_auto_pairs.sort_by(|(a1, b1), (a2, b2)| {
-            let c1 =
-                direct_auto_by_pair.get(&(a1.clone(), b1.clone())).map_or(0.0, |e| e.confidence);
-            let c2 =
-                direct_auto_by_pair.get(&(a2.clone(), b2.clone())).map_or(0.0, |e| e.confidence);
-            c2.total_cmp(&c1)
-                .then_with(|| meta_by_id[a1].effective_ts().cmp(&meta_by_id[a2].effective_ts()))
-                .then_with(|| meta_by_id[b1].effective_ts().cmp(&meta_by_id[b2].effective_ts()))
-                .then_with(|| a1.as_bytes().cmp(a2.as_bytes()))
-                .then_with(|| b1.as_bytes().cmp(b2.as_bytes()))
-        });
-        let mut rejected_bridge_pairs: Vec<(String, String)> = Vec::new();
-        for (a, b) in &sorted_auto_pairs {
-            if can_union_without_rejected_cross_pair(
-                a,
-                b,
-                &node_idx,
-                &mut parent,
-                &comp_members,
-                &node_list,
-                &rejected_undirected,
-            ) {
-                union_rebroadcast_nodes(a, b, &node_idx, &mut parent, &mut comp_members);
-            } else {
-                rejected_bridge_pairs.push((a.clone(), b.clone()));
-            }
-        }
-        for pair in rejected_bridge_pairs {
-            direct_auto_by_pair.remove(&pair);
-        }
-
-        let mut components: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (i, id) in node_list.iter().enumerate() {
-            let r = find_uf_root(&mut parent, i);
-            components.entry(r).or_default().push(id.clone());
-        }
-
-        let mut linked_entry_ids: HashSet<String> = HashSet::new();
-        let mut touched_chains: Vec<(Vec<String>, Vec<bool>)> = Vec::new();
-        let mut newly_linked_rebroadcast_pairs: Vec<(String, String)> = Vec::new();
-
-        for mut members in components.into_values() {
-            if members.len() < 2 {
-                continue;
-            }
-            members.sort_by(|a, b| {
-                let ta = meta_by_id[a].effective_ts();
-                let tb = meta_by_id[b].effective_ts();
-                ta.cmp(&tb).then_with(|| a.as_bytes().cmp(b.as_bytes()))
-            });
-            // Cap transitive expansion for oversized chains by keeping the newest window.
-            if members.len() > MAX_REBROADCAST_CHAIN_SIZE {
-                let drop_n = members.len() - MAX_REBROADCAST_CHAIN_SIZE;
-                members.drain(..drop_n);
-            }
-            // Only process components that touch at least one incoming auto edge.
-            let has_incoming = members.iter().enumerate().any(|(i, a)| {
-                members[i + 1..]
-                    .iter()
-                    .any(|b| direct_auto_by_pair.contains_key(&(a.clone(), b.clone())))
-            });
-            for m in &members {
-                linked_entry_ids.insert(m.clone());
-            }
-            if !has_incoming {
-                continue;
-            }
-
-            // Compute adjacent-step `has_updates` flags:
-            // - Active `Manual` rows are authoritative (auto-scan never overrides them).
-            // - Fresh `direct_auto_by_pair` adjacent edges govern `AutoMatch` steps (no sticky
-            //   one-way ratchet when an earlier scan over-flagged `has_updates = true`).
-            // - Unscanned adjacent steps keep their existing active `has_updates`.
-            let m_len = members.len();
-            let mut step_updates = vec![false; m_len];
-            let mut step_is_manual = vec![false; m_len];
-            for hi in 1..m_len {
-                let adj_pair = (members[hi - 1].clone(), members[hi].clone());
-                if let Some(ex) = existing_by_pair.get(&adj_pair)
-                    && ex.status == LinkStatus::Linked
-                    && ex.origin == RebroadcastLinkOrigin::Manual
-                {
-                    step_updates[hi] = ex.has_updates;
-                    step_is_manual[hi] = true;
-                } else if let Some(d) = direct_auto_by_pair.get(&adj_pair) {
-                    step_updates[hi] = d.has_updates;
-                } else if let Some(ex) = existing_by_pair.get(&adj_pair)
-                    && ex.status == LinkStatus::Linked
-                {
-                    step_updates[hi] = ex.has_updates;
-                }
-            }
-            // If a direct non-adjacent auto match reported updates and no intervening adjacent
-            // step already accounts for it (and the span is not entirely manual), attribute the
-            // update to the newest non-manual step in `(lo..=hi)`.
-            for hi in 2..m_len {
-                for lo in 0..(hi - 1) {
-                    let pair = (members[lo].clone(), members[hi].clone());
-                    if direct_auto_by_pair.get(&pair).is_some_and(|e| e.has_updates)
-                        && !step_updates[lo + 1..=hi].iter().any(|&u| u)
-                        && let Some(target_step) =
-                            ((lo + 1)..=hi).rev().find(|&s| !step_is_manual[s])
-                    {
-                        step_updates[target_step] = true;
-                    }
-                }
-            }
-            // Preserve `has_updates = true` on previously-adjacent existing edges when a new
-            // intermediate edition is inserted between `lo` and `hi` on rescan/backfill.
-            preserve_previously_adjacent_updates(
-                &members,
-                &existing_by_pair,
-                &mut step_updates,
-                None,
-            );
-
-            let mut chain_changed = false;
-            for lo in 0..m_len {
-                for hi in (lo + 1)..m_len {
-                    let pair = (members[lo].clone(), members[hi].clone());
-                    let rev_pair = (pair.1.clone(), pair.0.clone());
-                    // Never override rejected or manual rows (checking BOTH directions
-                    // independently so an active `AutoMatch` forward row doesn't mask a
-                    // `Manual` reverse row).
-                    let forward_protected = existing_by_pair.get(&pair).is_some_and(|ex| {
-                        ex.status == LinkStatus::Rejected
-                            || ex.origin == RebroadcastLinkOrigin::Manual
-                    });
-                    let reverse_protected = existing_by_pair.get(&rev_pair).is_some_and(|ex| {
-                        (ex.status == LinkStatus::Linked
-                            && ex.origin == RebroadcastLinkOrigin::Manual)
-                            || (ex.status == LinkStatus::Rejected
-                                && rejected_undirected.contains(&pair))
-                    });
-                    if forward_protected || reverse_protected {
-                        continue;
-                    }
-                    // Reject any stale reverse-direction active edge to prevent 2-cycles.
-                    if let Some(rev_ex) = existing_by_pair.get(&rev_pair).cloned()
-                        && rev_ex.status == LinkStatus::Linked
-                    {
-                        let rev_hlc = tx.next_hlc().await?;
-                        let rev_snap = RebroadcastLinkMergeSnapshot {
-                            status: LinkStatus::Rejected,
-                            origin: RebroadcastLinkOrigin::AutoMatch,
-                            confidence: rev_ex.confidence,
-                            match_tier: rev_ex.match_tier,
-                            reasons_json: rev_ex.reasons_json.clone(),
-                            has_updates: rev_ex.has_updates,
-                            update_reasons_json: rev_ex.update_reasons_json.clone(),
-                            updated_at: now,
-                            hlc: rev_hlc.clone(),
-                        };
-                        Self::write_link_row_in_tx(
-                            tx.conn(),
-                            (&rev_pair.0, &rev_pair.1),
-                            None,
-                            &rev_snap,
-                        )
-                        .await?;
-                        existing_by_pair.insert(
-                            rev_pair,
-                            RebroadcastLink {
-                                status: LinkStatus::Rejected,
-                                updated_at: now,
-                                hlc: rev_hlc,
-                                ..rev_ex
-                            },
-                        );
-                    }
-
-                    let direct = direct_auto_by_pair.get(&pair).copied();
-                    let cumulative_updates = step_updates[lo + 1..=hi].iter().any(|&u| u);
-                    let (confidence, match_tier, reasons_json, update_reasons_json) = direct
-                        .map_or_else(
-                            || {
-                                existing_by_pair.get(&pair).map_or_else(
-                                    || {
-                                        (
-                                            Some(0.90),
-                                            Some(RebroadcastTier::TitleAndStructure),
-                                            r#"["transitive_chain"]"#.to_owned(),
-                                            "[]".to_owned(),
-                                        )
-                                    },
-                                    |ex| {
-                                        (
-                                            ex.confidence,
-                                            ex.match_tier,
-                                            ex.reasons_json.clone(),
-                                            ex.update_reasons_json.clone(),
-                                        )
-                                    },
-                                )
-                            },
-                            |d| {
-                                let r_json = serde_json::to_string(&d.reasons).map_or_else(
-                                    |_| "[]".to_owned(),
-                                    |s| sanitize_rebroadcast_reason_json(&s),
-                                );
-                                let u_json = serde_json::to_string(&d.update_reasons).map_or_else(
-                                    |_| "[]".to_owned(),
-                                    |s| sanitize_rebroadcast_reason_json(&s),
-                                );
-                                (
-                                    sanitize_link_confidence(Some(d.confidence)),
-                                    Some(d.match_tier),
-                                    r_json,
-                                    u_json,
-                                )
-                            },
-                        );
-
-                    if let Some(ex) = existing_by_pair.get(&pair)
-                        && ex.status == LinkStatus::Linked
-                        && ex.has_updates == cumulative_updates
-                        && ex.reasons_json == reasons_json
-                        && ex.update_reasons_json == update_reasons_json
-                        && ex.match_tier == match_tier
-                    {
-                        continue;
-                    }
-
-                    let next_hlc = tx.next_hlc().await?;
-                    let snap = RebroadcastLinkMergeSnapshot {
-                        status: LinkStatus::Linked,
-                        origin: RebroadcastLinkOrigin::AutoMatch,
-                        confidence,
-                        match_tier,
-                        reasons_json,
-                        has_updates: cumulative_updates,
-                        update_reasons_json,
-                        updated_at: now,
-                        hlc: next_hlc.clone(),
-                    };
-                    let is_insert = !existing_by_pair.contains_key(&pair);
-                    Self::write_link_row_in_tx(
-                        tx.conn(),
-                        (&pair.0, &pair.1),
-                        is_insert.then_some(now),
-                        &snap,
-                    )
-                    .await?;
-                    if is_insert {
-                        outcome.links_created += 1;
-                        newly_linked_rebroadcast_pairs.push(pair.clone());
-                    } else {
-                        outcome.links_updated += 1;
-                    }
-                    chain_changed = true;
-                    existing_by_pair.insert(
-                        pair.clone(),
-                        RebroadcastLink {
-                            original_entry_id: pair.0,
-                            rebroadcast_entry_id: pair.1,
-                            status: snap.status,
-                            origin: snap.origin,
-                            confidence: snap.confidence,
-                            match_tier: snap.match_tier,
-                            reasons_json: snap.reasons_json,
-                            has_updates: snap.has_updates,
-                            update_reasons_json: snap.update_reasons_json,
-                            created_at: now,
-                            updated_at: now,
-                            hlc: next_hlc,
-                        },
-                    );
-                }
-            }
-
-            if chain_changed {
-                touched_chains.push((members, step_updates));
-            }
-        }
-
-        // Persist standalone cues for entries not actively linked and not user-rejected.
-        if !cues.is_empty() {
-            let cue_ids: Vec<String> = cues
-                .iter()
-                .map(|c| c.entry_id.trim().to_owned())
-                .filter(|id| !id.is_empty() && !linked_entry_ids.contains(id))
-                .collect();
-            let existing_cues: HashMap<String, RebroadcastCue> = if cue_ids.is_empty() {
-                HashMap::new()
-            } else {
-                fetch_chunked_by_ids::<RebroadcastCue, _>(
-                    tx.conn(),
-                    &cue_ids,
-                    "SELECT entry_id, status, cues_json, has_updates, update_reasons_json,
-                            original_air_hint, created_at, updated_at, hlc
-                     FROM rebroadcast_cues
-                     WHERE entry_id IN (",
-                    ")",
-                )
-                .await?
-                .into_iter()
-                .map(|c| (c.entry_id.clone(), c))
-                .collect()
-            };
-
-            for cue in cues {
-                let eid = cue.entry_id.trim();
-                if eid.is_empty()
-                    || linked_entry_ids.contains(eid)
-                    || !meta_by_id.get(eid).is_some_and(|m| m.kind.is_reader_openable())
-                {
-                    continue;
-                }
-                let ex = existing_cues.get(eid);
-                if ex.is_some_and(|row| row.status == RebroadcastCueStatus::Rejected) {
-                    continue;
-                }
-                let cues_json = serde_json::to_string(&cue.cues)
-                    .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
-                let update_reasons_json = serde_json::to_string(&cue.update_reasons)
-                    .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
-                let air_hint = sanitize_original_air_hint(cue.original_air_hint.as_deref());
-                if let Some(prev) = ex
-                    && prev.status == RebroadcastCueStatus::Detected
-                    && prev.cues_json == cues_json
-                    && prev.has_updates == cue.has_updates
-                    && prev.update_reasons_json == update_reasons_json
-                    && prev.original_air_hint == air_hint
-                {
-                    continue;
-                }
-                let next_hlc = tx.next_hlc().await?;
-                let snap = RebroadcastCueMergeSnapshot {
-                    status: RebroadcastCueStatus::Detected,
-                    cues_json,
-                    has_updates: cue.has_updates,
-                    update_reasons_json,
-                    original_air_hint: air_hint,
-                    updated_at: now,
-                    hlc: next_hlc,
-                };
-                Self::write_cue_row_in_tx(tx.conn(), eid, ex.is_none().then_some(now), &snap)
-                    .await?;
-                if ex.is_none() {
-                    outcome.cues_created += 1;
-                }
-            }
-        }
-
-        // Audio Up Next maintenance:
-        // Reconcile each touched edition chain (in-place swap only for genuinely unhandled older
-        // editions not superseded by an intermediate consumed/dismissed edition; prune superseded
-        // older editions and auto-queued rebroadcasts of handled originals).
-        let mut swapped_latest_ids: HashSet<String> = HashSet::new();
-        for (chain, step_updates) in &touched_chains {
-            let (swapped, pruned) = reconcile_chain_up_next_in_tx(
-                &mut tx,
-                chain,
-                step_updates,
-                &meta_by_id,
-                newly_polled_ids,
-                now,
-                &mut swapped_latest_ids,
-            )
-            .await?;
-            outcome.queue_swapped += swapped;
-            outcome.queue_pruned += pruned;
-        }
-
-        // Belt-and-suspenders post-poll prune for any newly linked rebroadcast matching an already
-        // consumed/dismissed original that wasn't part of a valid unread swap.
-        if let Some(polled) = newly_polled_ids {
-            let mut to_prune: HashSet<String> = HashSet::new();
-            for (orig_id, reb_id) in &newly_linked_rebroadcast_pairs {
-                if !polled.contains(reb_id) || swapped_latest_ids.contains(reb_id) {
-                    continue;
-                }
-                if let Some(orig_meta) = meta_by_id.get(orig_id)
-                    && (orig_meta.is_simulcast_consumed || orig_meta.is_simulcast_dismissed)
-                {
-                    to_prune.insert(reb_id.clone());
-                }
-            }
-            for reb_id in to_prune {
-                if remove_entry_from_audio_queue_in_tx(&mut tx, &reb_id, now).await? {
-                    outcome.queue_pruned += 1;
-                }
-            }
-        }
-
-        tx.commit().await?;
-        Ok(outcome)
+        Ok(())
     }
 
     /// Manually links two live reader-openable entries from the same feed as editions of a
@@ -1615,7 +1472,7 @@ impl<'a> RebroadcastRepo<'a> {
         });
 
         let editions = build_edition_summaries(&rows, &active_edges);
-        let canonical_latest_id = editions.last().map_or_else(|| canon_id, |e| e.entry_id.clone());
+        let canonical_latest_id = editions.last().map_or(canon_id, |e| e.entry_id.clone());
 
         Ok(Some(RebroadcastChainView { editions, canonical_latest_id, active_edges }))
     }
@@ -1672,39 +1529,24 @@ impl<'a> RebroadcastRepo<'a> {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(MAX_SEARCH_QUERY_CHARS).collect());
 
-        let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT i.id AS entry_id,
-                    i.title,
-                    i.url,
-                    i.thumbnail_url,
-                    fs_primary.collection_id AS feed_id,
-                    fs_primary.feed_title AS feed_title,
-                    fs_primary.source_type AS feed_type,
-                    fe_primary.thumbnail_url AS feed_thumbnail_url,
-                    fs_primary.feed_url AS feed_url,
-                    fs_primary.site_url AS feed_site_url,
-                    i.kind AS entry_kind, ",
-        );
-        qb.push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
-            .push(" AS content_type, i.published_at, ")
-            .push(ENTRY_DURATION_SUBQUERY_SQL_I)
-            .push(
-                " AS duration
-             FROM collection_entries ce
+        let mut qb = QueryBuilder::<Sqlite>::new("");
+        push_link_candidate_select(&mut qb);
+        qb.push(
+            " FROM collection_entries ce
              JOIN entries i ON i.id = ce.entry_id
              LEFT JOIN entry_state es ON es.entry_id = i.id
              LEFT JOIN entry_content ec ON ec.entry_id = i.id ",
-            )
-            .push(ENTRY_PRIMARY_FEED_JOIN_SQL_I)
-            .push(" WHERE ce.collection_id = ")
-            .push_bind(feed_id)
-            .push(
-                " AND i.merged_into_id IS NULL
+        )
+        .push(ENTRY_PRIMARY_FEED_JOIN_SQL_I)
+        .push(" WHERE ce.collection_id = ")
+        .push_bind(feed_id)
+        .push(
+            " AND i.merged_into_id IS NULL
                   AND i.kind IN ('article', 'paper', 'video', 'podcast_episode')
                   AND ",
-            )
-            .push(IS_LIVE_ITEM_SQL)
-            .push(" AND i.id NOT IN (");
+        )
+        .push(IS_LIVE_ITEM_SQL)
+        .push(" AND i.id NOT IN (");
         push_bound_id_list(&mut qb, &excluded_vec);
         qb.push(")");
 
@@ -1746,37 +1588,21 @@ impl<'a> RebroadcastRepo<'a> {
         Ok(found.is_some())
     }
 
-    /// Returns all live entry IDs **satisfied BY** consuming/dismissing `entry_id` (composed with
-    /// 1-hop simulcasts on both sides: `S(entry_id) -> R_satisfied -> S`).
-    pub(crate) async fn list_satisfied_rebroadcast_ids_in_tx(
+    async fn list_composed_rebroadcast_ids_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
+        direct_query_sql: &'static str,
     ) -> std::result::Result<Vec<String>, sqlx::Error> {
         let mut sources: Vec<String> = vec![entry_id.to_owned()];
         sources
             .extend(crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(conn, entry_id).await?);
         let mut base_ids: Vec<String> = Vec::new();
         for src in &sources {
-            let rows: Vec<String> = sqlx::query_scalar(
-                "SELECT e.id
-                 FROM rebroadcast_links rl
-                 JOIN entries e ON e.id = rl.original_entry_id
-                 WHERE rl.rebroadcast_entry_id = ?
-                   AND rl.status = 'linked'
-                   AND e.merged_into_id IS NULL
-                 UNION
-                 SELECT e.id
-                 FROM rebroadcast_links rl
-                 JOIN entries e ON e.id = rl.rebroadcast_entry_id
-                 WHERE rl.original_entry_id = ?
-                   AND rl.status = 'linked'
-                   AND rl.has_updates = 0
-                   AND e.merged_into_id IS NULL",
-            )
-            .bind(src)
-            .bind(src)
-            .fetch_all(&mut *conn)
-            .await?;
+            let rows: Vec<String> = sqlx::query_scalar(direct_query_sql)
+                .bind(src)
+                .bind(src)
+                .fetch_all(&mut *conn)
+                .await?;
             base_ids.extend(rows);
         }
 
@@ -1796,54 +1622,58 @@ impl<'a> RebroadcastRepo<'a> {
         Ok(all)
     }
 
+    /// Returns all live entry IDs **satisfied BY** consuming/dismissing `entry_id` (composed with
+    /// 1-hop simulcasts on both sides: `S(entry_id) -> R_satisfied -> S`).
+    pub(crate) async fn list_satisfied_rebroadcast_ids_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+    ) -> std::result::Result<Vec<String>, sqlx::Error> {
+        Self::list_composed_rebroadcast_ids_in_tx(
+            conn,
+            entry_id,
+            "SELECT e.id
+             FROM rebroadcast_links rl
+             JOIN entries e ON e.id = rl.original_entry_id
+             WHERE rl.rebroadcast_entry_id = ?
+               AND rl.status = 'linked'
+               AND e.merged_into_id IS NULL
+             UNION
+             SELECT e.id
+             FROM rebroadcast_links rl
+             JOIN entries e ON e.id = rl.rebroadcast_entry_id
+             WHERE rl.original_entry_id = ?
+               AND rl.status = 'linked'
+               AND rl.has_updates = 0
+               AND e.merged_into_id IS NULL",
+        )
+        .await
+    }
+
     /// Returns all live entry IDs that **satisfy** `entry_id` when they are consumed/dismissed
     /// (composed with 1-hop simulcasts on both sides: `S(entry_id) -> R_satisfying -> S`).
     pub(crate) async fn list_satisfying_rebroadcast_ids_in_tx(
         conn: &mut SqliteConnection,
         entry_id: &str,
     ) -> std::result::Result<Vec<String>, sqlx::Error> {
-        let mut sources: Vec<String> = vec![entry_id.to_owned()];
-        sources
-            .extend(crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(conn, entry_id).await?);
-        let mut base_ids: Vec<String> = Vec::new();
-        for src in &sources {
-            let rows: Vec<String> = sqlx::query_scalar(
-                "SELECT e.id
-                 FROM rebroadcast_links rl
-                 JOIN entries e ON e.id = rl.rebroadcast_entry_id
-                 WHERE rl.original_entry_id = ?
-                   AND rl.status = 'linked'
-                   AND e.merged_into_id IS NULL
-                 UNION
-                 SELECT e.id
-                 FROM rebroadcast_links rl
-                 JOIN entries e ON e.id = rl.original_entry_id
-                 WHERE rl.rebroadcast_entry_id = ?
-                   AND rl.status = 'linked'
-                   AND rl.has_updates = 0
-                   AND e.merged_into_id IS NULL",
-            )
-            .bind(src)
-            .bind(src)
-            .fetch_all(&mut *conn)
-            .await?;
-            base_ids.extend(rows);
-        }
-
-        let mut all: Vec<String> = Vec::with_capacity(base_ids.len());
-        let mut seen: HashSet<String> = HashSet::new();
-        seen.insert(entry_id.to_owned());
-        for bid in base_ids {
-            if seen.insert(bid.clone()) {
-                all.push(bid.clone());
-            }
-            for sim in crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(conn, &bid).await? {
-                if seen.insert(sim.clone()) {
-                    all.push(sim);
-                }
-            }
-        }
-        Ok(all)
+        Self::list_composed_rebroadcast_ids_in_tx(
+            conn,
+            entry_id,
+            "SELECT e.id
+             FROM rebroadcast_links rl
+             JOIN entries e ON e.id = rl.rebroadcast_entry_id
+             WHERE rl.original_entry_id = ?
+               AND rl.status = 'linked'
+               AND e.merged_into_id IS NULL
+             UNION
+             SELECT e.id
+             FROM rebroadcast_links rl
+             JOIN entries e ON e.id = rl.original_entry_id
+             WHERE rl.rebroadcast_entry_id = ?
+               AND rl.status = 'linked'
+               AND rl.has_updates = 0
+               AND e.merged_into_id IS NULL",
+        )
+        .await
     }
 
     /// Returns the most recently consumed live entry `(id, kind)` that satisfies `entry_id` via
@@ -2397,6 +2227,253 @@ fn can_union_without_rejected_cross_pair(
         }
     }
     true
+}
+
+struct AutoChainWriteState<'a> {
+    existing_by_pair: HashMap<(String, String), RebroadcastLink>,
+    rejected_undirected: HashSet<(String, String)>,
+    direct_auto_by_pair: BTreeMap<(String, String), &'a AutoRebroadcastEdgeInput>,
+    now: UtcDateTime,
+    outcome: ApplyRebroadcastScanOutcome,
+    newly_linked_rebroadcast_pairs: Vec<(String, String)>,
+}
+
+/// Filters incoming auto-detected edges against live reader-openable entries and user-rejected
+/// undirected pairs, canonically ordering each pair by chronological timestamp.
+fn filter_incoming_auto_edges<'a>(
+    edges: &'a [AutoRebroadcastEdgeInput],
+    meta_by_id: &HashMap<String, EntryChronoMeta>,
+    rejected_undirected: &HashSet<(String, String)>,
+) -> BTreeMap<(String, String), &'a AutoRebroadcastEdgeInput> {
+    let mut direct_auto_by_pair: BTreeMap<(String, String), &'a AutoRebroadcastEdgeInput> =
+        BTreeMap::new();
+    for edge in edges {
+        let Some((orig, reb)) = canonical_directed_rebroadcast_pair(
+            &edge.original_entry_id,
+            &edge.rebroadcast_entry_id,
+        ) else {
+            continue;
+        };
+        let (Some(m_orig), Some(m_reb)) = (meta_by_id.get(&orig), meta_by_id.get(&reb)) else {
+            continue;
+        };
+        if !m_orig.is_live_item
+            || !m_reb.is_live_item
+            || !m_orig.kind.is_reader_openable()
+            || !m_reb.kind.is_reader_openable()
+        {
+            continue;
+        }
+        let Some((ord_orig, ord_reb)) = order_directed_rebroadcast_pair(
+            &orig,
+            m_orig.effective_ts(),
+            &reb,
+            m_reb.effective_ts(),
+        ) else {
+            continue;
+        };
+        if rejected_undirected.contains(&(ord_orig.clone(), ord_reb.clone())) {
+            continue;
+        }
+        direct_auto_by_pair.insert((ord_orig, ord_reb), edge);
+    }
+    direct_auto_by_pair
+}
+
+/// Runs union-find over active existing edges + accepted incoming auto edges, refusing to merge
+/// components across any user-rejected pair so partial cliques cannot form, and removes any
+/// rejected bridge edges from `direct_auto_by_pair`.
+fn build_auto_scan_components(
+    existing_by_pair: &HashMap<(String, String), RebroadcastLink>,
+    meta_by_id: &HashMap<String, EntryChronoMeta>,
+    rejected_undirected: &HashSet<(String, String)>,
+    direct_auto_by_pair: &mut BTreeMap<(String, String), &AutoRebroadcastEdgeInput>,
+) -> Vec<Vec<String>> {
+    let mut node_list: Vec<String> = meta_by_id.keys().cloned().collect();
+    node_list.sort();
+    let node_idx: HashMap<&str, usize> =
+        node_list.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+    let mut parent: Vec<usize> = (0..node_list.len()).collect();
+    let mut comp_members: Vec<Vec<usize>> = (0..node_list.len()).map(|i| vec![i]).collect();
+
+    for ((a, b), row) in existing_by_pair {
+        if row.status == LinkStatus::Linked {
+            union_rebroadcast_nodes(a, b, &node_idx, &mut parent, &mut comp_members);
+        }
+    }
+    let mut sorted_auto_pairs: Vec<(String, String)> =
+        direct_auto_by_pair.keys().cloned().collect();
+    sorted_auto_pairs.sort_by(|(a1, b1), (a2, b2)| {
+        let c1 = direct_auto_by_pair.get(&(a1.clone(), b1.clone())).map_or(0.0, |e| e.confidence);
+        let c2 = direct_auto_by_pair.get(&(a2.clone(), b2.clone())).map_or(0.0, |e| e.confidence);
+        c2.total_cmp(&c1)
+            .then_with(|| meta_by_id[a1].effective_ts().cmp(&meta_by_id[a2].effective_ts()))
+            .then_with(|| meta_by_id[b1].effective_ts().cmp(&meta_by_id[b2].effective_ts()))
+            .then_with(|| a1.as_bytes().cmp(a2.as_bytes()))
+            .then_with(|| b1.as_bytes().cmp(b2.as_bytes()))
+    });
+    let mut rejected_bridge_pairs: Vec<(String, String)> = Vec::new();
+    for (a, b) in &sorted_auto_pairs {
+        if can_union_without_rejected_cross_pair(
+            a,
+            b,
+            &node_idx,
+            &mut parent,
+            &comp_members,
+            &node_list,
+            rejected_undirected,
+        ) {
+            union_rebroadcast_nodes(a, b, &node_idx, &mut parent, &mut comp_members);
+        } else {
+            rejected_bridge_pairs.push((a.clone(), b.clone()));
+        }
+    }
+    for pair in rejected_bridge_pairs {
+        direct_auto_by_pair.remove(&pair);
+    }
+
+    let mut components: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (i, id) in node_list.iter().enumerate() {
+        let r = find_uf_root(&mut parent, i);
+        components.entry(r).or_default().push(id.clone());
+    }
+    components.into_values().collect()
+}
+
+/// Computes adjacent-step `has_updates` flags for an auto-scanned edition chain:
+/// - Active `Manual` rows are authoritative (auto-scan never overrides them).
+/// - Fresh `direct_auto_by_pair` adjacent edges govern `AutoMatch` steps (no sticky one-way
+///   ratchet when an earlier scan over-flagged `has_updates = true`).
+/// - Unscanned adjacent steps keep their existing active `has_updates`.
+fn compute_auto_chain_step_updates(
+    members: &[String],
+    existing_by_pair: &HashMap<(String, String), RebroadcastLink>,
+    direct_auto_by_pair: &BTreeMap<(String, String), &AutoRebroadcastEdgeInput>,
+) -> Vec<bool> {
+    let m_len = members.len();
+    let mut step_updates = vec![false; m_len];
+    let mut step_is_manual = vec![false; m_len];
+    for hi in 1..m_len {
+        let adj_pair = (members[hi - 1].clone(), members[hi].clone());
+        if let Some(ex) = existing_by_pair.get(&adj_pair)
+            && ex.status == LinkStatus::Linked
+            && ex.origin == RebroadcastLinkOrigin::Manual
+        {
+            step_updates[hi] = ex.has_updates;
+            step_is_manual[hi] = true;
+        } else if let Some(d) = direct_auto_by_pair.get(&adj_pair) {
+            step_updates[hi] = d.has_updates;
+        } else if let Some(ex) = existing_by_pair.get(&adj_pair)
+            && ex.status == LinkStatus::Linked
+        {
+            step_updates[hi] = ex.has_updates;
+        }
+    }
+    // If a direct non-adjacent auto match reported updates and no intervening adjacent
+    // step already accounts for it (and the span is not entirely manual), attribute the
+    // update to the newest non-manual step in `(lo..=hi)`.
+    for hi in 2..m_len {
+        for lo in 0..(hi - 1) {
+            let pair = (members[lo].clone(), members[hi].clone());
+            if direct_auto_by_pair.get(&pair).is_some_and(|e| e.has_updates)
+                && !step_updates[lo + 1..=hi].iter().any(|&u| u)
+                && let Some(target_step) = ((lo + 1)..=hi).rev().find(|&s| !step_is_manual[s])
+            {
+                step_updates[target_step] = true;
+            }
+        }
+    }
+    // Preserve `has_updates = true` on previously-adjacent existing edges when a new
+    // intermediate edition is inserted between `lo` and `hi` on rescan/backfill.
+    preserve_previously_adjacent_updates(members, existing_by_pair, &mut step_updates, None);
+    step_updates
+}
+
+fn resolve_auto_pair_metadata(
+    direct: Option<&AutoRebroadcastEdgeInput>,
+    existing: Option<&RebroadcastLink>,
+) -> (Option<f64>, Option<RebroadcastTier>, String, String) {
+    direct.map_or_else(
+        || {
+            existing.map_or_else(
+                || {
+                    (
+                        Some(0.90),
+                        Some(RebroadcastTier::TitleAndStructure),
+                        r#"["transitive_chain"]"#.to_owned(),
+                        "[]".to_owned(),
+                    )
+                },
+                |ex| {
+                    (
+                        ex.confidence,
+                        ex.match_tier,
+                        ex.reasons_json.clone(),
+                        ex.update_reasons_json.clone(),
+                    )
+                },
+            )
+        },
+        |d| {
+            let r_json = serde_json::to_string(&d.reasons)
+                .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
+            let u_json = serde_json::to_string(&d.update_reasons)
+                .map_or_else(|_| "[]".to_owned(), |s| sanitize_rebroadcast_reason_json(&s));
+            (sanitize_link_confidence(Some(d.confidence)), Some(d.match_tier), r_json, u_json)
+        },
+    )
+}
+
+async fn reconcile_scan_up_next_in_tx(
+    tx: &mut WriteTx<'_>,
+    touched_chains: &[(Vec<String>, Vec<bool>)],
+    newly_linked_rebroadcast_pairs: &[(String, String)],
+    meta_by_id: &HashMap<String, EntryChronoMeta>,
+    newly_polled_ids: Option<&HashSet<String>>,
+    now: UtcDateTime,
+    outcome: &mut ApplyRebroadcastScanOutcome,
+) -> std::result::Result<(), sqlx::Error> {
+    // Audio Up Next maintenance:
+    // Reconcile each touched edition chain (in-place swap only for genuinely unhandled older
+    // editions not superseded by an intermediate consumed/dismissed edition; prune superseded
+    // older editions and auto-queued rebroadcasts of handled originals).
+    let mut swapped_latest_ids: HashSet<String> = HashSet::new();
+    for (chain, step_updates) in touched_chains {
+        let (swapped, pruned) = reconcile_chain_up_next_in_tx(
+            tx,
+            chain,
+            step_updates,
+            meta_by_id,
+            newly_polled_ids,
+            now,
+            &mut swapped_latest_ids,
+        )
+        .await?;
+        outcome.queue_swapped += swapped;
+        outcome.queue_pruned += pruned;
+    }
+
+    // Belt-and-suspenders post-poll prune for any newly linked rebroadcast matching an already
+    // consumed/dismissed original that wasn't part of a valid unread swap.
+    if let Some(polled) = newly_polled_ids {
+        let mut to_prune: HashSet<String> = HashSet::new();
+        for (orig_id, reb_id) in newly_linked_rebroadcast_pairs {
+            if !polled.contains(reb_id) || swapped_latest_ids.contains(reb_id) {
+                continue;
+            }
+            if let Some(orig_meta) = meta_by_id.get(orig_id)
+                && (orig_meta.is_simulcast_consumed || orig_meta.is_simulcast_dismissed)
+            {
+                to_prune.insert(reb_id.clone());
+            }
+        }
+        for reb_id in to_prune {
+            if remove_entry_from_audio_queue_in_tx(tx, &reb_id, now).await? {
+                outcome.queue_pruned += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Preserves `has_updates = true` for existing linked edges `(ordered[lo], ordered[hi])` that

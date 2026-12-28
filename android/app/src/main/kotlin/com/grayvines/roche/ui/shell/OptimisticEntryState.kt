@@ -1,26 +1,14 @@
 package com.grayvines.roche.ui.shell
 
-import com.grayvines.roche.core.KeyedMutexMap
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ArchiveStateSnapshot
-import com.grayvines.roche.data.DomainStreams
 import com.grayvines.roche.data.ShellUnreadSnapshot
 import com.grayvines.roche.data.computeRequiredArchiveStamp
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.components.formatIntegerCount
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 
 internal const val STATUS_DISMISSING = "Dismissing…"
 internal const val STATUS_RESTORING = "Restoring…"
@@ -74,178 +62,6 @@ internal fun buildOptimisticTriagePatch(
         knownVisibility = knownVisibility,
         persistedBefore = previousPatch?.persistedBefore ?: entry,
     )
-}
-
-internal class OptimisticArchiveCoordinator(private val host: MainViewModel) {
-    private val stateLock = Any()
-    private var nextOpId = 0L
-    private val inFlightCounts = HashMap<String, Int>()
-    private val latestOpIds = HashMap<String, Long>()
-    private val requiredStamps = HashMap<String, ArchiveRevisionStamp>()
-    private val entryLocks = KeyedMutexMap<String>()
-    private val _inFlightTotal = MutableStateFlow(0)
-    private val _finishTick = MutableStateFlow(0L)
-    val finishTick: StateFlow<Long> = _finishTick
-
-    fun begin(entryId: String): Long {
-        val opId =
-            synchronized(stateLock) {
-                nextOpId += 1L
-                val id = nextOpId
-                inFlightCounts[entryId] = (inFlightCounts[entryId] ?: 0) + 1
-                latestOpIds[entryId] = id
-                requiredStamps.remove(entryId)
-                id
-            }
-        _inFlightTotal.update { it + 1 }
-        return opId
-    }
-
-    suspend fun awaitInFlightSettled() {
-        _inFlightTotal.first { it == 0 }
-    }
-
-    suspend fun <T> withEntryLock(entryId: String, block: suspend () -> T): T =
-        entryLocks.withKeyLock(entryId) { block() }
-
-    fun isCurrentTarget(entryId: String, opId: Long): Boolean =
-        synchronized(stateLock) { latestOpIds[entryId] == opId }
-
-    fun hasPendingRequiredStamp(entryId: String): Boolean =
-        synchronized(stateLock) { requiredStamps[entryId]?.isZero == false }
-
-    fun finish(
-        entryId: String,
-        opId: Long,
-        expectedPatch: OptimisticEntryTriagePatch,
-        forceClear: Boolean = false,
-        requiredStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
-    ) {
-        val (remaining, wasLatestOp) =
-            synchronized(stateLock) {
-                recordFinishStateLocked(entryId, opId, forceClear, requiredStamp)
-            }
-        _inFlightTotal.update { (it - 1).coerceAtLeast(0) }
-        if (remaining == 0) {
-            if (forceClear && wasLatestOp) {
-                clearPatchIfIdle(entryId, expectedPatch)
-            } else {
-                _finishTick.update { it + 1L }
-                reconcile()
-            }
-        }
-    }
-
-    private fun recordFinishStateLocked(
-        entryId: String,
-        opId: Long,
-        forceClear: Boolean,
-        requiredStamp: ArchiveRevisionStamp,
-    ): Pair<Int, Boolean> {
-        val wasLatestOp = latestOpIds[entryId] == opId
-        val next = ((inFlightCounts[entryId] ?: 1) - 1).coerceAtLeast(0)
-        if (!forceClear && !requiredStamp.isZero) {
-            val prev = requiredStamps[entryId]
-            requiredStamps[entryId] = prev?.maxWith(requiredStamp) ?: requiredStamp
-        }
-        if (next == 0) {
-            inFlightCounts.remove(entryId)
-            latestOpIds.remove(entryId)
-            if (forceClear && wasLatestOp) {
-                requiredStamps.remove(entryId)
-            } else if (entryId !in requiredStamps) {
-                requiredStamps[entryId] = ArchiveRevisionStamp.ZERO
-            }
-        } else {
-            inFlightCounts[entryId] = next
-        }
-        return next to wasLatestOp
-    }
-
-    fun reconcile() {
-        val removedStamps = HashMap<String, ArchiveRevisionStamp>()
-        host.updateTransient { current ->
-            removedStamps.clear()
-            val currentOpt = current.optimisticArchives
-            if (currentOpt.isEmpty()) {
-                current
-            } else {
-                collectSettledStamps(currentOpt.keys, removedStamps)
-                if (removedStamps.isEmpty()) {
-                    current
-                } else {
-                    current.copy(optimisticArchives = currentOpt - removedStamps.keys)
-                }
-            }
-        }
-        if (removedStamps.isNotEmpty()) {
-            synchronized(stateLock) {
-                for ((id, stamp) in removedStamps) {
-                    requiredStamps.remove(id, stamp)
-                }
-            }
-        }
-    }
-
-    private fun collectSettledStamps(
-        keys: Set<String>,
-        out: MutableMap<String, ArchiveRevisionStamp>,
-    ) {
-        val streams = host.repository.domainStreams
-        synchronized(stateLock) {
-            for (id in keys) {
-                val required = requiredStamps[id]
-                val settled =
-                    inFlightCounts[id] ?: 0 == 0 &&
-                        required != null &&
-                        streams.areActiveArchiveSlicesHydratedAt(required)
-                if (settled) {
-                    out[id] = checkNotNull(required)
-                }
-            }
-        }
-    }
-
-    private fun clearPatchIfIdle(
-        entryId: String,
-        expectedPatch: OptimisticEntryTriagePatch,
-    ) {
-        host.updateTransient { current ->
-            val canClear =
-                synchronized(stateLock) {
-                    inFlightCounts[entryId] ?: 0 == 0 &&
-                        requiredStamps[entryId] == null &&
-                        current.optimisticArchives[entryId] == expectedPatch
-                }
-            if (canClear) {
-                current.copy(optimisticArchives = current.optimisticArchives - entryId)
-            } else {
-                current
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun observeSettledArchiveEntriesNarrow(
-    transientState: StateFlow<TransientUiState>,
-    domainStreams: DomainStreams,
-    finishTick: StateFlow<Long>,
-    onCheckSettlement: () -> Unit,
-) {
-    transientState
-        .map { it.optimisticArchives.isNotEmpty() }
-        .distinctUntilChanged()
-        .flatMapLatest { hasOptimistic ->
-            if (!hasOptimistic) {
-                emptyFlow()
-            } else {
-                combine(domainStreams.hydrationRevision, finishTick) { hydration, tick ->
-                    hydration to tick
-                }
-            }
-        }
-        .collect { onCheckSettlement() }
 }
 
 internal fun applyOptimisticEntryOverlays(
@@ -530,7 +346,7 @@ internal fun resolveDismissSnackbarLabel(
 
 internal fun prepareOptimisticToggleArchiveOp(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     entry: InboxEntry,
 ): suspend () -> Unit {
     val currentPatch = host.currentTransientState().optimisticArchives[entry.id]
@@ -591,7 +407,7 @@ internal fun prepareOptimisticToggleArchiveOp(
 
 private suspend fun executeOptimisticToggleArchive(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     opId: Long,
     entry: InboxEntry,
     targetDismiss: Boolean,
@@ -638,7 +454,7 @@ private suspend fun executeOptimisticToggleArchive(
 
 private suspend fun onToggleArchiveCommitted(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     opId: Long,
     entry: InboxEntry,
     targetDismiss: Boolean,
@@ -735,7 +551,7 @@ private fun reconcileArchiveUndoSnapshot(
 
 internal fun prepareOptimisticArchiveUndoOp(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
 ): (suspend () -> Unit)? {
     var claimed: UndoActionKind.RestoreEntryArchive? = null
     host.updateTransient { current ->
@@ -773,7 +589,7 @@ internal fun prepareOptimisticArchiveUndoOp(
 
 private suspend fun executeOptimisticArchiveUndo(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     opId: Long,
     startedSeq: Long,
     pending: UndoActionKind.RestoreEntryArchive,
@@ -896,7 +712,7 @@ private suspend fun patchRestoredBatchCaches(
 
 internal fun prepareOptimisticDeleteEntryOp(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     entryId: String,
 ): suspend () -> Unit {
     val cachedEntry = host.peekCachedEntry(entryId)
@@ -925,7 +741,7 @@ internal fun prepareOptimisticDeleteEntryOp(
 
 private suspend fun executeOptimisticDeleteEntry(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     opId: Long,
     startedSeq: Long,
     entryId: String,
@@ -956,7 +772,7 @@ private suspend fun executeOptimisticDeleteEntry(
 
 internal fun prepareOptimisticFinishOp(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     entryId: String,
     executePersisted: suspend (isStillCurrent: () -> Boolean, startedSeq: Long) -> Boolean,
 ): suspend () -> Unit {
@@ -995,7 +811,7 @@ internal fun prepareOptimisticFinishOp(
 
 internal fun prepareOptimisticUnfinishOp(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     entryId: String,
     executePersisted: suspend (isStillCurrent: () -> Boolean, startedSeq: Long) -> Boolean,
 ): suspend () -> Unit {
@@ -1033,7 +849,7 @@ internal fun prepareOptimisticUnfinishOp(
 
 private suspend fun executeOptimisticFinishOrUnfinish(
     host: MainViewModel,
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     opId: Long,
     startedSeq: Long,
     entryId: String,
@@ -1067,7 +883,7 @@ private suspend fun executeOptimisticFinishOrUnfinish(
 }
 
 private suspend fun runLockedOptimisticEntryOp(
-    coordinator: OptimisticArchiveCoordinator,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
     entryId: String,
     opId: Long,
     expectedPatch: OptimisticEntryTriagePatch,
@@ -1087,7 +903,7 @@ private suspend fun runLockedOptimisticEntryOp(
                 coordinator.finish(
                     entryId = entryId,
                     opId = opId,
-                    expectedPatch = expectedPatch,
+                    expectedValue = expectedPatch,
                     forceClear = forceClear,
                     requiredStamp = requiredStamp,
                 )
@@ -1098,7 +914,7 @@ private suspend fun runLockedOptimisticEntryOp(
             coordinator.finish(
                 entryId = entryId,
                 opId = opId,
-                expectedPatch = expectedPatch,
+                expectedValue = expectedPatch,
                 forceClear = true,
                 requiredStamp = ArchiveRevisionStamp.ZERO,
             )

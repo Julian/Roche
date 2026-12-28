@@ -272,6 +272,33 @@ impl CatalogRepo<'_> {
         Ok(Some(EntryDetailView { entry, children, parents, log_history, total_log_count }))
     }
 
+    async fn fetch_collection_child_rows_in_tx(
+        conn: &mut SqliteConnection,
+        collection_id: &str,
+        extra_where: &str,
+        limit: Option<i64>,
+    ) -> std::result::Result<Vec<RawEntryRow>, sqlx::Error> {
+        let mut qb = QueryBuilder::<Sqlite>::new(concat!(
+            "SELECT ",
+            raw_entry_columns!(e),
+            " FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             WHERE ce.collection_id = ",
+        ));
+        qb.push_bind(collection_id).push(" AND e.merged_into_id IS NULL").push(extra_where).push(
+            concat!(
+                " ORDER BY ce.position ASC NULLS LAST,
+                         COALESCE(e.release_year, 0) DESC, ",
+                crate::db::sql_order_by_title!("e.title", "ASC"),
+                ", e.id ASC"
+            ),
+        );
+        if let Some(lim) = limit {
+            qb.push(" LIMIT ").push_bind(lim);
+        }
+        qb.build_query_as::<RawEntryRow>().fetch_all(&mut *conn).await
+    }
+
     async fn load_entry_detail_child_rows_in_tx(
         conn: &mut SqliteConnection,
         entry: &CatalogEntry,
@@ -281,52 +308,24 @@ impl CatalogRepo<'_> {
         if entry.kind == EntryKind::Artist {
             // Load all non-song works (albums, books, films, etc.) plus a small bounded sample of
             // song children so prolific artists never truncate albums or hydrate thousands of tracks.
-            let mut non_song_rows: Vec<RawEntryRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                raw_entry_columns!(e),
-                " FROM collection_entries ce
-                 JOIN entries e ON e.id = ce.entry_id
-                 WHERE ce.collection_id = ? AND e.merged_into_id IS NULL AND e.kind != 'song'
-                 ORDER BY ce.position ASC NULLS LAST,
-                          COALESCE(e.release_year, 0) DESC, ",
-                crate::db::sql_order_by_title!("e.title", "ASC"),
-                ", e.id ASC"
-            ))
-            .bind(&entry.id)
-            .fetch_all(&mut *conn)
+            let mut non_song_rows = Self::fetch_collection_child_rows_in_tx(
+                conn,
+                &entry.id,
+                " AND e.kind != 'song'",
+                None,
+            )
             .await?;
-            let song_sample: Vec<RawEntryRow> = sqlx::query_as(concat!(
-                "SELECT ",
-                raw_entry_columns!(e),
-                " FROM collection_entries ce
-                 JOIN entries e ON e.id = ce.entry_id
-                 WHERE ce.collection_id = ? AND e.merged_into_id IS NULL AND e.kind = 'song'
-                 ORDER BY ce.position ASC NULLS LAST,
-                          COALESCE(e.release_year, 0) DESC, ",
-                crate::db::sql_order_by_title!("e.title", "ASC"),
-                ", e.id ASC
-                 LIMIT ?"
-            ))
-            .bind(&entry.id)
-            .bind(ARTIST_DETAIL_SONG_SAMPLE_LIMIT)
-            .fetch_all(&mut *conn)
+            let song_sample = Self::fetch_collection_child_rows_in_tx(
+                conn,
+                &entry.id,
+                " AND e.kind = 'song'",
+                Some(ARTIST_DETAIL_SONG_SAMPLE_LIMIT),
+            )
             .await?;
             non_song_rows.extend(song_sample);
             Ok(non_song_rows)
         } else {
-            Ok(sqlx::query_as(concat!(
-                "SELECT ",
-                raw_entry_columns!(e),
-                " FROM collection_entries ce
-                 JOIN entries e ON e.id = ce.entry_id
-                 WHERE ce.collection_id = ? AND e.merged_into_id IS NULL
-                 ORDER BY ce.position ASC NULLS LAST, COALESCE(e.release_year, 0) DESC, ",
-                crate::db::sql_order_by_title!("e.title", "ASC"),
-                ", e.id ASC"
-            ))
-            .bind(&entry.id)
-            .fetch_all(&mut *conn)
-            .await?)
+            Ok(Self::fetch_collection_child_rows_in_tx(conn, &entry.id, "", None).await?)
         }
     }
 
@@ -1270,41 +1269,7 @@ impl CatalogRepo<'_> {
         .await
     }
 
-    /// Atomically persists artwork cover backfill and discovered identifiers (e.g. `Album` cover
-    /// repair and `apple_music` IDs) inside a single [`WriteTx`].
-    ///
-    /// When `force_refresh` is `false`, fills missing/unusable `thumbnail_url` and missing
-    /// identifiers even on user-edited entries without overwriting a usable cover; never stamps
-    /// `edited_hlc` on unedited entries, and advances `edited_hlc` when filling fields on an
-    /// already-edited row so CRDT peers converge.
-    pub async fn apply_artwork_enrichment(
-        &self,
-        id: &str,
-        thumbnail_url: Option<&str>,
-        identifiers: &[EntryIdentifier],
-        force_refresh: bool,
-    ) -> DbResult<bool> {
-        let policy = if force_refresh {
-            MediaArtWritePolicy::ForceRefresh
-        } else {
-            MediaArtWritePolicy::FillMissingOnly
-        };
-        self.apply_media_art_enrichment_with_policy(
-            id,
-            thumbnail_url,
-            None,
-            identifiers,
-            None,
-            policy,
-        )
-        .await
-    }
-
-    /// Persists artist portrait, bio summary, and external identifiers (`wikipedia`, `spotify`)
-    /// using [`MediaArtWritePolicy::FillMissingOnly`] (or [`MediaArtWritePolicy::ForceRefresh`]
-    /// on explicit refresh), repairing unusable thumbnails and advancing `edited_hlc` only when
-    /// filling blank fields on already user-edited entries.
-    pub async fn apply_artist_enrichment(
+    async fn apply_fill_missing_enrichment(
         &self,
         id: &str,
         thumbnail_url: Option<&str>,
@@ -1326,6 +1291,40 @@ impl CatalogRepo<'_> {
             policy,
         )
         .await
+    }
+
+    /// Atomically persists artwork cover backfill and discovered identifiers (e.g. `Album` cover
+    /// repair and `apple_music` IDs) inside a single [`WriteTx`].
+    ///
+    /// When `force_refresh` is `false`, fills missing/unusable `thumbnail_url` and missing
+    /// identifiers even on user-edited entries without overwriting a usable cover; never stamps
+    /// `edited_hlc` on unedited entries, and advances `edited_hlc` when filling fields on an
+    /// already-edited row so CRDT peers converge.
+    pub async fn apply_artwork_enrichment(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        force_refresh: bool,
+    ) -> DbResult<bool> {
+        self.apply_fill_missing_enrichment(id, thumbnail_url, None, identifiers, force_refresh)
+            .await
+    }
+
+    /// Persists artist portrait, bio summary, and external identifiers (`wikipedia`, `spotify`)
+    /// using [`MediaArtWritePolicy::FillMissingOnly`] (or [`MediaArtWritePolicy::ForceRefresh`]
+    /// on explicit refresh), repairing unusable thumbnails and advancing `edited_hlc` only when
+    /// filling blank fields on already user-edited entries.
+    pub async fn apply_artist_enrichment(
+        &self,
+        id: &str,
+        thumbnail_url: Option<&str>,
+        summary: Option<&str>,
+        identifiers: &[EntryIdentifier],
+        force_refresh: bool,
+    ) -> DbResult<bool> {
+        self.apply_fill_missing_enrichment(id, thumbnail_url, summary, identifiers, force_refresh)
+            .await
     }
 
     async fn apply_media_art_enrichment_with_policy(

@@ -93,6 +93,12 @@
     get feedType() {
       return feedType;
     },
+    get feedAffinity() {
+      return feedAffinity;
+    },
+    get showFeedAffinity() {
+      return variant === 'stream' && !finishedRankTarget;
+    },
     get returnTo() {
       return returnTo;
     },
@@ -123,18 +129,6 @@
   });
 
   let rebBadge = $derived(rebroadcastBadgeLabel(item));
-  let activeAffinity = $derived(
-    variant === 'stream' &&
-      !ctrl.isFinished &&
-      !ctrl.isDismissed &&
-      !finishedRankTarget &&
-      feedAffinity &&
-      feedAffinity.intensity > 0
-      ? feedAffinity
-      : null,
-  );
-  let affinityTier = $derived(activeAffinity?.tier ?? 'none');
-  let feedLinkTitle = $derived(feedAffinity?.summary ?? undefined);
   let kindBadge = $derived(contentTypeBadge(item.content_type, ctrl.hasAudio, item.entry_kind));
   let fallbackProgressLabel = $derived.by(() => {
     if (showProgress || ctrl.remainingText !== null || !ctrl.hasInProgress) {
@@ -171,14 +165,13 @@
       menuActions.length > 0,
   );
   let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
-  let authorText = $derived.by(() => {
-    if (compact) return '';
-    const raw = item.author?.trim() ?? '';
-    if (!raw) return '';
-    const feedNorm = ctrl.feedTitleText.toLowerCase();
-    if (feedNorm && raw.toLowerCase() === feedNorm) return '';
-    return raw.length > 48 ? `${raw.slice(0, 47).trimEnd()}…` : raw;
-  });
+  let authorText = $derived(
+    compact || !ctrl.distinctAuthor
+      ? ''
+      : ctrl.distinctAuthor.length > 48
+        ? `${ctrl.distinctAuthor.slice(0, 47).trimEnd()}…`
+        : ctrl.distinctAuthor,
+  );
   let discussionLinks = $derived.by(() => {
     if (compact || !item.discussions.length) return [];
     const seen = new Set<string>();
@@ -198,10 +191,12 @@
   class:is-selected={selected}
   class:is-compact={compact}
   class:is-finished={Boolean(finishedRankTarget)}
-  class:has-feed-affinity={activeAffinity !== null}
+  class:has-feed-affinity={ctrl.activeAffinity !== null}
   data-item-id={item.id}
-  data-feed-affinity={affinityTier !== 'none' ? affinityTier : undefined}
-  style:--affinity-strength={activeAffinity ? activeAffinity.intensity.toFixed(3) : undefined}
+  data-feed-affinity={ctrl.affinityTier !== 'none' ? ctrl.affinityTier : undefined}
+  style:--affinity-strength={ctrl.activeAffinity
+    ? ctrl.activeAffinity.intensity.toFixed(3)
+    : undefined}
 >
   <RowThumbnail
     src={ctrl.rowThumbnailUrl}
@@ -294,10 +289,10 @@
       {#if ctrl.feedTitleText && ctrl.feedLinkHref}
         <a
           class="feed-byline-link"
-          class:is-affinity-warm={affinityTier === 'warm'}
-          class:is-affinity-high={affinityTier === 'high'}
+          class:is-affinity-warm={ctrl.affinityTier === 'warm'}
+          class:is-affinity-high={ctrl.affinityTier === 'high'}
           href={ctrl.feedLinkHref}
-          title={feedLinkTitle}
+          title={ctrl.feedLinkTitle}
         >
           <FeedFavicon
             title={ctrl.feedTitleText}

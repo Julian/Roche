@@ -212,36 +212,36 @@ pub fn is_forward_rebroadcast_cycle_winner(
         .is_gt()
 }
 
-/// Returns the later of two RFC 3339 timestamps formatted canonically as UTC `Z`, falling back
-/// deterministically to byte comparison only if neither parses.
-#[must_use]
-pub fn max_rfc3339_timestamp(a: &str, b: &str) -> String {
+fn pick_rfc3339_timestamp(a: &str, b: &str, pick_max: bool) -> String {
     match (UtcDateTime::parse_rfc3339_trimmed(a), UtcDateTime::parse_rfc3339_trimmed(b)) {
-        (Some(at), Some(bt)) => at.max(bt).to_rfc3339_z(),
+        (Some(at), Some(bt)) => if pick_max { at.max(bt) } else { at.min(bt) }.to_rfc3339_z(),
         (Some(at), None) => at.to_rfc3339_z(),
         (None, Some(bt)) => bt.to_rfc3339_z(),
         (None, None) => {
             let at = a.trim();
             let bt = b.trim();
-            if at.as_bytes() >= bt.as_bytes() { at.to_owned() } else { bt.to_owned() }
+            let choose_a = if pick_max {
+                at.as_bytes() >= bt.as_bytes()
+            } else {
+                at.as_bytes() <= bt.as_bytes()
+            };
+            if choose_a { at.to_owned() } else { bt.to_owned() }
         }
     }
+}
+
+/// Returns the later of two RFC 3339 timestamps formatted canonically as UTC `Z`, falling back
+/// deterministically to byte comparison only if neither parses.
+#[must_use]
+pub fn max_rfc3339_timestamp(a: &str, b: &str) -> String {
+    pick_rfc3339_timestamp(a, b, true)
 }
 
 /// Returns the earlier of two RFC 3339 timestamps formatted canonically as UTC `Z`, falling back
 /// deterministically to byte comparison only if neither parses.
 #[must_use]
 pub fn min_rfc3339_timestamp(a: &str, b: &str) -> String {
-    match (UtcDateTime::parse_rfc3339_trimmed(a), UtcDateTime::parse_rfc3339_trimmed(b)) {
-        (Some(at), Some(bt)) => at.min(bt).to_rfc3339_z(),
-        (Some(at), None) => at.to_rfc3339_z(),
-        (None, Some(bt)) => bt.to_rfc3339_z(),
-        (None, None) => {
-            let at = a.trim();
-            let bt = b.trim();
-            if at.as_bytes() <= bt.as_bytes() { at.to_owned() } else { bt.to_owned() }
-        }
-    }
+    pick_rfc3339_timestamp(a, b, false)
 }
 
 fn collect_clean_reason_items(raw_items: &[String]) -> Vec<String> {
@@ -259,7 +259,7 @@ fn collect_clean_reason_items(raw_items: &[String]) -> Vec<String> {
 /// Sorting and deduplicating prior to truncating to `MAX_REASON_ITEMS` ensures sanitization and
 /// equal-HLC CRDT merging form a strictly idempotent, commutative, associative join-semilattice.
 #[must_use]
-pub fn sanitize_rebroadcast_reason_list(raw_items: &[String]) -> Vec<String> {
+fn sanitize_rebroadcast_reason_list(raw_items: &[String]) -> Vec<String> {
     let mut out = collect_clean_reason_items(raw_items);
     out.sort();
     out.dedup();
@@ -356,6 +356,55 @@ pub struct RebroadcastMergeOutcome<T> {
     pub state_matches_incoming: bool,
 }
 
+/// Shared LWW + equal-HLC join framework for rebroadcast CRDT snapshots.
+fn resolve_rebroadcast_lww<T: Clone + PartialEq>(
+    existing: Option<&T>,
+    norm_inc: T,
+    hlc_of: impl Fn(&T) -> &str,
+    local_dirty: bool,
+    join_equal_hlc: impl FnOnce(&T, &T, &str) -> (T, bool),
+) -> RebroadcastMergeOutcome<T> {
+    let Some(ex) = existing else {
+        return RebroadcastMergeOutcome {
+            state: norm_inc,
+            incoming_won: true,
+            changed: true,
+            state_matches_incoming: true,
+        };
+    };
+
+    let ex_hlc = hlc_of(ex).trim();
+    let cmp =
+        if ex_hlc.is_empty() { Ordering::Greater } else { compare_hlc(hlc_of(&norm_inc), ex_hlc) };
+    if cmp == Ordering::Greater || (cmp == Ordering::Equal && !local_dirty) {
+        let changed = norm_inc != *ex;
+        return RebroadcastMergeOutcome {
+            state: norm_inc,
+            incoming_won: true,
+            changed,
+            state_matches_incoming: true,
+        };
+    }
+    if cmp == Ordering::Less {
+        return RebroadcastMergeOutcome {
+            state: ex.clone(),
+            incoming_won: false,
+            changed: false,
+            state_matches_incoming: false,
+        };
+    }
+
+    let (merged, status_matches_incoming) = join_equal_hlc(ex, &norm_inc, ex_hlc);
+    let changed = merged != *ex;
+    let state_matches_incoming = merged == norm_inc;
+    RebroadcastMergeOutcome {
+        state: merged,
+        incoming_won: changed && status_matches_incoming,
+        changed,
+        state_matches_incoming,
+    }
+}
+
 /// Outcome of [`resolve_merged_rebroadcast_link`].
 pub type RebroadcastLinkMergeOutcome = RebroadcastMergeOutcome<RebroadcastLinkMergeSnapshot>;
 
@@ -387,78 +436,51 @@ pub fn resolve_merged_rebroadcast_link(
         hlc: incoming.hlc.trim().to_owned(),
     };
 
-    let Some(ex) = existing else {
-        return RebroadcastMergeOutcome {
-            state: norm_inc,
-            incoming_won: true,
-            changed: true,
-            state_matches_incoming: true,
-        };
-    };
-
-    let ex_hlc = ex.hlc.trim();
-    let cmp =
-        if ex_hlc.is_empty() { Ordering::Greater } else { compare_hlc(&norm_inc.hlc, ex_hlc) };
-    if cmp == Ordering::Greater || (cmp == Ordering::Equal && !local_dirty) {
-        let changed = norm_inc != *ex;
-        return RebroadcastMergeOutcome {
-            state: norm_inc,
-            incoming_won: true,
-            changed,
-            state_matches_incoming: true,
-        };
-    }
-    if cmp == Ordering::Less {
-        return RebroadcastMergeOutcome {
-            state: ex.clone(),
-            incoming_won: false,
-            changed: false,
-            state_matches_incoming: false,
-        };
-    }
-
-    let status = if ex.status == LinkStatus::Rejected || norm_inc.status == LinkStatus::Rejected {
-        LinkStatus::Rejected
-    } else {
-        LinkStatus::Linked
-    };
-    let origin = if norm_inc.origin.tie_priority() > ex.origin.tie_priority() {
-        norm_inc.origin
-    } else {
-        ex.origin
-    };
-    let confidence = match (sanitize_link_confidence(ex.confidence), norm_inc.confidence) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    };
-    let match_tier = if tier_tie_priority(norm_inc.match_tier) > tier_tie_priority(ex.match_tier) {
-        norm_inc.match_tier
-    } else {
-        ex.match_tier
-    };
-    let merged = RebroadcastLinkMergeSnapshot {
-        status,
-        origin,
-        confidence,
-        match_tier,
-        reasons_json: merge_reason_json(&ex.reasons_json, &norm_inc.reasons_json),
-        has_updates: ex.has_updates || norm_inc.has_updates,
-        update_reasons_json: merge_reason_json(
-            &ex.update_reasons_json,
-            &norm_inc.update_reasons_json,
-        ),
-        updated_at: ex.updated_at.max(norm_inc.updated_at),
-        hlc: ex_hlc.to_owned(),
-    };
-    let changed = merged != *ex;
-    let state_matches_incoming = merged == norm_inc;
-    RebroadcastMergeOutcome {
-        state: merged,
-        incoming_won: changed && status == norm_inc.status,
-        changed,
-        state_matches_incoming,
-    }
+    resolve_rebroadcast_lww(
+        existing,
+        norm_inc,
+        |snap| &snap.hlc,
+        local_dirty,
+        |ex, inc, ex_hlc| {
+            let status = if ex.status == LinkStatus::Rejected || inc.status == LinkStatus::Rejected
+            {
+                LinkStatus::Rejected
+            } else {
+                LinkStatus::Linked
+            };
+            let origin = if inc.origin.tie_priority() > ex.origin.tie_priority() {
+                inc.origin
+            } else {
+                ex.origin
+            };
+            let confidence = match (sanitize_link_confidence(ex.confidence), inc.confidence) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(x), None) | (None, Some(x)) => Some(x),
+                (None, None) => None,
+            };
+            let match_tier = if tier_tie_priority(inc.match_tier) > tier_tie_priority(ex.match_tier)
+            {
+                inc.match_tier
+            } else {
+                ex.match_tier
+            };
+            let merged = RebroadcastLinkMergeSnapshot {
+                status,
+                origin,
+                confidence,
+                match_tier,
+                reasons_json: merge_reason_json(&ex.reasons_json, &inc.reasons_json),
+                has_updates: ex.has_updates || inc.has_updates,
+                update_reasons_json: merge_reason_json(
+                    &ex.update_reasons_json,
+                    &inc.update_reasons_json,
+                ),
+                updated_at: ex.updated_at.max(inc.updated_at),
+                hlc: ex_hlc.to_owned(),
+            };
+            (merged, status == inc.status)
+        },
+    )
 }
 
 /// Pure CRDT value representation of a `rebroadcast_cues` row for LWW HLC merging.
@@ -498,71 +520,42 @@ pub fn resolve_merged_rebroadcast_cue(
         hlc: incoming.hlc.trim().to_owned(),
     };
 
-    let Some(ex) = existing else {
-        return RebroadcastMergeOutcome {
-            state: norm_inc,
-            incoming_won: true,
-            changed: true,
-            state_matches_incoming: true,
-        };
-    };
-
-    let ex_hlc = ex.hlc.trim();
-    let cmp =
-        if ex_hlc.is_empty() { Ordering::Greater } else { compare_hlc(&norm_inc.hlc, ex_hlc) };
-    if cmp == Ordering::Greater || (cmp == Ordering::Equal && !local_dirty) {
-        let changed = norm_inc != *ex;
-        return RebroadcastMergeOutcome {
-            state: norm_inc,
-            incoming_won: true,
-            changed,
-            state_matches_incoming: true,
-        };
-    }
-    if cmp == Ordering::Less {
-        return RebroadcastMergeOutcome {
-            state: ex.clone(),
-            incoming_won: false,
-            changed: false,
-            state_matches_incoming: false,
-        };
-    }
-
-    let status = if ex.status == RebroadcastCueStatus::Rejected
-        || norm_inc.status == RebroadcastCueStatus::Rejected
-    {
-        RebroadcastCueStatus::Rejected
-    } else {
-        RebroadcastCueStatus::Detected
-    };
-    let ex_hint = sanitize_original_air_hint(ex.original_air_hint.as_deref());
-    let original_air_hint = match (ex_hint, norm_inc.original_air_hint.clone()) {
-        (Some(a), Some(b)) => {
-            Some(if (a.len(), a.as_bytes()) >= (b.len(), b.as_bytes()) { a } else { b })
-        }
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    };
-    let merged = RebroadcastCueMergeSnapshot {
-        status,
-        cues_json: merge_reason_json(&ex.cues_json, &norm_inc.cues_json),
-        has_updates: ex.has_updates || norm_inc.has_updates,
-        update_reasons_json: merge_reason_json(
-            &ex.update_reasons_json,
-            &norm_inc.update_reasons_json,
-        ),
-        original_air_hint,
-        updated_at: ex.updated_at.max(norm_inc.updated_at),
-        hlc: ex_hlc.to_owned(),
-    };
-    let changed = merged != *ex;
-    let state_matches_incoming = merged == norm_inc;
-    RebroadcastMergeOutcome {
-        state: merged,
-        incoming_won: changed && status == norm_inc.status,
-        changed,
-        state_matches_incoming,
-    }
+    resolve_rebroadcast_lww(
+        existing,
+        norm_inc,
+        |snap| &snap.hlc,
+        local_dirty,
+        |ex, inc, ex_hlc| {
+            let status = if ex.status == RebroadcastCueStatus::Rejected
+                || inc.status == RebroadcastCueStatus::Rejected
+            {
+                RebroadcastCueStatus::Rejected
+            } else {
+                RebroadcastCueStatus::Detected
+            };
+            let ex_hint = sanitize_original_air_hint(ex.original_air_hint.as_deref());
+            let original_air_hint = match (ex_hint, inc.original_air_hint.clone()) {
+                (Some(a), Some(b)) => {
+                    Some(if (a.len(), a.as_bytes()) >= (b.len(), b.as_bytes()) { a } else { b })
+                }
+                (Some(x), None) | (None, Some(x)) => Some(x),
+                (None, None) => None,
+            };
+            let merged = RebroadcastCueMergeSnapshot {
+                status,
+                cues_json: merge_reason_json(&ex.cues_json, &inc.cues_json),
+                has_updates: ex.has_updates || inc.has_updates,
+                update_reasons_json: merge_reason_json(
+                    &ex.update_reasons_json,
+                    &inc.update_reasons_json,
+                ),
+                original_air_hint,
+                updated_at: ex.updated_at.max(inc.updated_at),
+                hlc: ex_hlc.to_owned(),
+            };
+            (merged, status == inc.status)
+        },
+    )
 }
 
 #[cfg(test)]

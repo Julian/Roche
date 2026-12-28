@@ -505,7 +505,8 @@ details.editorial-panel[open] > summary {
   border-color: var(--status-success);
 }
 
-.badge-started {
+.badge-started,
+.badge-rebroadcast-updated {
   color: var(--status-started);
   border-color: var(--status-started);
 }
@@ -514,26 +515,9 @@ details.editorial-panel[open] > summary {
   color: var(--ink-faint);
 }
 
-.badge-kind {
-  color: var(--ink-soft);
-}
-
-.badge-linked {
-  color: var(--ink-soft);
-  border-color: var(--control-border);
-  background: var(--badge-bg);
-}
-
+.badge-linked,
 .badge-rebroadcast {
-  color: var(--ink-soft);
   border-color: var(--control-border);
-  background: var(--badge-bg);
-}
-
-.badge-rebroadcast-updated {
-  color: var(--status-started);
-  border-color: var(--status-started);
-  background: var(--badge-bg);
 }
 
 .list-count-badge {
@@ -907,6 +891,13 @@ li.board-row:has(:popover-open) .inbox-controls-subtle {
 .ml-xs { margin-left: 0.3rem; }
 
 .text-faint { color: var(--ink-faint); }
+
+.text-ellipsis {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .search-form {
   display: flex;

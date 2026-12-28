@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type { AudioQueuePlacement, AudioQueueResponse, Item } from '../api/types';
 import { computeRemainingSeconds } from '../utils/format';
@@ -48,7 +48,7 @@ class AudioQueueStore {
     return this.queuedIds.has(entryId);
   }
 
-  indexOf(entryId: string): number {
+  private indexOf(entryId: string): number {
     return this.items.findIndex((item) => item.id === entryId);
   }
 
@@ -129,7 +129,7 @@ class AudioQueueStore {
         if (myLoadGen !== this.#loadGen || snapMutationGen !== this.#mutationGen) {
           return;
         }
-        this.error = err instanceof ApiError ? err.message : 'Unable to load Up Next queue.';
+        this.error = apiErrorMessage(err, 'Unable to load Up Next queue.');
       } finally {
         if (myLoadGen === this.#loadGen) {
           this.loading = false;
@@ -168,7 +168,7 @@ class AudioQueueStore {
         void this.load(true);
       }
       if (!opts?.silent) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to update Up Next.', {
+        toast.show(apiErrorMessage(err, 'Unable to update Up Next.'), {
           isError: true,
         });
       }
@@ -212,7 +212,7 @@ class AudioQueueStore {
         void this.load(true);
       }
       if (!opts?.silent) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to remove from Up Next.', {
+        toast.show(apiErrorMessage(err, 'Unable to remove from Up Next.'), {
           isError: true,
         });
       }
@@ -242,10 +242,9 @@ class AudioQueueStore {
         }
       }
     } catch (err) {
-      toast.show(
-        err instanceof ApiError ? err.message : 'Could not restore episode to Up Next.',
-        { isError: true },
-      );
+      toast.show(apiErrorMessage(err, 'Could not restore episode to Up Next.'), {
+        isError: true,
+      });
       void this.load(true);
     }
   }
@@ -289,7 +288,7 @@ class AudioQueueStore {
         void this.load(true);
       }
       if (!opts?.silent) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to reorder Up Next.', {
+        toast.show(apiErrorMessage(err, 'Unable to reorder Up Next.'), {
           isError: true,
         });
       }
@@ -369,7 +368,7 @@ class AudioQueueStore {
       } else {
         void this.load(true);
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to clear Up Next.', {
+      toast.show(apiErrorMessage(err, 'Unable to clear Up Next.'), {
         isError: true,
       });
       return false;

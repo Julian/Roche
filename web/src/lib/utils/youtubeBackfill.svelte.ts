@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import type { FeedBackfillResponse } from '../api/types';
 import { toast } from '../stores/toast.svelte';
 import {
@@ -164,7 +164,7 @@ export class YouTubeBackfillController {
           includeShorts: options.includeShorts ?? prev?.includeShorts ?? null,
         },
       };
-      toast.show(err instanceof ApiError ? err.message : 'Unable to load older videos.', {
+      toast.show(apiErrorMessage(err, 'Unable to load older videos.'), {
         isError: true,
       });
       return null;

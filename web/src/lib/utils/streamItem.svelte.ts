@@ -11,6 +11,7 @@ import { player } from '../stores/player.svelte';
 import type { RowMenuAction } from './rowActionMenu';
 import { isPlayableAudioItem } from './audio';
 import { feedAllItemsHref } from './entryDetail';
+import type { FeedAffinity, FeedAffinityTier } from './feedAffinity';
 import {
   computeRemainingSeconds,
   formatClockDuration,
@@ -41,6 +42,8 @@ export interface StreamItemControllerProps {
   titlePlain?: string;
   feedThumbnailUrl?: string | null;
   feedType?: FeedType | null;
+  feedAffinity?: FeedAffinity | null;
+  showFeedAffinity?: boolean;
   returnTo?: string;
   compact?: boolean;
   queueMode?: boolean;
@@ -86,8 +89,27 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     isPlayingThis = $derived(player.isItemPlaying(props.item.id));
     isDismissed = $derived(props.item.status === 'archived' && !props.item.is_finished);
     isFinished = $derived(props.item.is_finished);
+    activeAffinity = $derived(
+      (props.showFeedAffinity ?? true) &&
+        !this.isFinished &&
+        !this.isDismissed &&
+        props.feedAffinity &&
+        props.feedAffinity.intensity > 0
+        ? props.feedAffinity
+        : null,
+    );
+    affinityTier = $derived<FeedAffinityTier>(this.activeAffinity?.tier ?? 'none');
+    feedLinkTitle = $derived(props.feedAffinity?.summary ?? undefined);
     #basePlainTitle = $derived(props.titlePlain ?? props.item.title);
     feedTitleText = $derived(props.item.feed_title?.trim() ?? '');
+    distinctAuthor = $derived.by(() => {
+      const raw = props.item.author?.trim() ?? '';
+      if (!raw) return '';
+      if (this.feedTitleText && raw.toLowerCase() === this.feedTitleText.toLowerCase()) {
+        return '';
+      }
+      return raw;
+    });
     #effectiveFeedThumbnailUrl = $derived(
       props.item.feed_thumbnail_url || props.feedThumbnailUrl || null,
     );

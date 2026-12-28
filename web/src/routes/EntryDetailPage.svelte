@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
     CatalogEntry,
@@ -308,7 +308,7 @@
       toast.show('Saved metadata');
       await loadEntry(false);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to save entry.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to save entry.'), { isError: true });
     } finally {
       busy = false;
     }
@@ -330,7 +330,7 @@
       toggled = true;
       await loadEntry(false);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update star.', {
+      toast.show(apiErrorMessage(err, 'Unable to update star.'), {
         isError: true,
       });
     } finally {
@@ -362,7 +362,7 @@
       res = await endpoints.catalog.toggleEntryQueue(entryId, {});
       await loadEntry(false);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update queue.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to update queue.'), { isError: true });
     } finally {
       busy = false;
     }
@@ -398,7 +398,7 @@
       toast.show('Metadata refreshed');
     } catch (err) {
       if (!entryFetch.destroyed && enrichingGeneration === gen) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to refresh metadata.', {
+        toast.show(apiErrorMessage(err, 'Unable to refresh metadata.'), {
           isError: true,
         });
       }
@@ -433,7 +433,7 @@
       }
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to log activity.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to log activity.'), { isError: true });
       return false;
     } finally {
       busy = false;
@@ -449,7 +449,7 @@
       await loadEntry(false);
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to delete log.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to delete log.'), { isError: true });
       return false;
     } finally {
       busy = false;
@@ -466,7 +466,7 @@
       toast.show('Added to list');
       await loadEntry(false);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to add to list.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to add to list.'), { isError: true });
     } finally {
       busy = false;
     }
@@ -482,7 +482,7 @@
       removed = true;
       await loadEntry(false);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to remove from list.', {
+      toast.show(apiErrorMessage(err, 'Unable to remove from list.'), {
         isError: true,
       });
     } finally {
@@ -535,7 +535,7 @@
       await tick();
       musicSectionsRef?.focusAddedRelease(created.id);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to add release.', {
+      toast.show(apiErrorMessage(err, 'Unable to add release.'), {
         isError: true,
       });
     } finally {
@@ -562,7 +562,7 @@
       router.navigate(`/entries/${encodeURIComponent(canonicalId)}`, { replace: true });
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Merge failed.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Merge failed.'), { isError: true });
       return false;
     } finally {
       busy = false;

@@ -63,7 +63,10 @@ pub fn release_type_sort_rank(release_type: &str) -> u8 {
     }
 }
 
-fn tokenize_release_title(raw: &str) -> String {
+/// Lowercases `raw` into space-separated alphanumeric tokens, eliding apostrophes (`'` / `’`)
+/// inside contractions and collapsing runs of punctuation/whitespace into single spaces.
+#[must_use]
+pub fn normalize_alnum_tokens(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_space = true;
     for ch in raw.chars().flat_map(char::to_lowercase) {
@@ -142,7 +145,7 @@ fn has_bracketed_live_marker(lower: &str) -> bool {
 
 fn infer_secondary_release_type(raw_title: &str) -> &'static str {
     let lower = raw_title.to_ascii_lowercase();
-    let tokens = tokenize_release_title(raw_title);
+    let tokens = normalize_alnum_tokens(raw_title);
     let is_live = has_bracketed_live_marker(&lower)
         || lower.ends_with(" - live")
         || lower.contains(" - live ")
@@ -198,13 +201,20 @@ pub fn classify_and_clean_release_title(raw_title: &str) -> CleanedReleaseTitle 
     CleanedReleaseTitle { title, release_type: release_type.to_owned() }
 }
 
+/// Folds an already-cleaned title or artist name into a diacritic-, ampersand-, punctuation-, and
+/// leading-`"the "`-normalized matching key.
+#[must_use]
+pub fn fold_clean_match_key(raw: &str) -> String {
+    let folded = fold_latin_diacritics_lowercase(raw).replace('&', " and ");
+    let tokens = normalize_alnum_tokens(&folded);
+    tokens.strip_prefix("the ").unwrap_or(&tokens).trim().to_owned()
+}
+
 /// Folds an already-cleaned album display title into a diacritic-, ampersand-, punctuation-, and
 /// leading-`"the "`-normalized matching key.
 #[must_use]
 pub fn fold_clean_release_title_key(clean_title: &str) -> String {
-    let folded = fold_latin_diacritics_lowercase(clean_title).replace('&', " and ");
-    let tokens = tokenize_release_title(&folded);
-    tokens.strip_prefix("the ").unwrap_or(&tokens).trim().to_owned()
+    fold_clean_match_key(clean_title)
 }
 
 /// Strips edition/type suffixes from `title` and folds the remaining display title into a
@@ -310,5 +320,8 @@ mod tests {
         assert_eq!(normalize_album_match_key("Élan (Deluxe Edition)"), "elan");
         assert_eq!(normalize_album_match_key("The Bends"), "bends");
         assert_eq!(normalize_album_match_key("Simon & Garfunkel - EP"), "simon and garfunkel");
+        assert_eq!(normalize_alnum_tokens("Don't Look Back — Live!"), "dont look back live");
+        assert_eq!(fold_clean_match_key("The Mamas & The Papas"), "mamas and the papas");
+        assert_eq!(fold_clean_match_key("Björk"), "bjork");
     }
 }

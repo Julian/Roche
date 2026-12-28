@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import { fetchFeedsList } from '../lib/api/feedsLoader';
   import type {
@@ -304,17 +304,15 @@
     void loadFeeds({ preserveOpenDrafts: true });
   }
 
-  const revisionWatcher = watchDataRevision(reloadInPlace);
+  const revisionWatcher = watchDataRevision(reloadInPlace, { onRefreshComplete: true });
 
   onMount(() => {
     router.setTitle('Feeds');
     void loadFeeds({ force: false });
-    const unsubRefresh = refresh.onRefreshComplete(reloadInPlace);
     const unsubViewShortcut = viewMode.registerShortcut({
       isModalOpen: () => modals.anyOpen || editingFeedId !== null,
     });
     return () => {
-      unsubRefresh();
       unsubViewShortcut();
     };
   });
@@ -363,7 +361,7 @@
       refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to subscribe to feed.', {
+      toast.show(apiErrorMessage(err, 'Unable to subscribe to feed.'), {
         isError: true,
       });
     } finally {
@@ -434,7 +432,7 @@
         closeFeedEditModal({ resetDraft: false });
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
+      toast.show(apiErrorMessage(err, 'Unable to update feed.'), {
         isError: true,
       });
     } finally {
@@ -484,7 +482,7 @@
       refresh.startPolling();
       toast.show(`Refreshing '${displayFeedLabel(feed)}'…`);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to refresh feed.', {
+      toast.show(apiErrorMessage(err, 'Unable to refresh feed.'), {
         isError: true,
       });
     } finally {
@@ -509,7 +507,7 @@
       );
       await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update feed.', {
+      toast.show(apiErrorMessage(err, 'Unable to update feed.'), {
         isError: true,
       });
     } finally {
@@ -548,7 +546,7 @@
       ytBackfill.clearFeed(feed.id);
       toast.show(`Deleted '${label}'`);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to delete feed.', {
+      toast.show(apiErrorMessage(err, 'Unable to delete feed.'), {
         isError: true,
       });
     } finally {
@@ -580,7 +578,7 @@
       if (res.imported_count > 0) refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'OPML import failed.', { isError: true });
+      toast.show(apiErrorMessage(err, 'OPML import failed.'), { isError: true });
     } finally {
       opmlBusy = false;
     }

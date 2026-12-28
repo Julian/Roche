@@ -1,5 +1,5 @@
 import { onDestroy, untrack } from 'svelte';
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { refresh } from '../stores/refresh.svelte';
 
 export function isAbortError(err: unknown): boolean {
@@ -118,10 +118,7 @@ export class RouteFetch {
       ) {
         return undefined;
       }
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : (options.fallbackError ?? this.#defaultFallbackError);
+      const message = apiErrorMessage(err, options.fallbackError ?? this.#defaultFallbackError);
       const shouldSetError = options.onError ? options.onError(err, message) !== false : true;
       if (shouldSetError) {
         this.error = message;
@@ -168,20 +165,50 @@ export class DataRevisionTracker {
   }
 }
 
-/**
- * Watches `refresh.dataRevision` for subsequent changes after mount and runs `onChange` untracked.
- * Call `sync()` after triggering `refresh.invalidateData()` yourself if you already reloaded locally.
- */
-export function watchDataRevision(onChange: () => void): { sync: () => void } {
+export type DataRevisionTrigger = 'revision' | 'refresh';
+
+export interface WatchDataRevisionOptions {
+  /** Also subscribe to `refresh.onRefreshComplete` and invoke `onChange('refresh')` on completion. */
+  onRefreshComplete?: boolean;
+}
+
+export function createDataRevisionWatcher(
+  onChange: (trigger: DataRevisionTrigger) => void,
+  options?: WatchDataRevisionOptions,
+): {
+  onRevisionEffect: () => void;
+  onRefreshEffect: (() => () => void) | null;
+  sync: () => void;
+} {
   const tracker = new DataRevisionTracker(untrack(() => refresh.dataRevision));
-  $effect(() => {
-    if (tracker.check(refresh.dataRevision)) {
-      untrack(onChange);
-    }
-  });
   return {
-    sync() {
+    onRevisionEffect: () => {
+      if (tracker.check(refresh.dataRevision)) {
+        untrack(() => onChange('revision'));
+      }
+    },
+    onRefreshEffect: options?.onRefreshComplete
+      ? () => refresh.onRefreshComplete(() => untrack(() => onChange('refresh')))
+      : null,
+    sync: () => {
       tracker.sync(untrack(() => refresh.dataRevision));
     },
   };
+}
+
+/**
+ * Watches `refresh.dataRevision` for subsequent changes after mount and runs `onChange` untracked.
+ * Optionally also subscribes to `refresh.onRefreshComplete` with automatic Svelte `$effect` cleanup.
+ * Call `sync()` after triggering `refresh.invalidateData()` yourself if you already reloaded locally.
+ */
+export function watchDataRevision(
+  onChange: (trigger: DataRevisionTrigger) => void,
+  options?: WatchDataRevisionOptions,
+): { sync: () => void } {
+  const watcher = createDataRevisionWatcher(onChange, options);
+  $effect(watcher.onRevisionEffect);
+  if (watcher.onRefreshEffect) {
+    $effect(watcher.onRefreshEffect);
+  }
+  return { sync: watcher.sync };
 }

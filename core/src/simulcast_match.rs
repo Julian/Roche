@@ -9,6 +9,7 @@ use url::Url;
 
 use crate::{
     domain::{EntryKind, FeedType},
+    feeds::date::{is_weekday_token, parse_day_token, parse_month_token},
     identity::canonicalize_url_match_key,
     identity_norm::fold_latin_diacritics_lowercase,
     media_urls::{
@@ -378,58 +379,6 @@ const NEUTRAL_EPISODE_TITLE_WORDS: &[&str] =
 /// spin-off sub-series such as `We Made It Weird` cannot masquerade as `You Made It Weird`).
 const BARE_SHOW_CONNECTOR_WORDS: &[&str] =
     &["a", "an", "and", "for", "in", "of", "on", "the", "to", "with"];
-
-/// Calendar month names and standard abbreviations mapped to month numbers `1..=12` for pure
-/// calendar-date edge segments (e.g. `The Skeptics Guide #1120 - Dec 26 2026`).
-const CALENDAR_MONTH_NAMES: &[(&str, i8)] = &[
-    ("apr", 4),
-    ("april", 4),
-    ("aug", 8),
-    ("august", 8),
-    ("dec", 12),
-    ("december", 12),
-    ("feb", 2),
-    ("february", 2),
-    ("jan", 1),
-    ("january", 1),
-    ("jul", 7),
-    ("july", 7),
-    ("jun", 6),
-    ("june", 6),
-    ("mar", 3),
-    ("march", 3),
-    ("may", 5),
-    ("nov", 11),
-    ("november", 11),
-    ("oct", 10),
-    ("october", 10),
-    ("sep", 9),
-    ("sept", 9),
-    ("september", 9),
-];
-
-/// Weekday names and standard abbreviations allowed as an optional prefix inside a pure date
-/// edge segment (e.g. `Sat, Dec 26, 2026`).
-const CALENDAR_WEEKDAY_NAMES: &[&str] = &[
-    "fri",
-    "friday",
-    "mon",
-    "monday",
-    "sat",
-    "saturday",
-    "sun",
-    "sunday",
-    "thu",
-    "thur",
-    "thurs",
-    "thursday",
-    "tue",
-    "tues",
-    "tuesday",
-    "wed",
-    "wednesday",
-    "weds",
-];
 
 /// Preview/trailer/clip marker words that veto matching a clip/teaser against a full episode
 /// when present in only one title (especially when `YouTube` duration metadata is absent).
@@ -1155,7 +1104,7 @@ fn scan_html_attr_urls(html: &str, needle_lower: &[u8], out: &mut Vec<String>) {
     }
 }
 
-fn is_root_homepage_url(parsed: &Url) -> bool {
+pub(crate) fn is_root_homepage_url(parsed: &Url) -> bool {
     let path = parsed.path().trim_end_matches('/');
     path.is_empty() && parsed.query().is_none()
 }
@@ -1495,23 +1444,39 @@ fn build_show_affix_vocab(first_feed_title: &str, second_feed_title: &str) -> Sh
     build_show_affix_vocab_from_iter([first_feed_title, second_feed_title])
 }
 
+pub(crate) fn parse_small_roman_numeral(tok: &str) -> Option<u32> {
+    match tok {
+        "i" => Some(1),
+        "ii" => Some(2),
+        "iii" => Some(3),
+        "iv" => Some(4),
+        "v" => Some(5),
+        "vi" => Some(6),
+        "vii" => Some(7),
+        "viii" => Some(8),
+        "ix" => Some(9),
+        "x" => Some(10),
+        _ => None,
+    }
+}
+
 fn parse_small_part_value(tok: &str) -> Option<u32> {
     if let Ok(num) = tok.parse::<u32>() {
         return (1..=20).contains(&num).then_some(num);
     }
-    match tok {
-        "one" | "i" => Some(1),
-        "two" | "ii" => Some(2),
-        "three" | "iii" => Some(3),
-        "four" | "iv" => Some(4),
-        "five" | "v" => Some(5),
-        "six" | "vi" => Some(6),
-        "seven" | "vii" => Some(7),
-        "eight" | "viii" => Some(8),
-        "nine" | "ix" => Some(9),
-        "ten" | "x" => Some(10),
+    parse_small_roman_numeral(tok).or(match tok {
+        "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
         _ => None,
-    }
+    })
 }
 
 fn extract_part_number(folded: &str) -> Option<u32> {
@@ -1733,14 +1698,7 @@ pub(crate) fn split_title_segments(folded: &str) -> Vec<&str> {
 }
 
 pub(crate) fn parse_calendar_month(tok: &str) -> Option<i8> {
-    CALENDAR_MONTH_NAMES
-        .binary_search_by_key(&tok, |&(name, _)| name)
-        .ok()
-        .map(|idx| CALENDAR_MONTH_NAMES[idx].1)
-}
-
-fn is_calendar_weekday_name(tok: &str) -> bool {
-    CALENDAR_WEEKDAY_NAMES.binary_search(&tok).is_ok()
+    parse_month_token(tok).and_then(|m| i8::try_from(m).ok())
 }
 
 fn is_neutral_episode_title_word(tok: &str) -> bool {
@@ -1778,13 +1736,7 @@ fn parse_small_calendar_num(tok: &str, max_val: i8) -> Option<i8> {
 }
 
 pub(crate) fn parse_calendar_day(tok: &str) -> Option<i8> {
-    let digits = tok
-        .strip_suffix("st")
-        .or_else(|| tok.strip_suffix("nd"))
-        .or_else(|| tok.strip_suffix("rd"))
-        .or_else(|| tok.strip_suffix("th"))
-        .unwrap_or(tok);
-    parse_small_calendar_num(digits, 31)
+    parse_day_token(tok).and_then(|d| i8::try_from(d).ok())
 }
 
 pub(crate) fn make_civil_date(year: i16, month: i8, day: i8) -> Option<Date> {
@@ -1815,7 +1767,7 @@ pub(crate) fn parse_date_affix_segment(segment: &str) -> Option<TitleDate> {
     // from `text` so subsequent numeric/character checks inspect only the date payload.
     if let Some((word_end, _)) = text.char_indices().find(|&(_, ch)| !ch.is_alphanumeric()) {
         let lead = &text[..word_end];
-        if is_calendar_weekday_name(lead) {
+        if is_weekday_token(lead) {
             let rest = text[word_end..]
                 .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '.'));
             if !rest.is_empty() {
@@ -4084,7 +4036,6 @@ mod tests {
             ("GENERIC_AFFIX_WORDS", GENERIC_AFFIX_WORDS),
             ("NEUTRAL_EPISODE_TITLE_WORDS", NEUTRAL_EPISODE_TITLE_WORDS),
             ("BARE_SHOW_CONNECTOR_WORDS", BARE_SHOW_CONNECTOR_WORDS),
-            ("CALENDAR_WEEKDAY_NAMES", CALENDAR_WEEKDAY_NAMES),
             ("PREVIEW_OR_CLIP_MARKERS", PREVIEW_OR_CLIP_MARKERS),
             ("TWO_LABEL_PUBLIC_SUFFIXES", TWO_LABEL_PUBLIC_SUFFIXES),
         ] {
@@ -4096,18 +4047,6 @@ mod tests {
                     pair[1]
                 );
             }
-        }
-        for pair in CALENDAR_MONTH_NAMES.windows(2) {
-            assert!(
-                pair[0].0 < pair[1].0,
-                "CALENDAR_MONTH_NAMES must be strictly ASCII-sorted without duplicates: {:?} >= {:?}",
-                pair[0].0,
-                pair[1].0
-            );
-            assert!(
-                (1..=12).contains(&pair[0].1) && (1..=12).contains(&pair[1].1),
-                "CALENDAR_MONTH_NAMES month values must be in 1..=12"
-            );
         }
     }
 }

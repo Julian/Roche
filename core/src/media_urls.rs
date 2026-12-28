@@ -452,10 +452,9 @@ fn is_youtube_channel_page_url(raw_url: &str) -> bool {
         is_valid_youtube_handle(first)
     } else if first.eq_ignore_ascii_case("channel") {
         segments.get(1).is_some_and(|s| is_valid_youtube_channel_id(s))
-    } else if first.eq_ignore_ascii_case("c") || first.eq_ignore_ascii_case("user") {
-        segments.get(1).is_some_and(|s| !s.trim().is_empty())
     } else {
-        false
+        (first.eq_ignore_ascii_case("c") || first.eq_ignore_ascii_case("user"))
+            && segments.get(1).is_some_and(|s| !s.trim().is_empty())
     }
 }
 

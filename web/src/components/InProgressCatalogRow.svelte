@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { CatalogEntry } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
@@ -53,14 +53,7 @@
 
   let busy = $state(false);
 
-  let dearrowState = $derived(
-    dearrow.resolve({
-      url: entry.url,
-      originalTitle: titlePlain ?? entry.title,
-      originalThumbnailUrl: entry.thumbnail_url,
-      titleHtml,
-    }),
-  );
+  let dearrowState = $derived(dearrow.resolveEntry(entry, titlePlain, titleHtml));
 
   let meta = $derived(
     deriveWantEntryMeta({
@@ -97,7 +90,7 @@
         await onResolved?.(entry.id, 'consumed');
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
+      toast.show(apiErrorMessage(err, 'Unable to update entry.'), {
         isError: true,
       });
     } finally {
@@ -120,7 +113,7 @@
       toast.show(`Skipped '${meta.plainTitle}'`);
       await onResolved?.(entry.id, 'abandoned');
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update entry.', {
+      toast.show(apiErrorMessage(err, 'Unable to update entry.'), {
         isError: true,
       });
     } finally {

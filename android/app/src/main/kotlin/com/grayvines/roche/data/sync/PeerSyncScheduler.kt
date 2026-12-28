@@ -27,8 +27,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCloseable {
@@ -39,7 +37,6 @@ class AndroidNetworkTierProvider(context: Context) : NetworkTierProvider, AutoCl
         .getOrNull()
     private val activeVpnNetworks: MutableSet<Network> = ConcurrentHashMap.newKeySet()
     private val _vpnActive = MutableStateFlow(false)
-    val vpnActive: StateFlow<Boolean> = _vpnActive.asStateFlow()
     private val vpnTunnelProbe = CachedVpnTunnelProbe()
     private val vpnCallback =
         VpnTransportNetworkCallback(

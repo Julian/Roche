@@ -2,6 +2,7 @@ package com.grayvines.roche.core
 
 import uniffi.roche_core.ClassifiedCatalogUrl
 import uniffi.roche_core.EntryIdentifier
+import uniffi.roche_core_ffi.FfiDerivedCollectionId
 import uniffi.roche_core_ffi.catalogChooseDeterministicEntryId
 import uniffi.roche_core_ffi.catalogDeriveCollectionIdentity
 import uniffi.roche_core_ffi.catalogFeedGuidIdentifierValue
@@ -83,11 +84,6 @@ internal fun validateCatalogReleaseYear(year: Int): Int {
     return year
 }
 
-internal data class DerivedCollectionId(
-    val slug: String,
-    val collectionId: String,
-)
-
 internal fun feedGuidIdentifierValue(feedId: String, rawGuid: String?): String? =
     catalogFeedGuidIdentifierValue(feedId, rawGuid)
 
@@ -131,10 +127,7 @@ internal fun stripYoutubePlaylistPrefix(id: String): String = externalStripYoutu
 internal fun deriveCollectionIdentity(
     title: String,
     roleWireValue: String,
-): DerivedCollectionId? =
-    catalogDeriveCollectionIdentity(title, roleWireValue)?.let { derived ->
-        DerivedCollectionId(slug = derived.slug, collectionId = derived.collectionId)
-    }
+): FfiDerivedCollectionId? = catalogDeriveCollectionIdentity(title, roleWireValue)
 
 internal fun externalIdentifierUrl(
     scheme: String,

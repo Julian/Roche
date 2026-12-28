@@ -554,4 +554,28 @@ describe('dearrow store', () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it('resolveEntry supports both per-entry string overrides and id-keyed maps identically', () => {
+    const entry = {
+      id: 'entry-42',
+      title: 'Raw Title',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      thumbnail_url: 'https://cdn.example/thumb.jpg',
+    };
+
+    const fromStrings = dearrow.resolveEntry(entry, 'Plain Title', '<em>Plain Title</em>');
+    const fromMaps = dearrow.resolveEntry(
+      entry,
+      { 'entry-42': 'Plain Title' },
+      { 'entry-42': '<em>Plain Title</em>' },
+    );
+    expect(fromStrings).toEqual(fromMaps);
+    expect(fromStrings.title).toBe('Plain Title');
+    expect(fromStrings.titleHtml).toBe('<em>Plain Title</em>');
+    expect(fromStrings.thumbnailUrl).toBe('https://cdn.example/thumb.jpg');
+
+    const fallback = dearrow.resolveEntry(entry, undefined, undefined);
+    expect(fallback.title).toBe('Raw Title');
+    expect(fallback.titleHtml).toBeUndefined();
+  });
 });

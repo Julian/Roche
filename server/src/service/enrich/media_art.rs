@@ -1,5 +1,5 @@
 use roche_core::{
-    document_meta::normalize_isbn, html::HtmlSanitizer,
+    discography::normalize_alnum_tokens, document_meta::normalize_isbn, html::HtmlSanitizer,
     identity_norm::fold_latin_diacritics_lowercase,
 };
 use serde_json::Value;
@@ -7,7 +7,7 @@ use url::Url;
 
 use super::{
     itunes::{self, MAX_ITUNES_JSON_BYTES},
-    normalize_artist_tokens, strip_leading_the, truncate_summary,
+    strip_leading_the, truncate_summary,
     wikipedia::{
         MAX_WIKIPEDIA_BYTES, WikipediaSearchHit, build_wikipedia_search_url,
         build_wikipedia_summary_url, clean_wiki_search_phrase, clean_wikipedia_description,
@@ -1332,7 +1332,7 @@ fn sanitize_https_public_url(raw: &str) -> Option<String> {
 
 fn normalize_media_tokens(raw: &str) -> String {
     let folded = fold_latin_diacritics_lowercase(raw).replace('&', " and ");
-    normalize_artist_tokens(&folded)
+    normalize_alnum_tokens(&folded)
 }
 
 fn title_match_strength(norm_target: &str, norm_candidate: &str) -> i32 {

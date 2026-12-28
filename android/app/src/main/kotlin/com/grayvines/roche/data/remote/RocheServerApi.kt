@@ -1,5 +1,7 @@
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.HTTPS_URL_PREFIX
+import com.grayvines.roche.core.HTTP_URL_PREFIX
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.settings.tailscaleDiscoveryUrls
 import java.io.File
@@ -209,8 +211,8 @@ internal constructor(
         ensureServerEndpointIfNeeded(serverUrl)
         val mediaUrl = "${serverUrl.trimEnd('/')}/api/v1/media/${encodePathSegment(mediaId)}"
         val validScheme =
-            mediaUrl.startsWith(HTTP_SCHEME_HTTPS, ignoreCase = true) ||
-                mediaUrl.startsWith(HTTP_SCHEME_HTTP, ignoreCase = true)
+            mediaUrl.startsWith(HTTPS_URL_PREFIX, ignoreCase = true) ||
+                mediaUrl.startsWith(HTTP_URL_PREFIX, ignoreCase = true)
         if (!validScheme) {
             false
         } else {

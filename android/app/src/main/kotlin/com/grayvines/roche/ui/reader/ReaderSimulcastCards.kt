@@ -64,7 +64,7 @@ import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.rememberDeArrowUi
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberEntryThumbnailState
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -622,12 +622,13 @@ internal fun SimulcastRowLeadingThumbnail(
 ) {
     val colors = LocalRocheColors.current
     val painter =
-        rememberEntryThumbnailPainter(
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-            offlineItemId = offlineItemId,
-        )
+        rememberEntryThumbnailState(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                offlineItemId = offlineItemId,
+            )
+            .painter
     val isSquareAudio = entryKind == EntryKind.PODCAST_EPISODE || feedType == FeedType.PODCAST
     if (painter != null) {
         val shape = RocheShapes.Small

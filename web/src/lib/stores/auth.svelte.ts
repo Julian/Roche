@@ -16,7 +16,7 @@ import { sharedYouTubeBackfill } from '../utils/youtubeBackfill.svelte';
 class AuthStore {
   initialized = $state(false);
   authenticated = $state(false);
-  csrfToken = $state<string | null>(null);
+  private csrfToken: string | null = null;
   tailscaleEnabled = $state(false);
   tailscaleUser = $state<string | null>(null);
   sessionExpiredBanner = $state(false);
@@ -93,7 +93,7 @@ class AuthStore {
     sharedYouTubeBackfill.reset();
   }
 
-  async refreshSessionCsrf(): Promise<string | null> {
+  private async refreshSessionCsrf(): Promise<string | null> {
     try {
       const status = await endpoints.auth.session();
       this.applyStatus(status);
@@ -103,7 +103,7 @@ class AuthStore {
     }
   }
 
-  handleUnauthorized(): void {
+  private handleUnauthorized(): void {
     this.resetSessionState();
     if (player.hasActiveTrack) {
       // Keep persistent audio playback uninterrupted; surface inline sign-in banner.

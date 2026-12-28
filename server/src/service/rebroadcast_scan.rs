@@ -7,14 +7,16 @@ use roche_core::{
     UtcDateTime,
     feeds::extract_podcast_metadata_from_json_str,
     identity::canonicalize_url_match_key,
-    math::strip_inline_math_delimiters,
     rebroadcast_match::{
         OriginalAirDateHint, REBROADCAST_DEFAULT_MIN_CONFIDENCE, RebroadcastEntryCandidate,
         RebroadcastMatchConfig, RebroadcastTier, detect_feed_rebroadcasts,
     },
+    simulcast_match::FeedMatchCandidate,
 };
 use serde::Serialize;
 use tokio::sync::Semaphore;
+
+use super::simulcast_scan::{load_feed_candidates, plain_title, resolve_target_feed_id};
 
 use crate::db::{
     AutoRebroadcastCueInput, AutoRebroadcastEdgeInput, Db, DbError, DbResult, FeedType, InboxState,
@@ -196,42 +198,6 @@ impl RebroadcastScanReport {
     }
 }
 
-struct ScanFeedInfo {
-    id: String,
-    title: String,
-    source_type: FeedType,
-    feed_url: String,
-    site_url: Option<String>,
-}
-
-fn plain_title(raw: &str) -> String {
-    strip_inline_math_delimiters(raw)
-}
-
-fn resolve_target_feed_id(feeds: &[ScanFeedInfo], raw_ref: &str) -> DbResult<String> {
-    let trimmed = raw_ref.trim();
-    if trimmed.is_empty() {
-        return Err(DbError::InvalidInput("Feed filter must be non-empty".to_owned()));
-    }
-    if let Some(exact_id) = feeds.iter().find(|f| f.id == trimmed) {
-        return Ok(exact_id.id.clone());
-    }
-    let lowered = trimmed.to_lowercase();
-    let title_matches: Vec<&ScanFeedInfo> =
-        feeds.iter().filter(|f| f.title.trim().to_lowercase() == lowered).collect();
-    match title_matches.as_slice() {
-        [single] => Ok(single.id.clone()),
-        [] => Err(DbError::NotFound(format!("Feed '{trimmed}'"))),
-        _ => Err(DbError::AmbiguousLookup {
-            query: trimmed.to_owned(),
-            candidates: title_matches
-                .iter()
-                .map(|f| format!("'{}' (type={}, id={})", f.title, f.source_type.as_str(), f.id))
-                .collect(),
-        }),
-    }
-}
-
 fn to_entry_summary(row: &RebroadcastScanEntryRow) -> RebroadcastEntrySummary {
     RebroadcastEntrySummary {
         id: row.id.clone(),
@@ -327,24 +293,14 @@ pub async fn scan_rebroadcasts(
         ));
     }
 
-    let raw_feeds = db.simulcast().list_scan_feeds().await?;
-    let all_feeds: Vec<ScanFeedInfo> = raw_feeds
-        .into_iter()
-        .map(|f| ScanFeedInfo {
-            id: f.id,
-            title: plain_title(&f.title),
-            source_type: f.source_type,
-            feed_url: f.feed_url,
-            site_url: f.site_url,
-        })
-        .collect();
+    let all_feeds = load_feed_candidates(db).await?;
 
     let target_feed_id = match opts.feed_id.as_deref() {
         Some(raw) => Some(resolve_target_feed_id(&all_feeds, raw)?),
         None => None,
     };
 
-    let selected_feeds: Vec<&ScanFeedInfo> = all_feeds
+    let selected_feeds: Vec<&FeedMatchCandidate> = all_feeds
         .iter()
         .filter(|f| {
             if let Some(ref tfid) = target_feed_id {

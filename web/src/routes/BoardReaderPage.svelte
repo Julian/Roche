@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
     BoardItemView,
@@ -426,7 +426,7 @@
         }
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update finished state.', {
+      toast.show(apiErrorMessage(err, 'Unable to update finished state.'), {
         isError: true,
       });
     } finally {
@@ -487,7 +487,7 @@
         });
       }
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update story.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to update story.'), { isError: true });
     } finally {
       busy = false;
     }

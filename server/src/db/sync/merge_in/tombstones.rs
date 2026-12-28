@@ -30,7 +30,10 @@ struct ItemTombstoneCandidate {
     state_hlc: String,
 }
 
-const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
+macro_rules! item_tombstone_candidates_sql {
+    ($inbox_states:literal, $scope_predicate:literal) => {
+        concat!(
+            "WITH candidate_ids(id) AS (
      SELECT id FROM entries WHERE id = ?
      UNION
      SELECT id FROM entries WHERE url_match_key = ? AND url_match_key IS NOT NULL AND url = ?
@@ -42,38 +45,37 @@ const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS
  JOIN entries e ON e.id = c.id
  JOIN entry_state es ON es.entry_id = e.id
  WHERE e.merged_into_id IS NULL
-   AND es.inbox_state IN ('unread', 'dismissed')
+   AND es.inbox_state IN (",
+            $inbox_states,
+            ")
    AND (
        e.id = ?
-       OR EXISTS (
+       OR ",
+            $scope_predicate,
+            "
+   )"
+        )
+    };
+}
+
+const FIND_FEED_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = item_tombstone_candidates_sql!(
+    "'unread', 'dismissed'",
+    "EXISTS (
            SELECT 1 FROM collection_entries ce
            JOIN feed_sources fs ON fs.collection_id = ce.collection_id
            WHERE ce.entry_id = e.id
              AND (fs.feed_url = ? OR fs.collection_id = ?)
-       )
-   )";
+       )"
+);
 
-const FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = "WITH candidate_ids(id) AS (
-     SELECT id FROM entries WHERE id = ?
-     UNION
-     SELECT id FROM entries WHERE url_match_key = ? AND url_match_key IS NOT NULL AND url = ?
-     UNION
-     SELECT entry_id FROM entry_identifiers WHERE scheme = 'url' AND value = ?
- )
- SELECT e.id, e.hlc AS entry_hlc, es.hlc AS state_hlc
- FROM candidate_ids c
- JOIN entries e ON e.id = c.id
- JOIN entry_state es ON es.entry_id = e.id
- WHERE e.merged_into_id IS NULL
-   AND es.inbox_state IN ('unread', 'dismissed', 'none')
-   AND (
-       e.id = ?
-       OR NOT EXISTS (
+const FIND_MANUAL_ITEM_TOMBSTONE_CANDIDATES_SQL: &str = item_tombstone_candidates_sql!(
+    "'unread', 'dismissed', 'none'",
+    "NOT EXISTS (
            SELECT 1 FROM collection_entries ce
            JOIN feed_sources fs ON fs.collection_id = ce.collection_id
            WHERE ce.entry_id = e.id
-       )
-   )";
+       )"
+);
 
 #[derive(Clone, Copy)]
 enum SimpleTombstoneTable {

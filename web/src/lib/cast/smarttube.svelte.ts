@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { ApiError, apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type {
   TvControlAction,
@@ -112,7 +112,7 @@ class SmartTubeStore {
         this.activePlayback &&
         !res.devices.some((d) => d.id === this.activePlayback?.deviceId)
       ) {
-        this.closeBar();
+        this.#closeBar();
       }
     } catch {
       // Ignore quietly during bootstrap or offline startup.
@@ -127,7 +127,7 @@ class SmartTubeStore {
     this.activeDeviceId = id;
     this.#persistActiveDeviceId(id);
     if (this.activePlayback && (id === null || this.activePlayback.deviceId !== id)) {
-      this.closeBar();
+      this.#closeBar();
     }
   }
 
@@ -150,7 +150,7 @@ class SmartTubeStore {
       this.devices = [...this.devices, device];
     }
     if (this.activePlayback && this.activePlayback.deviceId !== device.id) {
-      this.closeBar();
+      this.#closeBar();
     }
     this.activeDeviceId = device.id;
     this.#persistActiveDeviceId(device.id);
@@ -176,7 +176,7 @@ class SmartTubeStore {
       this.#persistActiveDeviceId(null);
     }
     if (this.activePlayback?.deviceId === id) {
-      this.closeBar();
+      this.#closeBar();
     }
     if (!opts?.silent) {
       toast.show(existing ? `Removed ${existing.name}` : 'Removed TV');
@@ -320,7 +320,7 @@ class SmartTubeStore {
       if (this.activeDeviceId !== device.id || this.#playRequestGen !== reqGen) {
         return false;
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to cast video to TV.', {
+      toast.show(apiErrorMessage(err, 'Unable to cast video to TV.'), {
         isError: true,
       });
       return false;
@@ -352,7 +352,7 @@ class SmartTubeStore {
       toast.show(`Queued on ${device.name}`);
       return true;
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to queue video on TV.', {
+      toast.show(apiErrorMessage(err, 'Unable to queue video on TV.'), {
         isError: true,
       });
       return false;
@@ -375,7 +375,7 @@ class SmartTubeStore {
       try {
         await endpoints.tv.control(deviceId, { action: 'stop' });
       } catch (err) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to stop TV playback.', {
+        toast.show(apiErrorMessage(err, 'Unable to stop TV playback.'), {
           isError: true,
         });
       }
@@ -420,7 +420,7 @@ class SmartTubeStore {
       ) {
         this.activePlayback = prevPlayback;
       }
-      toast.show(err instanceof ApiError ? err.message : 'Unable to control TV playback.', {
+      toast.show(apiErrorMessage(err, 'Unable to control TV playback.'), {
         isError: true,
       });
     }
@@ -442,7 +442,7 @@ class SmartTubeStore {
     void this.control('seek', { positionSeconds: Math.round(clamped) });
   }
 
-  closeBar(): void {
+  #closeBar(): void {
     this.#playRequestGen += 1;
     this.flushProgress(true);
     this.#stopPolling();
@@ -530,7 +530,7 @@ class SmartTubeStore {
       this.#applyStatusResponse(res);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        this.closeBar();
+        this.#closeBar();
       }
       // Transient polling errors are ignored so we don't spam toasts.
     } finally {

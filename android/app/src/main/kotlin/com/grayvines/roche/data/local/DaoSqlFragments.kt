@@ -428,7 +428,7 @@ internal const val EFFECTIVE_READ_PROGRESS_EXPR =
         "COALESCE(es.progress, 0.0)) END)"
 
 internal const val REBROADCAST_EDITION_COUNT_EXPR =
-    "(CASE WHEN (" +
+    "COALESCE(NULLIF((" +
         "(SELECT COUNT(*) FROM rebroadcast_links rl_c1 " +
         "INNER JOIN entries e_rc1 ON e_rc1.id = rl_c1.rebroadcast_entry_id " +
         "LEFT JOIN entry_state es_rc1 ON es_rc1.entryId = e_rc1.id " +
@@ -439,18 +439,7 @@ internal const val REBROADCAST_EDITION_COUNT_EXPR =
         "LEFT JOIN entry_state es_rc2 ON es_rc2.entryId = e_rc2.id " +
         "WHERE rl_c2.rebroadcast_entry_id = e.id AND rl_c2.status = 'linked' " +
         "AND e_rc2.mergedIntoId IS NULL AND COALESCE(es_rc2.inboxState, 'none') != 'deleted')" +
-        ") > 0 THEN (" +
-        "(SELECT COUNT(*) FROM rebroadcast_links rl_c3 " +
-        "INNER JOIN entries e_rc3 ON e_rc3.id = rl_c3.rebroadcast_entry_id " +
-        "LEFT JOIN entry_state es_rc3 ON es_rc3.entryId = e_rc3.id " +
-        "WHERE rl_c3.original_entry_id = e.id AND rl_c3.status = 'linked' " +
-        "AND e_rc3.mergedIntoId IS NULL AND COALESCE(es_rc3.inboxState, 'none') != 'deleted') " +
-        "+ (SELECT COUNT(*) FROM rebroadcast_links rl_c4 " +
-        "INNER JOIN entries e_rc4 ON e_rc4.id = rl_c4.original_entry_id " +
-        "LEFT JOIN entry_state es_rc4 ON es_rc4.entryId = e_rc4.id " +
-        "WHERE rl_c4.rebroadcast_entry_id = e.id AND rl_c4.status = 'linked' " +
-        "AND e_rc4.mergedIntoId IS NULL AND COALESCE(es_rc4.inboxState, 'none') != 'deleted') + 1" +
-        ") ELSE 0 END)"
+        "), 0) + 1, 0)"
 
 private const val REBROADCAST_DISMISSED_FOR_E =
     "(EXISTS (SELECT 1 FROM rebroadcast_links rl_nd " +
@@ -899,6 +888,23 @@ internal const val INBOX_SEARCH_COLUMNS =
 internal const val INBOX_SELECT_LIST_PREFIX = "$INBOX_LIST_COLUMNS$INBOX_FROM_WHERE"
 
 internal const val INBOX_SELECT_FULL_PREFIX = "$INBOX_FULL_COLUMNS$INBOX_FROM_WHERE"
+
+internal const val LINK_CANDIDATE_SELECT_COLUMNS =
+    "e.id AS entryId, " +
+        "e.title AS title, " +
+        "e.url AS url, " +
+        "fs_p.collectionId AS feedId, " +
+        "COALESCE(NULLIF(TRIM(fs_p.feedTitle), ''), NULLIF(TRIM(fe_p.title), ''), " +
+        "fs_p.feedUrl, ec.fallbackFeedTitle) AS feedTitle, " +
+        "fs_p.sourceType AS feedType, " +
+        "e.kind AS entryKind, " +
+        "$CONTENT_TYPE_EXPR AS contentType, " +
+        "e.publishedAt AS publishedAt, " +
+        "ec.duration AS duration, " +
+        "e.thumbnailUrl AS thumbnailUrl, " +
+        "fe_p.thumbnailUrl AS feedThumbnailUrl, " +
+        "fs_p.siteUrl AS feedSiteUrl, " +
+        "fs_p.feedUrl AS feedUrl"
 
 private const val ACTIVE_PREVIEW_PREDICATE =
     "(es.inboxState = 'unread' OR (COALESCE(es.inboxState, 'none') = 'none' AND es.readAt IS NULL))"

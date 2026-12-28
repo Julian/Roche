@@ -58,14 +58,7 @@
     onRemove,
   }: Props = $props();
 
-  let dearrowState = $derived(
-    dearrow.resolve({
-      url: row.entry.url,
-      originalTitle: titlePlain ?? row.entry.title,
-      originalThumbnailUrl: row.entry.thumbnail_url,
-      titleHtml,
-    }),
-  );
+  let dearrowState = $derived(dearrow.resolveEntry(row.entry, titlePlain, titleHtml));
   let meta = $derived(
     deriveWantEntryMeta({
       entry: row.entry,

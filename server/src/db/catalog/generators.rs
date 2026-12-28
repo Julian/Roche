@@ -168,10 +168,10 @@ impl CatalogRepo<'_> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let (enabled, current_entry_id, drawn_at, updated_at) = gen_row.map_or_else(
-            || (false, None, None, col.updated_at),
-            |row| (row.enabled, row.current_entry_id, row.drawn_at, row.updated_at),
-        );
+        let (enabled, current_entry_id, drawn_at, updated_at) = gen_row
+            .map_or((false, None, None, col.updated_at), |row| {
+                (row.enabled, row.current_entry_id, row.drawn_at, row.updated_at)
+            });
 
         let (total_pool, consumed_count, abandoned_count): (i64, i64, i64) =
             sqlx::query_as(concat!(

@@ -356,10 +356,11 @@ internal constructor(
 
     private fun observeSettledStars() {
         viewModelScope.launch {
-            observeSettledStarEntriesNarrow(
+            observeSettledOptimisticEntriesNarrow(
                 transientState = transientState,
                 domainStreams = repository.domainStreams,
                 finishTick = inboxReaderDelegate.starSettlementTick,
+                hasOptimisticEntries = { it.optimisticFavorites.isNotEmpty() },
                 onCheckSettlement = inboxReaderDelegate::reconcileOptimisticStars,
             )
         }
@@ -367,10 +368,11 @@ internal constructor(
 
     private fun observeSettledArchives() {
         viewModelScope.launch {
-            observeSettledArchiveEntriesNarrow(
+            observeSettledOptimisticEntriesNarrow(
                 transientState = transientState,
                 domainStreams = repository.domainStreams,
                 finishTick = inboxReaderDelegate.archiveSettlementTick,
+                hasOptimisticEntries = { it.optimisticArchives.isNotEmpty() },
                 onCheckSettlement = inboxReaderDelegate::reconcileOptimisticArchives,
             )
         }

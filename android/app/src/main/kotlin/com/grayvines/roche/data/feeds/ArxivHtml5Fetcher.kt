@@ -75,13 +75,6 @@ internal suspend fun fetchArxivHtml5Outcome(
     }
 }
 
-internal suspend fun fetchArxivHtml5Snapshot(
-    publicWebFetcher: PublicWebFetcher,
-    arxivId: String,
-): ExtractedWebPageSnapshot? =
-    (fetchArxivHtml5Outcome(publicWebFetcher, arxivId) as? ArxivHtml5FetchOutcome.Available)
-        ?.snapshot
-
 internal suspend fun fetchArxivAtomMetadataResult(
     publicWebFetcher: PublicWebFetcher,
     arxivId: String,
@@ -98,11 +91,6 @@ internal suspend fun fetchArxivAtomMetadataResult(
         }
     }
 }
-
-internal suspend fun fetchArxivAtomMetadata(
-    publicWebFetcher: PublicWebFetcher,
-    arxivId: String,
-): ParsedFeedCandidateItem? = fetchArxivAtomMetadataResult(publicWebFetcher, arxivId).getOrNull()
 
 internal suspend fun fetchArxivPaperSnapshotForBoard(
     publicWebFetcher: PublicWebFetcher,

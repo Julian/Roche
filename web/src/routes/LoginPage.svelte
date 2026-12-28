@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { ApiError, apiErrorMessage } from '../lib/api/client';
   import { router } from '../lib/router.svelte';
   import { auth } from '../lib/stores/auth.svelte';
   import { safeLocalReturnTo } from '../lib/returnTo';
@@ -48,7 +48,7 @@
       await auth.loginWithTailscale();
       router.navigate(returnTo, { replace: true });
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Tailscale sign-in failed.';
+      errorMsg = apiErrorMessage(err, 'Tailscale sign-in failed.');
     } finally {
       submitting = false;
     }

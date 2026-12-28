@@ -160,9 +160,9 @@
             <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
           {/if}
           {#if latestAge}
-            <span class="feed-tile-age">{latestAge}</span>
+            <span class="text-ellipsis feed-tile-age">{latestAge}</span>
           {:else if statsLabel}
-            <span class="feed-tile-age">{statsLabel}</span>
+            <span class="text-ellipsis feed-tile-age">{statsLabel}</span>
           {/if}
         </div>
       {/snippet}
@@ -337,13 +337,6 @@
     color: var(--status-danger);
     border-color: var(--status-danger);
     flex-shrink: 0;
-  }
-
-  .feed-tile-age {
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* Status indicator dot */

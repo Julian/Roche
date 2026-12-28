@@ -381,7 +381,7 @@ class PodcastMedia3PlaybackTest {
 
             assertEquals(2, harness.prepareCalls.get())
             assertEquals(0, harness.stopAndReleaseCalls.get())
-            assertTrue(backend.isPlaying())
+            assertTrue(backend.desiredPlayWhenReady)
             assertEquals("ep-2", backend.latestMetadata?.entryId)
             backend.handlePlayerReady(harness.player)
             assertEquals(listOf(420_000L), preparedDurations)
@@ -390,7 +390,7 @@ class PodcastMedia3PlaybackTest {
             mainDispatcher.drainQueue()
             assertEquals(1, harness.stopAndReleaseCalls.get())
             assertEquals(1, harness.disconnectCalls.get())
-            assertFalse(backend.isPlaying())
+            assertFalse(backend.desiredPlayWhenReady)
             assertNull(backend.latestMetadata)
         } finally {
             parentScope.coroutineContext[Job]?.cancel()
@@ -909,7 +909,7 @@ class PodcastMedia3PlaybackTest {
 
         override fun currentPositionMs(): Long = simulatedPositionMs
 
-        override fun isPlaying(): Boolean = playing
+        fun isPlaying(): Boolean = playing
 
         override fun release() {
             playing = false

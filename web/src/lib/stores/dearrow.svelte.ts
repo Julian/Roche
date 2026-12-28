@@ -299,14 +299,16 @@ class DeArrowStore {
 
   resolveEntry(
     entry: { id: string; title: string; url?: string | null; thumbnail_url?: string | null },
-    titlePlainMap?: Readonly<Record<string, string>>,
-    titleHtmlMap?: Readonly<Record<string, string>>,
+    titlePlain?: string | Readonly<Record<string, string>>,
+    titleHtml?: string | Readonly<Record<string, string>>,
   ): DeArrowResolvedItem {
+    const resolvedPlain = typeof titlePlain === 'string' ? titlePlain : titlePlain?.[entry.id];
+    const resolvedHtml = typeof titleHtml === 'string' ? titleHtml : titleHtml?.[entry.id];
     return this.resolve({
       url: entry.url,
-      originalTitle: titlePlainMap?.[entry.id] ?? entry.title,
+      originalTitle: resolvedPlain ?? entry.title,
       originalThumbnailUrl: entry.thumbnail_url,
-      titleHtml: titleHtmlMap?.[entry.id],
+      titleHtml: resolvedHtml,
     });
   }
 

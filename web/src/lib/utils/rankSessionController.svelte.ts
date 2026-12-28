@@ -1,5 +1,5 @@
 import { onDestroy, tick, untrack } from 'svelte';
-import { ApiError, buildQuery } from '../api/client';
+import { apiErrorMessage, buildQuery } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type { CatalogEntry, RankSessionPayload } from '../api/types';
 import { smartTube } from '../cast/smarttube.svelte';
@@ -142,7 +142,6 @@ export class RankSessionController {
   readonly #hooks: RankSessionControllerHooks;
 
   #pendingTransition: {
-    addCovered?: string;
     addSkipped?: string;
     roundExcluded?: string;
     activeIds?: string;
@@ -341,7 +340,6 @@ export class RankSessionController {
               covered: this.coveredParam || undefined,
               skipped: this.skippedParam || undefined,
               excluded: this.excludedParam || undefined,
-              add_covered: transition?.addCovered,
               add_skipped: transition?.addSkipped,
               round_excluded: transition?.roundExcluded,
               active_ids: transition?.activeIds,
@@ -741,7 +739,7 @@ export class RankSessionController {
       );
     } catch (err) {
       this.transitionIntent = 'idle';
-      toast.show(err instanceof ApiError ? err.message : 'Unable to save comparison.', {
+      toast.show(apiErrorMessage(err, 'Unable to save comparison.'), {
         isError: true,
       });
     } finally {
@@ -839,7 +837,7 @@ export class RankSessionController {
         }),
       );
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to undo comparison.', {
+      toast.show(apiErrorMessage(err, 'Unable to undo comparison.'), {
         isError: true,
       });
     } finally {

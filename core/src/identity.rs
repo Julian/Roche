@@ -164,20 +164,6 @@ pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
     let trimmed_path = raw_path.trim_end_matches('/');
     let norm_path = if trimmed_path.is_empty() { "/" } else { trimmed_path };
 
-    let mut kept_params: Vec<(&str, Option<&str>)> = parsed.query().map_or_default(|q| {
-        q.split('&')
-            .filter(|seg| !seg.is_empty())
-            .filter_map(|seg| {
-                let (k, v) = match seg.split_once('=') {
-                    Some((k, v)) => (k, Some(v)),
-                    None => (seg, None),
-                };
-                (!is_tracking_query_param(k, v)).then_some((k, v))
-            })
-            .collect()
-    });
-    kept_params.sort_unstable();
-
     let mut out = String::with_capacity(
         "https://".len() + host.len() + port_part.len() + norm_path.len() + 32,
     );
@@ -185,20 +171,46 @@ pub fn canonicalize_url_match_key(raw: &str) -> Option<String> {
     out.push_str(&host);
     out.push_str(&port_part);
     out.push_str(norm_path);
-    if !kept_params.is_empty() {
-        out.push('?');
-        for (idx, (k, v)) in kept_params.into_iter().enumerate() {
-            if idx > 0 {
-                out.push('&');
-            }
-            out.push_str(k);
-            if let Some(val) = v {
-                out.push('=');
-                out.push_str(val);
-            }
+    append_sorted_filtered_query(&mut out, parsed.query(), |k, v| !is_tracking_query_param(k, v));
+    Some(out)
+}
+
+/// Appends `?k=v&...` to `out` for all non-empty query segments accepted by `keep`, sorted
+/// lexicographically by `(key, value)`.
+pub(crate) fn append_sorted_filtered_query(
+    out: &mut String,
+    query: Option<&str>,
+    mut keep: impl FnMut(&str, Option<&str>) -> bool,
+) {
+    let Some(q) = query else {
+        return;
+    };
+    let mut kept_params: Vec<(&str, Option<&str>)> = q
+        .split('&')
+        .filter(|seg| !seg.is_empty())
+        .filter_map(|seg| {
+            let (k, v) = match seg.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (seg, None),
+            };
+            keep(k, v).then_some((k, v))
+        })
+        .collect();
+    if kept_params.is_empty() {
+        return;
+    }
+    kept_params.sort_unstable();
+    out.push('?');
+    for (idx, (k, v)) in kept_params.into_iter().enumerate() {
+        if idx > 0 {
+            out.push('&');
+        }
+        out.push_str(k);
+        if let Some(val) = v {
+            out.push('=');
+            out.push_str(val);
         }
     }
-    Some(out)
 }
 
 #[must_use]

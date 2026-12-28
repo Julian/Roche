@@ -1,7 +1,7 @@
 use anyhow::Result;
 use roche_core::simulcast_match::FeedMatchReason;
 
-use super::args::SimulcastCommand;
+use super::{args::SimulcastCommand, format::format_duration};
 use crate::{
     config::Config,
     service::{SimulcastScanOptions, SimulcastScanReport, scan_simulcasts},
@@ -32,16 +32,6 @@ const fn format_reason(reason: FeedMatchReason) -> &'static str {
         FeedMatchReason::SharedDomainAndTitle => "shared_domain_and_title",
         FeedMatchReason::PartialTitleOverlap => "partial_title_overlap",
     }
-}
-
-fn format_duration(duration_secs: Option<i64>) -> String {
-    let Some(secs) = duration_secs.filter(|&d| d > 0) else {
-        return "-".to_owned();
-    };
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    let rem = secs % 60;
-    if hours > 0 { format!("{hours}h{mins:02}m{rem:02}s") } else { format!("{mins}m{rem:02}s") }
 }
 
 fn print_human_report(report: &SimulcastScanReport) {

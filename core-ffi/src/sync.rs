@@ -1,10 +1,7 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-};
+use std::collections::{HashMap, HashSet};
 
 use roche_core::{
     UtcDateTime,
@@ -45,7 +42,7 @@ use roche_core::{
     url_guard::MAX_SYNC_URL_LEN,
 };
 
-use crate::epoch_millis_to_utc;
+use crate::{epoch_millis_to_utc, ordering_to_i32};
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiPeerNode {
@@ -179,14 +176,6 @@ pub struct FfiItemTombstoneIndex {
 fn epoch_secs_to_utc(secs: i64) -> UtcDateTime {
     let fallback = if secs < 0 { UtcDateTime::MIN } else { UtcDateTime::MAX };
     UtcDateTime::from_unix_secs(secs).unwrap_or(fallback)
-}
-
-const fn ordering_to_i32(ord: Ordering) -> i32 {
-    match ord {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
 }
 
 fn to_core_board_item_snapshot(snap: FfiBoardItemStateSnapshot) -> BoardItemStateSnapshot {
@@ -356,14 +345,22 @@ pub fn hlc_resolve_or_synthesize(
     resolve_or_synthesize_hlc_ms(raw_hlc.as_deref().unwrap_or(""), fallback_ms, now_ms, &peer_id)
 }
 
-#[uniffi::export]
-#[must_use]
-pub fn hlc_clamp_incoming_timestamp_iso(raw_iso: Option<String>, now_ms: i64) -> Option<String> {
-    let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+fn clamp_incoming_iso(
+    raw_iso: Option<&str>,
+    now_ms: i64,
+    clamp_fn: fn(UtcDateTime, UtcDateTime) -> UtcDateTime,
+) -> Option<String> {
+    let clean = raw_iso.map(str::trim).filter(|s| !s.is_empty())?;
     let Some(parsed_utc) = UtcDateTime::parse_rfc3339_trimmed(clean) else {
         return Some(clean.to_owned());
     };
-    Some(clamp_incoming_timestamp(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
+    Some(clamp_fn(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn hlc_clamp_incoming_timestamp_iso(raw_iso: Option<String>, now_ms: i64) -> Option<String> {
+    clamp_incoming_iso(raw_iso.as_deref(), now_ms, clamp_incoming_timestamp)
 }
 
 #[uniffi::export]
@@ -372,11 +369,7 @@ pub fn hlc_clamp_incoming_upper_timestamp_iso(
     raw_iso: Option<String>,
     now_ms: i64,
 ) -> Option<String> {
-    let clean = raw_iso.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let Some(parsed_utc) = UtcDateTime::parse_rfc3339_trimmed(clean) else {
-        return Some(clean.to_owned());
-    };
-    Some(clamp_incoming_upper_timestamp(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
+    clamp_incoming_iso(raw_iso.as_deref(), now_ms, clamp_incoming_upper_timestamp)
 }
 
 // --- HRW Peer Consensus & Cooperative Polling ---

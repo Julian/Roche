@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { ApiError } from '../../lib/api/client';
+  import { apiErrorMessage } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { Board, BoardOrderMode } from '../../lib/api/types';
   import { confirmDialog } from '../../lib/stores/confirm.svelte';
@@ -256,7 +256,7 @@
       toast.show('Updated board settings');
       await onBoardUpdated(updated, { reload: true });
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update board.', {
+      toast.show(apiErrorMessage(err, 'Unable to update board.'), {
         isError: true,
       });
     } finally {
@@ -277,7 +277,7 @@
       await onBoardUpdated(updated);
       toast.show(updated.is_active ? `Resumed '${boardTitle}'` : `Paused '${boardTitle}'`);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to update board.', {
+      toast.show(apiErrorMessage(err, 'Unable to update board.'), {
         isError: true,
       });
     } finally {
@@ -304,7 +304,7 @@
       toast.show(`Deleted '${boardTitle}'`);
       await onBoardDeleted(id);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to delete board.', {
+      toast.show(apiErrorMessage(err, 'Unable to delete board.'), {
         isError: true,
       });
     } finally {

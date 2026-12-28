@@ -1406,8 +1406,8 @@ impl FeedRepo<'_> {
                 || (new_creators_json.is_some() && !s.has_creators)
                 || (promote_to_podcast && s.kind == EntryKind::Article)
         });
-        let entry_hlc_bumped = if needs_entry_meta_backfill {
-            entries_core::backfill_entry_metadata_in_tx(
+        let entry_hlc_bumped = needs_entry_meta_backfill
+            && entries_core::backfill_entry_metadata_in_tx(
                 tx,
                 existing_id,
                 &EntryMetadataBackfill {
@@ -1422,10 +1422,7 @@ impl FeedRepo<'_> {
                 },
                 now,
             )
-            .await?
-        } else {
-            false
-        };
+            .await?;
         changed |= entry_hlc_bumped;
 
         if podcast_audio_ref.is_some()

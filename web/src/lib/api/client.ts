@@ -22,6 +22,10 @@ export class ApiError extends Error {
   }
 }
 
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 interface AuthBridge {
   getCsrfToken: () => string | null;
   refreshCsrfToken: () => Promise<string | null>;

@@ -1,12 +1,10 @@
 use std::collections::HashSet;
 
+use roche_core::discography::normalize_alnum_tokens;
 use serde_json::Value;
 use url::Url;
 
-use super::{
-    itunes::{AlbumTrack, MAX_ALBUM_TRACKS},
-    normalize_artist_tokens,
-};
+use super::itunes::{AlbumTrack, MAX_ALBUM_TRACKS};
 use crate::{
     content::{
         TextFetcher,
@@ -82,7 +80,7 @@ pub fn extract_spotify_artist_uri_from_album_html(
     }
 
     let doc = parse_html_document(html);
-    let target_norm = normalize_artist_tokens(artist_name);
+    let target_norm = normalize_alnum_tokens(artist_name);
     let mut matched_uri: Option<String> = None;
     let mut unique_fallback_ids: HashSet<String> = HashSet::new();
 
@@ -95,7 +93,7 @@ pub fn extract_spotify_artist_uri_from_album_html(
         if let Some(id) = attr_val.and_then(extract_artist_id_from_attr) {
             if el.tag == "a"
                 && !target_norm.is_empty()
-                && normalize_artist_tokens(&el.plain_text_skipping(&META_CLEAN_CONTENT_TAGS))
+                && normalize_alnum_tokens(&el.plain_text_skipping(&META_CLEAN_CONTENT_TAGS))
                     == target_norm
             {
                 matched_uri = Some(format!("spotify:artist:{id}"));

@@ -178,17 +178,18 @@ impl SyncRepo<'_> {
                 || has_incoming_audio
                 || prep.clean_video_url.is_some()
                 || merged_ct == ContentType::Video
-        } else if html_and_ct_clean && incoming_won_entry_hlc && cache.track_echo {
-            persisted_entry_media_matches_in_tx(
-                tx,
-                target_id,
-                prep.clean_audio_url.as_deref(),
-                prep.clean_video_url.as_deref(),
-                prep.clean_duration,
-            )
-            .await?
         } else {
-            false
+            html_and_ct_clean
+                && incoming_won_entry_hlc
+                && cache.track_echo
+                && persisted_entry_media_matches_in_tx(
+                    tx,
+                    target_id,
+                    prep.clean_audio_url.as_deref(),
+                    prep.clean_video_url.as_deref(),
+                    prep.clean_duration,
+                )
+                .await?
         };
         Ok(html_and_ct_clean && media_clean)
     }

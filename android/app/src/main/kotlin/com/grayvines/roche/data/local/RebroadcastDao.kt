@@ -193,21 +193,7 @@ private const val SIMULCAST_ONLY_HANDLED_STATE_QUERY =
         "WHERE e_p.id IN (:entryIds) AND e_p.mergedIntoId IS NULL"
 
 private const val REBROADCAST_CANDIDATE_QUERY =
-    "SELECT e.id AS entryId, " +
-        "e.title AS title, " +
-        "e.url AS url, " +
-        "fs_p.collectionId AS feedId, " +
-        "COALESCE(NULLIF(TRIM(fs_p.feedTitle), ''), NULLIF(TRIM(fe_p.title), ''), " +
-        "fs_p.feedUrl, ec.fallbackFeedTitle) AS feedTitle, " +
-        "fs_p.sourceType AS feedType, " +
-        "e.kind AS entryKind, " +
-        "$CONTENT_TYPE_EXPR AS contentType, " +
-        "e.publishedAt AS publishedAt, " +
-        "ec.duration AS duration, " +
-        "e.thumbnailUrl AS thumbnailUrl, " +
-        "fe_p.thumbnailUrl AS feedThumbnailUrl, " +
-        "fs_p.siteUrl AS feedSiteUrl, " +
-        "fs_p.feedUrl AS feedUrl " +
+    "SELECT $LINK_CANDIDATE_SELECT_COLUMNS " +
         "FROM entries e " +
         "INNER JOIN collection_entries ce_f ON ce_f.entryId = e.id AND ce_f.collectionId = :feedId " +
         "LEFT JOIN entry_state es ON es.entryId = e.id " +

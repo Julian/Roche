@@ -93,12 +93,6 @@ internal data class QueueDomainLoadResult(
     val needsOutOfTxEpRefresh: Boolean,
 )
 
-internal suspend fun loadHomeDomainData(
-    dao: RocheDao,
-    catalog: CatalogStore,
-    recentCache: RecentEntryCache,
-): HomeDomainData = loadHomeDomainDataWithStatus(dao, catalog, recentCache).data
-
 internal suspend fun loadHomeWithWarmEpAlignmentResult(
     dao: RocheDao,
     catalog: CatalogStore,

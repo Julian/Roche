@@ -280,7 +280,7 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
         .select_uncovered_cluster_prioritized_from_ranked_view(
             &ranked,
             &covered_retry_filter,
-            |cand| cand.iter().all(|c| covered_pair.contains(&c.id)),
+            |cand_ids| cand_ids.iter().all(|id| covered_pair.contains(id)),
         )
         .await
         .unwrap();
@@ -299,8 +299,8 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
         ..ClusterSelectFilter::default()
     };
     let picked = svc
-        .select_uncovered_cluster_prioritized_from_ranked_view(&ranked, &filter, |cand| {
-            cand.iter().all(|c| covered_pair.contains(&c.id))
+        .select_uncovered_cluster_prioritized_from_ranked_view(&ranked, &filter, |cand_ids| {
+            cand_ids.iter().all(|id| covered_pair.contains(id))
         })
         .await
         .unwrap();
@@ -320,9 +320,11 @@ async fn test_focused_cluster_at_k2_retries_covered_opponents_and_respects_exclu
         ..ClusterSelectFilter::default()
     };
     let fallback = svc
-        .select_uncovered_cluster_prioritized_from_ranked_view(&ranked, &fallback_filter, |cand| {
-            cand.iter().all(|c| covered_pair.contains(&c.id))
-        })
+        .select_uncovered_cluster_prioritized_from_ranked_view(
+            &ranked,
+            &fallback_filter,
+            |cand_ids| cand_ids.iter().all(|id| covered_pair.contains(id)),
+        )
         .await
         .unwrap();
     assert_eq!(fallback.entries.len(), 2);

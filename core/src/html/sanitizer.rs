@@ -58,10 +58,9 @@ struct ThreadLocalUrlRelative;
 impl ammonia::UrlRelativeEvaluate<'_> for ThreadLocalUrlRelative {
     fn evaluate<'a>(&self, url: &'a str) -> Option<Cow<'a, str>> {
         ACTIVE_BASE_URL.with(|cell| {
-            cell.borrow().as_ref().map_or_else(
-                || Some(Cow::Borrowed(url)),
-                |base| base.join(url).ok().map(|joined| Cow::Owned(joined.into())),
-            )
+            cell.borrow().as_ref().map_or(Some(Cow::Borrowed(url)), |base| {
+                base.join(url).ok().map(|joined| Cow::Owned(joined.into()))
+            })
         })
     }
 }
@@ -358,10 +357,10 @@ impl HtmlSanitizer {
         Self::plain_text_truncate(&clean, max_chars)
     }
 
-    fn format_plain_text_paragraphs_html_impl(
-        raw: &str,
-        preserve_single_newlines: bool,
-    ) -> Option<String> {
+    /// Converts Atom `type="text"` content/summary into escaped HTML paragraphs, preserving
+    /// intentional single line breaks as `<br>` while escaping `<`, `>`, and `&`.
+    #[must_use]
+    pub(crate) fn format_atom_plain_text_html(raw: &str) -> Option<String> {
         let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
         let mut out = String::new();
         let mut para_lines: Vec<String> = Vec::new();
@@ -372,7 +371,7 @@ impl HtmlSanitizer {
             out.push_str("<p>");
             for (idx, line) in lines.iter().enumerate() {
                 if idx > 0 {
-                    out.push_str(if preserve_single_newlines { "<br>" } else { " " });
+                    out.push_str("<br>");
                 }
                 push_escaped_html(out, line);
             }
@@ -389,21 +388,6 @@ impl HtmlSanitizer {
         }
         flush(&mut out, &mut para_lines);
         (!out.is_empty()).then_some(out)
-    }
-
-    /// Converts plain text (such as an arXiv abstract or plain-text description) into HTML
-    /// paragraphs (`<p>...</p>`), escaping `<`, `>`, and `&` so inequalities and generic types
-    /// like `x < y` or `Vec<T>` are never corrupted by an HTML sanitizer.
-    #[must_use]
-    pub fn format_plain_text_paragraphs_html(raw: &str) -> Option<String> {
-        Self::format_plain_text_paragraphs_html_impl(raw, false)
-    }
-
-    /// Converts Atom `type="text"` content/summary into escaped HTML paragraphs, preserving
-    /// intentional single line breaks as `<br>` while escaping `<`, `>`, and `&`.
-    #[must_use]
-    pub(crate) fn format_atom_plain_text_html(raw: &str) -> Option<String> {
-        Self::format_plain_text_paragraphs_html_impl(raw, true)
     }
 
     /// Collapses whitespace and truncates an already-plain-text string without running HTML tag stripping.
@@ -1307,8 +1291,9 @@ fn count_sanitized_html_plain_chars_capped(clean_html: &str, cap: usize) -> usiz
 
 /// Returns `true` when `raw_html` appears to be an official arXiv `LaTeXML` HTML5 document rather
 /// than arXiv's "HTML is not available" notice or abstract landing page.
+#[cfg(test)]
 #[must_use]
-pub fn is_arxiv_html5_document(raw_html: &str) -> bool {
+fn is_arxiv_html5_document(raw_html: &str) -> bool {
     if !raw_html.contains("ltx_document") {
         return false;
     }
@@ -2602,14 +2587,14 @@ mod tests {
         let jsonld_snap = HtmlSanitizer::extract_snapshot(jsonld_only);
         assert_eq!(jsonld_snap.title.as_deref(), Some("It\u{2019}s in <i>Nature</i> — Review"));
 
-        // Plain-text paragraph & Atom text formatters preserve `<`/`>` inequalities cleanly,
-        // including whitespace-only blank lines.
+        // Atom plain-text formatter escapes `<`/`>`/`&` inequalities and XSS markup cleanly,
+        // splits paragraphs on whitespace-only blank lines, and preserves single newlines as `<br>`.
         assert_eq!(
-            HtmlSanitizer::format_plain_text_paragraphs_html(
-                "For $x < y$ and $z > w$.\n   \nSecond paragraph with Vec<T>."
+            HtmlSanitizer::format_atom_plain_text_html(
+                "For $x < y$ and $z > w$ & <script>alert(1)</script>.\n   \nSecond paragraph with Vec<T>."
             ),
             Some(
-                "<p>For $x &lt; y$ and $z &gt; w$.</p><p>Second paragraph with Vec&lt;T&gt;.</p>"
+                "<p>For $x &lt; y$ and $z &gt; w$ &amp; &lt;script&gt;alert(1)&lt;/script&gt;.</p><p>Second paragraph with Vec&lt;T&gt;.</p>"
                     .to_owned()
             )
         );

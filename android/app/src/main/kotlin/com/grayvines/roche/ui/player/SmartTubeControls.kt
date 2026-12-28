@@ -61,7 +61,7 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.rememberDeArrowUiByVideoId
-import com.grayvines.roche.ui.components.rememberEntryThumbnailPainter
+import com.grayvines.roche.ui.components.rememberEntryThumbnailState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -148,11 +148,12 @@ private fun SmartTubeVideoThumbnail(
 ) {
     val colors = LocalRocheColors.current
     val painter =
-        rememberEntryThumbnailPainter(
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-        )
+        rememberEntryThumbnailState(
+                thumbnailUrl = deArrow.primaryThumbnailUrl,
+                fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+                preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            )
+            .painter
     val shape = RocheShapes.Micro
     Box(
         contentAlignment = Alignment.Center,

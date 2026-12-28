@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt::Write as _};
 use anyhow::Result;
 use roche_core::UtcDateTime;
 
-use super::args::RebroadcastCommand;
+use super::{args::RebroadcastCommand, format::format_duration};
 use crate::{
     config::Config,
     db::FeedType,
@@ -49,16 +49,6 @@ pub(super) async fn run_rebroadcast_cmd(cfg: &Config, action: RebroadcastCommand
 
 fn format_date(ts: Option<UtcDateTime>) -> String {
     ts.map_or_else(|| "unknown-date".to_owned(), UtcDateTime::to_ymd_string)
-}
-
-fn format_duration(duration_secs: Option<i64>) -> String {
-    let Some(secs) = duration_secs.filter(|&d| d > 0) else {
-        return "-".to_owned();
-    };
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    let rem = secs % 60;
-    if hours > 0 { format!("{hours}h{mins:02}m{rem:02}s") } else { format!("{mins}m{rem:02}s") }
 }
 
 fn format_duration_delta(delta_secs: Option<i64>) -> String {

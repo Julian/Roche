@@ -501,7 +501,7 @@ class DomainStreamsReviewFixesTest {
         }
 
     @Test
-    fun `loadHomeDomainData aligns warm EP and global tiers in-tx across concurrent non-comparison write`() =
+    fun `loadHomeDomainDataWithStatus aligns warm EP and global tiers in-tx across concurrent non-comparison write`() =
         runTest {
             val (wtr1, wtr2, bookIds) = seedComparisonFixture()
             val catalog = env.repository.catalog
@@ -517,7 +517,8 @@ class DomainStreamsReviewFixesTest {
             val solvesBeforePoll = catalog.epCacheStats.componentSolves
 
             // Advance entriesStamp and membersStamp directly without invoking refreshWarmEpIfStale,
-            // reproducing a feed-item commit landing right before loadHomeDomainData opens its tx.
+            // reproducing a feed-item commit landing right before loadHomeDomainDataWithStatus
+            // opens its tx.
             dao.upsertFeed(FeedRow("feed-race", "Race Feed", "https://race.example/rss"))
             dao.upsertItem(samplePolledItem("race-1", "feed-race", "Concurrent Story"))
 

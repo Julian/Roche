@@ -1,9 +1,5 @@
 package com.grayvines.roche.model
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import uniffi.roche_core.RebroadcastCueStatus as CoreRebroadcastCueStatus
 import uniffi.roche_core.RebroadcastLinkOrigin as CoreRebroadcastLinkOrigin
 import uniffi.roche_core.RebroadcastTier as CoreRebroadcastTier
@@ -95,7 +91,6 @@ data class ReaderRebroadcastEdition(
     val isLatest: Boolean,
     val isConsumed: Boolean,
     val hasUpdates: Boolean,
-    val updateReasons: List<String> = emptyList(),
     val linkOrigin: RebroadcastLinkOrigin? = null,
 )
 
@@ -107,9 +102,7 @@ data class ReaderNewerEditionHint(
 )
 
 data class ReaderStandaloneRebroadcast(
-    val cues: List<String> = emptyList(),
     val hasUpdates: Boolean = false,
-    val updateReasons: List<String> = emptyList(),
     val originalAirHint: String? = null,
 )
 
@@ -148,11 +141,3 @@ data class RebroadcastScanOutcome(
     val queuePruned: Int = 0,
     val syncWarning: String? = null,
 )
-
-internal fun parseJsonStringList(rawJson: String?): List<String> {
-    if (rawJson.isNullOrBlank() || rawJson == "[]") return emptyList()
-    val arr =
-        runCatching { Json.parseToJsonElement(rawJson) as? JsonArray }.getOrNull()
-            ?: return emptyList()
-    return arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-}

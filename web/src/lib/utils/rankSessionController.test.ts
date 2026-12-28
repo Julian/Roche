@@ -62,7 +62,6 @@ function makeSessionPayload(overrides: Partial<RankSessionPayload> = {}): RankSe
     skip: 0,
     covered: '',
     skipped: '',
-    skip_covered: 'e1.e2.e3.e4',
     skip_skipped: 'e1.e2.e3.e4',
     skip_exhausted: false,
     excluded: '',

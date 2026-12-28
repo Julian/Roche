@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { toast } from './toast.svelte';
 
@@ -85,7 +85,7 @@ class RefreshStore {
       await endpoints.refresh.all();
     } catch (err) {
       this.stopPolling();
-      toast.show(err instanceof ApiError ? err.message : 'Unable to start refresh.', {
+      toast.show(apiErrorMessage(err, 'Unable to start refresh.'), {
         isError: true,
       });
     }
@@ -95,7 +95,7 @@ class RefreshStore {
     this.pendingReloadDelta = null;
   }
 
-  stopPolling(): void {
+  private stopPolling(): void {
     this.#pollGen += 1;
     if (this.#timer !== null) {
       clearTimeout(this.#timer);

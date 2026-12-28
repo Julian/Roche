@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { clearInFlightFeedsList, fetchFeedsList } from '../api/feedsLoader';
 import type { Feed, UpdateFeedRequest, VolumeBoost } from '../api/types';
@@ -191,10 +191,9 @@ class FeedPrefsStore {
       } else {
         void this.load(true);
       }
-      toast.show(
-        err instanceof ApiError ? err.message : 'Unable to save podcast playback settings.',
-        { isError: true },
-      );
+      toast.show(apiErrorMessage(err, 'Unable to save podcast playback settings.'), {
+        isError: true,
+      });
       return null;
     }
   }

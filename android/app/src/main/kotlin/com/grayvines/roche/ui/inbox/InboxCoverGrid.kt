@@ -55,6 +55,7 @@ import com.grayvines.roche.ui.components.CoverProgressHairline
 import com.grayvines.roche.ui.components.CoverStatusDot
 import com.grayvines.roche.ui.components.GALLERY_TILE_SHAPE
 import com.grayvines.roche.ui.components.GridMonogramArtworkFallback
+import com.grayvines.roche.ui.components.LoadedImageState
 import com.grayvines.roche.ui.components.LocalGridTileMetrics
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheCoverLazyGrid
@@ -238,6 +239,39 @@ private fun InboxCoverGridTileHost(
     }
 }
 
+private data class ReaderCoverArtwork(
+    val displayTitle: String,
+    val effectiveAccessibility: String,
+    val imageState: LoadedImageState,
+)
+
+@Composable
+private fun rememberReaderCoverArtwork(
+    entry: InboxEntry,
+    accessibilityLabel: String,
+    contentScale: ContentScale,
+): ReaderCoverArtwork {
+    val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
+    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
+    val effectiveAccessibility =
+        replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
+    val imageState =
+        rememberGridCoverState(
+            serverMediaId = entry.thumbnailMediaId,
+            thumbnailUrl = deArrow.primaryThumbnailUrl,
+            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
+            secondaryFallbackThumbnailUrl = fallbackThumb,
+            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            offlineItemId = entry.id,
+            contentScale = contentScale,
+        )
+    return ReaderCoverArtwork(
+        displayTitle = deArrow.displayTitle,
+        effectiveAccessibility = effectiveAccessibility,
+        imageState = imageState,
+    )
+}
+
 @Composable
 internal fun ReaderCoverBookplateTile(
     entry: InboxEntry,
@@ -251,18 +285,10 @@ internal fun ReaderCoverBookplateTile(
     feedAffinity: FeedAffinity = FeedAffinity.Empty,
 ) {
     val colors = LocalRocheColors.current
-    val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
-    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
-    val effectiveAccessibility =
-        replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
-    val imageState =
-        rememberGridCoverState(
-            serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            secondaryFallbackThumbnailUrl = fallbackThumb,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-            offlineItemId = entry.id,
+    val (displayTitle, effectiveAccessibility, imageState) =
+        rememberReaderCoverArtwork(
+            entry = entry,
+            accessibilityLabel = accessibilityLabel,
             contentScale = style.bookplateContentScale,
         )
 
@@ -286,7 +312,7 @@ internal fun ReaderCoverBookplateTile(
             contentScale = style.bookplateContentScale,
             borderColorOverride = resolveAffinityGridBorderColor(colors, feedAffinity),
             fallbackContent = {
-                InboxGridArtworkFallback(entry = entry, displayTitle = deArrow.displayTitle)
+                InboxGridArtworkFallback(entry = entry, displayTitle = displayTitle)
             },
             overlayContent = {
                 InboxCoverOverlays(
@@ -299,7 +325,7 @@ internal fun ReaderCoverBookplateTile(
         )
         ReaderGridCaptionBlock(
             entry = entry,
-            displayTitle = deArrow.displayTitle,
+            displayTitle = displayTitle,
             style = style,
             feedAffinity = feedAffinity,
         )
@@ -319,18 +345,10 @@ internal fun ReaderCoverGalleryTile(
     feedAffinity: FeedAffinity = FeedAffinity.Empty,
 ) {
     val colors = LocalRocheColors.current
-    val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
-    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
-    val effectiveAccessibility =
-        replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
-    val imageState =
-        rememberGridCoverState(
-            serverMediaId = entry.thumbnailMediaId,
-            thumbnailUrl = deArrow.primaryThumbnailUrl,
-            fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
-            secondaryFallbackThumbnailUrl = fallbackThumb,
-            preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
-            offlineItemId = entry.id,
+    val (displayTitle, effectiveAccessibility, imageState) =
+        rememberReaderCoverArtwork(
+            entry = entry,
+            accessibilityLabel = accessibilityLabel,
             contentScale = ContentScale.Crop,
         )
     val sleeveKicker =
@@ -359,7 +377,7 @@ internal fun ReaderCoverGalleryTile(
         fallbackContent = {
             ArchivalTypographicSleeve(
                 kicker = sleeveKicker,
-                title = deArrow.displayTitle,
+                title = displayTitle,
                 creator = entry.author.orEmpty(),
                 bottomPadding = bottomClearance,
                 topEndPadding = topEndClearance,

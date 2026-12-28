@@ -1,8 +1,6 @@
 // UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
 #![allow(clippy::needless_pass_by_value)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
 use roche_core::{
     boards::extract_hn_item_id,
     catalog_url::{ClassifiedCatalogUrl, classify_catalog_url as core_classify_catalog_url},
@@ -32,7 +30,7 @@ use roche_core::{
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port,
-        is_disallowed_server_ip_bytes, is_global_ip, is_loopback_host, is_public_host,
+        is_disallowed_server_ip_bytes, is_global_ip_bytes, is_loopback_host, is_public_host,
         is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
         is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
         is_tailscale_ula_bytes, parse_public_url,
@@ -139,12 +137,7 @@ pub fn url_is_public_host(raw_host: String) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn url_is_public_ip_bytes(bytes: Vec<u8>) -> bool {
-    match bytes.as_slice() {
-        [a, b, c, d] => is_global_ip(IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d))),
-        slice => {
-            <[u8; 16]>::try_from(slice).is_ok_and(|v6| is_global_ip(IpAddr::V6(Ipv6Addr::from(v6))))
-        }
-    }
+    is_global_ip_bytes(&bytes)
 }
 
 #[uniffi::export]

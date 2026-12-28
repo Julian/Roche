@@ -3,6 +3,8 @@ package com.grayvines.roche.data.catalog
 import com.grayvines.roche.core.SCHEME_SPOTIFY
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.YT_MUSIC_BROWSE_URL_PREFIX
+import com.grayvines.roche.core.YT_MUSIC_PLAYLIST_URL_PREFIX
 import com.grayvines.roche.core.buildYoutubeMusicAlbumUrl
 import com.grayvines.roche.core.coreJson
 import com.grayvines.roche.core.decodeCreatorsJson
@@ -275,10 +277,10 @@ private fun pickPreferredYoutubeMusicId(identifiers: List<EntryIdentifierDto>): 
             .map { it.value.trim() }
             .filter { it.isNotEmpty() }
     return values.firstOrNull {
-        buildYoutubeMusicAlbumUrl(it).startsWith("https://music.youtube.com/browse/MPREb")
+        buildYoutubeMusicAlbumUrl(it).startsWith(YT_MUSIC_BROWSE_URL_PREFIX)
     }
         ?: values.firstOrNull {
-            buildYoutubeMusicAlbumUrl(it).startsWith("https://music.youtube.com/playlist?list=")
+            buildYoutubeMusicAlbumUrl(it).startsWith(YT_MUSIC_PLAYLIST_URL_PREFIX)
         }
         ?: values.firstOrNull()
 }

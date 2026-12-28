@@ -125,11 +125,8 @@ impl SyncRepo<'_> {
             let ex_has_color = existing_tag.color.is_some();
             let inc_has_color = tag_input.parsed_color.is_some();
             let incoming_hlc = tag_input.entry_hlc.clone();
-            let no_slug_conflict = if lww_incoming_wins(&tag_input.entry_hlc, &existing_tag.hlc) {
-                Self::update_existing_tag_in_tx(tx, existing_tag, tag_input, ctx).await?
-            } else {
-                false
-            };
+            let no_slug_conflict = lww_incoming_wins(&tag_input.entry_hlc, &existing_tag.hlc)
+                && Self::update_existing_tag_in_tx(tx, existing_tag, tag_input, ctx).await?;
             let is_clean = base_clean
                 && rec_id == local_id
                 && ex_sync_seq <= ctx.since_seq
@@ -138,15 +135,12 @@ impl SyncRepo<'_> {
                 && (inc_has_color || !ex_has_color);
             (local_id, is_clean)
         } else {
-            let existed_in_entries = if ctx.echo_skip.is_some() {
-                sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+            let existed_in_entries = ctx.echo_skip.is_some()
+                && sqlx::query_scalar::<_, i64>("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
                     .bind(&det_id)
                     .fetch_optional(&mut *tx)
                     .await?
-                    .is_some()
-            } else {
-                false
-            };
+                    .is_some();
             let created_input = rec.created_at.unwrap_or(ctx.now);
             let safe_created_at = clamp_incoming_timestamp(created_input, ctx.now);
             let local_id =

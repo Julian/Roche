@@ -9,7 +9,7 @@ use super::{
     RANDOM_SEED_EVERY, Score, focused_safety_round_cap,
     history::{FocusedSessionHistory, RankingHistory},
     math::{SQRT2, cody_erfc, inv_norm},
-    sanitize_score,
+    sanitize_score, usize_to_f64,
 };
 
 const REVISIT_WEIGHT_VAR: f64 = 0.35;
@@ -26,11 +26,6 @@ const RERANK_SPREAD_SD_MULT: f64 = 1.4;
 const RERANK_MIN_SD: f64 = 0.5;
 const SWEEP_BIAS_SD_MULT: f64 = 0.35;
 const SWEEP_UPSET_MIN_SD: f64 = 0.35;
-
-#[allow(clippy::cast_precision_loss)]
-const fn usize_to_f64(value: usize) -> f64 {
-    value as f64
-}
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn round_to_usize(value: f64) -> usize {
@@ -850,9 +845,7 @@ impl<'a> FocusedState<'a> {
             let t: Vec<(usize, &'a str)> = indexed_avail
                 .iter()
                 .copied()
-                .filter(|&(idx, _)| {
-                    highest_beaten.map_or_else(|| idx >= self.pos_asc, |hb| idx > hb)
-                })
+                .filter(|&(idx, _)| highest_beaten.map_or(idx >= self.pos_asc, |hb| idx > hb))
                 .collect();
             (boundary, t)
         } else {
@@ -862,7 +855,7 @@ impl<'a> FocusedState<'a> {
             let mut t: Vec<(usize, &'a str)> = indexed_avail
                 .iter()
                 .copied()
-                .filter(|&(idx, _)| lowest_lost.map_or_else(|| idx < self.pos_asc, |ll| idx < ll))
+                .filter(|&(idx, _)| lowest_lost.map_or(idx < self.pos_asc, |ll| idx < ll))
                 .collect();
             // Reverse so index 0 is closest to the boundary and the last item is the bottom extreme.
             t.reverse();

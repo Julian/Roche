@@ -1,5 +1,5 @@
 import { tick } from 'svelte';
-import { ApiError } from '../api/client';
+import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { confirmDialog } from '../stores/confirm.svelte';
 import { refresh } from '../stores/refresh.svelte';
@@ -159,7 +159,7 @@ export class HomeBatchDismissController {
     } catch (err) {
       if (isAbortError(err)) return;
       if (!this.#host.isDestroyed()) {
-        toast.show(err instanceof ApiError ? err.message : 'Unable to dismiss items.', {
+        toast.show(apiErrorMessage(err, 'Unable to dismiss items.'), {
           isError: true,
         });
         if (this.#host.getFilterKey() === filterKeyAtStart) {

@@ -195,7 +195,7 @@
 
             {#if rankedMode && !row.is_unranked}
               <span class="catalog-rank-pill">
-                <span class="catalog-rank-num">#{row.rank}</span>
+                <span class="visual-grid-rank-num catalog-rank-num">#{row.rank}</span>
                 {#if row.tier}
                   <span class={`tier-pill tier-pill-compact tier-${row.tier}`}>{row.tier}</span>
                 {/if}
@@ -291,13 +291,6 @@
     align-items: center;
     gap: 0.22rem;
     flex-shrink: 0;
-  }
-
-  .catalog-rank-num {
-    font-family: var(--mono);
-    font-size: 0.72rem;
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
   }
 
   @media (pointer: coarse) {

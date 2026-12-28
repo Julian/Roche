@@ -749,14 +749,56 @@ pub(super) const fn is_escaped_dollar(bytes: &[u8], dollar_idx: usize, min_idx: 
     backslashes % 2 == 1
 }
 
+/// Tracks emitted-content and boundary-whitespace state across inline node emitters.
+#[derive(Default)]
+struct InlineSpaceState {
+    started: bool,
+    pending_space: bool,
+    last_ended_ws: bool,
+}
+
+impl InlineSpaceState {
+    const fn mark_boundary(&mut self) {
+        if self.started && !self.last_ended_ws {
+            self.pending_space = true;
+        }
+    }
+
+    const fn mark_pending_if_started(&mut self) {
+        if self.started {
+            self.pending_space = true;
+        }
+    }
+
+    const fn take_boundary_space(&mut self, next_starts_ws: bool) -> bool {
+        if self.pending_space {
+            self.pending_space = false;
+            if self.started && !self.last_ended_ws && !next_starts_ws {
+                self.last_ended_ws = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    const fn take_normalized_space(&mut self) -> bool {
+        let emit = self.started && self.pending_space;
+        self.pending_space = false;
+        emit
+    }
+
+    const fn record(&mut self, ended_ws: bool) {
+        self.started = true;
+        self.last_ended_ws = ended_ws;
+    }
+}
+
 /// Lazily opens nested canonical formatting tags (`<i>`, `<b>`, `<sub>`, `<sup>`) only when real
 /// visible content is emitted inside them, preventing empty or whitespace-only tags while ensuring
 /// every opened tag is cleanly closed.
 struct CanonicalTagEmitter {
     out: String,
-    started: bool,
-    pending_space: bool,
-    last_ended_ws: bool,
+    space: InlineSpaceState,
     desired_tags: Vec<InlineFormat>,
     opened_depth: usize,
 }
@@ -765,9 +807,7 @@ impl CanonicalTagEmitter {
     fn with_capacity(cap: usize) -> Self {
         Self {
             out: String::with_capacity(cap),
-            started: false,
-            pending_space: false,
-            last_ended_ws: false,
+            space: InlineSpaceState::default(),
             desired_tags: Vec::new(),
             opened_depth: 0,
         }
@@ -794,23 +834,15 @@ impl CanonicalTagEmitter {
     }
 
     fn flush_boundary_space_if_needed(&mut self, next_starts_ws: bool) {
-        if self.pending_space {
-            self.pending_space = false;
-            if self.started && !self.last_ended_ws && !next_starts_ws {
-                self.out.push(' ');
-                self.last_ended_ws = true;
-            }
+        if self.space.take_boundary_space(next_starts_ws) {
+            self.out.push(' ');
         }
     }
 
     fn push_rendered_html_nodes(&mut self, nodes: &[InlineNode<'_>]) {
         for node in nodes {
             match node {
-                InlineNode::SpaceBoundary => {
-                    if self.started && !self.last_ended_ws {
-                        self.pending_space = true;
-                    }
-                }
+                InlineNode::SpaceBoundary => self.space.mark_boundary(),
                 InlineNode::Text(raw) | InlineNode::RawText(raw) => {
                     let decoded = if matches!(node, InlineNode::RawText(_)) {
                         Cow::Borrowed(*raw)
@@ -826,18 +858,16 @@ impl CanonicalTagEmitter {
                     if !has_non_ws {
                         // Emit pure whitespace outside unopened formatting tags so `<i> </i>`
                         // never produces empty italic tags.
-                        if !self.pending_space {
+                        if !self.space.pending_space {
                             push_escaped_html(&mut self.out, &decoded);
-                            self.started = true;
-                            self.last_ended_ws = true;
+                            self.space.record(true);
                         }
                         continue;
                     }
                     self.flush_boundary_space_if_needed(starts_ws);
                     self.sync_open_tags();
                     push_escaped_html(&mut self.out, &decoded);
-                    self.started = true;
-                    self.last_ended_ws = ends_ws;
+                    self.space.record(ends_ws);
                 }
                 InlineNode::Math { expr, display } => {
                     let mathml = render_latex_expr_to_mathml(expr, *display);
@@ -847,8 +877,7 @@ impl CanonicalTagEmitter {
                     self.flush_boundary_space_if_needed(false);
                     self.sync_open_tags();
                     self.out.push_str(&mathml);
-                    self.started = true;
-                    self.last_ended_ws = false;
+                    self.space.record(false);
                 }
                 InlineNode::Format(fmt, children) => {
                     let prev_len = self.desired_tags.len();
@@ -879,13 +908,13 @@ impl CanonicalTagEmitter {
         }
         let starts_ws = decoded.chars().next().is_some_and(char::is_whitespace);
         let ends_ws = decoded.chars().last().is_some_and(char::is_whitespace);
-        if starts_ws && self.started {
-            self.pending_space = true;
+        if starts_ws {
+            self.space.mark_pending_if_started();
         }
         let collapsed = collapse_whitespace(&decoded);
         if collapsed.is_empty() {
-            if ends_ws && self.started {
-                self.pending_space = true;
+            if ends_ws {
+                self.space.mark_pending_if_started();
             }
             return;
         }
@@ -894,19 +923,17 @@ impl CanonicalTagEmitter {
         } else {
             Cow::Borrowed(collapsed.as_str())
         };
-        if self.started && self.pending_space {
+        if self.space.take_normalized_space() {
             // Space before the first word of an unopened formatting tag sits outside
             // the tag (`in <i>Nature</i>`), while interior spaces stay inside
             // (`<i>Nature Reviews</i>`).
             self.out.push(' ');
         }
-        self.pending_space = false;
         self.sync_open_tags();
         self.out.push_str(&safe_leaf);
-        self.started = true;
-        self.last_ended_ws = false;
+        self.space.record(false);
         if ends_ws {
-            self.pending_space = true;
+            self.space.pending_space = true;
         }
     }
 
@@ -927,11 +954,7 @@ impl CanonicalTagEmitter {
             let following_closes =
                 if preserve_format { suffix_masks[idx] } else { FormatCloseMask::EMPTY };
             match node {
-                InlineNode::SpaceBoundary => {
-                    if self.started {
-                        self.pending_space = true;
-                    }
-                }
+                InlineNode::SpaceBoundary => self.space.mark_pending_if_started(),
                 InlineNode::Text(raw) | InlineNode::RawText(raw) => {
                     self.push_normalized_text_leaf(
                         raw,
@@ -946,10 +969,9 @@ impl CanonicalTagEmitter {
                     if collapsed.is_empty() {
                         continue;
                     }
-                    if self.started && self.pending_space {
+                    if self.space.take_normalized_space() {
                         self.out.push(' ');
                     }
-                    self.pending_space = false;
                     self.sync_open_tags();
                     if *display {
                         self.out.push_str("$$");
@@ -960,8 +982,7 @@ impl CanonicalTagEmitter {
                         self.out.push_str(&collapsed);
                         self.out.push('$');
                     }
-                    self.started = true;
-                    self.last_ended_ws = false;
+                    self.space.record(false);
                 }
                 InlineNode::Format(fmt, children) => {
                     if preserve_format {
@@ -1164,29 +1185,18 @@ fn escape_active_tags_in_leaf(
 
 struct PlainStripEmitter {
     out: String,
-    started: bool,
-    pending_space: bool,
-    last_ended_ws: bool,
+    space: InlineSpaceState,
 }
 
 impl PlainStripEmitter {
     fn with_capacity(cap: usize) -> Self {
-        Self {
-            out: String::with_capacity(cap),
-            started: false,
-            pending_space: false,
-            last_ended_ws: false,
-        }
+        Self { out: String::with_capacity(cap), space: InlineSpaceState::default() }
     }
 
     fn push_nodes(&mut self, nodes: &[InlineNode<'_>]) {
         for node in nodes {
             match node {
-                InlineNode::SpaceBoundary => {
-                    if self.started && !self.last_ended_ws {
-                        self.pending_space = true;
-                    }
-                }
+                InlineNode::SpaceBoundary => self.space.mark_boundary(),
                 InlineNode::Text(raw) | InlineNode::RawText(raw) => {
                     let decoded = if matches!(node, InlineNode::RawText(_)) {
                         Cow::Borrowed(*raw)
@@ -1198,30 +1208,22 @@ impl PlainStripEmitter {
                     }
                     let starts_ws = decoded.chars().next().is_some_and(char::is_whitespace);
                     let ends_ws = decoded.chars().last().is_some_and(char::is_whitespace);
-                    if self.pending_space {
-                        self.pending_space = false;
-                        if self.started && !self.last_ended_ws && !starts_ws {
-                            self.out.push(' ');
-                        }
+                    if self.space.take_boundary_space(starts_ws) {
+                        self.out.push(' ');
                     }
                     self.out.push_str(&decoded);
-                    self.started = true;
-                    self.last_ended_ws = ends_ws;
+                    self.space.record(ends_ws);
                 }
                 InlineNode::Math { expr, .. } => {
                     let plain = latex_expr_to_plain_text(expr);
                     if plain.is_empty() {
                         continue;
                     }
-                    if self.pending_space {
-                        self.pending_space = false;
-                        if self.started && !self.last_ended_ws {
-                            self.out.push(' ');
-                        }
+                    if self.space.take_boundary_space(false) {
+                        self.out.push(' ');
                     }
                     self.out.push_str(&plain);
-                    self.started = true;
-                    self.last_ended_ws = plain.chars().last().is_some_and(char::is_whitespace);
+                    self.space.record(plain.chars().last().is_some_and(char::is_whitespace));
                 }
                 InlineNode::Format(_, children) => self.push_nodes(children),
             }
@@ -1246,17 +1248,11 @@ fn emit_styled_inline_nodes(
     nodes: &[InlineNode<'_>],
     ctx: StyledInlineCtx,
     writer: &mut StyledMathWriter,
-    started: &mut bool,
-    pending_space: &mut bool,
-    last_ended_ws: &mut bool,
+    space: &mut InlineSpaceState,
 ) {
     for node in nodes {
         match node {
-            InlineNode::SpaceBoundary => {
-                if *started && !*last_ended_ws {
-                    *pending_space = true;
-                }
-            }
+            InlineNode::SpaceBoundary => space.mark_boundary(),
             InlineNode::Text(raw) | InlineNode::RawText(raw) => {
                 let decoded = if matches!(node, InlineNode::RawText(_)) {
                     Cow::Borrowed(*raw)
@@ -1268,23 +1264,16 @@ fn emit_styled_inline_nodes(
                 }
                 let starts_ws = decoded.chars().next().is_some_and(char::is_whitespace);
                 let ends_ws = decoded.chars().last().is_some_and(char::is_whitespace);
-                if *pending_space {
-                    *pending_space = false;
-                    if *started && !*last_ended_ws && !starts_ws {
-                        writer.push_run(" ", false, false, MathScript::Normal);
-                    }
+                if space.take_boundary_space(starts_ws) {
+                    writer.push_run(" ", false, false, MathScript::Normal);
                 }
                 writer.push_run(&decoded, ctx.italic, ctx.bold, ctx.script);
-                *started = true;
-                *last_ended_ws = ends_ws;
+                space.record(ends_ws);
             }
             InlineNode::Math { expr, .. } => {
                 if let Some(math_nodes) = parse_latex_nodes(expr) {
-                    if *pending_space {
-                        *pending_space = false;
-                        if *started && !*last_ended_ws {
-                            writer.push_run(" ", false, false, MathScript::Normal);
-                        }
+                    if space.take_boundary_space(false) {
+                        writer.push_run(" ", false, false, MathScript::Normal);
                     }
                     let before_len = writer.runs.len();
                     let before_text_len = writer.runs.last().map_or(0, |r| r.text.len());
@@ -1292,12 +1281,13 @@ fn emit_styled_inline_nodes(
                     let wrote = writer.runs.len() > before_len
                         || writer.runs.last().is_some_and(|r| r.text.len() > before_text_len);
                     if wrote {
-                        *started = true;
-                        *last_ended_ws = writer
-                            .runs
-                            .last()
-                            .and_then(|r| r.text.chars().last())
-                            .is_some_and(char::is_whitespace);
+                        space.record(
+                            writer
+                                .runs
+                                .last()
+                                .and_then(|r| r.text.chars().last())
+                                .is_some_and(char::is_whitespace),
+                        );
                     }
                 }
             }
@@ -1309,14 +1299,7 @@ fn emit_styled_inline_nodes(
                     InlineFormat::Sub => child_ctx.script = MathScript::Subscript,
                     InlineFormat::Sup => child_ctx.script = MathScript::Superscript,
                 }
-                emit_styled_inline_nodes(
-                    children,
-                    child_ctx,
-                    writer,
-                    started,
-                    pending_space,
-                    last_ended_ws,
-                );
+                emit_styled_inline_nodes(children, child_ctx, writer, space);
             }
         }
     }
@@ -1641,16 +1624,7 @@ pub fn render_inline_math_styled_runs(text: &str) -> Vec<StyledMathRun> {
     }
     let nodes = parse_inline_nodes(text);
     let mut writer = StyledMathWriter::new();
-    let mut started = false;
-    let mut pending_space = false;
-    let mut last_ended_ws = false;
-    emit_styled_inline_nodes(
-        &nodes,
-        StyledInlineCtx::default(),
-        &mut writer,
-        &mut started,
-        &mut pending_space,
-        &mut last_ended_ws,
-    );
+    let mut space = InlineSpaceState::default();
+    emit_styled_inline_nodes(&nodes, StyledInlineCtx::default(), &mut writer, &mut space);
     writer.finish()
 }

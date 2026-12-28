@@ -19,7 +19,6 @@ use roche_core::{
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
     ranking::Score,
     rebroadcast::RebroadcastLinkOrigin,
-    rebroadcast_match::RebroadcastTier,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
     simulcast_match::FeedMatchReason,
 };
@@ -303,7 +302,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<ReaderDiscussionLink>(&cfg, &mut bundle);
     push_decl::<ReaderLinkedSource>(&cfg, &mut bundle);
     push_decl::<RebroadcastLinkOrigin>(&cfg, &mut bundle);
-    push_decl::<RebroadcastTier>(&cfg, &mut bundle);
     push_decl::<ReaderRebroadcastEdition>(&cfg, &mut bundle);
     push_decl::<ReaderNewerEditionHint>(&cfg, &mut bundle);
     push_decl::<ReaderRebroadcastInfo>(&cfg, &mut bundle);

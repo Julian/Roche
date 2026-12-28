@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../../lib/api/client';
+  import { apiErrorMessage } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { ItemDetail, Tag } from '../../lib/api/types';
   import { toast } from '../../lib/stores/toast.svelte';
@@ -53,7 +53,7 @@
       newTagName = '';
       onTagsUpdated?.(updated.tags, updated);
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to add tag.', { isError: true });
+      toast.show(apiErrorMessage(err, 'Unable to add tag.'), { isError: true });
     } finally {
       tagBusy = false;
     }
@@ -66,7 +66,7 @@
       await endpoints.items.removeTag(tagItemId, tagId);
       onTagsUpdated?.(tags.filter((t) => t.id !== tagId));
     } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : 'Unable to remove tag.', {
+      toast.show(apiErrorMessage(err, 'Unable to remove tag.'), {
         isError: true,
       });
     } finally {

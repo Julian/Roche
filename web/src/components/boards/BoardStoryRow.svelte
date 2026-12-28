@@ -1,12 +1,6 @@
 <script lang="ts">
   import type { BoardItemView } from '../../lib/api/types';
-  import { smartTube } from '../../lib/cast/smarttube.svelte';
-  import { boardPreviews } from '../../lib/stores/boardPreviews.svelte';
-  import { dearrow } from '../../lib/stores/dearrow.svelte';
-  import {
-    buildBoardStoryMenuActions,
-    deriveBoardStoryMeta,
-  } from '../../lib/utils/boardActions';
+  import { resolveBoardStoryPresentation } from '../../lib/utils/boardStoryPresentation';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import {
@@ -14,7 +8,7 @@
     formatCommentsLabel,
     safeUsableArtworkUrl,
   } from '../../lib/utils/format';
-  import { isUnmodifiedPrimaryClick, isVideoItem } from '../../lib/utils/video';
+  import { isVideoItem } from '../../lib/utils/video';
   import FallbackImg from '../FallbackImg.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
@@ -58,59 +52,32 @@
     onRestore,
   }: Props = $props();
 
-  let baseThumb = $derived(boardPreviews.resolve(story.url, story.thumbnail_url));
-  let dearrowState = $derived(
-    dearrow.resolve({
-      url: story.url,
-      originalTitle: plainTitle,
-      originalThumbnailUrl: baseThumb,
-      titleHtml: story.title_html,
+  let pres = $derived(
+    resolveBoardStoryPresentation({
+      story,
+      plainTitle,
+      readerHref,
+      busy,
+      onOpenStory,
+      onFinish,
+      onUnfinish,
     }),
   );
   const thumbImg = createFallbackImageState({
-    getSrc: () => dearrowState.thumbnailUrl,
-    getFallbackSrc: () => dearrowState.fallbackThumbnailUrl,
+    getSrc: () => pres.dearrow.thumbnailUrl,
+    getFallbackSrc: () => pres.dearrow.fallbackThumbnailUrl,
     sanitize: safeUsableArtworkUrl,
   });
-  let displayTitle = $derived(dearrowState.title);
-  let meta = $derived(deriveBoardStoryMeta(story, plainTitle));
-  let tvLink = $derived(smartTube.resolveLink(meta.tvCastTarget));
-  let menuActions = $derived(
-    buildBoardStoryMenuActions({
-      story,
-      readerHref,
-      tvCast: tvLink,
-      busy,
-      onOpenStory: (s) => onOpenStory(s),
-      onFinish,
-      onUnfinish,
-      onQueueOnTv: (s) => {
-        if (!tvLink.videoId) return;
-        void smartTube.queueVideo({
-          videoId: tvLink.videoId,
-          itemId: s.linked_entry_id ?? null,
-          title: plainTitle,
-          channel: meta.linkedFeedLabel || meta.cleanAuthor || s.domain || null,
-        });
-      },
-    }),
-  );
-
-  function handlePrimaryClick(e: MouseEvent): void {
-    if (!isUnmodifiedPrimaryClick(e)) return;
-    tvLink.onclick?.(e);
-    onOpenStory(story, { wasCast: e.defaultPrevented });
-  }
 </script>
 
 <li
   class="board-row"
   class:board-seen={Boolean(story.seen_at)}
-  class:board-in-feed={meta.isInFeed}
+  class:board-in-feed={pres.meta.isInFeed}
   class:is-kbd-selected={isSelected}
   data-external-id={story.external_id}
   data-live-row={isLive ? '1' : undefined}
-  data-in-feed={meta.isInFeed ? '1' : undefined}
+  data-in-feed={pres.meta.isInFeed ? '1' : undefined}
 >
   <span class="board-rank-col">{story.rank}</span>
 
@@ -118,7 +85,7 @@
     type="button"
     class="btn btn-small btn-ghost btn-icon inbox-star-btn"
     class:is-starred={story.is_favorite}
-    aria-label={story.is_favorite ? `Unstar ${displayTitle}` : `Star ${displayTitle}`}
+    aria-label={story.is_favorite ? `Unstar ${pres.displayTitle}` : `Star ${pres.displayTitle}`}
     aria-pressed={story.is_favorite}
     disabled={busy}
     onclick={() => void onStar(story)}
@@ -132,7 +99,7 @@
       href={readerHref}
       tabindex="-1"
       aria-hidden="true"
-      onclick={handlePrimaryClick}
+      onclick={pres.handlePrimaryClick}
     >
       <FallbackImg state={thumbImg} draggable={false} />
     </a>
@@ -143,10 +110,10 @@
       <a
         class="board-title"
         href={readerHref}
-        onclick={handlePrimaryClick}
+        onclick={pres.handlePrimaryClick}
       >
-        <MathTitle html={dearrowState.titleHtml} text={displayTitle} />{#if tvLink.canCast}<TvCastMark
-            deviceName={tvLink.deviceName}
+        <MathTitle html={pres.dearrow.titleHtml} text={pres.displayTitle} />{#if pres.tvLink.canCast}<TvCastMark
+            deviceName={pres.tvLink.deviceName}
           />{/if}
       </a>
       <button
@@ -156,8 +123,8 @@
         data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
         title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
         aria-label={story.in_want_to_read
-          ? `Remove ${displayTitle} from Queue`
-          : `Add ${displayTitle} to Queue`}
+          ? `Remove ${pres.displayTitle} from Queue`
+          : `Add ${pres.displayTitle} to Queue`}
         aria-pressed={story.in_want_to_read}
         disabled={busy}
         onclick={() => void onQueue(story)}
@@ -168,14 +135,16 @@
         <a
           class="board-feed-pill"
           href={feedAllItemsHref(story.linked_feed_id)}
-          title={`In your subscribed feed: ${meta.linkedFeedLabel || 'Subscribed feed'}`}
+          title={`In your subscribed feed: ${pres.meta.linkedFeedLabel || 'Subscribed feed'}`}
         >
           <FeedFavicon
-            title={meta.linkedFeedLabel || story.domain || 'Feed'}
+            title={pres.meta.linkedFeedLabel || story.domain || 'Feed'}
             candidates={faviconCandidates}
             size="sm"
           />
-          <span class="board-feed-pill-label">{meta.linkedFeedLabel || 'In Feed'}</span>
+          <span class="text-ellipsis board-feed-pill-label"
+            >{pres.meta.linkedFeedLabel || 'In Feed'}</span
+          >
         </a>
       {/if}
       {#if story.is_finished}
@@ -197,24 +166,24 @@
       {#if story.score !== null}
         <span class="board-meta-points">{story.score} pts</span>
       {/if}
-      {#if meta.discHref}
+      {#if pres.meta.discHref}
         <a
           class="board-comments-link"
-          href={meta.discHref}
+          href={pres.meta.discHref}
           target="_blank"
           rel="noopener noreferrer"
         >
           {formatCommentsLabel(story.comment_count)}
         </a>
       {/if}
-      {#if meta.showProgress}
-        <span class="board-meta-progress">{meta.progressPct}% read</span>
+      {#if pres.meta.showProgress}
+        <span class="board-meta-progress">{pres.meta.progressPct}% read</span>
       {/if}
-      {#if meta.cleanAuthor}
-        <span>by {meta.cleanAuthor}</span>
+      {#if pres.meta.cleanAuthor}
+        <span>by {pres.meta.cleanAuthor}</span>
       {/if}
-      {#if meta.ageText}
-        <span>{meta.ageText}</span>
+      {#if pres.meta.ageText}
+        <span>{pres.meta.ageText}</span>
       {/if}
     </div>
 
@@ -229,7 +198,7 @@
         type="button"
         class="btn btn-small btn-ghost"
         data-board-action="board-restore"
-        aria-label={`Restore ${displayTitle}`}
+        aria-label={`Restore ${pres.displayTitle}`}
         disabled={busy}
         onclick={() => void onRestore(story)}
       >
@@ -242,7 +211,7 @@
         class="btn btn-small btn-ghost btn-quiet"
         data-board-action="board-dismiss"
         title="Dismiss story"
-        aria-label={`Dismiss ${displayTitle}`}
+        aria-label={`Dismiss ${pres.displayTitle}`}
         disabled={busy}
         onclick={() => void onDismiss(story)}
       >
@@ -250,8 +219,8 @@
       </button>
     {/if}
     <RowActionMenu
-      items={menuActions}
-      ariaLabel={`More actions for ${displayTitle}`}
+      items={pres.menuActions}
+      ariaLabel={`More actions for ${pres.displayTitle}`}
       variant="row"
       dataAttr="data-board-action"
       triggerAction="board-more"
@@ -426,12 +395,6 @@
     border-color: var(--accent);
     color: var(--accent);
     background: var(--paper);
-  }
-
-  .board-feed-pill-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .board-meta-progress {

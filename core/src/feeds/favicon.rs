@@ -533,18 +533,14 @@ fn parse_declared_icon_size(raw: Option<&str>) -> DeclaredIconSize {
             saw_non_square = true;
         }
     }
-    best_square.map_or_else(
-        || {
-            if saw_any {
-                DeclaredIconSize::Any
-            } else if saw_non_square {
-                DeclaredIconSize::NonSquareOnly
-            } else {
-                DeclaredIconSize::Unspecified
-            }
-        },
-        DeclaredIconSize::Square,
-    )
+    let fallback = if saw_any {
+        DeclaredIconSize::Any
+    } else if saw_non_square {
+        DeclaredIconSize::NonSquareOnly
+    } else {
+        DeclaredIconSize::Unspecified
+    };
+    best_square.map_or(fallback, DeclaredIconSize::Square)
 }
 
 /// Resolves an HTML `<base href="...">` against `current_base` while enforcing [`parse_public_url`]

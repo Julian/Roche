@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../api/client';
-import { DataRevisionTracker, isAbortError, RouteFetch } from './routeFetch.svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError, apiErrorMessage } from '../api/client';
+import { refresh } from '../stores/refresh.svelte';
+import {
+  createDataRevisionWatcher,
+  DataRevisionTracker,
+  isAbortError,
+  RouteFetch,
+} from './routeFetch.svelte';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -222,5 +228,75 @@ describe('DataRevisionTracker', () => {
     tracker.sync(5);
     expect(tracker.check(5)).toBe(false);
     expect(tracker.check(6)).toBe(true);
+  });
+});
+
+describe('apiErrorMessage', () => {
+  it('returns ApiError.message for ApiError and fallback for all other values', () => {
+    expect(
+      apiErrorMessage(new ApiError({ status: 422, message: 'Invalid URL' }), 'Fallback.'),
+    ).toBe('Invalid URL');
+    expect(apiErrorMessage(new Error('network failure'), 'Fallback.')).toBe('Fallback.');
+    expect(apiErrorMessage('raw string', 'Fallback.')).toBe('Fallback.');
+    expect(apiErrorMessage(null, 'Fallback.')).toBe('Fallback.');
+    expect(apiErrorMessage(undefined, 'Fallback.')).toBe('Fallback.');
+  });
+});
+
+describe('createDataRevisionWatcher', () => {
+  afterEach(() => {
+    refresh.reset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('tracks dataRevision updates with revision trigger, honors sync(), and omits refresh subscription by default', () => {
+    const onChange = vi.fn();
+    const watcher = createDataRevisionWatcher(onChange);
+
+    expect(watcher.onRefreshEffect).toBeNull();
+
+    // Initial effect run without a revision bump does not fire.
+    watcher.onRevisionEffect();
+    expect(onChange).not.toHaveBeenCalled();
+
+    // External invalidation fires with 'revision'.
+    refresh.invalidateData();
+    watcher.onRevisionEffect();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith('revision');
+
+    // Local invalidation followed by sync() suppresses redundant reload.
+    refresh.invalidateData();
+    watcher.sync();
+    watcher.onRevisionEffect();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscribes to refresh.onRefreshComplete when enabled and unsubscribes on effect cleanup', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, 'get').mockResolvedValue({
+      status: 'ok',
+      unread_items_count: 3,
+      is_refreshing: false,
+      active_refresh_count: 0,
+      timestamp: '2026-10-01T00:00:00Z',
+    });
+
+    const onChange = vi.fn();
+    const watcher = createDataRevisionWatcher(onChange, { onRefreshComplete: true });
+    expect(watcher.onRefreshEffect).not.toBeNull();
+
+    const cleanup = watcher.onRefreshEffect!();
+    refresh.startPolling(1);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith('refresh');
+
+    // After Svelte effect cleanup runs, subsequent refresh completions do not invoke onChange.
+    cleanup();
+    refresh.startPolling(3);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });

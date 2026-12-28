@@ -17,8 +17,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 
 /**
- * Destination-scoped state holder for Home. Observes strictly [DomainStreams.home] (<50 rows),
- * never blocking on Boards, Diary, full Catalog Overview, or cold EP solving.
+ * Destination-scoped state holder for Home. Observes strictly [DomainStreams.homeStamped] (<50
+ * rows), never blocking on Boards, Diary, full Catalog Overview, or cold EP solving.
  */
 internal class HomeDestinationController(
     private val env: DestinationUiEnv,

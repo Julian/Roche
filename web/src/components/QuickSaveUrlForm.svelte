@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError } from '../lib/api/client';
+  import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type { ItemDetail, SaveItemRequest } from '../lib/api/types';
   import { toast } from '../lib/stores/toast.svelte';
@@ -92,7 +92,7 @@
       );
       await onSaved?.(saved);
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Unable to save URL.';
+      const msg = apiErrorMessage(err, 'Unable to save URL.');
       if (errorMode === 'callback') {
         onError?.(msg);
       } else {

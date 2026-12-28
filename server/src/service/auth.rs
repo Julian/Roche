@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{AppError, RocheService};
 use crate::{
-    db::{AuthRepo, DbResult, DeviceToken},
+    db::{AuthRepo, DbResult},
     util::{
         clock::now_utc,
         hash::sha256_hex,
@@ -426,17 +426,6 @@ impl AuthService<'_> {
 
     pub async fn count_devices(&self) -> Result<i64, AppError> {
         Ok(self.service.db.auth().count_devices().await?)
-    }
-
-    pub async fn list_devices(&self) -> Result<Vec<DeviceToken>, AppError> {
-        Ok(self.service.db.auth().list_devices().await?)
-    }
-
-    pub async fn revoke_device(&self, id: &str) -> Result<(), AppError> {
-        if !self.service.db.auth().revoke_device(id).await? {
-            return Err(AppError::not_found("Device not found"));
-        }
-        Ok(())
     }
 
     fn csrf_mac_bytes(raw_session_token: &str) -> [u8; 32] {

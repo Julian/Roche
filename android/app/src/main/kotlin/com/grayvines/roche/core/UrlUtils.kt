@@ -8,10 +8,7 @@ import uniffi.roche_core_ffi.urlCanonicalizeMatchKeysBatch
 import uniffi.roche_core_ffi.urlCanonicalizeSync
 import uniffi.roche_core_ffi.urlExtractQueryParam
 import uniffi.roche_core_ffi.urlHasPdfMagicHeader
-import uniffi.roche_core_ffi.urlParse
 
-internal const val SCHEME_HTTP = "http"
-internal const val SCHEME_HTTPS = "https"
 internal const val HTTP_URL_PREFIX = "http://"
 internal const val HTTPS_URL_PREFIX = "https://"
 internal const val LOCAL_PDF_SCHEME = "localpdf://"
@@ -66,30 +63,7 @@ internal fun extractQueryParam(rawQuery: String?, key: String): String? = rawQue
     urlExtractQueryParam(it, key)
 }
 
-internal data class SplitHierarchicalUrl(
-    val scheme: String,
-    val userInfo: String?,
-    val host: String,
-    val port: Int,
-    val rawPath: String,
-    val rawQuery: String?,
-    val rawFragment: String?,
-)
-
 internal fun canonicalizeSyncUrl(raw: String): String = urlCanonicalizeSync(raw)
-
-internal fun splitHierarchicalUrl(trimmed: String): SplitHierarchicalUrl? =
-    urlParse(trimmed)?.let { parsed ->
-        SplitHierarchicalUrl(
-            scheme = parsed.scheme,
-            userInfo = parsed.userInfo,
-            host = parsed.host,
-            port = parsed.port?.toInt() ?: -1,
-            rawPath = parsed.path,
-            rawQuery = parsed.query,
-            rawFragment = parsed.fragment,
-        )
-    }
 
 /**
  * Computes a loose canonical HTTP(S) match key for linking equivalent URLs across feeds, boards,

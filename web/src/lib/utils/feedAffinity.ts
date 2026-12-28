@@ -22,11 +22,11 @@ export interface FeedAffinity {
 export type FeedAffinityCounts = Pick<Feed, 'consumed_count' | 'unread_count' | 'entry_count'>;
 
 /** Prior pseudo-count of unconsumed items preventing 1/1 or 2/2 new feeds from lighting up immediately. */
-export const AFFINITY_PRIOR_WEIGHT = 3;
+const AFFINITY_PRIOR_WEIGHT = 3;
 /** Minimum smoothed score before any visual hint appears. */
 export const AFFINITY_MIN_SCORE = 0.45;
 /** Smoothed score where subtle visual intensity reaches its peak (1.0). */
-export const AFFINITY_MAX_SCORE = 0.85;
+const AFFINITY_MAX_SCORE = 0.85;
 /** Smoothed score threshold for crisper feed label typography (intensity 0.35). */
 export const AFFINITY_WARM_SCORE = 0.59;
 /** Smoothed score threshold for warm accent feed label and dot tinting (intensity 0.65). */

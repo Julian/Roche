@@ -4,18 +4,15 @@ use std::{
     hash::BuildHasher,
 };
 
-use super::{COLD_START_VARIANCE, MAX_COMPARISON_WIDTH, MIN_K, Score, sanitize_score};
+use super::{
+    COLD_START_VARIANCE, MAX_COMPARISON_WIDTH, MIN_K, Score, sanitize_score, usize_to_f64,
+};
 
 const RECENT_OPPONENTS_WINDOW: usize = 20;
 const FRESH_UPSET_SD_MULTIPLIER: f64 = 0.7;
 const DISAGREEMENT_LAPLACE_PRIOR: f64 = 2.0;
 const FALLBACK_VARIANCE_EPSILON: f64 = 1e-9;
 const FALLBACK_MEAN_EPSILON: f64 = 1e-12;
-
-#[allow(clippy::cast_precision_loss)]
-const fn usize_to_f64(value: usize) -> f64 {
-    value as f64
-}
 
 /// Per-item comparison history summary derived from chronological orderings and posterior scores.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

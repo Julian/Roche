@@ -1,7 +1,6 @@
 package com.grayvines.roche.media
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
-import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.classifyArticleFetchError
 import com.grayvines.roche.core.createUnextractableFetchError
@@ -9,7 +8,6 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatArticleFetchFailureMessage
 import com.grayvines.roche.core.hasFullPaperReaderHtml
-import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
@@ -17,7 +15,6 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.core.splitHierarchicalUrl
 import com.grayvines.roche.data.feeds.ArxivHtml5FetchOutcome
 import com.grayvines.roche.data.feeds.ExtractedWebPageSnapshot
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
@@ -37,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
+import uniffi.roche_core_ffi.urlParse
 
 internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boolean {
     val url = rawUrl.trim()
@@ -460,18 +458,6 @@ private suspend fun downloadDirectPublicPdf(
     }
 }
 
-internal fun isStreamedPdfValid(targetFile: File): Boolean {
-    if (!targetFile.isFile || targetFile.length() < PDF_MAGIC_BYTES.size) return false
-    return runCatching {
-            targetFile.inputStream().use { stream ->
-                val head = ByteArray(PDF_MAGIC_BYTES.size)
-                val read = stream.read(head)
-                hasPdfMagicHeader(head, read)
-            }
-        }
-        .getOrDefault(false)
-}
-
 @Suppress("LongParameterList")
 private suspend fun persistOnDeviceHydratedArticle(
     dao: RocheDao,
@@ -591,7 +577,7 @@ private suspend fun streamAndValidateDirectPdf(
         val valid =
             streamed &&
                 isFlightActive() &&
-                withContext(Dispatchers.IO) { isStreamedPdfValid(stagingFile) }
+                withContext(Dispatchers.IO) { isValidPdfFile(stagingFile) }
         if (valid && isFlightActive()) {
             promoteStagedDirectPdf(stagingFile, targetFile, isFlightActive)
         } else {
@@ -626,7 +612,7 @@ private fun isDirectPdfPath(url: String): Boolean {
 }
 
 private fun extractLowercaseUrlPath(url: String): String =
-    splitHierarchicalUrl(url.trim())?.rawPath.orEmpty().lowercase(Locale.ROOT)
+    urlParse(url.trim())?.path.orEmpty().lowercase(Locale.ROOT)
 
 internal const val DIRECT_PDF_FILENAME = "direct_document.pdf"
 private const val CONTENT_TYPE_PDF = "pdf"
