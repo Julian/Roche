@@ -56,6 +56,7 @@ import com.grayvines.roche.ui.queue.StarredTabContent
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionOverlayHost
+import com.grayvines.roche.ui.reader.LocalOnShareLink
 import com.grayvines.roche.ui.reader.ReaderDestination
 import com.grayvines.roche.ui.search.SearchDestination
 import com.grayvines.roche.ui.settings.SettingsSubpageContent
@@ -152,6 +153,7 @@ fun MainScreen(
         LocalCastHeaderController provides castHeader,
         LocalSmartTubeConnected provides smartTubeState.isConnected,
         LocalOnOpenVideo provides callbacks.onOpenVideo,
+        LocalOnShareLink provides callbacks.onShareLink,
     ) {
         MainScreenBody(
             slices = slices,

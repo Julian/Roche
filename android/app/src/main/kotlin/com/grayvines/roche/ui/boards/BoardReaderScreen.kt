@@ -29,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -87,13 +88,17 @@ import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
+import com.grayvines.roche.ui.reader.LocalOnReaderLinkTap
 import com.grayvines.roche.ui.reader.ParsedArticleBlocksState
 import com.grayvines.roche.ui.reader.READER_AUTO_FINISH_SCROLL_THRESHOLD
 import com.grayvines.roche.ui.reader.ReaderEndCardShell
 import com.grayvines.roche.ui.reader.ReaderLightboxTarget
+import com.grayvines.roche.ui.reader.ReaderLinkActionSheet
+import com.grayvines.roche.ui.reader.ReaderLinkOrigin
 import com.grayvines.roche.ui.reader.ReaderMediaLightboxDialog
 import com.grayvines.roche.ui.reader.ReaderScaffoldFrame
 import com.grayvines.roche.ui.reader.ReaderToolbarShell
+import com.grayvines.roche.ui.reader.TappedReaderLink
 import com.grayvines.roche.ui.reader.awaitReaderViewportDwell
 import com.grayvines.roche.ui.reader.buildInlineImageLightboxTarget
 import com.grayvines.roche.ui.reader.computeLazyListScrollFraction
@@ -206,15 +211,15 @@ fun BoardReaderScreen(
     var showTypographyDrawer by rememberSaveable(bundle.itemKey) { mutableStateOf(false) }
     var activeLightboxTarget by
         remember(bundle.itemKey) { mutableStateOf<ReaderLightboxTarget?>(null) }
+    var activeTappedLink by remember(bundle.itemKey) { mutableStateOf<TappedReaderLink?>(null) }
     var suppressAutoFinish by remember(bundle.itemKey) { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
     val listState = key(bundle.itemKey) { rememberLazyListState() }
     val callbacks =
         buildBoardReaderCallbacks(
             bundle = bundle,
             item = item,
             listState = listState,
-            coroutineScope = coroutineScope,
+            coroutineScope = rememberCoroutineScope(),
             onSuppressAutoFinish = { suppressAutoFinish = true },
             onOpenLightbox = { activeLightboxTarget = it },
             onAction = onAction,
@@ -224,34 +229,137 @@ fun BoardReaderScreen(
             onOpenVideo = onOpenVideo,
         )
 
-    BoardReaderAutoFinishEffect(
-        itemKey = bundle.itemKey,
-        canAutoFinish =
-            canAutoFinishBoardReader(
-                item = item,
-                hasReadableBody = bundle.hasReadableBody,
-                suppressAutoFinish = suppressAutoFinish,
-                isPromoting = bundle.isPromoting,
-            ),
-        listState = listState,
-        onAutoFinish = callbacks.onAutoFinish,
-    )
-
-    BoardReaderScaffold(
+    BoardReaderBodyAndOverlays(
         board = board,
         item = item,
         bundle = bundle,
         settings = settings,
         showTypographyDrawer = showTypographyDrawer,
+        activeLightboxTarget = activeLightboxTarget,
+        activeTappedLink = activeTappedLink,
+        suppressAutoFinish = suppressAutoFinish,
         listState = listState,
         callbacks = callbacks,
+        isSmartTubeConnected = isSmartTubeConnected,
         onToggleTypography = { showTypographyDrawer = !showTypographyDrawer },
         onDismissTypography = { showTypographyDrawer = false },
+        onTapLink = { activeTappedLink = it },
+        onDismissLightbox = { activeLightboxTarget = null },
+        onDismissLinkSheet = { activeTappedLink = null },
         onAction = onAction,
+        onShareLink = onShareLink,
+        onOpenExternalUrl = onOpenExternalUrl,
+        onOpenVideo = onOpenVideo,
+    )
+}
+
+@Composable
+private fun BoardReaderBodyAndOverlays(
+    board: BoardSummary?,
+    item: BoardItemView?,
+    bundle: BoardReaderBundle,
+    settings: Settings,
+    showTypographyDrawer: Boolean,
+    activeLightboxTarget: ReaderLightboxTarget?,
+    activeTappedLink: TappedReaderLink?,
+    suppressAutoFinish: Boolean,
+    listState: LazyListState,
+    callbacks: BoardReaderCallbacks,
+    isSmartTubeConnected: Boolean,
+    onToggleTypography: () -> Unit,
+    onDismissTypography: () -> Unit,
+    onTapLink: (TappedReaderLink) -> Unit,
+    onDismissLightbox: () -> Unit,
+    onDismissLinkSheet: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+) {
+    BoardReaderAutoFinishEffect(
+        itemKey = bundle.itemKey,
+        canAutoFinish =
+            canAutoFinishBoardReader(
+                item,
+                bundle.hasReadableBody,
+                suppressAutoFinish,
+                bundle.isPromoting,
+            ),
+        listState = listState,
+        onAutoFinish = callbacks.onAutoFinish,
     )
 
+    CompositionLocalProvider(LocalOnReaderLinkTap provides onTapLink) {
+        BoardReaderScaffold(
+            board = board,
+            item = item,
+            bundle = bundle,
+            settings = settings,
+            showTypographyDrawer = showTypographyDrawer,
+            listState = listState,
+            callbacks = callbacks,
+            onToggleTypography = onToggleTypography,
+            onDismissTypography = onDismissTypography,
+            onAction = onAction,
+        )
+    }
+
+    BoardReaderOverlays(
+        board = board,
+        item = item,
+        bundle = bundle,
+        activeLightboxTarget = activeLightboxTarget,
+        activeTappedLink = activeTappedLink,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onDismissLightbox = onDismissLightbox,
+        onDismissLinkSheet = onDismissLinkSheet,
+        onAction = onAction,
+        onShareLink = onShareLink,
+        onOpenExternalUrl = onOpenExternalUrl,
+        onOpenVideo = onOpenVideo,
+    )
+}
+
+@Composable
+private fun BoardReaderOverlays(
+    board: BoardSummary?,
+    item: BoardItemView?,
+    bundle: BoardReaderBundle,
+    activeLightboxTarget: ReaderLightboxTarget?,
+    activeTappedLink: TappedReaderLink?,
+    isSmartTubeConnected: Boolean,
+    onDismissLightbox: () -> Unit,
+    onDismissLinkSheet: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+) {
     activeLightboxTarget?.let { target ->
-        ReaderMediaLightboxDialog(target = target, onDismiss = { activeLightboxTarget = null })
+        ReaderMediaLightboxDialog(target = target, onDismiss = onDismissLightbox)
+    }
+    activeTappedLink?.let { tappedLink ->
+        val origin =
+            remember(board?.title, item, bundle.content?.linkedEntryId) {
+                item?.let { story ->
+                    ReaderLinkOrigin(
+                        entryId = story.linkedEntryId ?: bundle.content?.linkedEntryId,
+                        title = story.title,
+                        url = story.url.takeIf { it.isNotBlank() } ?: story.discussionUrl,
+                        sourceName = board?.title?.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+        ReaderLinkActionSheet(
+            tappedLink = tappedLink,
+            origin = origin,
+            onDismiss = onDismissLinkSheet,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onShareLink = onShareLink,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+        )
     }
 }
 

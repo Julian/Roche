@@ -184,6 +184,7 @@
           titlePlain={payload.title_plain[row.entry.id]}
           feedTitle={payload.entry_feed_titles?.[row.entry.id]}
           faviconCandidates={payload.favicon_candidates[row.entry.id] ?? []}
+          foundInLinks={payload.found_in_by_entry_id?.[row.entry.id] ?? []}
           artistLinks={payload.artist_links}
           isReader={readerIds.has(row.entry.id)}
           isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}

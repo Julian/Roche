@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.FoundInSource
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
@@ -8,16 +9,19 @@ import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.collectionEntryNaturalKey
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.itemNaturalKey
+import com.grayvines.roche.core.mergeFoundInIntoMetadata
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseTagCsv
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
@@ -66,6 +70,7 @@ internal suspend fun saveWantToReadUrl(
     pdfInputStream: InputStream?,
     awaitPdfCacheCopy: Boolean,
     allowOverwriteExistingPdf: Boolean,
+    foundIn: FoundInSource? = null,
 ): SaveUrlResult {
     val rawNormalized = normalizeUserSubmittedUrl(inputUrl, rewriteYoutubeFeedUrls = false)
     check(rawNormalized.isNotBlank()) { "Enter a valid URL" }
@@ -90,6 +95,7 @@ internal suspend fun saveWantToReadUrl(
             normalizedUrl = normalizedUrl,
             cleanTitleOverride = cleanTitleOverride,
             tags = parseTagCsv(tagCsv),
+            foundIn = foundIn,
         )
     val remainingPdfStream =
         handleSharedPdfCacheAttachment(
@@ -113,6 +119,9 @@ internal suspend fun saveWantToReadUrl(
         title = persisted.row.title,
         kind = SavedResourceKind.ITEM,
         queueTitle = persisted.queueTitle,
+        entryId = persisted.row.id,
+        wasNewlyInserted = persisted.wasNewlyInserted,
+        queueCollectionId = persisted.queueCollectionId,
     )
 }
 
@@ -168,6 +177,7 @@ private data class PersistedWantItem(
     val row: InboxItemRow,
     val wasNewlyInserted: Boolean,
     val queueTitle: String = WANT_TO_READ_TITLE,
+    val queueCollectionId: String = WANT_TO_READ_COLLECTION_ID,
 )
 
 private fun resolveSavedItemTitle(
@@ -258,6 +268,7 @@ private suspend fun persistWantToReadItemLocally(
     normalizedUrl: String,
     cleanTitleOverride: String?,
     tags: List<String>,
+    foundIn: FoundInSource?,
 ): PersistedWantItem {
     context.catalog.ensureSystemSeeded()
     val nodeId = context.syncManager.currentLocalPeerId()
@@ -269,6 +280,7 @@ private suspend fun persistWantToReadItemLocally(
             normalizedUrl = normalizedUrl,
             cleanTitleOverride = cleanTitleOverride,
             tags = tags,
+            foundIn = foundIn,
             nodeId = nodeId,
         )
     }
@@ -281,38 +293,27 @@ private suspend fun persistWantToReadInTx(
     normalizedUrl: String,
     cleanTitleOverride: String?,
     tags: List<String>,
+    foundIn: FoundInSource?,
     nodeId: String,
 ): PersistedWantItem {
     val isSyncable = isSyncableItemUrl(normalizedUrl)
     val nowIso = nowUtcIso()
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val existingItem = findExistingItemForSavedUrl(dao, catalog, localEntity.id, normalizedUrl)
-    val targetEntity =
-        if (existingItem != null) {
-            mergeExistingItemOnResave(existingItem, cleanTitleOverride)
-        } else {
-            localEntity
-        }
-    val isVideo =
-        ContentType.fromWireValue(targetEntity.contentType) == ContentType.VIDEO ||
-            EntryKind.fromWireValue(targetEntity.entryKind) == EntryKind.VIDEO ||
-            extractYoutubeVideoId(normalizedUrl) != null
+    val baseEntity =
+        existingItem?.let { mergeExistingItemOnResaveInTx(dao, it, cleanTitleOverride) }
+            ?: localEntity
+    val targetEntity = applyFoundInToSavedItemInTx(dao, baseEntity, normalizedUrl, foundIn, nowIso)
     val (targetQueueId, targetQueueTitle) =
-        if (isVideo) {
-            val videoSpec = ensureWantCollectionInDao(dao, EntryKind.VIDEO, null, nowIso, nodeId)
-            val title = dao.getEntryById(videoSpec.collectionId)?.title ?: "Want: Videos"
-            videoSpec.collectionId to title
-        } else {
-            dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-            if (isSyncable) {
-                dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
-                    dao.upsertEntry(
-                        wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true)
-                    )
-                }
-            }
-            WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
-        }
+        ensureWantQueueForSavedItemInTx(
+            dao = dao,
+            targetEntity = targetEntity,
+            normalizedUrl = normalizedUrl,
+            isSyncable = isSyncable,
+            nowIso = nowIso,
+            hlc = hlc,
+            nodeId = nodeId,
+        )
     dao.deleteTombstone("item", itemNaturalKey(null, normalizedUrl))
     dao.deleteTombstone(
         TOMBSTONE_ENTITY_COLLECTION_ENTRY,
@@ -340,7 +341,66 @@ private suspend fun persistWantToReadInTx(
         row = targetEntity,
         wasNewlyInserted = existingItem == null,
         queueTitle = targetQueueTitle,
+        queueCollectionId = targetQueueId,
     )
+}
+
+private suspend fun ensureWantQueueForSavedItemInTx(
+    dao: RocheDao,
+    targetEntity: InboxItemRow,
+    normalizedUrl: String,
+    isSyncable: Boolean,
+    nowIso: String,
+    hlc: String,
+    nodeId: String,
+): Pair<String, String> {
+    val isVideo =
+        ContentType.fromWireValue(targetEntity.contentType) == ContentType.VIDEO ||
+            EntryKind.fromWireValue(targetEntity.entryKind) == EntryKind.VIDEO ||
+            extractYoutubeVideoId(normalizedUrl) != null
+    return if (isVideo) {
+        val videoSpec = ensureWantCollectionInDao(dao, EntryKind.VIDEO, null, nowIso, nodeId)
+        val title = dao.getEntryById(videoSpec.collectionId)?.title ?: "Want: Videos"
+        videoSpec.collectionId to title
+    } else {
+        dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+        if (isSyncable) {
+            dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
+                dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
+            }
+        }
+        WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
+    }
+}
+
+private suspend fun applyFoundInToSavedItemInTx(
+    dao: RocheDao,
+    entity: InboxItemRow,
+    normalizedUrl: String,
+    foundIn: FoundInSource?,
+    nowIso: String,
+): InboxItemRow {
+    if (foundIn == null) return entity
+    val stamped =
+        foundIn.copy(savedAt = foundIn.savedAt?.trim()?.takeIf { it.isNotEmpty() } ?: nowIso)
+    val targetUrl = entity.url.takeIf { it.isNotBlank() } ?: normalizedUrl
+    if (
+        isSelfOrAliasFoundInReferenceInDao(
+            dao = dao,
+            targetEntryId = entity.id,
+            targetUrl = targetUrl,
+            source = stamped,
+            extraTargetUrl = normalizedUrl,
+        )
+    ) {
+        return entity
+    }
+    val mergedMeta = mergeFoundInIntoMetadata(entity.metadataJson, stamped)
+    return if (extractFoundInSources(mergedMeta) == extractFoundInSources(entity.metadataJson)) {
+        entity
+    } else {
+        entity.copy(metadataJson = mergedMeta)
+    }
 }
 
 private suspend fun findExistingItemForSavedUrl(
@@ -351,21 +411,36 @@ private suspend fun findExistingItemForSavedUrl(
 ): InboxItemRow? {
     val byId = dao.getItemById(candidateId)
     if (byId != null) return byId
+    if (sanitizePublicHttpUrl(normalizedUrl) != null) {
+        return findLiveContentEntryIdByUrlInDao(dao, normalizedUrl)?.let { dao.getItemById(it) }
+    }
     val canonUrl = canonicalizeSyncUrl(normalizedUrl)
     val ownerId = canonUrl.takeIf { it.isNotEmpty() }?.let { dao.getEntryIdByIdentifier("url", it) }
-    val resolvedId = ownerId?.let { catalog.followMergedId(it) ?: it }
-    return resolvedId?.let { dao.getItemById(it) }
+    return ownerId?.let { catalog.followMergedId(it) ?: it }?.let { dao.getItemById(it) }
 }
 
-private fun mergeExistingItemOnResave(
+private suspend fun mergeExistingItemOnResaveInTx(
+    dao: RocheDao,
     existing: InboxItemRow,
     cleanTitleOverride: String?,
 ): InboxItemRow {
-    val resetReadAt =
-        if (existing.inboxState.equals("none", ignoreCase = true)) null else existing.readAt
+    val hasFeedSource = dao.getFeedSourceLinksForEntries(listOf(existing.id)).isNotEmpty()
+    val isFinished =
+        existing.isFinished ||
+            dao.getFinishedEntryIdsIn(listOf(existing.id)).isNotEmpty() ||
+            dao.getEntrySimulcastProjections(listOf(existing.id))
+                .firstOrNull()
+                ?.hasLinkedConsumed == true ||
+            dao.getEntryRebroadcastProjections(listOf(existing.id))
+                .firstOrNull()
+                ?.isConsumedByRebroadcast == true
+    val clearManualDismiss = !hasFeedSource && !isFinished
+    val nextInboxState = if (clearManualDismiss) "none" else existing.inboxState
+    val nextReadAt = if (clearManualDismiss) null else existing.readAt
     return existing.copy(
         title = cleanTitleOverride ?: existing.title,
-        readAt = resetReadAt,
+        inboxState = nextInboxState,
+        readAt = nextReadAt,
         interactionUpdatedAt = nowUtcIso(),
     )
 }

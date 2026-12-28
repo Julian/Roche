@@ -6,10 +6,12 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { safeHttpHref, safeImageSrc } from '../lib/utils/format';
   import { createReaderController } from '../lib/utils/readerController.svelte';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
+  import { createReaderLinks } from '../lib/utils/readerLinks.svelte';
   import {
     buildAudioPlayPayload,
     resolveActiveChapterIndex,
@@ -27,6 +29,7 @@
   import ReaderFeedPrefsControls from '../components/reader/ReaderFeedPrefsControls.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
   import ReaderItemHeader from '../components/reader/ReaderItemHeader.svelte';
+  import ReaderLinkOverlay from '../components/reader/ReaderLinkOverlay.svelte';
   import ReaderPdfToolbar from '../components/reader/ReaderPdfToolbar.svelte';
   import ReaderRebroadcastBar from '../components/reader/ReaderRebroadcastBar.svelte';
   import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
@@ -184,8 +187,52 @@
     },
   });
 
-  let proseHtml = $derived(data?.content_html ?? data?.summary_html ?? null);
+  let proseHtml = $derived(
+    data?.content_html?.trim()
+      ? data.content_html
+      : data?.summary_html?.trim()
+        ? data.summary_html
+        : null,
+  );
+  let proseLinksKey = $derived(
+    data && proseHtml ? `${data.detail.id}:${proseHtml}` : null,
+  );
   let hasVisibleToc = $derived(reader.tocItems.length > 0 && ctrl.pdfMode !== 'pdf');
+
+  const revisionWatcher = watchDataRevision(() => {
+    readerLinks.clearCache();
+    if (!ctrl.fetchingFull) {
+      void ctrl.loadReader(id, ctrl.pdfMode, editionParam);
+    }
+  });
+
+  const readerLinks = createReaderLinks({
+    getOrigin: () => ({
+      source: data
+        ? {
+            entry_id: data.detail.id,
+            title: data.title_plain,
+            url: safeHttpHref(data.detail.url) ?? null,
+            source_name: data.feed_title_plain ?? null,
+          }
+        : null,
+      selfEntryIds: data
+        ? [
+            data.detail.id,
+            ...data.linked_sources.map((s) => s.entry_id),
+            ...(data.rebroadcast?.editions.map((e) => e.entry_id) ?? []),
+            ...(data.rebroadcast?.requested_entry_id ? [data.rebroadcast.requested_entry_id] : []),
+          ]
+        : [],
+      selfUrls: data ? [data.detail.url, ...data.linked_sources.map((s) => s.url)] : [],
+    }),
+    getReturnTo: () => router.fullPath,
+    onBeforeCast: () => pauseActiveMediaForCast(),
+    onMutated: () => {
+      refresh.invalidateData();
+      revisionWatcher.sync();
+    },
+  });
 
   $effect(() =>
     reader.bindProse(proseEl, proseHtml, {
@@ -193,6 +240,8 @@
       getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
+
+  $effect(() => readerLinks.bindProse(proseEl, proseLinksKey));
 
   $effect(() => {
     if (ctrl.videoPlaying && untrack(() => isTvVideoPlaying)) {
@@ -205,18 +254,14 @@
     const currentEdition = editionParam;
     linkModalOpen = false;
     linkModalTriggerEl = null;
+    readerLinks.close();
+    readerLinks.clearCache();
     ctrl.resetForNavigation();
     const initialView = untrack(() => router.route.query.get('view'));
     untrack(() => {
       void ctrl.loadReader(currentId, initialView, currentEdition);
     });
     return () => ctrl.abortLoad();
-  });
-
-  watchDataRevision(() => {
-    if (!ctrl.fetchingFull) {
-      void ctrl.loadReader(id, ctrl.pdfMode, editionParam);
-    }
   });
 
   onMount(() => player.onAudioAutoFinished(ctrl.handleAudioAutoFinished));
@@ -535,6 +580,8 @@
       tagInputId="reader-add-tag"
       onTagsUpdated={ctrl.updateTags}
     />
+
+    <ReaderLinkOverlay links={readerLinks} fallbackFocusEl={readerHeadingEl} />
 
     <LinkEntryModal
       open={linkModalOpen}

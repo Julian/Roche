@@ -25,8 +25,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{
+    ReaderFoundInLink,
     links::{discussion_link_label, sanitize_non_local_href},
-    render_reader_content_html, resolve_entry_reader_rank_info, resolve_item_favicon_candidates,
+    render_reader_content_html, resolve_entry_reader_rank_info,
+    resolve_found_in_links_for_entry_excluding, resolve_item_favicon_candidates,
     resolve_web_favicon_candidates, sanitize_item_detail_for_web,
 };
 use crate::{
@@ -215,6 +217,9 @@ pub(in crate::api) struct ItemReaderPayload {
     pdf_mode: Option<PdfMode>,
     pdf_unextracted: bool,
     discussions: Vec<ReaderDiscussionLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
+    found_in: Vec<ReaderFoundInLink>,
     linked_sources: Vec<ReaderLinkedSource>,
     audio_source: Option<ReaderAudioSource>,
     video_source: Option<ReaderVideoSource>,
@@ -848,6 +853,76 @@ fn compute_reader_group_progress(
     best.map_or(0.0, |(_, p, _)| p)
 }
 
+async fn resolve_reader_group_found_in(
+    service: &RocheService,
+    resolved_id: &str,
+    canonical_requested_id: &str,
+    detail: &ItemDetail,
+    linked_siblings: &[LinkedEntrySummary],
+    chain: Option<&RebroadcastChainView>,
+    rebroadcast_found_in_map: &std::collections::HashMap<
+        String,
+        Vec<roche_core::found_in::FoundInSource>,
+    >,
+) -> Vec<ReaderFoundInLink> {
+    let mut merged = roche_core::found_in::extract_found_in_from_value(detail.metadata.as_ref());
+    for sib in linked_siblings {
+        let sib_sources =
+            roche_core::found_in::extract_found_in_from_metadata_json(&sib.metadata_json);
+        if !sib_sources.is_empty() {
+            merged = roche_core::found_in::merge_found_in_lists(&merged, &sib_sources);
+        }
+    }
+    if let Some(c) = chain {
+        for ed in &c.editions {
+            if ed.entry_id != resolved_id
+                && let Some(ed_sources) = rebroadcast_found_in_map.get(&ed.entry_id)
+                && !ed_sources.is_empty()
+            {
+                merged = roche_core::found_in::merge_found_in_lists(&merged, ed_sources);
+            }
+        }
+    }
+    if merged.is_empty() {
+        return Vec::new();
+    }
+
+    let mut group_ids: HashSet<&str> = HashSet::new();
+    group_ids.insert(resolved_id);
+    group_ids.insert(canonical_requested_id);
+    let mut group_urls: Vec<&str> = vec![detail.item.url.as_str()];
+    for sib in linked_siblings {
+        group_ids.insert(sib.entry_id.as_str());
+        if let Some(u) = sib.url.as_deref() {
+            group_urls.push(u);
+        }
+    }
+    if let Some(c) = chain {
+        for ed in &c.editions {
+            group_ids.insert(ed.entry_id.as_str());
+            if let Some(u) = ed.url.as_deref() {
+                group_urls.push(u);
+            }
+        }
+    }
+
+    let filtered: Vec<roche_core::found_in::FoundInSource> = merged
+        .into_iter()
+        .filter(|src| {
+            let matches_id = group_ids
+                .iter()
+                .any(|&gid| roche_core::found_in::is_self_reference(src, Some(gid), None));
+            let matches_url = src.entry_id.is_none()
+                && group_urls
+                    .iter()
+                    .any(|&gurl| roche_core::found_in::is_self_reference(src, None, Some(gurl)));
+            !matches_id && !matches_url
+        })
+        .collect();
+
+    resolve_found_in_links_for_entry_excluding(service, resolved_id, &filtered, &group_ids).await
+}
+
 #[allow(clippy::too_many_lines)]
 async fn build_item_reader_payload(
     service: &Arc<RocheService>,
@@ -909,14 +984,59 @@ async fn build_item_reader_payload(
             None
         }
     };
-    let (feed, rank_info, live_discussions, linked_siblings, self_in_audio_queue, standalone_cue) = tokio::join!(
+    let rebroadcast_found_in_fut = async {
+        let Some(ref c) = chain else {
+            return std::collections::HashMap::new();
+        };
+        let other_ids: Vec<String> = c
+            .editions
+            .iter()
+            .filter(|ed| ed.entry_id != resolved_id)
+            .map(|ed| ed.entry_id.clone())
+            .collect();
+        if other_ids.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        match service.db().items().load_found_in_for_entry_ids(&other_ids).await {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    entry_id = %resolved_id,
+                    "Failed to load found_in provenance for rebroadcast editions"
+                );
+                std::collections::HashMap::new()
+            }
+        }
+    };
+    let (
+        feed,
+        rank_info,
+        live_discussions,
+        linked_siblings,
+        self_in_audio_queue,
+        standalone_cue,
+        rebroadcast_found_in_map,
+    ) = tokio::join!(
         feed_fut,
         resolve_entry_reader_rank_info(service, &detail.item, false),
         live_discussions_fut,
         linked_siblings_fut,
         self_in_audio_queue_fut,
         standalone_cue_fut,
+        rebroadcast_found_in_fut,
     );
+
+    let found_in = resolve_reader_group_found_in(
+        service,
+        &resolved_id,
+        &canonical_requested_id,
+        &detail,
+        &linked_siblings,
+        chain.as_ref(),
+        &rebroadcast_found_in_map,
+    )
+    .await;
 
     let triage_state = detail.item.triage_state();
 
@@ -1203,6 +1323,7 @@ async fn build_item_reader_payload(
         pdf_mode,
         pdf_unextracted,
         discussions,
+        found_in,
         linked_sources,
         audio_source,
         video_source,

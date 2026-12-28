@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.sync
 
+import com.grayvines.roche.core.METADATA_KEY_DISCUSSIONS
 import com.grayvines.roche.core.METADATA_KEY_FETCH_ERROR
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.SCHEME_ARXIV
@@ -18,10 +19,14 @@ import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deriveCollectionIdentity
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
+import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractEntryEditedHlc
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.hasDiscussionsInMetadata
+import com.grayvines.roche.core.mayContainDiscussionsKey
+import com.grayvines.roche.core.mayContainFoundInKey
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeIdentifierScheme
 import com.grayvines.roche.core.normalizePlainParagraphs
@@ -29,6 +34,7 @@ import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseDurationToSecondsLong
+import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.resolveAndValidateFaviconUrl
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.core.sanitizeHttpUrl
@@ -347,17 +353,18 @@ private fun mergeExistingEntryOutcome(
     existingHasHtml: Boolean,
     txCtx: SyncTransactionContext,
 ): MergedEntryOutcome {
+    val incomingSnap =
+        buildIncomingBibliographicSnapshot(
+            rec = rec,
+            resolvedKind = resolvedKind,
+            cleanTitle = cleanTitle,
+            entryHlc = entryHlc,
+            incomingEditedHlc = incomingEditedHlc,
+        )
     val merged =
         crdtResolveMergedEntryFields(
             existing = buildExistingBibliographicSnapshot(existing),
-            incoming =
-                buildIncomingBibliographicSnapshot(
-                    rec = rec,
-                    resolvedKind = resolvedKind,
-                    cleanTitle = cleanTitle,
-                    entryHlc = entryHlc,
-                    incomingEditedHlc = incomingEditedHlc,
-                ),
+            incoming = incomingSnap,
             nowMs = txCtx.nowMs,
             localDirty = existing.isLocalDirty,
         )
@@ -381,8 +388,10 @@ private fun mergeExistingEntryOutcome(
             assembleMergedEntryEntity(
                 existing = existing,
                 rec = rec,
+                incomingSnap = incomingSnap,
                 merged = merged,
                 metadataJson = metadataJson,
+                sanitizedIncomingMeta = sanitizedIncomingMeta,
                 omitUrlMatchKey = omitUrlMatchKey,
                 txCtx = txCtx,
             ),
@@ -396,8 +405,10 @@ private fun mergeExistingEntryOutcome(
 private fun assembleMergedEntryEntity(
     existing: EntryEntity,
     rec: SyncEntryRecordDto,
+    incomingSnap: FfiEntryBibliographicSnapshot,
     merged: FfiMergedEntryFields,
     metadataJson: String,
+    sanitizedIncomingMeta: JsonObject?,
     omitUrlMatchKey: Boolean,
     txCtx: SyncTransactionContext,
 ): EntryEntity {
@@ -413,11 +424,14 @@ private fun assembleMergedEntryEntity(
             hlcClampIncomingTimestampIso(rec.createdAt, txCtx.nowMs) ?: txCtx.nowIso
         }
     val nextDirty =
-        when (merged.authority) {
-            EditMergeAuthority.INCOMING_EDIT -> false
-            EditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
-            EditMergeAuthority.UNEDITED -> existing.isLocalDirty && !merged.metadataIncomingWins
-        }
+        resolveMergedEntryDirtyFlag(
+            existing = existing,
+            incomingSnap = incomingSnap,
+            merged = merged,
+            metadataJson = metadataJson,
+            sanitizedIncomingMeta = sanitizedIncomingMeta,
+            nowMs = txCtx.nowMs,
+        )
     return EntryEntity(
         id = existing.id,
         kind = merged.kind,
@@ -447,6 +461,148 @@ private fun assembleMergedEntryEntity(
                 hasDiscussionsInMetadata(metadataJson)
             },
     )
+}
+
+private fun resolveMergedEntryDirtyFlag(
+    existing: EntryEntity,
+    incomingSnap: FfiEntryBibliographicSnapshot,
+    merged: FfiMergedEntryFields,
+    metadataJson: String,
+    sanitizedIncomingMeta: JsonObject?,
+    nowMs: Long,
+): Boolean {
+    val growOnlyExtendsIncoming =
+        growOnlyMetadataExtendsIncoming(
+            existingMetadataJson = existing.metadataJson,
+            mergedMetadataJson = metadataJson,
+            incomingMeta = sanitizedIncomingMeta,
+        )
+    val baseDirty =
+        when (merged.authority) {
+            EditMergeAuthority.INCOMING_EDIT -> false
+            EditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
+            EditMergeAuthority.UNEDITED -> existing.isLocalDirty && !merged.metadataIncomingWins
+        }
+    val isEqualHlcCandidate =
+        baseDirty &&
+            !growOnlyExtendsIncoming &&
+            existing.hlc.isNotBlank() &&
+            compareHlc(incomingSnap.hlc, existing.hlc) == 0
+    val equalHlcConverged =
+        isEqualHlcCandidate &&
+            mergedEntryMatchesIncoming(
+                merged = merged,
+                existingTitle = existing.title,
+                incomingSnap = incomingSnap,
+                mergedMetadataJson = metadataJson,
+                sanitizedIncomingMeta = sanitizedIncomingMeta,
+                nowMs = nowMs,
+            )
+    return growOnlyExtendsIncoming || baseDirty && !equalHlcConverged
+}
+
+private fun growOnlyMetadataExtendsIncoming(
+    existingMetadataJson: String,
+    mergedMetadataJson: String,
+    incomingMeta: JsonObject?,
+): Boolean {
+    val checkFoundIn = mayContainFoundInKey(existingMetadataJson)
+    val checkDiscussions = mayContainDiscussionsKey(existingMetadataJson)
+    if (!checkFoundIn && !checkDiscussions) return false
+    val incomingMetaJson = incomingMeta?.toString()
+    val foundInExtends =
+        checkFoundIn && foundInExtendsIncoming(mergedMetadataJson, incomingMetaJson)
+    return foundInExtends ||
+        checkDiscussions && discussionsExtendIncoming(mergedMetadataJson, incomingMetaJson)
+}
+
+private fun foundInExtendsIncoming(
+    mergedMetadataJson: String,
+    incomingMetaJson: String?,
+): Boolean {
+    val mergedFoundIn = extractFoundInSources(mergedMetadataJson)
+    if (mergedFoundIn.isEmpty()) return false
+    val incomingFoundIn = extractFoundInSources(incomingMetaJson)
+    return mergedFoundIn != incomingFoundIn
+}
+
+private fun discussionsExtendIncoming(
+    mergedMetadataJson: String,
+    incomingMetaJson: String?,
+): Boolean {
+    val mergedDiscussions = extractDiscussionsForEntry(mergedMetadataJson, null)
+    if (mergedDiscussions.isEmpty()) return false
+    val incomingUrls =
+        extractDiscussionsForEntry(incomingMetaJson, null).mapNotNullTo(HashSet()) { link ->
+            canonicalizeSyncUrl(link.url).takeIf(String::isNotEmpty)
+        }
+    return mergedDiscussions.any { link ->
+        val canon = canonicalizeSyncUrl(link.url)
+        canon.isNotEmpty() && canon !in incomingUrls
+    }
+}
+
+private fun mergedEntryMatchesIncoming(
+    merged: FfiMergedEntryFields,
+    existingTitle: String,
+    incomingSnap: FfiEntryBibliographicSnapshot,
+    mergedMetadataJson: String,
+    sanitizedIncomingMeta: JsonObject?,
+    nowMs: Long,
+): Boolean {
+    if (!mergedBiblioMatchesIncoming(merged, existingTitle, incomingSnap, nowMs)) return false
+    val normalizedIncomingMeta =
+        mergeEntryMetadataJson(
+            existingJson = EMPTY_JSON_OBJECT,
+            incomingMeta = sanitizedIncomingMeta,
+            incomingWins = true,
+        )
+    return mergedMetadataObjectsEquivalent(
+        mergedObj = parseMetadataJsonObject(mergedMetadataJson),
+        incomingObj = parseMetadataJsonObject(normalizedIncomingMeta),
+    )
+}
+
+private fun mergedBiblioMatchesIncoming(
+    merged: FfiMergedEntryFields,
+    existingTitle: String,
+    incomingSnap: FfiEntryBibliographicSnapshot,
+    nowMs: Long,
+): Boolean {
+    val clampedIncPublished =
+        incomingSnap.publishedAt?.let { hlcClampIncomingUpperTimestampIso(it, nowMs) }
+    val cleanIncTitle = incomingSnap.title.trim().ifEmpty { existingTitle }
+    val cleanIncCreators = incomingSnap.creators.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+    val cleanIncSummary = incomingSnap.summary?.trim()?.takeIf(String::isNotEmpty)
+    val expectedIncYear =
+        incomingSnap.releaseYear
+            ?: incomingSnap.editedHlc?.let { extractYearPrefix(clampedIncPublished) }
+    val coreMatches =
+        merged.kind == incomingSnap.kind &&
+            merged.title == cleanIncTitle &&
+            merged.creators == cleanIncCreators
+    val linkMatches =
+        merged.url == incomingSnap.url &&
+            sameOptionalTimestamp(merged.publishedAt, clampedIncPublished) &&
+            merged.releaseYear == expectedIncYear
+    val detailMatches =
+        merged.summary == cleanIncSummary &&
+            merged.thumbnailUrl == incomingSnap.thumbnailUrl &&
+            merged.editedHlc == incomingSnap.editedHlc
+    return coreMatches && linkMatches && detailMatches
+}
+
+private fun mergedMetadataObjectsEquivalent(
+    mergedObj: JsonObject?,
+    incomingObj: JsonObject?,
+): Boolean {
+    if (mergedObj == incomingObj) return true
+    if (mergedObj == null || incomingObj == null) return false
+    val mergedWithoutDisc = mergedObj.filterKeys { it != METADATA_KEY_DISCUSSIONS }
+    val incomingWithoutDisc = incomingObj.filterKeys { it != METADATA_KEY_DISCUSSIONS }
+    val mergedHasDisc = METADATA_KEY_DISCUSSIONS in mergedObj
+    val incomingHasDisc = METADATA_KEY_DISCUSSIONS in incomingObj
+    return mergedWithoutDisc == incomingWithoutDisc && mergedHasDisc == incomingHasDisc
 }
 
 private fun buildExistingBibliographicSnapshot(

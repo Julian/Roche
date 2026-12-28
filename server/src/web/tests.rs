@@ -836,6 +836,7 @@ async fn test_item_audio_blocks_local_redirect_and_allows_public() {
             duration: None,
             content_type: ContentType::Audio,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -857,6 +858,7 @@ async fn test_item_audio_blocks_local_redirect_and_allows_public() {
             duration: None,
             content_type: ContentType::Audio,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -2770,7 +2772,7 @@ async fn test_reader_payload_surfaces_bot_challenge_fetch_error_and_clears_on_re
     let article_url =
         Url::parse("https://www.science.org/content/blog-post/was-it-picasso-s-work-it-yours")
             .unwrap();
-    let saved = service.items().save(&article_url, None, &[]).await.unwrap();
+    let saved = service.items().save(&article_url, None, &[], None).await.unwrap().detail;
     assert!(service.shutdown_background_tasks(std::time::Duration::from_secs(5)).await);
 
     let reader_req = Request::builder()

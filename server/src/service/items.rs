@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use roche_core::found_in::FoundInSource;
 use serde::Serialize;
 use url::Url;
 
@@ -16,8 +17,8 @@ use crate::{
         is_valid_pdf_bytes, resolve_pdf_url,
     },
     db::{
-        ArchiveBatchOutcome, ConsumptionLogView, Item, ItemFilter, ItemPage, ManualItemInput,
-        Media, Tag,
+        ArchiveBatchOutcome, ConsumptionLogView, Item, ItemFilter, ItemPage, ItemUrlLookupMatch,
+        ManualItemInput, Media, SaveManualItemOutcome, Tag, UndoInlineQueueOutcome,
     },
     domain::{
         ArchiveBatchOptions, ArchiveBatchScope, ContentType, EntryKind, ItemStatus,
@@ -66,6 +67,19 @@ pub(super) fn select_saved_item_html_enrich_policy(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SaveItemOutcome {
+    pub detail: ItemDetail,
+    pub was_newly_inserted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ItemUrlLookup {
+    pub queueable: bool,
+    pub canonical_url: Option<String>,
+    pub matched: Option<ItemUrlLookupMatch>,
+}
+
 pub struct ItemService<'a> {
     pub(super) service: &'a RocheService,
 }
@@ -87,6 +101,61 @@ impl ItemService<'_> {
         let media = self.service.db.media().list_for_item(id).await?;
         let metadata = self.service.db.items().get_metadata(id).await?;
         Ok(ItemDetail { item, tags, media, metadata })
+    }
+
+    pub async fn lookup_by_url(&self, raw_url: &str) -> Result<ItemUrlLookup, AppError> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() || !roche_core::url_guard::is_syncable_public_url(trimmed) {
+            return Ok(ItemUrlLookup { queueable: false, canonical_url: None, matched: None });
+        }
+        let Ok(parsed) = parse_public_url(trimmed) else {
+            return Ok(ItemUrlLookup { queueable: false, canonical_url: None, matched: None });
+        };
+        let canonical_parsed =
+            roche_core::media_urls::canonical_youtube_watch_url(&parsed).unwrap_or(parsed);
+        let canonical_url = roche_core::identity::canonicalize_sync_url(canonical_parsed.as_str());
+        let url_match_key =
+            roche_core::identity::canonicalize_url_match_key(canonical_parsed.as_str());
+        let arxiv_id = extract_arxiv_id(canonical_parsed.as_str());
+        let matched = self
+            .service
+            .db
+            .items()
+            .lookup_by_canonical_url(
+                &canonical_url,
+                trimmed,
+                url_match_key.as_deref(),
+                arxiv_id.as_deref(),
+            )
+            .await?;
+        Ok(ItemUrlLookup { queueable: true, canonical_url: Some(canonical_url), matched })
+    }
+
+    pub async fn attach_found_in(
+        &self,
+        id: &str,
+        found_in: &FoundInSource,
+        add_to_queue: bool,
+    ) -> Result<(ItemDetail, bool, Vec<FoundInSource>), AppError> {
+        if found_in.normalized().is_none() {
+            return Err(AppError::bad_request(
+                "Invalid found_in provenance: requires a non-blank title and an entry_id or valid public HTTP(S) URL",
+            ));
+        }
+        let Some(outcome) =
+            self.service.db.items().attach_found_in(id, found_in, add_to_queue).await?
+        else {
+            return Err(AppError::not_found("Item not found"));
+        };
+        let canon_id = outcome.item.id.clone();
+        let tags = self.service.db.tags().list_for_item(&canon_id).await?;
+        let media = self.service.db.media().list_for_item(&canon_id).await?;
+        let metadata = self.service.db.items().get_metadata(&canon_id).await?;
+        Ok((
+            ItemDetail { item: outcome.item, tags, media, metadata },
+            outcome.in_queue,
+            outcome.found_in,
+        ))
     }
 
     /// Convenience wrapper for tests calling [`Self::fetch_full_content_with_options`] with default
@@ -384,26 +453,32 @@ impl ItemService<'_> {
         url: &Url,
         title: Option<&str>,
         tags: &[String],
-    ) -> Result<ItemDetail, AppError> {
+        found_in: Option<&FoundInSource>,
+    ) -> Result<SaveItemOutcome, AppError> {
         validate_public_url(url)
             .map_err(|e| AppError::ssrf_blocked(format!("Invalid item URL: {e}")))?;
 
-        let arxiv_id = extract_arxiv_id(url.as_str());
-        let content_type = if arxiv_id.is_some() { ContentType::Paper } else { classify_url(url) };
+        let raw_url_str = url.as_str();
+        let canonical_url =
+            roche_core::media_urls::canonical_youtube_watch_url(url).unwrap_or_else(|| url.clone());
+        let arxiv_id = extract_arxiv_id(canonical_url.as_str());
+        let content_type =
+            if arxiv_id.is_some() { ContentType::Paper } else { classify_url(&canonical_url) };
         let explicit_title = title.map(str::trim).filter(|t| !t.is_empty());
         let has_explicit_title = explicit_title.is_some_and(|t| {
-            !roche_core::document_meta::is_placeholder_entry_title(t, Some(url.as_str()))
+            !roche_core::document_meta::is_placeholder_entry_title(t, Some(canonical_url.as_str()))
+                && !roche_core::document_meta::is_placeholder_entry_title(t, Some(raw_url_str))
         });
-        let initial_title = explicit_title.unwrap_or_else(|| url.as_str());
-        let yt_thumb_fallback = youtube_thumbnail_url(url);
-        let audio_url = (content_type == ContentType::Audio).then(|| url.as_str());
+        let initial_title = explicit_title.unwrap_or_else(|| canonical_url.as_str());
+        let yt_thumb_fallback = youtube_thumbnail_url(&canonical_url);
+        let audio_url = (content_type == ContentType::Audio).then(|| canonical_url.as_str());
 
-        let (item, _) = self
+        let SaveManualItemOutcome { item, was_newly_inserted, .. } = self
             .service
             .db
             .items()
-            .save_manual_input_with_tags(&ManualItemInput {
-                url,
+            .save_manual_input_with_outcome(&ManualItemInput {
+                url: &canonical_url,
                 title: initial_title,
                 summary: None,
                 content_html: None,
@@ -412,12 +487,13 @@ impl ItemService<'_> {
                 duration: None,
                 content_type,
                 tags,
+                found_in,
             })
             .await?;
 
         let service_clone = self.service.clone();
         let item_id = item.id.clone();
-        let item_url = url.clone();
+        let item_url = canonical_url;
         let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
 
         self.service.spawn_background(async move {
@@ -433,7 +509,33 @@ impl ItemService<'_> {
             .await;
         });
 
-        self.get(&item.id).await
+        let detail = self.get(&item.id).await?;
+        Ok(SaveItemOutcome { detail, was_newly_inserted })
+    }
+
+    pub async fn undo_inline_queue(
+        &self,
+        id: &str,
+        was_newly_inserted: bool,
+    ) -> Result<UndoInlineQueueOutcome, AppError> {
+        let Some(outcome) =
+            self.service.db.items().undo_inline_queue(id, was_newly_inserted).await?
+        else {
+            return Err(AppError::not_found("Item not found"));
+        };
+        if outcome.deleted_entry
+            && let Ok(media_list) =
+                self.service.db.media().list_for_item(&outcome.resolved_id).await
+            && !media_list.is_empty()
+        {
+            let _ = super::media::unlink_and_delete_media_rows(
+                &self.service.db,
+                &self.service.media_store,
+                media_list,
+            )
+            .await;
+        }
+        Ok(outcome)
     }
 
     async fn enrich_and_ingest_saved_item(
@@ -676,6 +778,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();
@@ -719,6 +822,7 @@ mod tests {
                     duration: None,
                     content_type: ContentType::Article,
                     tags: &[],
+                    found_in: None,
                 })
                 .await
                 .unwrap();
@@ -833,6 +937,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Paper,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();
@@ -903,7 +1008,10 @@ mod tests {
             RocheService::new(db.clone(), YouTubeWatchFetcher(watch_html), Config::default());
         let saved_url = Url::parse("https://youtu.be/dQw4w9WgXcQ").unwrap();
 
-        let detail = service.items().save(&saved_url, None, &[]).await.unwrap();
+        let outcome = service.items().save(&saved_url, None, &[], None).await.unwrap();
+        assert!(outcome.was_newly_inserted);
+        let detail = outcome.detail;
+        assert_eq!(detail.item.url.as_str(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert!(service.shutdown_background_tasks(std::time::Duration::from_secs(5)).await);
 
         let reloaded = service.items().get(&detail.item.id).await.unwrap();
@@ -1400,5 +1508,65 @@ mod tests {
             roche_core::crdt::extract_entry_edited_hlc_from_value(meta.as_ref()).is_none(),
             "save_paper_reader_html must not stamp edited_hlc"
         );
+    }
+
+    #[tokio::test]
+    async fn test_lookup_save_and_attach_found_in_via_item_service() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), DummyItemFetcher, Config::default());
+
+        // Unsafe/SSRF lookup returns queueable=false without erroring.
+        let unsafe_lookup =
+            service.items().lookup_by_url("http://127.0.0.1/internal").await.unwrap();
+        assert!(!unsafe_lookup.queueable);
+        assert!(unsafe_lookup.matched.is_none());
+
+        // Save with found_in persists normalized provenance and reflects in lookup_by_url.
+        let target_url = Url::parse("https://example.com/service-target").unwrap();
+        let prov = FoundInSource {
+            entry_id: Some("origin-entry".to_owned()),
+            title: "Origin Story".to_owned(),
+            url: Some("https://origin.example.com/story".to_owned()),
+            source_name: Some("Origin Feed".to_owned()),
+            saved_at: None,
+        };
+        let saved_outcome = service
+            .items()
+            .save(&target_url, Some("Service Target"), &[], Some(&prov))
+            .await
+            .unwrap();
+        assert!(saved_outcome.was_newly_inserted);
+        let saved = saved_outcome.detail;
+        assert!(service.shutdown_background_tasks(Duration::from_secs(5)).await);
+
+        let looked_up = service
+            .items()
+            .lookup_by_url("https://www.example.com/service-target?utm_source=test")
+            .await
+            .unwrap();
+        assert!(looked_up.queueable);
+        let m = looked_up.matched.unwrap();
+        assert_eq!(m.entry_id, saved.item.id);
+        assert!(m.in_queue);
+        assert_eq!(m.found_in.len(), 1);
+        assert_eq!(m.found_in[0].entry_id.as_deref(), Some("origin-entry"));
+        assert!(m.found_in[0].saved_at.is_some());
+
+        // attach_found_in rejects malformed provenance and returns NotFound for missing IDs.
+        let bad_prov = FoundInSource {
+            entry_id: None,
+            title: "   ".to_owned(),
+            url: None,
+            source_name: None,
+            saved_at: None,
+        };
+        assert!(matches!(
+            service.items().attach_found_in(&saved.item.id, &bad_prov, false).await.unwrap_err(),
+            AppError::BadRequest(_)
+        ));
+        assert!(matches!(
+            service.items().attach_found_in("missing-id", &prov, true).await.unwrap_err(),
+            AppError::NotFound(_)
+        ));
     }
 }

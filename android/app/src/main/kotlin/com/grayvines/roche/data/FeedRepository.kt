@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.FoundInSource
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.deterministicTagId
@@ -467,6 +468,7 @@ internal constructor(
         pdfInputStream: InputStream? = null,
         awaitPdfCacheCopy: Boolean = false,
         allowOverwriteExistingPdf: Boolean = false,
+        foundIn: FoundInSource? = null,
     ): SaveUrlResult =
         withContext(dispatchers.default) {
             saveWantToReadUrl(
@@ -478,6 +480,48 @@ internal constructor(
                 pdfInputStream = pdfInputStream,
                 awaitPdfCacheCopy = awaitPdfCacheCopy,
                 allowOverwriteExistingPdf = allowOverwriteExistingPdf,
+                foundIn = foundIn,
+            )
+        }
+
+    internal suspend fun lookupUrlInLibrary(rawUrl: String): UrlLibraryMatch? =
+        withContext(dispatchers.io) { lookupLibraryEntryByUrl(database, catalog, rawUrl) }
+
+    internal suspend fun attachFoundInProvenance(
+        entryId: String,
+        foundIn: FoundInSource?,
+        addToQueue: Boolean,
+    ): AttachFoundInResult? =
+        withContext(dispatchers.default) {
+            attachFoundInProvenanceInDb(
+                database = database,
+                catalog = catalog,
+                syncManager = syncManager,
+                mutationNotifier = mutationNotifier,
+                entryId = entryId,
+                foundIn = foundIn,
+                addToQueue = addToQueue,
+            )
+        }
+
+    internal suspend fun resolveFoundInTargetEntryId(source: FoundInSource): String? =
+        withContext(dispatchers.io) { resolveFoundInTargetEntryId(database, catalog, source) }
+
+    internal suspend fun undoInlineLinkQueue(
+        entryId: String,
+        collectionId: String,
+        wasNewlyInserted: Boolean,
+    ): Boolean =
+        withContext(dispatchers.default) {
+            undoInlineLinkQueueInDb(
+                database = database,
+                catalog = catalog,
+                syncManager = syncManager,
+                offlineCacheManager = offlineCacheManager,
+                mutationNotifier = mutationNotifier,
+                entryId = entryId,
+                collectionId = collectionId,
+                wasNewlyInserted = wasNewlyInserted,
             )
         }
 

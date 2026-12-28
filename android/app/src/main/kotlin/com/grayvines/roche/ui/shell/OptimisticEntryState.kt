@@ -324,8 +324,12 @@ internal fun closeActiveUiForRemovedEntryOnFrame1(
         host.playerController.stopAndClear()
         host.navController.closeFullscreenPlayer()
     }
+    val wasOpenReader = host.navController.current().selectedReaderEntryId == entryId
     host.readerFeature.clearIfEntryMatches(entryId)
     host.navController.closeReaderIfMatches(entryId)
+    if (wasOpenReader) {
+        syncReaderFeatureWithBackStackForHost(host)
+    }
     host.updateActiveModal { modal ->
         modal.clearForRemovedEntries(setOf(entryId), clearingActivePlayer = stoppingPlayer)
     }

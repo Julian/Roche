@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.extractCleanDomain
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
@@ -65,6 +66,7 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
+import com.grayvines.roche.ui.reader.formatFoundInQueueSummary
 import com.grayvines.roche.ui.shell.HomeUiState
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -858,13 +860,13 @@ private fun HomeWantCatalogPreviewRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
     val deArrow = rememberDeArrowUi(item.entry.url, item.entry.title, item.entry.thumbnailUrl)
     val horizontalPadding = if (isCompactColumn) 10.dp else 12.dp
-    val titleFontSize = if (isCompactColumn) 13.5.sp else 14.sp
-    val titleLineHeight = if (isCompactColumn) 18.sp else 19.sp
     val meta = remember(item.entry, videoDuration) { formatHomeWantMeta(item, videoDuration) }
+    val foundInSummary =
+        remember(item.entry.metadataJson) {
+            formatFoundInQueueSummary(extractFoundInSources(item.entry.metadataJson))
+        }
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -886,29 +888,59 @@ private fun HomeWantCatalogPreviewRow(
             kind = item.entry.kind,
             size = 38.dp,
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        HomeWantCatalogPreviewTextColumn(
+            entryId = item.entry.id,
+            displayTitle = deArrow.displayTitle,
+            meta = meta,
+            foundInSummary = foundInSummary,
+            isCompactColumn = isCompactColumn,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun HomeWantCatalogPreviewTextColumn(
+    entryId: String,
+    displayTitle: String,
+    meta: String,
+    foundInSummary: String?,
+    isCompactColumn: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val headlineFamily = currentHeadlineFontFamily()
+    val titleFontSize = if (isCompactColumn) 13.5.sp else 14.sp
+    val titleLineHeight = if (isCompactColumn) 18.sp else 19.sp
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
+            color = colors.textPrimary,
+            fontFamily = headlineFamily,
+            fontSize = titleFontSize,
+            lineHeight = titleLineHeight,
+            fontWeight = FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (meta.isNotBlank()) {
             Text(
-                text =
-                    remember(deArrow.displayTitle) {
-                        formatInlineMathAnnotated(deArrow.displayTitle)
-                    },
-                color = colors.textPrimary,
-                fontFamily = headlineFamily,
-                fontSize = titleFontSize,
-                lineHeight = titleLineHeight,
-                fontWeight = FontWeight.Normal,
-                maxLines = 2,
+                text = meta,
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (meta.isNotBlank()) {
-                Text(
-                    text = meta,
-                    color = colors.textMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+        if (foundInSummary != null) {
+            Text(
+                text = foundInSummary,
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("home_want_found_in_$entryId"),
+            )
         }
     }
 }

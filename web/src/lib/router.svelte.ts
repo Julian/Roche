@@ -81,11 +81,18 @@ export function matchRoute(pathname: string, search: string): RouteMatch {
   return { name: 'not_found', path: clean, query };
 }
 
-function navSectionForReturnTo(rawReturnTo: string | null, fallback: NavSection): NavSection {
-  switch (classifyReturnTo(rawReturnTo).kind) {
+function navSectionForReturnTo(
+  rawReturnTo: string | null,
+  fallback: NavSection,
+  depth = 0,
+): NavSection {
+  if (!rawReturnTo || depth > 4) return fallback;
+  const match = classifyReturnTo(rawReturnTo);
+  switch (match.kind) {
     case 'home':
       return 'home';
     case 'boards':
+    case 'board_reader':
       return 'boards';
     case 'queue':
       return 'queue';
@@ -96,6 +103,14 @@ function navSectionForReturnTo(rawReturnTo: string | null, fallback: NavSection)
     case 'lists':
     case 'list_detail':
       return 'lists';
+    case 'reader': {
+      const qIdx = rawReturnTo.indexOf('?');
+      if (qIdx >= 0) {
+        const inner = new URLSearchParams(rawReturnTo.slice(qIdx + 1)).get('return_to');
+        if (inner) return navSectionForReturnTo(inner, fallback, depth + 1);
+      }
+      return fallback;
+    }
     default:
       return fallback;
   }

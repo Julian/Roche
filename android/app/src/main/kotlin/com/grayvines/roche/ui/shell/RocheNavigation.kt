@@ -93,6 +93,18 @@ internal val List<RocheNavKey>.selectedReaderRequestedEntryId: String?
 internal val List<RocheNavKey>.selectedReaderExactEdition: Boolean
     get() = filterIsInstance<RocheNavKey.Reader>().lastOrNull()?.exactEdition == true
 
+internal val List<RocheNavKey>.keyBelowTopReader: RocheNavKey?
+    get() {
+        val topIdx = indexOfLast { it is RocheNavKey.Reader }
+        return if (topIdx > 0) this[topIdx - 1] else null
+    }
+
+internal val List<RocheNavKey>.previousReaderEntryId: String?
+    get() = (keyBelowTopReader as? RocheNavKey.Reader)?.entryId
+
+internal val List<RocheNavKey>.previousBoardReaderId: String?
+    get() = (keyBelowTopReader as? RocheNavKey.BoardReader)?.boardId
+
 internal val List<RocheNavKey>.selectedBoardReader: RocheNavKey.BoardReader?
     get() = filterIsInstance<RocheNavKey.BoardReader>().lastOrNull()
 
@@ -232,16 +244,22 @@ internal class RocheNavController(
         entryId: String,
         exactEdition: Boolean = false,
         requestedEntryId: String = entryId,
+        push: Boolean = false,
     ) {
         _backStack.update { current ->
-            val stripped = current.filterNot { key ->
-                key is RocheNavKey.Reader ||
-                    key is RocheNavKey.BoardReader ||
-                    key is RocheNavKey.FullscreenPlayer
-            }
-            normalizeRocheBackStack(
-                stripped + RocheNavKey.Reader(entryId, exactEdition, requestedEntryId)
-            )
+            val target = RocheNavKey.Reader(entryId, exactEdition, requestedEntryId)
+            val next =
+                if (!push) {
+                    val stripped = current.filterNot { key ->
+                        key is RocheNavKey.Reader ||
+                            key is RocheNavKey.BoardReader ||
+                            key is RocheNavKey.FullscreenPlayer
+                    }
+                    stripped + target
+                } else {
+                    pushReaderOntoStack(current, target)
+                }
+            normalizeRocheBackStack(next)
         }
     }
 
@@ -251,22 +269,26 @@ internal class RocheNavController(
     ): Boolean {
         var redirected = false
         _backStack.update { current ->
-            val topReader = current.filterIsInstance<RocheNavKey.Reader>().lastOrNull()
+            val topReaderIdx = current.indexOfLast { it is RocheNavKey.Reader }
+            val topReader = current.getOrNull(topReaderIdx) as? RocheNavKey.Reader
             if (
                 topReader != null &&
                     topReader.entryId == requestedEntryId &&
                     !topReader.exactEdition
             ) {
                 redirected = true
-                val updated = current.map { key ->
-                    if (key == topReader) {
-                        RocheNavKey.Reader(
-                            entryId = resolvedEntryId,
-                            exactEdition = false,
-                            requestedEntryId = topReader.requestedEntryId,
-                        )
-                    } else {
-                        key
+                val replacement =
+                    RocheNavKey.Reader(
+                        entryId = resolvedEntryId,
+                        exactEdition = false,
+                        requestedEntryId = topReader.requestedEntryId,
+                    )
+                val updated = ArrayList<RocheNavKey>(current.size)
+                current.forEachIndexed { idx, key ->
+                    when {
+                        idx == topReaderIdx -> updated.add(replacement)
+                        key is RocheNavKey.Reader && key.entryId == resolvedEntryId -> Unit
+                        else -> updated.add(key)
                     }
                 }
                 normalizeRocheBackStack(updated)
@@ -279,6 +301,18 @@ internal class RocheNavController(
 
     internal fun closeReader() {
         _backStack.update { current ->
+            val topIdx = current.indexOfLast { it is RocheNavKey.Reader }
+            if (topIdx < 0) {
+                current
+            } else {
+                val popped = current.toMutableList().apply { removeAt(topIdx) }
+                normalizeRocheBackStack(popped)
+            }
+        }
+    }
+
+    internal fun closeAllReaders() {
+        _backStack.update { current ->
             normalizeRocheBackStack(current.filterNot { it is RocheNavKey.Reader })
         }
     }
@@ -286,7 +320,15 @@ internal class RocheNavController(
     internal fun closeReaderIfMatches(entryId: String) {
         _backStack.update { current ->
             if (current.selectedReaderEntryId == entryId) {
-                normalizeRocheBackStack(current.filterNot { it is RocheNavKey.Reader })
+                val topIdx = current.indexOfLast {
+                    it is RocheNavKey.Reader && it.entryId == entryId
+                }
+                if (topIdx >= 0) {
+                    val popped = current.toMutableList().apply { removeAt(topIdx) }
+                    normalizeRocheBackStack(popped)
+                } else {
+                    current
+                }
             } else {
                 current
             }
@@ -364,17 +406,55 @@ internal class RocheNavController(
         }
     }
 
-    internal fun pruneMissing(readerId: String?, feedId: String?, boardReaderId: String?) {
-        if (readerId == null && feedId == null && boardReaderId == null) return
+    internal fun pruneMissing(
+        readerId: String? = null,
+        feedId: String? = null,
+        boardReaderId: String? = null,
+        missingReaderIds: Set<String> = setOfNotNull(readerId),
+    ) {
+        if (missingReaderIds.isEmpty() && feedId == null && boardReaderId == null) return
         _backStack.update { current ->
             val pruned = current.filterNot { key ->
-                readerId != null && key is RocheNavKey.Reader && key.entryId == readerId ||
+                key is RocheNavKey.Reader && key.entryId in missingReaderIds ||
                     feedId != null && key is RocheNavKey.ScopedInbox && key.feedId == feedId ||
                     boardReaderId != null &&
                         key is RocheNavKey.BoardReader &&
                         key.boardId == boardReaderId
             }
             normalizeRocheBackStack(pruned)
+        }
+    }
+}
+
+internal const val MAX_READER_BACK_STACK_DEPTH = 8
+
+internal fun pushReaderOntoStack(
+    current: List<RocheNavKey>,
+    target: RocheNavKey.Reader,
+): List<RocheNavKey> {
+    val withoutPlayer = current.filterNot { it is RocheNavKey.FullscreenPlayer }
+    val existingIdx = withoutPlayer.indexOfFirst {
+        it is RocheNavKey.Reader && it.entryId == target.entryId
+    }
+    if (existingIdx >= 0) {
+        return withoutPlayer.subList(0, existingIdx) + target
+    }
+    return capStackedReaders(withoutPlayer + target, MAX_READER_BACK_STACK_DEPTH)
+}
+
+private fun capStackedReaders(
+    keys: List<RocheNavKey>,
+    maxReaders: Int,
+): List<RocheNavKey> {
+    val readerCount = keys.count { it is RocheNavKey.Reader }
+    if (readerCount <= maxReaders) return keys
+    var toDrop = readerCount - maxReaders
+    return keys.filter { key ->
+        if (key is RocheNavKey.Reader && toDrop > 0) {
+            toDrop--
+            false
+        } else {
+            true
         }
     }
 }
@@ -386,11 +466,14 @@ internal fun RocheNavKey.isOverlayKey(): Boolean =
         this is RocheNavKey.FullscreenPlayer
 
 internal data class MissingRestoredSelection(
-    val readerId: String?,
+    val missingReaderIds: Set<String> = emptySet(),
     val feedId: String?,
     val boardId: String?,
     val boardReaderId: String?,
-)
+) {
+    val readerId: String?
+        get() = missingReaderIds.firstOrNull()
+}
 
 @Serializable
 internal data class SavedNavigationUiState(

@@ -109,6 +109,7 @@ async fn test_fts5_search_stemming_phrases_ranking_and_trigger_sync() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -349,6 +350,7 @@ async fn test_default_published_sort_and_archive_batch() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -487,6 +489,7 @@ async fn test_existing_ids_matches_live_reader_items() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -504,6 +507,7 @@ async fn test_existing_ids_matches_live_reader_items() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -971,6 +975,7 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
             duration: None,
             content_type: ContentType::Video,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -1517,6 +1522,7 @@ async fn test_manual_resave_with_content_html_clears_fetch_error() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();

@@ -7,8 +7,8 @@ use roche_core::{
     hlc::{compare_hlc, max_hlc},
     identity::{
         STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID,
-        canonicalize_sync_url, collection_entry_natural_key, deterministic_item_id,
-        item_natural_key,
+        canonicalize_sync_url, canonicalize_url_match_key, collection_entry_natural_key,
+        deterministic_item_id, item_natural_key,
     },
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -17,7 +17,12 @@ use url::Url;
 
 use super::{
     IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item, ItemContentProjection, ItemRepo,
-    ManualItemInput, item_select_query_builder,
+    ManualItemInput,
+    found_in::{
+        is_video_want_queue_target, merge_entry_found_in_in_tx, prepare_found_in_source,
+        resolve_live_manual_save_dedup_id_in_tx, restore_dismissed_non_feed_state_in_tx,
+    },
+    item_select_query_builder,
 };
 #[cfg(test)]
 use super::{NewItem, TagNames};
@@ -37,15 +42,17 @@ struct ExistingItemStateRow {
     read_at: Option<UtcDateTime>,
 }
 #[cfg(test)]
+use crate::db::Tag;
+#[cfg(test)]
 use crate::domain::FeedType;
 use crate::{
     db::{
         ActivityEntityType, BoardRepo, CatalogRepo, ConsumptionLogView, ConsumptionStatus,
-        ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, Tag,
-        TagRepo, WriteTx,
+        ContentType, EntryKind, InboxState, ItemStatus, MediaRepo, ReadAtPatch, SyncRepo, TagRepo,
+        WriteTx,
         entries_core::{
-            self, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams, EntryMetadataBackfill,
-            EntryStateUpsert, resolve_dedup_entry_id,
+            self, DEDUP_CONTAINER_KINDS_SQL, ENTRY_DEFAULT_CONTENT_TYPE_SQL, EntryInsertParams,
+            EntryMetadataBackfill, EntryStateUpsert,
         },
         media::{EnclosureKind, EnclosureSpec},
     },
@@ -228,7 +235,7 @@ pub async fn set_collection_flag_membership_in_tx(
     if present {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::CollectionEntry, &nat_key).await?;
         let ce_hlc = tx.next_hlc().await?;
-        sqlx::query(
+        let res = sqlx::query(
             "INSERT OR IGNORE INTO collection_entries (collection_id, entry_id, added_at, hlc)
              VALUES (?, ?, ?, ?)",
         )
@@ -238,6 +245,10 @@ pub async fn set_collection_flag_membership_in_tx(
         .bind(&ce_hlc)
         .execute(tx.conn())
         .await?;
+        if res.rows_affected() > 0 {
+            crate::db::FeedRepo::bump_private_feed_member_on_promotion_in_tx(tx.conn(), entry_id)
+                .await?;
+        }
     } else {
         let res =
             sqlx::query("DELETE FROM collection_entries WHERE collection_id = ? AND entry_id = ?")
@@ -267,15 +278,51 @@ pub async fn set_favorite_membership_in_tx(
         .await
 }
 
+/// Outcome returned by [`ItemRepo::save_manual_input_with_outcome`].
+#[derive(Debug, Clone)]
+pub struct SaveManualItemOutcome {
+    pub item: Item,
+    #[cfg(test)]
+    pub tags: Vec<Tag>,
+    pub was_newly_inserted: bool,
+}
+
+/// Outcome returned by [`ItemRepo::undo_inline_queue`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoInlineQueueOutcome {
+    pub resolved_id: String,
+    pub removed_from_queue: bool,
+    pub deleted_entry: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct UndoInlineQueueTargetRow {
+    kind: EntryKind,
+    url: Option<String>,
+    metadata_json: String,
+    feed_url: Option<String>,
+    omits_url_identity: bool,
+}
+
 impl ItemRepo<'_> {
+    #[cfg(test)]
     pub async fn save_manual_input_with_tags(
         &self,
         input: &ManualItemInput<'_>,
     ) -> Result<(Item, Vec<Tag>)> {
+        let outcome = self.save_manual_input_with_outcome(input).await?;
+        Ok((outcome.item, outcome.tags))
+    }
+
+    pub async fn save_manual_input_with_outcome(
+        &self,
+        input: &ManualItemInput<'_>,
+    ) -> Result<SaveManualItemOutcome> {
         let url_str = input.url.as_str();
         let trimmed_title = input.title.trim();
         let det_item_id = deterministic_item_id(None, url_str);
         let canon_url = canonicalize_sync_url(url_str);
+        let url_match_key = canonicalize_url_match_key(url_str);
         let arxiv_id = extract_arxiv_id(url_str);
         let now = now_utc();
         let clean_duration = input.duration.filter(|&d| d > 0);
@@ -289,38 +336,40 @@ impl ItemRepo<'_> {
         )
         .await?;
 
-        // Upfront deduplication: if an entry already owns this deterministic ID, canonical URL,
-        // or arXiv ID (whether unread, archived, or catalog-only), idempotently update/unarchive
-        // it rather than attempting a duplicate `INSERT INTO entries`.
-        let existing_dedup =
-            resolve_dedup_entry_id(tx.conn(), &det_item_id, &canon_url, arxiv_id.as_deref())
-                .await?;
+        // Upfront deduplication restricted to live readable entries (matching
+        // `lookup_by_canonical_url` and Android `findExistingItemForSavedUrl`): avoids hijacking
+        // non-live catalog works (`Book`/`Movie`/`Game`) or ambiguous shared-URL podcast episodes
+        // while matching versioned arXiv IDs and direct deterministic IDs consistently.
+        let existing_dedup = resolve_live_manual_save_dedup_id_in_tx(
+            tx.conn(),
+            &det_item_id,
+            &canon_url,
+            url_str,
+            url_match_key.as_deref(),
+            arxiv_id.as_deref(),
+        )
+        .await?;
 
-        let final_item_id = if let Some(existing_id) = existing_dedup {
-            Self::update_existing_manual_item_in_tx(
-                &mut tx,
-                &existing_id,
-                &det_item_id,
-                trimmed_title,
-                input,
-                now,
-            )
-            .await?;
-            existing_id
-        } else {
-            Self::insert_new_manual_item_in_tx(&mut tx, &det_item_id, entry_kind, input, now)
-                .await?;
-            det_item_id
-        };
+        let (final_item_id, was_newly_inserted) = Self::upsert_or_insert_manual_item_in_tx(
+            &mut tx,
+            existing_dedup,
+            det_item_id,
+            entry_kind,
+            trimmed_title,
+            input,
+            now,
+        )
+        .await?;
 
-        let persisted_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-            .bind(&final_item_id)
-            .fetch_optional(tx.conn())
-            .await?
-            .unwrap_or(entry_kind);
-        let want_col_id =
-            entries_core::resolve_default_want_collection_id_in_tx(&mut tx, persisted_kind, now)
-                .await?;
+        let want_col_id = Self::resolve_manual_want_queue_col_id_in_tx(
+            &mut tx,
+            &final_item_id,
+            entry_kind,
+            input.content_type,
+            url_str,
+            now,
+        )
+        .await?;
         set_collection_flag_membership_in_tx(&mut tx, &want_col_id, &final_item_id, true, now)
             .await?;
 
@@ -347,6 +396,7 @@ impl ItemRepo<'_> {
         .await?;
 
         let mut seen_names = HashSet::new();
+        #[cfg(test)]
         let mut attached_tags = Vec::new();
         for tag_name in input.tags {
             let trimmed = tag_name.trim();
@@ -356,7 +406,10 @@ impl ItemRepo<'_> {
             let tag =
                 TagRepo::get_or_create_and_attach_in_tx(&mut tx, &final_item_id, trimmed, now)
                     .await?;
+            #[cfg(test)]
             attached_tags.push(tag);
+            #[cfg(not(test))]
+            let _ = tag;
         }
 
         let mut qb = item_select_query_builder(ItemContentProjection::Full);
@@ -364,7 +417,89 @@ impl ItemRepo<'_> {
         let item: Item = qb.build_query_as().fetch_one(tx.conn()).await?;
 
         tx.commit().await?;
-        Ok((item, attached_tags))
+        Ok(SaveManualItemOutcome {
+            item,
+            #[cfg(test)]
+            tags: attached_tags,
+            was_newly_inserted,
+        })
+    }
+
+    async fn upsert_or_insert_manual_item_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing_dedup: Option<String>,
+        det_item_id: String,
+        entry_kind: EntryKind,
+        trimmed_title: &str,
+        input: &ManualItemInput<'_>,
+        now: UtcDateTime,
+    ) -> std::result::Result<(String, bool), sqlx::Error> {
+        if let Some(existing_id) = existing_dedup {
+            Self::update_existing_manual_item_in_tx(
+                tx,
+                &existing_id,
+                &det_item_id,
+                trimmed_title,
+                input,
+                now,
+            )
+            .await?;
+            if let Some(found_in) = input.found_in {
+                let _ = merge_entry_found_in_in_tx(
+                    tx,
+                    &existing_id,
+                    found_in,
+                    Some(input.url.as_str()),
+                    now,
+                )
+                .await?;
+            }
+            return Ok((existing_id, false));
+        }
+        let det_occupied: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+                .bind(&det_item_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let insert_id =
+            if det_occupied.is_some() { uuid::Uuid::new_v4().to_string() } else { det_item_id };
+        Self::insert_new_manual_item_in_tx(tx, &insert_id, entry_kind, input, now).await?;
+        Ok((insert_id, true))
+    }
+
+    async fn resolve_manual_want_queue_col_id_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        fallback_kind: EntryKind,
+        input_content_type: ContentType,
+        input_url: &str,
+        now: UtcDateTime,
+    ) -> Result<String> {
+        let mut kind_qb = QueryBuilder::<Sqlite>::new("SELECT i.kind, ");
+        kind_qb
+            .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
+            .push(
+                " AS content_type, i.url
+                 FROM entries i
+                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
+                 WHERE i.id = ",
+            )
+            .push_bind(entry_id);
+        let persisted: Option<(EntryKind, ContentType, Option<String>)> =
+            kind_qb.build_query_as().fetch_optional(tx.conn()).await?;
+        let (persisted_kind, persisted_ct, persisted_url) =
+            persisted.unwrap_or((fallback_kind, input_content_type, None));
+        let queue_kind = if is_video_want_queue_target(
+            persisted_kind,
+            persisted_ct,
+            &[Some(input_url), persisted_url.as_deref()],
+        ) || input_content_type == ContentType::Video
+        {
+            EntryKind::Video
+        } else {
+            persisted_kind
+        };
+        entries_core::resolve_default_want_collection_id_in_tx(tx, queue_kind, now).await
     }
 
     async fn insert_new_manual_item_in_tx(
@@ -374,12 +509,27 @@ impl ItemRepo<'_> {
         input: &ManualItemInput<'_>,
         now: UtcDateTime,
     ) -> std::result::Result<(), sqlx::Error> {
+        let metadata_json = input
+            .found_in
+            .and_then(|raw| prepare_found_in_source(raw, now))
+            .filter(|src| {
+                !roche_core::found_in::is_self_reference(
+                    src,
+                    Some(det_item_id),
+                    Some(input.url.as_str()),
+                )
+            })
+            .map_or_else(
+                || "{}".to_owned(),
+                |src| roche_core::found_in::merge_found_in_into_metadata_json("{}", &[src]),
+            );
         entries_core::insert_entry_row_in_tx(
             tx,
             &EntryInsertParams {
                 url: Some(input.url.as_str()),
                 summary: input.summary,
                 thumbnail_url: input.thumbnail_url,
+                metadata_json: &metadata_json,
                 ..EntryInsertParams::minimal(det_item_id, entry_kind, input.title, now, now)
             },
         )
@@ -476,33 +626,212 @@ impl ItemRepo<'_> {
             .await?;
         }
 
-        let state_hlc = tx.next_hlc().await?;
-        let state_sql = if has_feed_source.is_some() {
-            "INSERT INTO entry_state (entry_id, inbox_state, progress, interaction_updated_at, updated_at, hlc)
-             VALUES (?, 'unread', 0.0, ?, ?, ?)
-             ON CONFLICT(entry_id) DO UPDATE SET
-                 read_at = NULL,
-                 interaction_updated_at = excluded.interaction_updated_at,
-                 updated_at = excluded.updated_at,
-                 hlc = excluded.hlc"
+        if has_feed_source.is_some() {
+            // Feed entries preserve existing `inbox_state` and `read_at`; only insert a default
+            // state row when none exists yet.
+            entries_core::ensure_entry_state_in_tx(tx, existing_id, InboxState::Unread, now)
+                .await?;
         } else {
-            "INSERT INTO entry_state (entry_id, inbox_state, progress, interaction_updated_at, updated_at, hlc)
-             VALUES (?, 'none', 0.0, ?, ?, ?)
-             ON CONFLICT(entry_id) DO UPDATE SET
-                 inbox_state = 'none',
-                 read_at = NULL,
-                 interaction_updated_at = excluded.interaction_updated_at,
-                 updated_at = excluded.updated_at,
-                 hlc = excluded.hlc"
-        };
-        sqlx::query(state_sql)
-            .bind(existing_id)
-            .bind(now)
-            .bind(now)
-            .bind(&state_hlc)
-            .execute(tx.conn())
-            .await?;
+            // Non-feed entries preserve `read_at` and `consumption_log` when finished, and only
+            // clear `inbox_state = 'none', read_at = NULL` for dismissed/non-finished entries.
+            entries_core::ensure_entry_state_in_tx(tx, existing_id, InboxState::None, now).await?;
+            restore_dismissed_non_feed_state_in_tx(tx, existing_id, now).await?;
+        }
         Ok(())
+    }
+
+    async fn is_safe_to_delete_on_inline_queue_undo_in_tx(
+        conn: &mut SqliteConnection,
+        entry_id: &str,
+        entry_kind: EntryKind,
+        metadata_json: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        if !entry_kind.is_reader_openable() || roche_core::crdt::is_entry_user_edited(metadata_json)
+        {
+            return Ok(false);
+        }
+        // Called AFTER detaching manual want queues (`want:read` / `want:videos`), so any
+        // remaining `collection_entries` row (Starred, Up Next, feeds, user lists, tags, or other
+        // want queues) marks the entry as touched and prevents deletion.
+        let touched: Option<i64> = sqlx::query_scalar(
+            "SELECT 1
+             WHERE EXISTS (SELECT 1 FROM consumption_log WHERE entry_id = ?)
+                OR EXISTS (SELECT 1 FROM collection_entries WHERE entry_id = ?)
+                OR EXISTS (SELECT 1 FROM comparison_entries WHERE entry_id = ?)
+                OR EXISTS (
+                    SELECT 1 FROM collection_generators
+                    WHERE current_entry_id = ? AND current_entry_id IS NOT NULL
+                )
+                OR EXISTS (
+                    SELECT 1 FROM entry_state
+                    WHERE entry_id = ?
+                      AND (inbox_state != 'none' OR read_at IS NOT NULL OR progress > 0.0)
+                )
+                OR EXISTS (
+                    SELECT 1 FROM entry_links
+                    WHERE status = 'linked' AND (entry_a_id = ? OR entry_b_id = ?)
+                )
+                OR EXISTS (
+                    SELECT 1 FROM rebroadcast_links
+                    WHERE status = 'linked'
+                      AND (original_entry_id = ? OR rebroadcast_entry_id = ?)
+                )
+                OR EXISTS (SELECT 1 FROM entries WHERE merged_into_id = ?)",
+        )
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .bind(entry_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(touched.is_none())
+    }
+
+    async fn load_undo_inline_queue_target_in_tx(
+        conn: &mut SqliteConnection,
+        canon_id: &str,
+    ) -> std::result::Result<Option<UndoInlineQueueTargetRow>, sqlx::Error> {
+        let mut meta_qb = QueryBuilder::<Sqlite>::new(
+            "SELECT i.kind,
+                    i.url,
+                    COALESCE(i.metadata_json, '{}') AS metadata_json,
+                    (SELECT fs.feed_url
+                     FROM collection_entries ce
+                     JOIN feed_sources fs ON fs.collection_id = ce.collection_id
+                     WHERE ce.entry_id = i.id
+                     ORDER BY ce.added_at ASC, ce.collection_id ASC
+                     LIMIT 1) AS feed_url,
+                    (EXISTS (
+                        SELECT 1 FROM entry_identifiers ei
+                        WHERE ei.entry_id = i.id AND ei.scheme = 'feed_guid'
+                    ) AND NOT EXISTS (
+                        SELECT 1 FROM entry_identifiers ei
+                        WHERE ei.entry_id = i.id AND ei.scheme = 'url'
+                    )) AS omits_url_identity
+             FROM entries i
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.id = ",
+        );
+        meta_qb
+            .push_bind(canon_id)
+            .push(" AND i.merged_into_id IS NULL AND i.kind NOT IN ")
+            .push(DEDUP_CONTAINER_KINDS_SQL)
+            .push(" AND ")
+            .push(IS_LIVE_ITEM_SQL);
+        meta_qb.build_query_as().fetch_optional(conn).await
+    }
+
+    async fn delete_untouched_inline_queue_entry_in_tx(
+        tx: &mut WriteTx<'_>,
+        canon_id: &str,
+        target: &UndoInlineQueueTargetRow,
+        now: UtcDateTime,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        if !Self::is_safe_to_delete_on_inline_queue_undo_in_tx(
+            tx.conn(),
+            canon_id,
+            target.kind,
+            &target.metadata_json,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+        let deleted =
+            Self::delete_inbox_item_preserving_history_at_hlc_in_tx(tx, canon_id, true, now, None)
+                .await?;
+        if !deleted {
+            return Ok(false);
+        }
+        let still_exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM entries WHERE id = ? LIMIT 1")
+                .bind(canon_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        if still_exists.is_some() {
+            return Ok(false);
+        }
+        if target.omits_url_identity {
+            SyncRepo::record_tombstone(tx, ActivityEntityType::Entry, canon_id, now).await?;
+        } else if let Some(ref item_url) = target.url
+            && !item_url.is_empty()
+        {
+            SyncRepo::record_tombstone(
+                tx,
+                ActivityEntityType::Item,
+                &item_natural_key(target.feed_url.as_deref(), item_url),
+                now,
+            )
+            .await?;
+        }
+        Ok(true)
+    }
+
+    /// Undoes an inline-link queue action (mirroring Android `undoInlineLinkQueueInDb`):
+    /// - Follows `merged_into_id` on `id` (returning `Ok(None)` when not found or non-live).
+    /// - Always removes the entry from manual want queues (`want:read` / `want:videos`),
+    ///   recording `CollectionEntry` tombstones just like `remove_collection_entry`.
+    /// - When `was_newly_inserted` is `true` and the entry is completely untouched (not starred,
+    ///   no `consumption_log`, no feed/list/tag/queue memberships, no comparisons/generators, no
+    ///   active links, no `edited_hlc`, no reader progress/dismissal), cleanly deletes the entry
+    ///   and records its sync tombstone.
+    pub async fn undo_inline_queue(
+        &self,
+        id: &str,
+        was_newly_inserted: bool,
+    ) -> Result<Option<UndoInlineQueueOutcome>> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+
+        let Some(canon_id) = CatalogRepo::follow_merged_id_in_tx(tx.conn(), id.trim()).await?
+        else {
+            return Ok(None);
+        };
+        let Some(target) = Self::load_undo_inline_queue_target_in_tx(tx.conn(), &canon_id).await?
+        else {
+            return Ok(None);
+        };
+
+        let want_col_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT ce.collection_id
+             FROM collection_entries ce
+             LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
+             WHERE ce.entry_id = ?
+               AND (ce.collection_id = ? OR cs.slug IN ('want:read', 'want:videos'))",
+        )
+        .bind(&canon_id)
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .fetch_all(tx.conn())
+        .await?;
+
+        let mut removed_from_queue = false;
+        for col_id in want_col_ids {
+            if CatalogRepo::remove_collection_member_by_id_in_tx(
+                &mut tx, &col_id, &canon_id, now, true,
+            )
+            .await?
+            {
+                removed_from_queue = true;
+            }
+        }
+
+        let deleted_entry = was_newly_inserted
+            && Self::delete_untouched_inline_queue_entry_in_tx(&mut tx, &canon_id, &target, now)
+                .await?;
+
+        tx.commit().await?;
+        Ok(Some(UndoInlineQueueOutcome {
+            resolved_id: canon_id,
+            removed_from_queue,
+            deleted_entry,
+        }))
     }
 
     #[cfg(test)]
@@ -1916,6 +2245,7 @@ impl ItemRepo<'_> {
             duration: None,
             content_type: crate::db::ContentType::Article,
             tags,
+            found_in: None,
         })
         .await
     }

@@ -8,12 +8,12 @@ use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ViewHydrationInput, collect_item_favicons_and_sanitize,
+    ReaderFoundInLink, ViewHydrationInput, collect_item_favicons_and_sanitize,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
     load_sanitized_collection_previews, render_title_maps, resolve_feed_favicon_candidates,
-    resolve_item_favicon_candidates, sanitize_catalog_creators, sanitize_collection_plain_fields,
-    sanitize_generator_plain_fields, sanitize_in_progress_plain_fields, sanitize_opt_plain,
-    sanitize_web_favicon_url,
+    resolve_found_in_links_batch, resolve_item_favicon_candidates, sanitize_catalog_creators,
+    sanitize_collection_plain_fields, sanitize_generator_plain_fields,
+    sanitize_in_progress_plain_fields, sanitize_opt_plain, sanitize_web_favicon_url,
 };
 use crate::{
     api::{
@@ -86,6 +86,9 @@ pub(in crate::api) struct HomePayload {
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
     favicon_candidates: HashMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
+    found_in_by_entry_id: HashMap<String, Vec<ReaderFoundInLink>>,
     is_refreshing: bool,
 }
 
@@ -151,11 +154,28 @@ pub(in crate::api) async fn home_get(
         .sum();
 
     let mut hydration = ViewHydrationInput::default();
+    let mut raw_found_in_by_entry: HashMap<String, Vec<roche_core::found_in::FoundInSource>> =
+        HashMap::new();
+    let mut found_in_item_ids: Vec<String> =
+        Vec::with_capacity(in_progress.len().saturating_add(want_to_read_items.len()));
     for row in &in_progress {
         hydration.push_in_progress(row);
+        match row {
+            InProgressRow::Catalog { entry, .. } => {
+                let sources =
+                    roche_core::found_in::extract_found_in_from_value(Some(&entry.metadata));
+                if !sources.is_empty() {
+                    raw_found_in_by_entry.entry(entry.id.clone()).or_insert(sources);
+                }
+            }
+            InProgressRow::Item { item, .. } => {
+                found_in_item_ids.push(item.id.clone());
+            }
+        }
     }
     for item in &want_to_read_items {
         hydration.push_title(&item.id, &item.title);
+        found_in_item_ids.push(item.id.clone());
     }
     let mut generator_external_links = HashMap::new();
     let mut generator_tags = HashMap::new();
@@ -171,8 +191,24 @@ pub(in crate::api) async fn home_get(
         hydration.push_entry(&d.entry, true);
     }
     let diary_entries: Vec<CatalogEntry> = recent_diary.iter().map(|d| d.entry.clone()).collect();
-    let (meta, diary_tiers) =
-        tokio::join!(hydration.hydrate(&service), catalog.load_tiers_for_entries(&diary_entries));
+    let found_in_fut = async {
+        match items_repo.load_found_in_for_entry_ids(&found_in_item_ids).await {
+            Ok(loaded) => {
+                for (eid, sources) in loaded {
+                    raw_found_in_by_entry.entry(eid).or_insert(sources);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to load found_in provenance for home items");
+            }
+        }
+        resolve_found_in_links_batch(&service, raw_found_in_by_entry).await
+    };
+    let (meta, diary_tiers, found_in_by_entry_id) = tokio::join!(
+        hydration.hydrate(&service),
+        catalog.load_tiers_for_entries(&diary_entries),
+        found_in_fut,
+    );
 
     let mut favicon_candidates = HashMap::new();
     for row in &mut in_progress {
@@ -213,6 +249,7 @@ pub(in crate::api) async fn home_get(
         title_html: meta.title_html,
         title_plain: meta.title_plain,
         favicon_candidates,
+        found_in_by_entry_id,
         is_refreshing: service.is_refreshing(),
     }))
 }

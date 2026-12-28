@@ -28,8 +28,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.ResolvedFoundInLink
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.media.isFetchableFullReaderUrl
 import com.grayvines.roche.model.ContentType
@@ -144,8 +147,19 @@ fun EntryContextBottomSheet(
     isSmartTubeConnected: Boolean = false,
     hasFeedSettings: Boolean = false,
     feedAffinitySummary: String? = null,
+    foundInLinks: List<ResolvedFoundInLink>? = null,
 ) {
     val allTags = remember(availableTags, entry.tags) { (availableTags + entry.tags).distinct() }
+    val effectiveFoundInLinks =
+        foundInLinks
+            ?: remember(entry.metadataJson) {
+                extractFoundInSources(entry.metadataJson).map { source ->
+                    ResolvedFoundInLink(
+                        source = source.copy(url = sanitizeFoundInExternalUrl(source.url)),
+                        targetEntryId = source.entryId,
+                    )
+                }
+            }
 
     RocheFormModalBottomSheet(
         hasUnsavedChanges = false,
@@ -165,6 +179,7 @@ fun EntryContextBottomSheet(
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
             feedAffinitySummary = feedAffinitySummary,
+            foundInLinks = effectiveFoundInLinks,
         )
     }
 }
@@ -183,6 +198,7 @@ private fun EntryContextSheetBody(
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
     feedAffinitySummary: String?,
+    foundInLinks: List<ResolvedFoundInLink>,
 ) {
     val dispatcher =
         rememberGuardedSheetDispatcher(
@@ -214,6 +230,7 @@ private fun EntryContextSheetBody(
             isDownloadingOffline = isDownloadingOffline,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
+            foundInLinks = foundInLinks,
             onAction = dispatcher::dispatch,
             onDismissAndAction = dispatcher::dismissAndDispatch,
             onOpenVideo = { req -> dispatcher.dismissAndRun { rawOnOpenVideo(req) } },
@@ -381,6 +398,7 @@ private fun ContextSheetActionsList(
     isDownloadingOffline: Boolean,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
+    foundInLinks: List<ResolvedFoundInLink>,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,
@@ -409,6 +427,7 @@ private fun ContextSheetActionsList(
             entry = entry,
             isLocalPdf = isLocalPdf,
             hasFeedSettings = hasFeedSettings,
+            foundInLinks = foundInLinks,
             onAction = onAction,
             onDismissAndAction = onDismissAndAction,
             onShare = onShare,
@@ -448,6 +467,7 @@ private fun buildEntrySecondaryActions(
     entry: InboxEntry,
     isLocalPdf: Boolean,
     hasFeedSettings: Boolean,
+    foundInLinks: List<ResolvedFoundInLink>,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
     onShare: () -> Unit,
@@ -460,6 +480,7 @@ private fun buildEntrySecondaryActions(
             modifier = Modifier.testTag("context_edit_entry_btn"),
         )
     )
+    addFoundInContextActions(entry.id, foundInLinks, onAction, onOpenExternalUrl)
     addSimulcastContextActions(
         entry = entry,
         onAction = onAction,
@@ -499,6 +520,54 @@ private fun buildEntrySecondaryActions(
             RocheSheetActionSpec(
                 label = "Open ${link.displayLabel} Discussion ↗",
                 onClick = { onOpenExternalUrl(link.url) },
+            )
+        )
+    }
+}
+
+private const val MAX_CONTEXT_FOUND_IN_ACTIONS = 3
+
+private fun MutableList<RocheSheetActionSpec>.addFoundInContextActions(
+    ownerEntryId: String,
+    foundInLinks: List<ResolvedFoundInLink>,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val validLinks = foundInLinks.mapNotNull { link ->
+        val cleanTitle = stripInlineMathDelimiters(link.source.title).trim()
+        val targetId = link.targetEntryId
+        val fallbackUrl = sanitizeFoundInExternalUrl(link.source.url)
+        if (cleanTitle.isEmpty() || targetId == null && fallbackUrl == null) {
+            null
+        } else {
+            Triple(cleanTitle, targetId, fallbackUrl)
+        }
+    }
+    validLinks.take(MAX_CONTEXT_FOUND_IN_ACTIONS).forEachIndexed {
+        idx,
+        (cleanTitle, targetId, fallbackUrl) ->
+        val suffix = if (targetId == null) " ↗" else ""
+        add(
+            RocheSheetActionSpec(
+                label = "Found in: $cleanTitle$suffix",
+                onClick = {
+                    if (targetId != null) {
+                        onAction(MainAction.OpenReader(targetId, push = true))
+                    } else if (fallbackUrl != null) {
+                        onOpenExternalUrl(fallbackUrl)
+                    }
+                },
+                modifier = Modifier.testTag("context_found_in_btn_$idx"),
+            )
+        )
+    }
+    val overflow = validLinks.size - MAX_CONTEXT_FOUND_IN_ACTIONS
+    if (overflow > 0) {
+        add(
+            RocheSheetActionSpec(
+                label = "+$overflow more sources in Reader",
+                onClick = { onAction(MainAction.OpenReader(ownerEntryId)) },
+                modifier = Modifier.testTag("context_found_in_more_btn"),
             )
         )
     }

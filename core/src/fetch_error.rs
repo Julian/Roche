@@ -43,7 +43,7 @@ pub struct ArticleFetchError {
     pub at: Option<String>,
 }
 
-fn clean_single_line_text(raw: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn clean_single_line_text(raw: &str, max_chars: usize) -> Option<String> {
     let mut out = String::new();
     let mut prev_space = false;
     let mut count = 0usize;

@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -143,6 +144,28 @@ internal fun htmlToComposeAnnotatedString(
     }
 }
 
+private class AnnotatedStringRef(var value: AnnotatedString? = null)
+
+internal fun extractAnchorTextForLink(
+    annotated: AnnotatedString?,
+    link: LinkAnnotation,
+): String? {
+    if (annotated == null || annotated.isEmpty()) return null
+    val annotations = annotated.getLinkAnnotations(0, annotated.length)
+    val range =
+        annotations.firstOrNull { it.item === link }
+            ?: annotations.firstOrNull { it.item == link }
+            ?: return null
+    val start = range.start.coerceIn(0, annotated.length)
+    val end = range.end.coerceIn(0, annotated.length)
+    if (start >= end) return null
+    return annotated.substring(start, end).replace(LINK_WHITESPACE_REGEX, " ").trim().takeIf {
+        it.isNotEmpty()
+    }
+}
+
+private val LINK_WHITESPACE_REGEX = Regex("""\s+""")
+
 @Composable
 internal fun rememberRichHtmlText(
     html: String,
@@ -150,6 +173,7 @@ internal fun rememberRichHtmlText(
     codeBackground: Color,
     baseUrl: String? = null,
     onOpenUrl: ((String) -> Unit)? = null,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
     isPreNormalized: Boolean = true,
     invertItalics: Boolean = false,
 ): AnnotatedString {
@@ -157,11 +181,13 @@ internal fun rememberRichHtmlText(
     val uriHandler = LocalUriHandler.current
     val currentAnchorNavigator by rememberUpdatedState(LocalReaderAnchorNavigator.current)
     val currentOnOpenUrl by rememberUpdatedState(onOpenUrl)
+    val currentOnLinkTap by rememberUpdatedState(onLinkTap ?: LocalOnReaderLinkTap.current)
     val currentOnOpenVideo by rememberUpdatedState(LocalOnOpenVideo.current)
     val currentIsSmartTubeConnected by rememberUpdatedState(LocalSmartTubeConnected.current)
     val currentUriHandler by rememberUpdatedState(uriHandler)
+    val renderedTextRef = remember(baseUrl) { AnnotatedStringRef() }
     val linkListener =
-        remember(baseUrl) {
+        remember(baseUrl, renderedTextRef) {
             LinkInteractionListener { link ->
                 handleRichHtmlLinkClick(
                     link = link,
@@ -171,6 +197,8 @@ internal fun rememberRichHtmlText(
                     onOpenUrl = currentOnOpenUrl,
                     onJumpToAnchor = currentAnchorNavigator,
                     fallbackOpenUri = { url -> currentUriHandler.openUri(url) },
+                    onLinkTap = currentOnLinkTap,
+                    anchorText = extractAnchorTextForLink(renderedTextRef.value, link),
                 )
             }
         }
@@ -185,15 +213,16 @@ internal fun rememberRichHtmlText(
         invertItalics,
     ) {
         htmlToComposeAnnotatedString(
-            html = html,
-            linkStyles = linkStyles,
-            codeBackground = codeBackground,
-            baseUrl = baseUrl,
-            linkInteractionListener = linkListener,
-            isPreNormalized = isPreNormalized,
-            markBackground = markBackground,
-            invertItalics = invertItalics,
-        )
+                html = html,
+                linkStyles = linkStyles,
+                codeBackground = codeBackground,
+                baseUrl = baseUrl,
+                linkInteractionListener = linkListener,
+                isPreNormalized = isPreNormalized,
+                markBackground = markBackground,
+                invertItalics = invertItalics,
+            )
+            .also { renderedTextRef.value = it }
     }
 }
 
@@ -205,6 +234,8 @@ internal fun handleRichHtmlLinkClick(
     onOpenUrl: ((String) -> Unit)?,
     onJumpToAnchor: ((String) -> Unit)?,
     fallbackOpenUri: (String) -> Unit,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
+    anchorText: String? = null,
 ) {
     val rawUrl = (link as? LinkAnnotation.Url)?.url ?: return
     if (rawUrl.startsWith("#")) {
@@ -216,6 +247,10 @@ internal fun handleRichHtmlLinkClick(
     }
     val safeUrl = resolveSafeAnchorHref(rawUrl, baseUrl) ?: return
     when {
+        onLinkTap != null ->
+            runCatchingIgnoring {
+                onLinkTap(TappedReaderLink(url = safeUrl, anchorText = anchorText))
+            }
         shouldCastVideoToSmartTube(isSmartTubeConnected, safeUrl) && onOpenVideo != null ->
             runCatchingIgnoring {
                 onOpenVideo(SmartTubeVideoRequest(url = safeUrl, title = ""))
@@ -311,25 +346,52 @@ internal fun StructuredHtmlArticleContent(
     blocks: List<ArticleBlock>,
     baseUrl: String? = null,
     onOpenUrl: ((String) -> Unit)? = null,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)? = null,
 ) {
     val linkStyles = rememberReaderLinkStyles()
+    val effectiveOnLinkTap = onLinkTap ?: LocalOnReaderLinkTap.current
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        blocks.forEach { block ->
-            RenderArticleBlock(
-                block = block,
-                linkStyles = linkStyles,
-                baseUrl = baseUrl,
-                onOpenUrl = onOpenUrl,
-                onZoomImage = onZoomImage,
-            )
+    CompositionLocalProvider(LocalOnReaderLinkTap provides effectiveOnLinkTap) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            blocks.forEach { block ->
+                RenderArticleBlock(
+                    block = block,
+                    linkStyles = linkStyles,
+                    baseUrl = baseUrl,
+                    onOpenUrl = onOpenUrl,
+                    onZoomImage = onZoomImage,
+                )
+            }
         }
     }
 }
 
 @Composable
 internal fun RenderArticleBlock(
+    block: ArticleBlock,
+    linkStyles: TextLinkStyles,
+    baseUrl: String?,
+    onOpenUrl: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
+    onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)? = null,
+) {
+    val effectiveOnLinkTap = onLinkTap ?: LocalOnReaderLinkTap.current
+    CompositionLocalProvider(LocalOnReaderLinkTap provides effectiveOnLinkTap) {
+        RenderArticleBlockBody(
+            block = block,
+            linkStyles = linkStyles,
+            baseUrl = baseUrl,
+            onOpenUrl = onOpenUrl,
+            modifier = modifier,
+            onZoomImage = onZoomImage,
+        )
+    }
+}
+
+@Composable
+private fun RenderArticleBlockBody(
     block: ArticleBlock,
     linkStyles: TextLinkStyles,
     baseUrl: String?,

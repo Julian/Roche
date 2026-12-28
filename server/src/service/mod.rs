@@ -52,7 +52,7 @@ pub use self::{
         CreateFeedInput, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
         FeedBackfillResult, FeedService, UpdateFeedInput,
     },
-    items::ItemDetail,
+    items::{ItemDetail, SaveItemOutcome},
     link_preview::{BoardPreviewsResponse, LinkPreviewCache, LinkPreviewService},
     media::unlink_and_delete_media_rows,
     rebroadcast_scan::{

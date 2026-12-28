@@ -572,6 +572,7 @@ async fn test_reimport_clears_tombstones_refreshes_modified_html_upgrades_articl
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();

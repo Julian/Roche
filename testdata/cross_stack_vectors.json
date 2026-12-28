@@ -7033,5 +7033,290 @@
         "has_override": true
       }
     }
-  ]
+  ],
+  "found_in_provenance": {
+    "merges": [
+      {
+        "name": "coalesces_url_only_board_story_with_promoted_entry_in_both_orders",
+        "existing": [
+          {
+            "title": "Why Software Takes So Long",
+            "url": "https://example.com/software-takes-so-long",
+            "source_name": "Hacker News",
+            "saved_at": "2026-12-28T16:25:00Z"
+          }
+        ],
+        "incoming": [
+          {
+            "entry_id": "entry-software-1",
+            "title": "Why Software Takes So Long",
+            "url": "HTTPS://EXAMPLE.COM:443/software-takes-so-long",
+            "saved_at": "2026-12-28T16:20:00Z"
+          }
+        ],
+        "expected": [
+          {
+            "entry_id": "entry-software-1",
+            "title": "Why Software Takes So Long",
+            "url": "https://example.com/software-takes-so-long",
+            "source_name": "Hacker News",
+            "saved_at": "2026-12-28T16:20:00Z"
+          }
+        ]
+      },
+      {
+        "name": "strips_localpdf_and_ssrf_urls_retaining_entry_id_and_dropping_unanchored",
+        "existing": [
+          {
+            "entry_id": "pdf-entry-1",
+            "title": "  Local Research Paper  ",
+            "url": "localpdf://doc-abc",
+            "saved_at": "2026-12-28T12:00:00Z"
+          },
+          {
+            "title": "Private Loopback Only",
+            "url": "http://127.0.0.1/secret"
+          },
+          {
+            "title": "XSS Only",
+            "url": "javascript:alert(1)"
+          }
+        ],
+        "incoming": [
+          {
+            "entry_id": "tailnet-entry-2",
+            "title": "Private Host With Entry ID",
+            "url": "http://100.64.0.10/article",
+            "source_name": "  Internal  ",
+            "saved_at": "2026-12-28T13:00:00Z"
+          },
+          {
+            "title": "   ",
+            "entry_id": "blank-title",
+            "url": "https://example.com/blank"
+          }
+        ],
+        "expected": [
+          {
+            "entry_id": "pdf-entry-1",
+            "title": "Local Research Paper",
+            "saved_at": "2026-12-28T12:00:00Z"
+          },
+          {
+            "entry_id": "tailnet-entry-2",
+            "title": "Private Host With Entry ID",
+            "source_name": "Internal",
+            "saved_at": "2026-12-28T13:00:00Z"
+          }
+        ]
+      },
+      {
+        "name": "transitive_bridge_dedup_across_id_only_and_url_only",
+        "existing": [
+          {
+            "entry_id": "entry-bridge-1",
+            "title": "Distributed Consensus",
+            "saved_at": "2026-12-28T10:00:00Z"
+          },
+          {
+            "title": "Distributed Consensus",
+            "url": "https://example.org/consensus",
+            "source_name": "Systems Weekly",
+            "saved_at": "2026-12-28T09:00:00Z"
+          }
+        ],
+        "incoming": [
+          {
+            "entry_id": "entry-bridge-1",
+            "title": "Distributed Consensus Notes",
+            "url": "HTTPS://EXAMPLE.ORG:443/consensus",
+            "saved_at": "2026-12-28T11:00:00Z"
+          }
+        ],
+        "expected": [
+          {
+            "entry_id": "entry-bridge-1",
+            "title": "Distributed Consensus Notes",
+            "url": "https://example.org/consensus",
+            "source_name": "Systems Weekly",
+            "saved_at": "2026-12-28T09:00:00Z"
+          }
+        ]
+      },
+      {
+        "name": "distinct_entry_ids_sharing_homepage_url_stay_separate_and_do_not_absorb_url_only",
+        "existing": [
+          {
+            "entry_id": "ep-1",
+            "title": "Episode 1",
+            "url": "https://podcast.example.com/",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T10:00:00Z"
+          },
+          {
+            "title": "Systems Cast",
+            "url": "http://www.podcast.example.com/?utm_source=rss",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T09:00:00Z"
+          }
+        ],
+        "incoming": [
+          {
+            "entry_id": "ep-2",
+            "title": "Episode 2",
+            "url": "https://podcast.example.com/",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T11:00:00Z"
+          }
+        ],
+        "expected": [
+          {
+            "title": "Systems Cast",
+            "url": "http://www.podcast.example.com/?utm_source=rss",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T09:00:00Z"
+          },
+          {
+            "entry_id": "ep-1",
+            "title": "Episode 1",
+            "url": "https://podcast.example.com/",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T10:00:00Z"
+          },
+          {
+            "entry_id": "ep-2",
+            "title": "Episode 2",
+            "url": "https://podcast.example.com/",
+            "source_name": "Systems Cast",
+            "saved_at": "2026-12-28T11:00:00Z"
+          }
+        ]
+      },
+      {
+        "name": "coalesces_url_variants_prefers_https_and_canonicalizes_rfc3339_saved_at",
+        "existing": [
+          {
+            "title": "Why\nSoftware\tTakes   So Long",
+            "url": "http://www.Example.com/post/?utm_source=hn#comments",
+            "source_name": "Hacker\r\nNews",
+            "saved_at": "2026-12-28T11:20:00.789-05:00"
+          }
+        ],
+        "incoming": [
+          {
+            "entry_id": "entry-post",
+            "title": "Why Software Takes So Long",
+            "url": "https://example.com/post",
+            "saved_at": "not-a-timestamp"
+          }
+        ],
+        "expected": [
+          {
+            "entry_id": "entry-post",
+            "title": "Why Software Takes So Long",
+            "url": "https://example.com/post",
+            "source_name": "Hacker News",
+            "saved_at": "2026-12-28T16:20:00Z"
+          }
+        ]
+      }
+    ],
+    "self_references": [
+      {
+        "name": "matches_by_trimmed_entry_id",
+        "source": {
+          "entry_id": "  entry-42  ",
+          "title": "Current Article",
+          "url": "https://example.com/a"
+        },
+        "target_entry_id": "entry-42",
+        "target_url": "https://example.com/other",
+        "expected": true
+      },
+      {
+        "name": "matches_by_canonical_url",
+        "source": {
+          "title": "Current Article",
+          "url": "HTTPS://EXAMPLE.COM:443/post"
+        },
+        "target_entry_id": "entry-other",
+        "target_url": "https://example.com/post",
+        "expected": true
+      },
+      {
+        "name": "matches_by_url_match_key_tracking_and_scheme",
+        "source": {
+          "entry_id": "entry-1",
+          "title": "Current Article",
+          "url": "http://www.Example.com/2026/post/?utm_source=hn&ref=rss#comments"
+        },
+        "target_entry_id": null,
+        "target_url": "https://example.com/2026/post",
+        "expected": true
+      },
+      {
+        "name": "matches_arxiv_pdf_and_abs_variants",
+        "source": {
+          "title": "Paper",
+          "url": "https://arxiv.org/pdf/2301.07041v2.pdf"
+        },
+        "target_entry_id": null,
+        "target_url": "http://arxiv.org/abs/2301.07041v1",
+        "expected": true
+      },
+      {
+        "name": "matches_youtube_short_and_watch_variants",
+        "source": {
+          "title": "Video",
+          "url": "https://youtu.be/dQw4w9WgXcQ?t=42"
+        },
+        "target_entry_id": null,
+        "target_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "expected": true
+      },
+      {
+        "name": "distinct_entry_and_url_not_self_reference",
+        "source": {
+          "entry_id": "entry-1",
+          "title": "Source Article",
+          "url": "https://example.com/source"
+        },
+        "target_entry_id": "entry-2",
+        "target_url": "https://example.com/target",
+        "expected": false
+      },
+      {
+        "name": "blank_entry_ids_do_not_falsely_match",
+        "source": {
+          "entry_id": "   ",
+          "title": "Source Article",
+          "url": "https://example.com/source"
+        },
+        "target_entry_id": "   ",
+        "target_url": "https://example.com/target",
+        "expected": false
+      },
+      {
+        "name": "matches_pure_fragment_difference_and_trailing_dot_domain",
+        "source": {
+          "title": "Guide",
+          "url": "https://example.com./guide#intro"
+        },
+        "target_entry_id": null,
+        "target_url": "https://example.com/guide#conclusion",
+        "expected": true
+      },
+      {
+        "name": "distinct_entry_ids_sharing_url_not_self_reference",
+        "source": {
+          "entry_id": "ep-1",
+          "title": "Episode 1: Compilers",
+          "url": "https://podcast.example.com/"
+        },
+        "target_entry_id": "ep-2",
+        "target_url": "https://podcast.example.com/",
+        "expected": false
+      }
+    ]
+  }
 }

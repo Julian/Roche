@@ -163,6 +163,9 @@ internal class MainInboxReaderDelegate(
             is MainAction.DismissRebroadcastCue ->
                 performDismissRebroadcastCue(host, action.entryId)
             is MainAction.ArchiveVisibleEntries -> performArchiveVisibleEntries(action)
+            is MainAction.QueueReaderLink -> performQueueReaderLink(host, action)
+            is MainAction.AttachReaderLinkProvenance ->
+                performAttachReaderLinkProvenance(host, action)
             else -> executeCoreEntryMutation(action)
         }
     }
@@ -199,7 +202,9 @@ internal class MainInboxReaderDelegate(
             is MainAction.UnlinkEntryPair,
             is MainAction.SplitEntryFromGroup,
             is MainAction.UnlinkRebroadcastEntry,
-            is MainAction.DismissRebroadcastCue -> Unit
+            is MainAction.DismissRebroadcastCue,
+            is MainAction.QueueReaderLink,
+            is MainAction.AttachReaderLinkProvenance -> Unit
         }
     }
 
@@ -514,10 +519,12 @@ internal class MainInboxReaderDelegate(
                 rewriteYoutubeFeedUrls = resolvedMode == AddSheetMode.SUBSCRIBE_FEED,
             )
         if (cleanUrl.isBlank()) return
-        searchFeature.closeSearch()
-        host.navController.closeSearch()
-        readerFeature.closeReader()
-        host.navController.closeReader()
+        if (resolvedMode != AddSheetMode.SUBSCRIBE_FEED) {
+            searchFeature.closeSearch()
+            host.navController.closeSearch()
+            readerFeature.closeReader()
+            host.navController.closeAllReaders()
+        }
         host.updateTransient {
             it.copy(
                 activeModal = it.activeModal.clearAddSheet(),
@@ -770,6 +777,9 @@ internal suspend fun executeUndoKind(
         is UndoActionKind.RestoreBottomNavTabs -> {
             host.settingsRepository.update { it.copy(bottomNavTabs = kind.previousTabs) }
             host.showStatusMessage("Restored navigation bar")
+        }
+        is UndoActionKind.UndoQueueInlineLink -> {
+            executeUndoQueueInlineLink(host, kind)
         }
     }
 }

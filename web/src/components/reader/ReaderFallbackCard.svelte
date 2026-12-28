@@ -15,6 +15,7 @@
     kicker?: string | null;
     message?: string | null;
     summaryHtml?: string | null;
+    summaryEl?: HTMLElement | null;
     actions?: Snippet;
     noPreviewFallback?: Snippet;
   }
@@ -30,6 +31,7 @@
     kicker = null,
     message = null,
     summaryHtml = null,
+    summaryEl = $bindable<HTMLElement | null>(null),
     actions,
     noPreviewFallback,
   }: Props = $props();
@@ -76,7 +78,7 @@
       <p class="fallback-msg">{message}</p>
     {/if}
     {#if summaryHtml}
-      <div class="fallback-summary reader-prose">
+      <div bind:this={summaryEl} class="fallback-summary reader-prose">
         {@html summaryHtml}
       </div>
     {/if}

@@ -457,7 +457,11 @@ internal constructor(
             if (existing?.contentType == ContentType.AUDIO && !existing.hasLinkedVideo) {
                 cancelReaderOpenJob()
                 readerOpenJob = viewModelScope.launch {
-                    openCanonicalAudioOrReaderForHost(this@MainViewModel, action.entryId)
+                    openCanonicalAudioOrReaderForHost(
+                        this@MainViewModel,
+                        action.entryId,
+                        action.push,
+                    )
                 }
                 return
             }
@@ -519,7 +523,7 @@ internal constructor(
         when (action) {
             is MainAction.OpenReader ->
                 launchReaderOpenSideEffects(action.entryId, action.exactEdition)
-            MainAction.CloseReader,
+            MainAction.CloseReader -> handleCloseReaderSideEffectsForHost(this)
             is MainAction.OpenBoardReader -> cancelReaderOpenJob()
             is MainAction.FilterByFeed ->
                 action.feedId?.let { feedId ->
@@ -547,7 +551,7 @@ internal constructor(
         readerOpenJob = null
     }
 
-    private fun cancelReaderOpenJob() {
+    internal fun cancelReaderOpenJob() {
         readerOpenJob?.cancel()
         readerOpenJob = null
     }
@@ -581,8 +585,15 @@ internal constructor(
 
     private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
         val missing = findMissingRestoredSelectionNarrow(restored, repository)
-        navController.pruneMissing(missing.readerId, missing.feedId, missing.boardReaderId)
-        readerFeature.pruneMissingReader(missing.readerId)
+        navController.pruneMissing(
+            feedId = missing.feedId,
+            boardReaderId = missing.boardReaderId,
+            missingReaderIds = missing.missingReaderIds,
+        )
+        if (missing.missingReaderIds.isNotEmpty()) {
+            readerFeature.clearRemovedEntries(missing.missingReaderIds)
+            syncReaderFeatureWithBackStackForHost(this)
+        }
         if (missing.boardId != null || missing.boardReaderId != null) {
             boardsFeature.pruneMissingBoardSelection(missing.boardId, missing.boardReaderId)
         }
@@ -761,7 +772,11 @@ internal constructor(
     }
 }
 
-internal suspend fun openCanonicalAudioOrReaderForHost(host: MainViewModel, entryId: String) {
+internal suspend fun openCanonicalAudioOrReaderForHost(
+    host: MainViewModel,
+    entryId: String,
+    push: Boolean = false,
+) {
     val targetId = host.repository.rebroadcast.resolveCanonicalLatestEditionId(entryId)
     if (targetId == entryId) {
         host.playbackController.playAudioEntry(entryId = targetId, openFullscreen = true)
@@ -772,7 +787,14 @@ internal suspend fun openCanonicalAudioOrReaderForHost(host: MainViewModel, entr
         host.playbackController.playAudioEntry(entryId = targetId, openFullscreen = true)
     } else {
         host.clearReaderOpenJobRef()
-        host.dispatch(MainAction.OpenReader(targetId, forceArticleView = true, exactEdition = true))
+        host.dispatch(
+            MainAction.OpenReader(
+                entryId = targetId,
+                forceArticleView = true,
+                exactEdition = true,
+                push = push,
+            )
+        )
     }
 }
 

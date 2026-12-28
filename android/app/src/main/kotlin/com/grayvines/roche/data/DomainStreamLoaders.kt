@@ -102,14 +102,7 @@ internal suspend fun loadReaderDomainDataFromDao(
             rebroadcastBundles = rebroadcastBundles,
         )
     }
-    val referencedFeedIds =
-        (byId.values.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
-    val feeds =
-        if (referencedFeedIds.isEmpty()) {
-            emptyList()
-        } else {
-            dao.getFeedsByIds(referencedFeedIds).map { it.toDomainFeedItem(unreadCount = 0) }
-        }
+    val feeds = loadReferencedFeedsInDao(dao, byId, selectedFeedId)
     val queueEntries = audioQueueIds.mapNotNull { id ->
         byId[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
     }
@@ -119,9 +112,43 @@ internal suspend fun loadReaderDomainDataFromDao(
         audioQueueEntryIds = audioQueueIds,
         queueEntries = queueEntries,
         selectedFeedTitle = selectedFeedId?.let { id -> feeds.firstOrNull { it.id == id }?.title },
+        previousReaderTitle = resolvePreviousReaderTitleInDao(dao, targetSpec, byId),
+        previousBoardTitle = targetSpec.previousBoardId?.let { dao.getBoardById(it)?.title },
         simulcastBundlesByEntryId = simulcastBundles,
         rebroadcastBundlesByEntryId = rebroadcastBundles,
+        foundInLinksByEntryId =
+            resolveReaderGroupFoundInLinksInDao(
+                dao = dao,
+                targetSpec = targetSpec,
+                resolvedReaderId = resolvedReaderId,
+                simulcastBundles = simulcastBundles,
+                rebroadcastBundles = rebroadcastBundles,
+                byId = byId,
+            ),
     )
+}
+
+private suspend fun loadReferencedFeedsInDao(
+    dao: RocheDao,
+    byId: Map<String, com.grayvines.roche.model.InboxEntry>,
+    selectedFeedId: String?,
+): List<com.grayvines.roche.model.FeedItem> {
+    val referencedFeedIds =
+        (byId.values.mapNotNull { it.feedId } + listOfNotNull(selectedFeedId)).distinct()
+    return if (referencedFeedIds.isEmpty()) {
+        emptyList()
+    } else {
+        dao.getFeedsByIds(referencedFeedIds).map { it.toDomainFeedItem(unreadCount = 0) }
+    }
+}
+
+private suspend fun resolvePreviousReaderTitleInDao(
+    dao: RocheDao,
+    targetSpec: ReaderTargetSpec,
+    byId: Map<String, com.grayvines.roche.model.InboxEntry>,
+): String? {
+    val prevId = targetSpec.previousReaderEntryId ?: return null
+    return byId[prevId]?.title ?: dao.getEntryTitlesByIds(listOf(prevId)).firstOrNull()?.title
 }
 
 @Suppress("LongParameterList")
@@ -321,12 +348,14 @@ internal suspend fun loadEntryContextModalDataFromDao(
     val feedsAndTags = loadLightweightFeedsAndTags(dao, includeTagUnreadCounts = false)
     val audioQueueIds = dao.getAudioQueueEntryIds()
     val isInWant = dao.getWantEntryIdsIn(listOf(entryId)).isNotEmpty()
+    val foundInLinks = entry?.let { resolveContextEntryFoundInLinksInDao(dao, it.id) }.orEmpty()
     EntryContextModalData(
         entry = entry,
         feeds = feedsAndTags.feeds,
         tags = feedsAndTags.tags,
         audioQueueEntryIds = audioQueueIds,
         isInWantQueue = isInWant,
+        foundInLinks = foundInLinks,
     )
 }
 

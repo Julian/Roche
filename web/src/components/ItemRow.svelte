@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FeedType, Item } from '../lib/api/types';
+  import type { FeedType, Item, ReaderFoundInLink } from '../lib/api/types';
   import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import { router } from '../lib/router.svelte';
   import {
@@ -14,6 +14,7 @@
     type StreamTriageAction,
   } from '../lib/utils/streamItem.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
+  import FoundInCue from './FoundInCue.svelte';
   import Icons from './Icons.svelte';
   import {
     rebroadcastBadgeLabel,
@@ -39,6 +40,7 @@
     titleHtml?: string;
     titlePlain?: string;
     faviconCandidates?: readonly string[];
+    foundInLinks?: readonly ReaderFoundInLink[];
     feedThumbnailUrl?: string | null;
     feedType?: FeedType | null;
     feedAffinity?: FeedAffinity | null;
@@ -58,6 +60,7 @@
     titleHtml,
     titlePlain,
     faviconCandidates = [],
+    foundInLinks = [],
     feedThumbnailUrl = null,
     feedType = null,
     feedAffinity = null,
@@ -317,6 +320,7 @@
       {#if item.published_at || item.created_at}
         <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
       {/if}
+      <FoundInCue links={foundInLinks} {returnTo} {compact} />
       {#if queueMode && (ctrl.opensExternally || ctrl.canCastYouTube)}
         <a
           class="byline-discussion-link"

@@ -3,6 +3,8 @@ package com.grayvines.roche.ui.reader
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.core.ResolvedFoundInLink
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
@@ -41,8 +43,13 @@ data class ReaderUiState(
     val selectedFeedId: String? = null,
     val selectedFeedTitle: String? = feeds.firstOrNull { it.id == selectedFeedId }?.title,
     val selectedTag: String? = null,
+    val isAboveReader: Boolean = false,
+    val previousReaderTitle: String? = null,
+    val isAboveBoardReader: Boolean = false,
+    val previousBoardTitle: String? = null,
     val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
     val rebroadcastBundlesByEntryId: Map<String, ReaderRebroadcastBundle> = emptyMap(),
+    val foundInLinksByEntryId: Map<String, List<ResolvedFoundInLink>> = emptyMap(),
     val settings: Settings = Settings(),
 )
 
@@ -80,6 +87,7 @@ internal fun ReaderDestination(
         catalogReleaseYear = targetEntry.releaseYear,
         simulcastBundle = simulcastBundle,
         rebroadcastBundle = rebroadcastBundle,
+        foundInLinks = state.foundInLinksByEntryId[targetEntry.id],
         playerStateFlow = playerStateFlow,
         isSmartTubeConnected = isSmartTubeConnected,
         onOpenVideo = onOpenVideo,
@@ -90,20 +98,47 @@ internal fun ReaderDestination(
     )
 }
 
+private const val READER_BACK_TITLE_MAX_CHARS = 24
+
 internal fun readerBackLabel(state: ReaderUiState): String =
     when {
+        state.isAboveReader -> formatPreviousReaderBackLabel(state.previousReaderTitle)
+        state.isAboveBoardReader -> formatPreviousBoardBackLabel(state.previousBoardTitle)
         state.isSearchOpen -> "← Search"
-        state.activeTab == AppTab.HOME -> "← Home"
-        state.activeTab == AppTab.BOARDS -> "← Boards"
-        state.activeTab == AppTab.QUEUE -> "← Queue"
-        state.activeTab == AppTab.STARRED -> "← Starred"
-        state.activeTab == AppTab.OFFLINE -> "← Offline"
-        state.activeTab == AppTab.LISTS -> "← Lists"
-        state.activeTab == AppTab.DIARY -> "← Diary"
-        state.selectedFeedId != null -> "← ${state.selectedFeedTitle ?: "Feed"}"
-        state.selectedTag != null -> "← #${state.selectedTag}"
-        else -> "← Inbox"
+        else -> tabOrScopeReaderBackLabel(state)
     }
+
+private fun tabOrScopeReaderBackLabel(state: ReaderUiState): String =
+    when (state.activeTab) {
+        AppTab.HOME -> "← Home"
+        AppTab.BOARDS -> "← Boards"
+        AppTab.QUEUE -> "← Queue"
+        AppTab.STARRED -> "← Starred"
+        AppTab.OFFLINE -> "← Offline"
+        AppTab.LISTS -> "← Lists"
+        AppTab.DIARY -> "← Diary"
+        else ->
+            when {
+                state.selectedFeedId != null -> "← ${state.selectedFeedTitle ?: "Feed"}"
+                state.selectedTag != null -> "← #${state.selectedTag}"
+                else -> "← Inbox"
+            }
+    }
+
+private fun formatPreviousReaderBackLabel(title: String?): String {
+    val clean = title?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        clean == null -> "← Previous"
+        clean.length > READER_BACK_TITLE_MAX_CHARS ->
+            "← ${clean.take(READER_BACK_TITLE_MAX_CHARS - 1).trimEnd()}…"
+        else -> "← $clean"
+    }
+}
+
+private fun formatPreviousBoardBackLabel(boardTitle: String?): String {
+    val clean = boardTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
+    return if (clean == null) "← Board" else "← $clean"
+}
 
 internal fun ReaderUiState.resolveActivePlayerEntry(activeAudioEntryId: String?): InboxEntry? {
     val activeId = activeAudioEntryId ?: return null

@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.shell
 
 import androidx.compose.runtime.Stable
+import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
@@ -237,6 +238,7 @@ data class ModalUiState(
     val browseCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
+    val contextSheetFoundInLinks: List<ResolvedFoundInLink>? = null,
     val linkEntryCandidates: List<LinkCandidate> = emptyList(),
     val isLinkEntrySearching: Boolean = false,
     val linkEntryErrorMessage: String? = null,

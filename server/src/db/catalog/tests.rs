@@ -2366,6 +2366,7 @@ async fn test_merge_entries_and_url_update_clear_stale_fetch_error() {
             duration: None,
             content_type: crate::db::ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();

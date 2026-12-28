@@ -284,6 +284,7 @@ async fn inbox_search_handles_cross_field_granularity_unicode_and_simulcast_shad
             duration: None,
             content_type: ContentType::Article,
             tags: &["Stratechery".to_owned(), "Apple".to_owned()],
+            found_in: None,
         })
         .await
         .unwrap();

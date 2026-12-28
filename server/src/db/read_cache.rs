@@ -946,6 +946,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &["systems".to_owned()],
+                found_in: None,
             })
             .await
             .unwrap();

@@ -1,6 +1,7 @@
 mod boards;
 mod diary;
 mod entries;
+mod found_in;
 mod home;
 pub mod links;
 mod lists;
@@ -60,6 +61,10 @@ pub(super) use self::{
     diary::{diary_page_get, queues_get, quick_log_post, want_complete_post},
     entries::{
         entry_detail_rich_get, entry_log_post, entry_queue_toggle_post, entry_refresh_metadata_post,
+    },
+    found_in::{
+        ReaderFoundInLink, resolve_found_in_links_batch, resolve_found_in_links_for_entry,
+        resolve_found_in_links_for_entry_excluding,
     },
     home::{home_get, inbox_page_get, refresh_all_sources, search_rich_get},
     lists::{list_add_resolved_entry, list_detail_get, lists_overview_get},
@@ -386,6 +391,20 @@ pub(in crate::api) fn collect_item_favicons_and_sanitize(
 pub(in crate::api) fn sanitize_item_detail_for_web(detail: &mut ItemDetail) {
     if let Some(ref mut meta) = detail.metadata {
         sanitize_entry_metadata_podcast_fields(meta);
+        if meta.get(roche_core::found_in::ENTRY_FOUND_IN_META_KEY).is_some() {
+            let mut cleaned = roche_core::found_in::extract_found_in_from_value(Some(meta));
+            for src in &mut cleaned {
+                src.title = strip_inline_math_delimiters(&src.title);
+                sanitize_opt_plain(&mut src.source_name);
+            }
+            if let Some(obj) = meta.as_object_mut() {
+                if cleaned.is_empty() {
+                    obj.remove(roche_core::found_in::ENTRY_FOUND_IN_META_KEY);
+                } else if let Ok(val) = serde_json::to_value(&cleaned) {
+                    obj.insert(roche_core::found_in::ENTRY_FOUND_IN_META_KEY.to_owned(), val);
+                }
+            }
+        }
     }
     detail.item.video_url = detail
         .item

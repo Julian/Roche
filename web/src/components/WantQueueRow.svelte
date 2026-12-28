@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { RankedEntryRow } from '../lib/api/types';
+  import type { RankedEntryRow, ReaderFoundInLink } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { entryKindLabel, extractDisplayHost } from '../lib/utils/format';
@@ -9,6 +9,7 @@
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
+  import FoundInCue from './FoundInCue.svelte';
   import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -23,6 +24,7 @@
     titlePlain?: string;
     feedTitle?: string;
     faviconCandidates?: readonly string[];
+    foundInLinks?: readonly ReaderFoundInLink[];
     artistLinks: Record<string, string>;
     isReader: boolean;
     isSubscribedFeed?: boolean;
@@ -45,6 +47,7 @@
     titlePlain,
     feedTitle,
     faviconCandidates = [],
+    foundInLinks = [],
     artistLinks,
     isReader,
     isSubscribedFeed = false,
@@ -149,6 +152,7 @@
         {#if meta.queuedTime && (sort === 'priority' || (sort === 'published_desc' && meta.publishedLabel))}
           <span>{meta.queuedTime}</span>
         {/if}
+        <FoundInCue links={foundInLinks} {returnTo} />
         {#if finishedTarget}
           <span class="badge badge-finished">
             {meta.isVideo ? '✓ Watched' : '✓ Finished'}

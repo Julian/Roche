@@ -11,6 +11,9 @@ use crate::{
     feeds::{
         is_placeholder_feed_title, is_sync_placeholder_feed_title, is_url_placeholder_feed_title,
     },
+    found_in::{
+        ENTRY_FOUND_IN_META_KEY, merge_found_in_json_arrays, sanitize_entry_metadata_found_in,
+    },
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
         compare_hlc, max_hlc,
@@ -1078,7 +1081,7 @@ pub fn canonicalize_comparison_ordering<S: std::hash::BuildHasher>(
 }
 
 /// Metadata keys produced purely by feed/inbox ingestion or media playback (not catalog curation).
-const INBOX_ONLY_METADATA_KEYS: [&str; 10] = [
+const INBOX_ONLY_METADATA_KEYS: [&str; 11] = [
     "chapters",
     "podcastindex_chapter_url",
     "podcastindex_transcript_url",
@@ -1089,6 +1092,7 @@ const INBOX_ONLY_METADATA_KEYS: [&str; 10] = [
     "played_duration_ms",
     "discussions",
     crate::fetch_error::ENTRY_FETCH_ERROR_META_KEY,
+    ENTRY_FOUND_IN_META_KEY,
 ];
 
 /// Returns `true` when `scheme` is a sync-reserved structural identifier scheme (`"slug"`,
@@ -1267,6 +1271,8 @@ pub fn stamp_entry_edited_hlc(metadata_json: &str, hlc: &str) -> String {
 ///
 /// The `"discussions"` array performs a grow-only deduplicated set-union by canonicalized `url`
 /// regardless of `inc_newer`, preserving existing order and enriching blank fields from incoming.
+/// The `"found_in"` array performs a grow-only commutative, bounded set-union across `entry_id`
+/// and canonicalized `url` regardless of `inc_newer`.
 /// The `"edited_hlc"` marker always takes the lexicographical maximum regardless of `inc_newer`.
 #[must_use]
 pub fn merge_entry_metadata_json(
@@ -1281,6 +1287,7 @@ pub fn merge_entry_metadata_json(
             .ok()
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
+        let mut saw_found_in = false;
         for (k, v) in inc_map {
             if k == ENTRY_EDITED_HLC_META_KEY {
                 let inc_val = v.as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -1309,6 +1316,21 @@ pub fn merge_entry_metadata_json(
                 }
                 continue;
             }
+            if k == ENTRY_FOUND_IN_META_KEY {
+                saw_found_in = true;
+                let ex_arr = cur_obj
+                    .get(k)
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let inc_arr = v.as_array().map_or(&[][..], Vec::as_slice);
+                let union = merge_found_in_json_arrays(ex_arr, inc_arr);
+                if union.is_empty() {
+                    cur_obj.remove(k);
+                } else {
+                    cur_obj.insert(k.clone(), serde_json::Value::Array(union));
+                }
+                continue;
+            }
             if k == crate::fetch_error::ENTRY_FETCH_ERROR_META_KEY {
                 if inc_newer {
                     if v.is_null() {
@@ -1326,6 +1348,9 @@ pub fn merge_entry_metadata_json(
         let mut merged = serde_json::Value::Object(cur_obj);
         crate::feeds::sanitize_entry_metadata_podcast_fields(&mut merged);
         crate::fetch_error::sanitize_entry_metadata_fetch_error(&mut merged);
+        if !saw_found_in {
+            sanitize_entry_metadata_found_in(&mut merged);
+        }
         merged.to_string()
     } else {
         existing_json.to_owned()
@@ -1495,6 +1520,216 @@ mod tests {
         assert_eq!(discs[0]["url"], "https://news.ycombinator.com/item?id=101");
         assert_eq!(discs[0]["label"], "Hacker News");
         assert_eq!(discs[1]["url"], "https://news.ycombinator.com/item?id=202");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_found_in_crdt_union_idempotency_and_preservation() {
+        let existing = serde_json::json!({
+            "discussions": [
+                {
+                    "source": "hacker_news",
+                    "url": "https://news.ycombinator.com/item?id=101"
+                }
+            ],
+            "chapters": [
+                { "start_ms": 0, "title": "Intro" }
+            ],
+            "fetch_error": {
+                "kind": "bot_challenge",
+                "message": "Blocked by Cloudflare.",
+                "status": 403
+            },
+            "edited_hlc": "001780316000000-0000-peer-b",
+            "found_in": [
+                {
+                    "title": "Why Software Takes So Long",
+                    "url": "https://example.com/software",
+                    "source_name": "Hacker News",
+                    "saved_at": "2026-12-28T16:25:00Z"
+                },
+                {
+                    "entry_id": "local-pdf-1",
+                    "title": "Offline PDF",
+                    "url": "localpdf://doc-99",
+                    "saved_at": "2026-12-28T16:30:00Z"
+                }
+            ]
+        })
+        .to_string();
+
+        let incoming = serde_json::json!({
+            "edited_hlc": "001780315000000-0000-peer-a",
+            "found_in": [
+                {
+                    "entry_id": "entry-software",
+                    "title": "Why Software Takes So Long",
+                    "url": "HTTPS://EXAMPLE.COM:443/software",
+                    "saved_at": "2026-12-28T16:20:00Z"
+                },
+                {
+                    "entry_id": "entry-other",
+                    "title": "Another Source",
+                    "url": "https://blog.example.org/post",
+                    "source_name": "Blog",
+                    "saved_at": "2026-12-28T16:10:00Z"
+                },
+                {
+                    "title": "Unsafe Only",
+                    "url": "http://127.0.0.1/private"
+                }
+            ]
+        });
+
+        // Grow-only union runs regardless of `inc_newer` (false or true), preserves unrelated keys,
+        // coalesces url-only + entry_id, keeps earliest saved_at, and strips unsafe URLs.
+        let merged_older = merge_entry_metadata_json(&existing, Some(&incoming), false);
+        let merged_val: serde_json::Value = serde_json::from_str(&merged_older).unwrap();
+        assert_eq!(merged_val["discussions"].as_array().unwrap().len(), 1);
+        assert_eq!(merged_val["chapters"].as_array().unwrap().len(), 1);
+        assert_eq!(merged_val["fetch_error"]["kind"], "bot_challenge");
+        assert_eq!(merged_val["edited_hlc"], "001780316000000-0000-peer-b");
+
+        let found_in = merged_val["found_in"].as_array().unwrap();
+        assert_eq!(found_in.len(), 3);
+        assert_eq!(found_in[0]["entry_id"], "entry-other");
+        assert_eq!(found_in[0]["saved_at"], "2026-12-28T16:10:00Z");
+        assert_eq!(found_in[1]["entry_id"], "entry-software");
+        assert_eq!(found_in[1]["source_name"], "Hacker News");
+        assert_eq!(found_in[1]["saved_at"], "2026-12-28T16:20:00Z");
+        assert_eq!(found_in[2]["entry_id"], "local-pdf-1");
+        assert!(found_in[2].get("url").is_none(), "localpdf:// must be stripped");
+
+        // Idempotency
+        let re_merged = merge_entry_metadata_json(&merged_older, Some(&incoming), false);
+        assert_eq!(re_merged, merged_older);
+
+        // Malformed/null incoming found_in must NOT wipe existing provenance even with inc_newer = true.
+        let incoming_null = serde_json::json!({ "found_in": null });
+        let after_null = merge_entry_metadata_json(&merged_older, Some(&incoming_null), true);
+        let after_null_val: serde_json::Value = serde_json::from_str(&after_null).unwrap();
+        assert_eq!(after_null_val["found_in"], merged_val["found_in"]);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_found_in_crdt_metadata_edge_cases() {
+        let base = serde_json::json!({
+            "want_notes": "keep",
+            "found_in": [
+                {
+                    "entry_id": "src-1",
+                    "title": "Valid Source",
+                    "url": "https://example.com/src-1",
+                    "saved_at": "2026-12-28T16:20:00Z"
+                }
+            ]
+        })
+        .to_string();
+        let base_found_in =
+            serde_json::from_str::<serde_json::Value>(&base).unwrap()["found_in"].clone();
+
+        // Empty array and non-array bogus values never wipe existing found_in even when inc_newer = true.
+        for incoming in
+            [serde_json::json!({ "found_in": [] }), serde_json::json!({ "found_in": "bogus" })]
+        {
+            let merged = merge_entry_metadata_json(&base, Some(&incoming), true);
+            let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+            assert_eq!(parsed["found_in"], base_found_in);
+            assert_eq!(parsed["want_notes"], "keep");
+        }
+
+        // Omitted found_in with inc_newer = true preserves and sanitizes existing found_in.
+        let dirty_existing = serde_json::json!({
+            "want_notes": "old",
+            "found_in": [
+                {
+                    "entry_id": "pdf-1",
+                    "title": "  Local\nPDF  ",
+                    "url": "localpdf://doc-1",
+                    "saved_at": "2026-12-28T16:20:00+00:00"
+                },
+                { "title": "Bad", "url": "http://127.0.0.1/x" }
+            ]
+        })
+        .to_string();
+        let incoming_other = serde_json::json!({ "want_notes": "new" });
+        let after_omit = merge_entry_metadata_json(&dirty_existing, Some(&incoming_other), true);
+        let after_omit_val: serde_json::Value = serde_json::from_str(&after_omit).unwrap();
+        assert_eq!(after_omit_val["want_notes"], "new");
+        let sanitized = after_omit_val["found_in"].as_array().unwrap();
+        assert_eq!(sanitized.len(), 1);
+        assert_eq!(sanitized[0]["entry_id"], "pdf-1");
+        assert_eq!(sanitized[0]["title"], "Local PDF");
+        assert!(sanitized[0].get("url").is_none());
+        assert_eq!(sanitized[0]["saved_at"], "2026-12-28T16:20:00Z");
+
+        // None or empty {} incoming leaves existing_json untouched.
+        assert_eq!(merge_entry_metadata_json(&base, None, true), base);
+        let empty_obj = serde_json::json!({});
+        assert_eq!(merge_entry_metadata_json(&base, Some(&empty_obj), true), base);
+
+        // Malformed existing_json recovers cleanly when incoming supplies valid found_in.
+        let incoming_valid = serde_json::json!({
+            "found_in": [
+                {
+                    "entry_id": "src-2",
+                    "title": "Recovered",
+                    "url": "https://example.com/recovered",
+                    "saved_at": "2026-12-28T17:00:00Z"
+                }
+            ]
+        });
+        let recovered = merge_entry_metadata_json("{bad json", Some(&incoming_valid), false);
+        let recovered_val: serde_json::Value = serde_json::from_str(&recovered).unwrap();
+        assert_eq!(recovered_val["found_in"].as_array().unwrap().len(), 1);
+        assert_eq!(recovered_val["found_in"][0]["entry_id"], "src-2");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_found_in_crdt_cap_and_pure_inbox_record() {
+        assert!(is_pure_inbox_record(EntryKind::Article, None, &["found_in"], &["url"]));
+        assert!(is_pure_inbox_record(
+            EntryKind::Article,
+            None,
+            &["chapters", "discussions", "fetch_error", "found_in"],
+            &["url", "arxiv"],
+        ));
+        assert!(!is_pure_inbox_record(
+            EntryKind::Article,
+            None,
+            &["found_in", "want_notes"],
+            &["url"],
+        ));
+        assert!(!is_pure_inbox_record(
+            EntryKind::Article,
+            None,
+            &["found_in", "edited_hlc"],
+            &["url"],
+        ));
+
+        // Capped at MAX_FOUND_IN_SOURCES (20) deterministically regardless of merge order.
+        let mk_sources = |range: std::ops::Range<usize>| -> serde_json::Value {
+            serde_json::json!({
+                "found_in": range.map(|i| serde_json::json!({
+                    "entry_id": format!("src-{i:02}"),
+                    "title": format!("Title {i:02}"),
+                    "url": format!("https://example.com/{i:02}"),
+                    "saved_at": format!("2026-12-01T00:{i:02}:00Z")
+                })).collect::<Vec<_>>()
+            })
+        };
+        let peer_a = mk_sources(0..15);
+        let peer_b = mk_sources(10..26);
+        let ab = merge_entry_metadata_json(&peer_a.to_string(), Some(&peer_b), false);
+        let ba = merge_entry_metadata_json(&peer_b.to_string(), Some(&peer_a), true);
+        assert_eq!(ab, ba);
+        let ab_val: serde_json::Value = serde_json::from_str(&ab).unwrap();
+        let arr = ab_val["found_in"].as_array().unwrap();
+        assert_eq!(arr.len(), crate::found_in::MAX_FOUND_IN_SOURCES);
+        assert_eq!(arr[0]["entry_id"], "src-00");
+        assert_eq!(arr[19]["entry_id"], "src-19");
     }
 
     #[test]

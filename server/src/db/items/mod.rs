@@ -1,6 +1,7 @@
-use roche_core::UtcDateTime;
 use roche_core::{
+    UtcDateTime,
     boards::{DiscussionLink, extract_discussions_with_hn_ids},
+    found_in::FoundInSource,
     identity::STARRED_COLLECTION_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use url::Url;
 
 mod batch;
+mod found_in;
 mod fts;
 mod mutations;
 #[cfg(test)]
@@ -38,9 +40,13 @@ use super::{
 };
 
 pub use batch::ArchiveBatchOutcome;
+pub use found_in::{FoundInTargetResolution, ItemUrlLookupMatch, ResolvedFoundInTarget};
 pub use fts::MAX_SEARCH_QUERY_CHARS;
 pub use fts::SearchTerm;
-pub use mutations::{set_collection_flag_membership_in_tx, set_favorite_membership_in_tx};
+pub use mutations::{
+    SaveManualItemOutcome, UndoInlineQueueOutcome, set_collection_flag_membership_in_tx,
+    set_favorite_membership_in_tx,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ItemContentProjection {
@@ -360,6 +366,7 @@ pub struct ManualItemInput<'a> {
     pub duration: Option<i64>,
     pub content_type: ContentType,
     pub tags: &'a [String],
+    pub found_in: Option<&'a FoundInSource>,
 }
 
 #[derive(Debug, Clone, Serialize)]

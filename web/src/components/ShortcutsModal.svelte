@@ -42,6 +42,7 @@
         <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Smaller / larger text</dd></div>
         <div><dt><kbd>s</kbd> / <kbd>q</kbd> / <kbd>e</kbd></dt><dd>Star / Queue / Dismiss</dd></div>
         <div><dt><kbd>d</kbd></dt><dd>Open discussion</dd></div>
+        <div><dt><kbd>Alt</kbd>+Click</dt><dd>Queue inline link</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Back to stream</dd></div>
       </dl>
     </section>

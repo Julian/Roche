@@ -17,6 +17,8 @@ import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
 import com.grayvines.roche.ui.shell.applySingleEntryOverlays
 import com.grayvines.roche.ui.shell.isSearchOpen
+import com.grayvines.roche.ui.shell.previousBoardReaderId
+import com.grayvines.roche.ui.shell.previousReaderEntryId
 import com.grayvines.roche.ui.shell.selectedFeedId
 import com.grayvines.roche.ui.shell.selectedReaderEntryId
 import com.grayvines.roche.ui.shell.selectedReaderExactEdition
@@ -34,7 +36,17 @@ private data class ReaderNavContext(
     val selectedFeedId: String?,
     val selectedTag: String?,
     val selectedReaderEntryId: String?,
+    val previousReaderEntryId: String?,
+    val previousBoardReaderId: String?,
     val isSearchOpen: Boolean,
+)
+
+private data class ReaderTargetNavKey(
+    val readerEntryId: String?,
+    val requestedEntryId: String?,
+    val exactEdition: Boolean,
+    val previousReaderEntryId: String?,
+    val previousBoardId: String?,
 )
 
 /**
@@ -51,20 +63,24 @@ internal class ReaderDestinationController(
         combine(
                 env.navBackStack
                     .map {
-                        Triple(
-                            it.selectedReaderEntryId,
-                            it.selectedReaderRequestedEntryId,
-                            it.selectedReaderExactEdition,
+                        ReaderTargetNavKey(
+                            readerEntryId = it.selectedReaderEntryId,
+                            requestedEntryId = it.selectedReaderRequestedEntryId,
+                            exactEdition = it.selectedReaderExactEdition,
+                            previousReaderEntryId = it.previousReaderEntryId,
+                            previousBoardId = it.previousBoardReaderId,
                         )
                     }
                     .distinctUntilChanged(),
                 playerStateFlow.map { it.currentEntryId }.distinctUntilChanged(),
-            ) { (readerId, requestedId, exactEdition), playerId ->
+            ) { navKey, playerId ->
                 ReaderTargetSpec(
-                    readerEntryId = readerId,
-                    readerRequestedEntryId = requestedId,
-                    exactEdition = exactEdition,
+                    readerEntryId = navKey.readerEntryId,
+                    readerRequestedEntryId = navKey.requestedEntryId,
+                    exactEdition = navKey.exactEdition,
                     playerEntryId = playerId,
+                    previousReaderEntryId = navKey.previousReaderEntryId,
+                    previousBoardId = navKey.previousBoardId,
                 )
             }
             .distinctUntilChanged()
@@ -121,33 +137,22 @@ internal class ReaderDestinationController(
             )
 
     private fun buildFallbackReaderData(): ReaderDomainData {
+        val navStack = env.navBackStack.value
         val targetIds =
             setOfNotNull(
-                env.navBackStack.value.selectedReaderEntryId,
-                env.navBackStack.value.selectedReaderRequestedEntryId,
+                navStack.selectedReaderEntryId,
+                navStack.selectedReaderRequestedEntryId,
                 playerStateFlow.value.currentEntryId,
             )
         val cachedPlayback = env.domainStreams.latestPlaybackAudio
         val cachedQueue = env.domainStreams.latestQueue
         val audioQueueIds =
             cachedPlayback?.audioQueueEntryIds ?: cachedQueue?.audioQueueEntryIds.orEmpty()
-        val cachedById = HashMap<String, InboxEntry>()
-        cachedPlayback?.entries?.forEach { cachedById[it.id] = it }
-        cachedQueue?.entryById?.forEach { (id, entry) -> cachedById.putIfAbsent(id, entry) }
-        for (id in targetIds) {
-            if (id !in cachedById) {
-                env.domainStreams.recentEntries.get(id)?.let { cachedById[id] = it }
-            }
-        }
-        for (id in audioQueueIds) {
-            if (id !in cachedById) {
-                env.domainStreams.recentEntries.get(id)?.let { cachedById[id] = it }
-            }
-        }
+        val cachedById =
+            collectFallbackCachedEntries(cachedPlayback, cachedQueue, targetIds, audioQueueIds)
         val queueEntries = audioQueueIds.mapNotNull { id ->
             cachedById[id]?.takeIf { !it.isArchived && !it.isFinished && it.isPlayableAudio }
         }
-        val selectedFeedId = env.navBackStack.value.selectedFeedId
         val cachedFeeds =
             (env.domainStreams.latestFeeds?.feeds.orEmpty() + cachedPlayback?.feeds.orEmpty())
                 .distinctBy { it.id }
@@ -157,10 +162,41 @@ internal class ReaderDestinationController(
             audioQueueEntryIds = audioQueueIds,
             queueEntries = queueEntries,
             selectedFeedTitle =
-                selectedFeedId?.let { id ->
+                navStack.selectedFeedId?.let { id ->
                     cachedFeeds.firstOrNull { it.id == id }?.title
                 },
+            previousReaderTitle =
+                lookupCachedEntryTitle(navStack.previousReaderEntryId, cachedById),
+            previousBoardTitle = lookupCachedBoardTitle(navStack.previousBoardReaderId),
         )
+    }
+
+    private fun collectFallbackCachedEntries(
+        cachedPlayback: com.grayvines.roche.data.PlaybackAudioData?,
+        cachedQueue: com.grayvines.roche.data.QueueDomainData?,
+        targetIds: Set<String>,
+        audioQueueIds: List<String>,
+    ): Map<String, InboxEntry> {
+        val cachedById = HashMap<String, InboxEntry>()
+        cachedPlayback?.entries?.forEach { cachedById[it.id] = it }
+        cachedQueue?.entryById?.forEach { (id, entry) -> cachedById.putIfAbsent(id, entry) }
+        for (id in targetIds + audioQueueIds) {
+            if (id !in cachedById) {
+                env.domainStreams.recentEntries.get(id)?.let { cachedById[id] = it }
+            }
+        }
+        return cachedById
+    }
+
+    private fun lookupCachedEntryTitle(
+        entryId: String?,
+        entryById: Map<String, InboxEntry>,
+    ): String? = entryId?.let { id ->
+        entryById[id]?.title ?: env.domainStreams.recentEntries.get(id)?.title
+    }
+
+    private fun lookupCachedBoardTitle(boardId: String?): String? = boardId?.let { id ->
+        env.domainStreams.latestBoards?.boards?.firstOrNull { it.id == id }?.title
     }
 
     private fun assembleState(
@@ -186,10 +222,9 @@ internal class ReaderDestinationController(
         val effectiveQueue =
             applyOptimisticEntryOverlays(data.queueEntries, optimisticFavorites, optimisticArchives)
                 .filter { !it.isArchived && !it.isFinished && it.isPlayableAudio }
-        val selectedId = nav.selectedReaderEntryId
         val activeEntry =
             resolveActiveEntryForAssemble(
-                selectedId,
+                nav.selectedReaderEntryId,
                 data,
                 effectiveById,
                 reader,
@@ -208,6 +243,32 @@ internal class ReaderDestinationController(
                 optimisticFavorites,
                 optimisticArchives,
             )
+        return buildReaderUiState(
+            data = data,
+            entryMapWithActive = entryMapWithActive,
+            activeEntry = activeEntry,
+            effectiveQueue = effectiveQueue,
+            effectiveBundles = effectiveBundles,
+            settings = settings,
+            reader = reader,
+            nav = nav,
+            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildReaderUiState(
+        data: ReaderDomainData,
+        entryMapWithActive: Map<String, InboxEntry>,
+        activeEntry: InboxEntry?,
+        effectiveQueue: List<InboxEntry>,
+        effectiveBundles: Map<String, ReaderSimulcastBundle>,
+        settings: Settings,
+        reader: ReaderFeatureState,
+        nav: ReaderNavContext,
+        inFlightOfflineEntryIds: Set<String>,
+    ): ReaderUiState {
+        val selectedId = nav.selectedReaderEntryId
         return ReaderUiState(
             selectedReaderEntryId = selectedId,
             activeReaderEntry = activeEntry,
@@ -228,8 +289,16 @@ internal class ReaderDestinationController(
                 data.selectedFeedTitle
                     ?: data.feeds.firstOrNull { it.id == nav.selectedFeedId }?.title,
             selectedTag = nav.selectedTag,
+            isAboveReader = nav.previousReaderEntryId != null,
+            previousReaderTitle =
+                data.previousReaderTitle
+                    ?: lookupCachedEntryTitle(nav.previousReaderEntryId, entryMapWithActive),
+            isAboveBoardReader = nav.previousBoardReaderId != null,
+            previousBoardTitle =
+                data.previousBoardTitle ?: lookupCachedBoardTitle(nav.previousBoardReaderId),
             simulcastBundlesByEntryId = effectiveBundles,
             rebroadcastBundlesByEntryId = data.rebroadcastBundlesByEntryId,
+            foundInLinksByEntryId = data.foundInLinksByEntryId,
             settings = settings,
         )
     }
@@ -322,6 +391,8 @@ internal class ReaderDestinationController(
             selectedFeedId = selectedFeedId,
             selectedTag = selectedTag,
             selectedReaderEntryId = selectedReaderEntryId,
+            previousReaderEntryId = previousReaderEntryId,
+            previousBoardReaderId = previousBoardReaderId,
             isSearchOpen = isSearchOpen,
         )
 }

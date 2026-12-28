@@ -61,6 +61,7 @@ import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.resolveImageModel
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
+import com.grayvines.roche.reader.resolveSafeAnchorHref
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.components.LocalRocheImageEngine
 import com.grayvines.roche.ui.components.drawArticleImagePlaceholder
@@ -95,10 +96,12 @@ internal fun RenderImageBlock(
     linkStyles: TextLinkStyles,
     baseUrl: String? = null,
     onOpenUrl: ((String) -> Unit)? = null,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)? = null,
 ) {
     val imageEngine = LocalRocheImageEngine.current
     val offlineEntryId = LocalOfflineEntryId.current
+    val effectiveOnLinkTap = onLinkTap ?: LocalOnReaderLinkTap.current
     var retryAttempt by remember(block.url, offlineEntryId) { mutableIntStateOf(0) }
     when (val state = rememberInlineImageState(block.url, offlineEntryId, retryAttempt)) {
         is InlineImageLoadState.Success ->
@@ -108,6 +111,7 @@ internal fun RenderImageBlock(
                 linkStyles = linkStyles,
                 baseUrl = baseUrl,
                 onOpenUrl = onOpenUrl,
+                onLinkTap = effectiveOnLinkTap,
                 onZoomImage = onZoomImage,
             )
         InlineImageLoadState.Loading ->
@@ -139,12 +143,13 @@ private fun RenderLoadedInlineImage(
     linkStyles: TextLinkStyles,
     baseUrl: String?,
     onOpenUrl: ((String) -> Unit)?,
+    onLinkTap: ((TappedReaderLink) -> Unit)?,
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
     val onOpenVideo = LocalOnOpenVideo.current
     val shape = RocheShapes.Card
-    val videoLinkUrl = block.linkUrl?.takeIf { block.isVideoEmbed }
+    val videoLinkUrl = resolveInlineVideoLinkUrl(block, baseUrl)
     val aspectRatio =
         (state.widthPx.toFloat() / state.heightPx.toFloat().coerceAtLeast(1f)).coerceIn(
             MIN_INLINE_ASPECT_RATIO,
@@ -173,6 +178,7 @@ private fun RenderLoadedInlineImage(
                         videoLinkUrl = videoLinkUrl,
                         onOpenVideo = onOpenVideo,
                         onOpenUrl = onOpenUrl,
+                        onLinkTap = onLinkTap,
                         onZoomImage = onZoomImage,
                     ),
         ) {
@@ -205,15 +211,23 @@ private fun Modifier.articleImageInteraction(
     videoLinkUrl: String?,
     onOpenVideo: ((SmartTubeVideoRequest) -> Unit)?,
     onOpenUrl: ((String) -> Unit)?,
+    onLinkTap: ((TappedReaderLink) -> Unit)?,
     onZoomImage: ((ImageBitmap, ArticleBlock.ImageBlock) -> Unit)?,
 ): Modifier =
     when {
         videoLinkUrl != null -> {
             val desc =
-                block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap to watch video" }
-                    ?: "Embedded video. Tap to watch"
+                block.alt?.takeIf { it.isNotBlank() }?.let { "$it. Tap for video options" }
+                    ?: "Embedded video. Tap for video options"
             clickable {
-                if (isYoutubeUrl(videoLinkUrl) && onOpenVideo != null) {
+                if (onLinkTap != null) {
+                    onLinkTap(
+                        TappedReaderLink(
+                            url = videoLinkUrl,
+                            anchorText = block.alt?.takeIf { it.isNotBlank() },
+                        )
+                    )
+                } else if (isYoutubeUrl(videoLinkUrl) && onOpenVideo != null) {
                     onOpenVideo(
                         SmartTubeVideoRequest(
                             url = videoLinkUrl,
@@ -482,6 +496,9 @@ private fun mapInlinePainterState(
             InlineImageLoadState.Loading
         }
     }
+
+private fun resolveInlineVideoLinkUrl(block: ArticleBlock.ImageBlock, baseUrl: String?): String? =
+    block.linkUrl?.takeIf { block.isVideoEmbed }?.let { raw -> resolveSafeAnchorHref(raw, baseUrl) }
 
 private const val MIN_TRACKING_PIXEL_DIMENSION_PX = 16
 private const val MIN_INLINE_ASPECT_RATIO = 0.25f

@@ -174,6 +174,7 @@ internal fun LazyListScope.readerHtmlBlockItems(
     onOpenUrl: (String) -> Unit,
     onZoomImage: (ImageBitmap, ArticleBlock.ImageBlock) -> Unit,
     itemModifier: Modifier = Modifier,
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
 ) {
     itemsIndexed(items = blocks, key = { idx, _ -> "${keyPrefix}_$idx" }) { _, block ->
         Box(modifier = itemModifier) {
@@ -183,6 +184,7 @@ internal fun LazyListScope.readerHtmlBlockItems(
                     linkStyles = linkStyles,
                     baseUrl = baseUrl,
                     onOpenUrl = onOpenUrl,
+                    onLinkTap = onLinkTap,
                     onZoomImage = onZoomImage,
                 )
             }

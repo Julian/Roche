@@ -9,6 +9,8 @@ import type {
   AntennaPodImportReport,
   ArchiveBatchRequest,
   ArchiveBatchResponse,
+  AttachFoundInRequest,
+  AttachFoundInResponse,
   AudioQueueResponse,
   BackgroundQuery,
   Board,
@@ -56,6 +58,7 @@ import type {
   FetchFullContentRequest,
   FinishItemRequest,
   FinishItemResponse,
+  FoundInSource,
   GeneratorAdvanceRequest,
   GeneratorAdvanceResponse,
   GeneratorUpdateRequest,
@@ -63,6 +66,7 @@ import type {
   InboxPagePayload,
   ItemDetail,
   ItemFilter,
+  ItemLookupResponse,
   ItemReaderPayload,
   ItemReaderQuery,
   LinkCandidatesResponse,
@@ -106,6 +110,8 @@ import type {
   TvPlayResponse,
   TvQueueResponse,
   TvStatusResponse,
+  UndoInlineQueueRequest,
+  UndoInlineQueueResponse,
   UnfinishItemRequest,
   UpdateBoardRequest,
   UpdateDiaryLogRequest,
@@ -208,8 +214,25 @@ export const endpoints = {
     inbox(params: InboxQueryParams, signal?: AbortSignal): Promise<InboxPagePayload> {
       return getJson<InboxPagePayload>(`/api/v1/items/inbox${queryString(params)}`, signal);
     },
-    save(body: SaveItemRequest): Promise<SaveItemResponse> {
-      return api.post<SaveItemResponse>('/api/v1/items/save', body);
+    lookup(url: string, signal?: AbortSignal): Promise<ItemLookupResponse> {
+      const qs = buildQuery({ url });
+      return getJson<ItemLookupResponse>(`/api/v1/items/lookup${qs}`, signal);
+    },
+    save(body: SaveItemRequest, foundIn?: FoundInSource | null): Promise<SaveItemResponse> {
+      const payload: SaveItemRequest =
+        foundIn !== undefined && body.found_in === undefined
+          ? { ...body, found_in: foundIn }
+          : body;
+      return api.post<SaveItemResponse>('/api/v1/items/save', payload);
+    },
+    attachFoundIn(id: string, body: AttachFoundInRequest): Promise<AttachFoundInResponse> {
+      return api.post<AttachFoundInResponse>(`/api/v1/items/${enc(id)}/found-in`, body);
+    },
+    undoQueue(
+      id: string,
+      body: UndoInlineQueueRequest,
+    ): Promise<UndoInlineQueueResponse> {
+      return api.post<UndoInlineQueueResponse>(`/api/v1/items/${enc(id)}/undo-queue`, body);
     },
     update(id: string, body: UpdateItemRequest, opts?: MutateOpts): Promise<ItemDetail> {
       return patchJson<ItemDetail>(`/api/v1/items/${enc(id)}`, body, opts);

@@ -37,6 +37,9 @@ data class SaveUrlResult(
     val title: String,
     val kind: SavedResourceKind,
     val queueTitle: String? = null,
+    val entryId: String? = null,
+    val wasNewlyInserted: Boolean = false,
+    val queueCollectionId: String? = null,
 ) {
     val isFeed: Boolean
         get() = kind == SavedResourceKind.FEED

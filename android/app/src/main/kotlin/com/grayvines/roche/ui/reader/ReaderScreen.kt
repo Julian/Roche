@@ -50,13 +50,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.containsReaderHtmlMarkup
 import com.grayvines.roche.core.extractEntryFetchError
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isAbstractOnlyPaperHtml
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
 import com.grayvines.roche.data.settings.Settings
@@ -194,6 +197,7 @@ private data class ReaderArticleCallbacks(
     val onUnlinkRebroadcast: (String) -> Unit = {},
     val onDismissRebroadcastCue: (String) -> Unit = {},
     val onLinkRebroadcast: (String) -> Unit = {},
+    val onOpenFoundInSource: (ResolvedFoundInLink) -> Unit = {},
 )
 
 private data class ReaderContentBundle(
@@ -295,7 +299,44 @@ private class ReaderOverlayState(
     var showLinkedSourcesSheet by mutableStateOf(initialShowLinkedSources)
     var showRebroadcastEditionsSheet by mutableStateOf(false)
     var activeLightboxTarget by mutableStateOf<ReaderLightboxTarget?>(null)
+    var activeTappedLink by mutableStateOf<TappedReaderLink?>(null)
 }
+
+@Composable
+private fun rememberEffectiveFoundInLinks(
+    entry: InboxEntry,
+    foundInLinks: List<ResolvedFoundInLink>?,
+): List<ResolvedFoundInLink> =
+    foundInLinks
+        ?: remember(entry.metadataJson) {
+            extractFoundInSources(entry.metadataJson).map { source ->
+                ResolvedFoundInLink(
+                    source = source.copy(url = sanitizeFoundInExternalUrl(source.url)),
+                    targetEntryId = source.entryId,
+                )
+            }
+        }
+
+@Composable
+private fun rememberReaderLinkOrigin(
+    entry: InboxEntry,
+    simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+): ReaderLinkOrigin =
+    remember(
+        entry.id,
+        entry.title,
+        entry.url,
+        entry.feedTitle,
+        simulcastBundle,
+        rebroadcastBundle,
+    ) {
+        buildReaderLinkOrigin(
+            entry = entry,
+            simulcastBundle = simulcastBundle,
+            rebroadcastBundle = rebroadcastBundle,
+        )
+    }
 
 @Composable
 fun ReaderView(
@@ -313,11 +354,13 @@ fun ReaderView(
     catalogReleaseYear: Int? = null,
     simulcastBundle: ReaderSimulcastBundle? = null,
     rebroadcastBundle: ReaderRebroadcastBundle? = null,
+    foundInLinks: List<ResolvedFoundInLink>? = null,
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
     isSmartTubeConnected: Boolean = false,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
 ) {
     val overlay = remember(entry.id) { ReaderOverlayState() }
+    val effectiveFoundInLinks = rememberEffectiveFoundInLinks(entry, foundInLinks)
     var suppressAutoFinish by rememberAutoFinishSuppression(entry.id, contentResetSeq)
     val coroutineScope = rememberCoroutineScope()
     val listState = key(entry.id) { rememberLazyListState() }
@@ -349,15 +392,6 @@ fun ReaderView(
             onOpenLightbox = { overlay.activeLightboxTarget = it },
             onOpenRebroadcastEditions = { overlay.showRebroadcastEditionsSheet = true },
         )
-    ReaderScrollProgressEffect(
-        entry = entry,
-        listState = listState,
-        isAwaitingContent = content.awaitingContent,
-        pdfPageCount = content.pdfSession?.pageCount ?: 0,
-        suppressAutoFinish = suppressAutoFinish,
-        contentResetSeq = contentResetSeq,
-        onAction = onAction,
-    )
     ReaderViewBodyAndOverlays(
         entry = entry,
         backLabel = backLabel,
@@ -365,10 +399,15 @@ fun ReaderView(
         content = content,
         callbacks = callbacks,
         overlay = overlay,
+        suppressAutoFinish = suppressAutoFinish,
+        contentResetSeq = contentResetSeq,
         isDownloadingOffline = isDownloadingOffline,
         catalogReleaseYear = catalogReleaseYear,
         simulcastBundle = simulcastBundle,
+        foundInLinks = effectiveFoundInLinks,
         playerStateFlow = playerStateFlow,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onOpenVideo = onOpenVideo,
         listState = listState,
         coroutineScope = coroutineScope,
         onAction = onAction,
@@ -384,20 +423,37 @@ private fun ReaderViewBodyAndOverlays(
     content: ReaderContentBundle,
     callbacks: ReaderArticleCallbacks,
     overlay: ReaderOverlayState,
+    suppressAutoFinish: Boolean,
+    contentResetSeq: Long,
     isDownloadingOffline: Boolean,
     catalogReleaseYear: Int?,
     simulcastBundle: ReaderSimulcastBundle?,
+    foundInLinks: List<ResolvedFoundInLink>,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
     listState: LazyListState,
     coroutineScope: CoroutineScope,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    ReaderScrollProgressEffect(
+        entry = entry,
+        listState = listState,
+        isAwaitingContent = content.awaitingContent,
+        pdfPageCount = content.pdfSession?.pageCount ?: 0,
+        suppressAutoFinish = suppressAutoFinish,
+        contentResetSeq = contentResetSeq,
+        onAction = onAction,
+    )
     val offlineProseEntryId =
         simulcastBundle?.richerProseEntryId
             ?: content.rebroadcastBundle?.richerProseEntryId
             ?: entry.id
-    CompositionLocalProvider(LocalOfflineEntryId provides offlineProseEntryId) {
+    CompositionLocalProvider(
+        LocalOfflineEntryId provides offlineProseEntryId,
+        LocalOnReaderLinkTap provides { tapped -> overlay.activeTappedLink = tapped },
+    ) {
         ReaderViewScaffold(
             entry = entry,
             backLabel = backLabel,
@@ -406,6 +462,7 @@ private fun ReaderViewBodyAndOverlays(
             callbacks = callbacks,
             isDownloadingOffline = isDownloadingOffline,
             catalogReleaseYear = catalogReleaseYear,
+            foundInLinks = foundInLinks,
             playerStateFlow = playerStateFlow,
             showTypographyDrawer = overlay.showTypographyDrawer,
             listState = listState,
@@ -415,6 +472,34 @@ private fun ReaderViewBodyAndOverlays(
             onAction = onAction,
         )
     }
+    ReaderViewOverlaySheets(
+        entry = entry,
+        content = content,
+        overlay = overlay,
+        simulcastBundle = simulcastBundle,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onOpenVideo = onOpenVideo,
+        listState = listState,
+        coroutineScope = coroutineScope,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun ReaderViewOverlaySheets(
+    entry: InboxEntry,
+    content: ReaderContentBundle,
+    overlay: ReaderOverlayState,
+    simulcastBundle: ReaderSimulcastBundle?,
+    isSmartTubeConnected: Boolean,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    listState: LazyListState,
+    coroutineScope: CoroutineScope,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val linkOrigin = rememberReaderLinkOrigin(entry, simulcastBundle, content.rebroadcastBundle)
     ReaderSimulcastOverlaySheet(
         entryId = entry.id,
         showLinkedSourcesSheet = overlay.showLinkedSourcesSheet,
@@ -436,6 +521,17 @@ private fun ReaderViewBodyAndOverlays(
         coroutineScope = coroutineScope,
         onDismiss = { overlay.activeLightboxTarget = null },
     )
+    overlay.activeTappedLink?.let { tappedLink ->
+        ReaderLinkActionSheet(
+            tappedLink = tappedLink,
+            origin = linkOrigin,
+            onDismiss = { overlay.activeTappedLink = null },
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+        )
+    }
 }
 
 @Composable
@@ -568,14 +664,7 @@ private fun buildReaderArticleCallbacks(
         onToggleArchive = { onAction(MainAction.ToggleArchive(entry = entry)) },
         onMarkFinished = { onAction(MainAction.MarkFeedEntryFinished(entry.id, false)) },
         onFinishAndRank = { onAction(MainAction.MarkFeedEntryFinished(entry.id, true)) },
-        onRankFinished = {
-            onAction(
-                MainAction.StartRankingSession(
-                    collectionIdOrSlug = entry.entryKind.systemListSlug,
-                    focusEntryId = entry.id,
-                )
-            )
-        },
+        onRankFinished = { onAction(buildRankFinishedAction(entry)) },
         onUnfinish = onUnfinishEntry,
         onDownloadPdf = { onAction(MainAction.CacheEntryOffline(entry.id)) },
         onToggleAudio = { onAction(MainAction.PlayAudioEntry(audioId, openFullscreen = false)) },
@@ -591,17 +680,9 @@ private fun buildReaderArticleCallbacks(
         onWatchVideo = { onOpenVideo(buildReaderVideoRequest(entry, content.simulcast)) },
         isSmartTubeConnected = isSmartTubeConnected,
         onQueueOnSmartTube = { onAction(buildReaderQueueVideoAction(videoTarget)) },
-        onJumpToAnchor = { anchorId ->
-            jumpToReaderAnchor(
-                anchorId = anchorId,
-                parsedState = content.parsedState,
-                sectionBlockOffset = content.metrics.sectionBlockOffset,
-                listState = listState,
-                coroutineScope = coroutineScope,
-            )
-        },
-        onZoomPdfPage = { pageIdx ->
-            content.pdfSession?.let { onOpenLightbox(ReaderLightboxTarget.PdfPage(it, pageIdx)) }
+        onJumpToAnchor = { id -> jumpToContentAnchor(id, content, listState, coroutineScope) },
+        onZoomPdfPage = { idx ->
+            content.pdfSession?.let { onOpenLightbox(ReaderLightboxTarget.PdfPage(it, idx)) }
         },
         onZoomInlineImage = { bmp, blk ->
             onOpenLightbox(buildInlineImageLightboxTarget(bmp, blk))
@@ -613,7 +694,44 @@ private fun buildReaderArticleCallbacks(
         onLinkRebroadcast = {
             onAction(MainAction.OpenLinkEntrySheet(it, LinkEntrySheetMode.REBROADCAST))
         },
+        onOpenFoundInSource = { link ->
+            openResolvedFoundInSource(link, onAction, onOpenExternalUrl)
+        },
     )
+}
+
+private fun buildRankFinishedAction(entry: InboxEntry): MainAction.StartRankingSession =
+    MainAction.StartRankingSession(
+        collectionIdOrSlug = entry.entryKind.systemListSlug,
+        focusEntryId = entry.id,
+    )
+
+private fun jumpToContentAnchor(
+    anchorId: String,
+    content: ReaderContentBundle,
+    listState: LazyListState,
+    coroutineScope: CoroutineScope,
+) {
+    jumpToReaderAnchor(
+        anchorId = anchorId,
+        parsedState = content.parsedState,
+        sectionBlockOffset = content.metrics.sectionBlockOffset,
+        listState = listState,
+        coroutineScope = coroutineScope,
+    )
+}
+
+private fun openResolvedFoundInSource(
+    link: ResolvedFoundInLink,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val targetId = link.targetEntryId
+    val fallbackUrl = sanitizeFoundInExternalUrl(link.source.url)
+    when {
+        targetId != null -> onAction(MainAction.OpenReader(targetId, push = true))
+        fallbackUrl != null -> onOpenExternalUrl(fallbackUrl)
+    }
 }
 
 @Composable
@@ -625,6 +743,7 @@ private fun ReaderViewScaffold(
     callbacks: ReaderArticleCallbacks,
     isDownloadingOffline: Boolean,
     catalogReleaseYear: Int?,
+    foundInLinks: List<ResolvedFoundInLink>,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     showTypographyDrawer: Boolean,
     listState: LazyListState,
@@ -669,6 +788,7 @@ private fun ReaderViewScaffold(
             content = content,
             isDownloadingOffline = isDownloadingOffline,
             catalogReleaseYear = catalogReleaseYear,
+            foundInLinks = foundInLinks,
             playerStateFlow = playerStateFlow,
             dividerColor = colors.border,
             mutedColor = colors.textMuted,
@@ -720,6 +840,7 @@ private fun LazyListScope.readerViewBodyItems(
     content: ReaderContentBundle,
     isDownloadingOffline: Boolean,
     catalogReleaseYear: Int?,
+    foundInLinks: List<ResolvedFoundInLink>,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     dividerColor: Color,
     mutedColor: Color,
@@ -732,6 +853,7 @@ private fun LazyListScope.readerViewBodyItems(
         entry = entry,
         content = content,
         catalogReleaseYear = catalogReleaseYear,
+        foundInLinks = foundInLinks,
         isDownloadingOffline = isDownloadingOffline,
         playerStateFlow = playerStateFlow,
         dividerColor = dividerColor,
@@ -881,6 +1003,7 @@ private fun LazyListScope.readerPreBodyItems(
     entry: InboxEntry,
     content: ReaderContentBundle,
     catalogReleaseYear: Int?,
+    foundInLinks: List<ResolvedFoundInLink>,
     isDownloadingOffline: Boolean,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     dividerColor: Color,
@@ -901,6 +1024,7 @@ private fun LazyListScope.readerPreBodyItems(
                 catalogReleaseYear = catalogReleaseYear,
                 simulcastBundle = content.simulcast.bundle,
                 rebroadcastBundle = content.rebroadcastBundle,
+                foundInLinks = foundInLinks,
                 showDeArrowTitleToggle = !videoHeroHandlesPrimaryDeArrow,
                 dividerColor = dividerColor,
                 callbacks = callbacks,
@@ -1146,6 +1270,7 @@ private fun ReaderHeaderItem(
     catalogReleaseYear: Int?,
     simulcastBundle: ReaderSimulcastBundle?,
     rebroadcastBundle: ReaderRebroadcastBundle?,
+    foundInLinks: List<ResolvedFoundInLink>,
     showDeArrowTitleToggle: Boolean,
     dividerColor: Color,
     callbacks: ReaderArticleCallbacks,
@@ -1180,6 +1305,13 @@ private fun ReaderHeaderItem(
                 onUnlinkEntry = callbacks.onUnlinkRebroadcast,
                 onDismissCue = callbacks.onDismissRebroadcastCue,
                 onLinkRebroadcast = callbacks.onLinkRebroadcast,
+            )
+        }
+        if (foundInLinks.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            ReaderFoundInStrip(
+                links = foundInLinks,
+                onOpenSource = callbacks.onOpenFoundInSource,
             )
         }
         if (entry.tags.isNotEmpty()) {
@@ -1543,6 +1675,7 @@ private fun ReaderBylineFeedChip(
 internal fun ReaderBodyContent(
     entry: InboxEntry,
     onOpenExternalUrl: (String) -> Unit = {},
+    onLinkTap: ((TappedReaderLink) -> Unit)? = null,
 ) {
     val htmlBody = resolveReaderHtmlBody(entry)
     val parsedState =
@@ -1553,7 +1686,11 @@ internal fun ReaderBodyContent(
         )
     var activeImageTarget by
         remember(entry.id) { mutableStateOf<ReaderLightboxTarget.InlineImage?>(null) }
-    CompositionLocalProvider(LocalOfflineEntryId provides entry.id) {
+    val effectiveOnLinkTap = onLinkTap ?: LocalOnReaderLinkTap.current
+    CompositionLocalProvider(
+        LocalOfflineEntryId provides entry.id,
+        LocalOnReaderLinkTap provides effectiveOnLinkTap,
+    ) {
         SelectionContainer {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (parsedState.blocks.isNotEmpty()) {
@@ -1561,6 +1698,7 @@ internal fun ReaderBodyContent(
                         blocks = parsedState.blocks,
                         baseUrl = entry.url,
                         onOpenUrl = onOpenExternalUrl,
+                        onLinkTap = effectiveOnLinkTap,
                         onZoomImage = { bitmap, block ->
                             activeImageTarget = buildInlineImageLightboxTarget(bitmap, block)
                         },

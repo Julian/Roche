@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { ItemReaderPayload } from '../../lib/api/types';
+  import { router } from '../../lib/router.svelte';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
+  import { formatFoundInTooltip, resolveFoundInLinks } from '../../lib/utils/foundIn';
   import { formatShortDate, safeHttpHref } from '../../lib/utils/format';
   import type { ReaderController } from '../../lib/utils/readerController.svelte';
   import type { ReaderDwellController } from '../../lib/utils/readerDwell.svelte';
@@ -47,6 +49,7 @@
     cast: ReaderHeaderCast;
     onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
     onOpenRebroadcastLinkModal?: (triggerEl: HTMLElement | null) => void;
+    currentPath?: string;
     headingEl?: HTMLElement | null;
   }
 
@@ -61,11 +64,15 @@
     cast,
     onOpenLinkModal,
     onOpenRebroadcastLinkModal,
+    currentPath,
     headingEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 
   let meta = $derived(ctrl.meta);
   let canLinkRebroadcast = $derived(Boolean(onOpenRebroadcastLinkModal && meta.canLinkRebroadcast));
+  let foundInLinks = $derived(
+    resolveFoundInLinks(data.found_in, currentPath ?? router.fullPath),
+  );
 </script>
 
 {#snippet compactToolsExtra()}
@@ -212,6 +219,32 @@
     {:else if data.entry_release_year}
       <span>{data.entry_release_year}</span>
     {/if}
+    {#each foundInLinks as src (src.key)}
+      {@const chipTitle = formatFoundInTooltip([src])}
+      {#if src.kind === 'internal'}
+        <a class="reader-found-in-chip" href={src.href} title={chipTitle}>
+          <span class="reader-found-in-label">Found in</span>
+          <span class="reader-found-in-title">{src.title}</span>
+        </a>
+      {:else if src.kind === 'external'}
+        <a
+          class="reader-found-in-chip"
+          href={src.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={chipTitle}
+        >
+          <span class="reader-found-in-label">Found in</span>
+          <span class="reader-found-in-title">{src.title}</span>
+          <span aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+        </a>
+      {:else}
+        <span class="reader-found-in-chip" title={chipTitle}>
+          <span class="reader-found-in-label">Found in</span>
+          <span class="reader-found-in-title">{src.title}</span>
+        </span>
+      {/if}
+    {/each}
   {/snippet}
 
   {#snippet quickToolsBefore()}
@@ -284,5 +317,50 @@
     gap: 0.35rem;
     color: var(--ink-soft);
     text-decoration: none;
+  }
+
+  .reader-found-in-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: min(26rem, 100%);
+    min-height: 24px;
+    padding: 0.08rem 0.45rem;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: var(--badge-bg);
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+    line-height: 1.3;
+    text-decoration: none;
+  }
+
+  a.reader-found-in-chip {
+    color: var(--link);
+  }
+
+  a.reader-found-in-chip:hover {
+    border-color: var(--control-border);
+    color: var(--link-hover);
+    text-decoration: underline;
+  }
+
+  .reader-found-in-label {
+    color: var(--ink-faint);
+    flex-shrink: 0;
+  }
+
+  .reader-found-in-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (pointer: coarse) {
+    a.reader-found-in-chip {
+      min-height: 44px;
+      padding-inline: 0.55rem;
+    }
   }
 </style>

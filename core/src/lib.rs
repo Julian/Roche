@@ -13,6 +13,7 @@ pub mod domain;
 pub mod external_links;
 pub mod feeds;
 pub mod fetch_error;
+pub mod found_in;
 pub mod hlc;
 pub mod hrw;
 pub mod html;

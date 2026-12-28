@@ -10,6 +10,7 @@
   import { safeLocalReturnTo } from '../lib/returnTo';
   import { router } from '../lib/router.svelte';
   import { boardPreviews } from '../lib/stores/boardPreviews.svelte';
+  import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { toggleBoardStoryQueue, toggleBoardStoryStar } from '../lib/utils/boardActions';
   import { feedAllItemsHref } from '../lib/utils/entryDetail';
@@ -21,6 +22,7 @@
   } from '../lib/utils/format';
   import { createReaderAutoFinish } from '../lib/utils/readerAutoFinish';
   import { createReaderDwell } from '../lib/utils/readerDwell.svelte';
+  import { createReaderLinks } from '../lib/utils/readerLinks.svelte';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
   import DeArrowOriginalToggle from '../components/DeArrowOriginalToggle.svelte';
@@ -30,6 +32,7 @@
   import ReaderShell from '../components/ReaderShell.svelte';
   import ReaderFallbackCard from '../components/reader/ReaderFallbackCard.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
+  import ReaderLinkOverlay from '../components/reader/ReaderLinkOverlay.svelte';
   import ReaderSideRail from '../components/reader/ReaderSideRail.svelte';
   import ReaderTopBar from '../components/reader/ReaderTopBar.svelte';
   import ReaderVideoHero from '../components/reader/ReaderVideoHero.svelte';
@@ -54,6 +57,8 @@
   let busy = $state(false);
 
   let proseEl = $state<HTMLElement | null>(null);
+  let fallbackSummaryEl = $state<HTMLElement | null>(null);
+  let readerHeadingEl = $state<HTMLElement | null>(null);
 
   let defaultBack = $derived(`/boards/${encodeURIComponent(boardId)}`);
   let returnTo = $derived(safeLocalReturnTo(router.route.query.get('return_to'), defaultBack));
@@ -199,7 +204,44 @@
   });
 
   let contentHtml = $derived(data?.content_html ?? null);
+  let fallbackSummaryHtml = $derived(
+    !contentHtml && data?.fallback_summary_html?.trim() ? data.fallback_summary_html : null,
+  );
+  let linksProseEl = $derived(contentHtml ? proseEl : fallbackSummaryEl);
+  let linksProseHtml = $derived(contentHtml ?? fallbackSummaryHtml);
+  let proseLinksKey = $derived(
+    data && linksProseHtml ? `${boardId}:${externalId}:${linksProseHtml}` : null,
+  );
   let hasVisibleToc = $derived(reader.tocItems.length > 0);
+
+  const revisionWatcher = watchDataRevision(() => {
+    readerLinks.clearCache();
+    void loadBoardReader();
+  });
+
+  const readerLinks = createReaderLinks({
+    getOrigin: () => ({
+      source: data
+        ? {
+            entry_id: data.view.linked_entry?.id ?? data.view.item.linked_entry_id ?? null,
+            title: data.title_plain,
+            url: safeHttpHref(data.view.item.url) ?? null,
+            source_name: data.board_title_plain || data.view.board.title || null,
+          }
+        : null,
+      selfEntryIds: linkedEntryId ? [linkedEntryId] : [],
+      selfUrls: data ? [data.view.item.url] : [],
+    }),
+    getReturnTo: () => router.fullPath,
+    onBeforeCast: () => {
+      videoHero.pause();
+      reader.pauseProseVideos();
+    },
+    onMutated: () => {
+      refresh.invalidateData();
+      revisionWatcher.sync();
+    },
+  });
 
   $effect(() =>
     reader.bindProse(proseEl, contentHtml, {
@@ -207,6 +249,8 @@
       getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
+
+  $effect(() => readerLinks.bindProse(linksProseEl, proseLinksKey));
 
   async function loadBoardReader(): Promise<void> {
     autoFinish.resetForReload();
@@ -230,16 +274,14 @@
   $effect(() => {
     void boardId;
     void externalId;
+    readerLinks.close();
+    readerLinks.clearCache();
     autoFinish.resetForNavigation();
     videoHero.setFailedPrimaryThumb(null);
     untrack(() => {
       void loadBoardReader();
     });
     return () => readerFetch.abort();
-  });
-
-  watchDataRevision(() => {
-    void loadBoardReader();
   });
 
   function applyPromoteResponse(
@@ -507,6 +549,7 @@
   articleItemId={linkedEntryId ?? ''}
 >
   <ReaderTopBar
+    bind:headingEl={readerHeadingEl}
     backHref={returnTo}
     backLabel={`Back to ${data?.board_title_plain || data?.view.board.title || 'Boards'}`}
     {isStarred}
@@ -665,6 +708,7 @@
           ariaLabel="Video story context"
           subtle
           summaryHtml={data.fallback_summary_html}
+          bind:summaryEl={fallbackSummaryEl}
           actions={discHref && discHref !== itemHref ? videoNotesActions : undefined}
         />
       {/if}
@@ -710,12 +754,15 @@
         kicker={fallbackCopy.kicker}
         message={fallbackCopy.message}
         summaryHtml={data.fallback_summary_html}
+        bind:summaryEl={fallbackSummaryEl}
         actions={itemHref || (discHref && discHref !== itemHref) || data.view.fallback_reason === 'fetch_failed'
           ? externalFallbackActions
           : undefined}
       />
     {/if}
   {/if}
+
+  <ReaderLinkOverlay links={readerLinks} fallbackFocusEl={readerHeadingEl} />
 
   <ReaderFooterActions
     {isFinished}

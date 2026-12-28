@@ -23,6 +23,7 @@ const KNOWN_LIST_SLUG_LABELS: Readonly<Record<string, string>> = {
 export type ReturnToMatch =
   | { kind: 'home' }
   | { kind: 'boards' }
+  | { kind: 'board_reader'; boardId: string; externalId: string }
   | { kind: 'queue' }
   | { kind: 'diary' }
   | { kind: 'search' }
@@ -30,6 +31,7 @@ export type ReturnToMatch =
   | { kind: 'lists' }
   | { kind: 'list_detail'; slug: string }
   | { kind: 'entry_detail'; entryId: string }
+  | { kind: 'reader'; entryId: string }
   | { kind: 'other' };
 
 export function classifyReturnTo(rawReturnTo: string | null | undefined): ReturnToMatch {
@@ -37,7 +39,17 @@ export function classifyReturnTo(rawReturnTo: string | null | undefined): Return
   if (!pathOnly) return { kind: 'other' };
   const clean = pathOnly.length > 1 ? pathOnly.replace(/\/+$/, '') : pathOnly;
   if (clean === '/' || clean === '/inbox') return { kind: 'home' };
-  if (clean === '/boards' || clean.startsWith('/boards/')) return { kind: 'boards' };
+  if (clean === '/boards' || clean.startsWith('/boards/')) {
+    const parts = clean.split('/').filter(Boolean);
+    if (parts.length === 4 && parts[1] && parts[2] === 'read' && parts[3]) {
+      return {
+        kind: 'board_reader',
+        boardId: safeDecodeSegment(parts[1]),
+        externalId: safeDecodeSegment(parts[3]),
+      };
+    }
+    return { kind: 'boards' };
+  }
   if (clean === '/queue' || clean.startsWith('/queue/')) return { kind: 'queue' };
   if (clean === '/diary' || clean.startsWith('/diary/')) return { kind: 'diary' };
   if (clean === '/search' || clean.startsWith('/search/')) return { kind: 'search' };
@@ -51,6 +63,10 @@ export function classifyReturnTo(rawReturnTo: string | null | undefined): Return
     const entryId = safeDecodeSegment(clean.slice('/entries/'.length).split('/', 1)[0] ?? '');
     return entryId ? { kind: 'entry_detail', entryId } : { kind: 'other' };
   }
+  if (clean.startsWith('/reader/')) {
+    const entryId = safeDecodeSegment(clean.slice('/reader/'.length).split('/', 1)[0] ?? '');
+    return entryId ? { kind: 'reader', entryId } : { kind: 'other' };
+  }
   return { kind: 'other' };
 }
 
@@ -58,6 +74,9 @@ export function returnToReaderBackLabel(returnTo: string): string {
   switch (classifyReturnTo(returnTo).kind) {
     case 'boards':
       return 'Back to Boards';
+    case 'board_reader':
+    case 'reader':
+      return 'Back to Previous';
     case 'queue':
       return 'Back to Queue';
     case 'diary':
@@ -95,9 +114,12 @@ export function returnToEntryBackLabel(
     case 'list_detail':
       return KNOWN_LIST_SLUG_LABELS[match.slug.trim().toLowerCase()] ?? 'List';
     case 'boards':
+    case 'board_reader':
       return 'Boards';
     case 'entry_detail':
       return resolveEntryTitle?.(match.entryId) ?? 'Back';
+    case 'reader':
+      return resolveEntryTitle?.(match.entryId) ?? 'Article';
     default:
       return 'Back';
   }

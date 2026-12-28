@@ -17,6 +17,7 @@ use roche_core::{
     },
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
+    found_in::FoundInSource,
     ranking::Score,
     rebroadcast::RebroadcastLinkOrigin,
     simulcast::{EntryLinkOrigin, FeedLinkOrigin, LinkStatus},
@@ -37,8 +38,10 @@ use super::{
     dearrow::DeArrowBrandingRequest,
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
-        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, RestoreBatchRequest,
-        RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UpdateItemRequest,
+        AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, AttachFoundInRequest,
+        AttachFoundInResponse, ItemLookupQuery, ItemLookupResponse, RestoreBatchRequest,
+        RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UndoInlineQueueRequest,
+        UndoInlineQueueResponse, UpdateItemRequest,
     },
     previews::BoardPreviewsRequest,
     rebroadcast::{EntryRebroadcastResponse, LinkRebroadcastRequest, RebroadcastScanRequest},
@@ -60,9 +63,9 @@ use super::{
         HomePayload, InboxPagePayload, ItemReaderPayload, ItemReaderQuery, ListDetailPayload,
         ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode, QueuesPayload,
         QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload, RankSubmitRequest,
-        RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink, ReaderLinkedSource,
-        ReaderNewerEditionHint, ReaderRebroadcastEdition, ReaderRebroadcastInfo,
-        ReaderStandaloneRebroadcast, ReaderVideoSource, RefreshAllResponse,
+        RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink, ReaderFoundInLink,
+        ReaderLinkedSource, ReaderNewerEditionHint, ReaderRebroadcastEdition,
+        ReaderRebroadcastInfo, ReaderStandaloneRebroadcast, ReaderVideoSource, RefreshAllResponse,
         ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
         UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
         links::{WebExternalLink, WebLinkIcon},
@@ -116,7 +119,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
              // Do not edit manually. Regenerate with:\n\
              //   ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date\n\n\
              export type TierLetter = \"S\" | \"A\" | \"B\" | \"C\" | \"D\";\n\n\
-             export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null } & Record<string, unknown>;\n\n",
+             export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null, found_in?: Array<FoundInSource> } & Record<string, unknown>;\n\n",
         ),
         declared_names: HashSet::from(["TierLetter".to_owned(), "ItemMetadata".to_owned()]),
         referenced_names: BTreeSet::new(),
@@ -198,6 +201,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<PodcastFeedSettingsPatch>(&cfg, &mut bundle);
     push_decl::<WebExternalLink>(&cfg, &mut bundle);
     push_decl::<DiscussionLink>(&cfg, &mut bundle);
+    push_decl::<FoundInSource>(&cfg, &mut bundle);
     push_decl::<EntryIdentifier>(&cfg, &mut bundle);
     push_decl::<Score>(&cfg, &mut bundle);
 
@@ -222,9 +226,14 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<FeedBackfillResult>(&cfg, &mut bundle);
     push_decl::<Item>(&cfg, &mut bundle);
     push_decl::<ItemDetail>(&cfg, &mut bundle);
+    push_decl::<ItemLookupResponse>(&cfg, &mut bundle);
     push_decl::<SaveItemResponse>(&cfg, &mut bundle);
     push_decl::<InboxPagePayload>(&cfg, &mut bundle);
     push_decl::<SaveItemRequest>(&cfg, &mut bundle);
+    push_decl::<AttachFoundInRequest>(&cfg, &mut bundle);
+    push_decl::<AttachFoundInResponse>(&cfg, &mut bundle);
+    push_decl::<UndoInlineQueueRequest>(&cfg, &mut bundle);
+    push_decl::<UndoInlineQueueResponse>(&cfg, &mut bundle);
     push_decl::<UpdateItemRequest>(&cfg, &mut bundle);
     push_decl::<ArchiveBatchRequest>(&cfg, &mut bundle);
     push_decl::<ArchiveBatchResponse>(&cfg, &mut bundle);
@@ -300,6 +309,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<WorkspaceSearchResults>(&cfg, &mut bundle);
     push_decl::<RichSearchPayload>(&cfg, &mut bundle);
     push_decl::<ReaderDiscussionLink>(&cfg, &mut bundle);
+    push_decl::<ReaderFoundInLink>(&cfg, &mut bundle);
     push_decl::<ReaderLinkedSource>(&cfg, &mut bundle);
     push_decl::<RebroadcastLinkOrigin>(&cfg, &mut bundle);
     push_decl::<ReaderRebroadcastEdition>(&cfg, &mut bundle);
@@ -339,6 +349,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
 
     // --- API Query Parameters ---
     push_decl::<BackgroundQuery>(&cfg, &mut bundle);
+    push_decl::<ItemLookupQuery>(&cfg, &mut bundle);
     push_decl::<ItemFilter>(&cfg, &mut bundle);
     push_decl::<BoardItemsQuery>(&cfg, &mut bundle);
     push_decl::<ItemReaderQuery>(&cfg, &mut bundle);

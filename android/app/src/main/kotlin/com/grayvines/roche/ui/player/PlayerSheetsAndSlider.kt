@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.grayvines.roche.core.cleanFoundInSourceName
+import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
@@ -94,6 +96,9 @@ import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
 import com.grayvines.roche.ui.queue.moveItemInList
 import com.grayvines.roche.ui.queue.rememberQueueDragReorderState
 import com.grayvines.roche.ui.reader.ReaderBodyContent
+import com.grayvines.roche.ui.reader.ReaderLinkActionSheet
+import com.grayvines.roche.ui.reader.ReaderLinkOrigin
+import com.grayvines.roche.ui.reader.TappedReaderLink
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -299,6 +304,16 @@ internal fun PlayerContentDrawerSheet(
     val chaptersListState = rememberLazyListState()
     val upNextListState = rememberLazyListState()
     val activeChapterIndex = playerState.currentChapter?.index
+    var activeTappedLink by remember(entry.id) { mutableStateOf<TappedReaderLink?>(null) }
+    val showNotesLinkOrigin =
+        remember(entry.id, entry.title, entry.url, entry.feedTitle) {
+            ReaderLinkOrigin(
+                entryId = entry.id,
+                title = entry.title,
+                url = entry.url.takeIf { it.isNotBlank() && !isLocalPdfUrl(it) },
+                sourceName = cleanFoundInSourceName(entry.feedTitle),
+            )
+        }
 
     LaunchedEffect(activeTab) {
         if (activeTab == PlayerDrawerTab.CHAPTERS && activeChapterIndex != null) {
@@ -345,7 +360,11 @@ internal fun PlayerContentDrawerSheet(
                                     .verticalScroll(showNotesScrollState)
                                     .padding(horizontal = 20.dp, vertical = 12.dp)
                         ) {
-                            ReaderBodyContent(entry = entry, onOpenExternalUrl = onOpenExternalUrl)
+                            ReaderBodyContent(
+                                entry = entry,
+                                onOpenExternalUrl = onOpenExternalUrl,
+                                onLinkTap = { tapped -> activeTappedLink = tapped },
+                            )
                             Spacer(modifier = Modifier.height(20.dp))
                         }
                     }
@@ -386,6 +405,16 @@ internal fun PlayerContentDrawerSheet(
                 }
             }
         }
+    }
+
+    activeTappedLink?.let { tappedLink ->
+        ReaderLinkActionSheet(
+            tappedLink = tappedLink,
+            origin = showNotesLinkOrigin,
+            onDismiss = { activeTappedLink = null },
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
     }
 }
 

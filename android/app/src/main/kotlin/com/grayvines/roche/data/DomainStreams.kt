@@ -1,5 +1,6 @@
 package com.grayvines.roche.data
 
+import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
@@ -85,6 +86,8 @@ internal data class ReaderTargetSpec(
     val readerRequestedEntryId: String? = readerEntryId,
     val exactEdition: Boolean = false,
     val playerEntryId: String? = null,
+    val previousReaderEntryId: String? = null,
+    val previousBoardId: String? = null,
 ) {
     val targetIds: Set<String>
         get() = setOfNotNull(readerEntryId, readerRequestedEntryId, playerEntryId)
@@ -96,8 +99,11 @@ internal data class ReaderDomainData(
     val audioQueueEntryIds: List<String> = emptyList(),
     val queueEntries: List<InboxEntry> = emptyList(),
     val selectedFeedTitle: String? = null,
+    val previousReaderTitle: String? = null,
+    val previousBoardTitle: String? = null,
     val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
     val rebroadcastBundlesByEntryId: Map<String, ReaderRebroadcastBundle> = emptyMap(),
+    val foundInLinksByEntryId: Map<String, List<ResolvedFoundInLink>> = emptyMap(),
 )
 
 internal data class SearchDomainData(
@@ -124,6 +130,7 @@ internal data class EntryContextModalData(
     val tags: List<TagItem> = emptyList(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val isInWantQueue: Boolean = false,
+    val foundInLinks: List<ResolvedFoundInLink>? = null,
 )
 
 internal data class FeedContextModalData(

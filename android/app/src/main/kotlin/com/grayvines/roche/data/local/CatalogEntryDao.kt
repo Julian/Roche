@@ -303,6 +303,17 @@ interface CatalogEntryDao {
     suspend fun getEntryIdByIdentifier(scheme: String, value: String): String?
 
     @Query(
+        "SELECT * FROM entry_identifiers " +
+            "WHERE scheme = 'arxiv' " +
+            "AND (value = :exact OR value = :base OR LOWER(value) LIKE :versionedLike ESCAPE '\\')"
+    )
+    suspend fun getArxivIdentifiersMatching(
+        exact: String,
+        base: String,
+        versionedLike: String,
+    ): List<EntryIdentifierEntity>
+
+    @Query(
         "SELECT * FROM entry_identifiers WHERE entryId = :entryId ORDER BY scheme ASC, value ASC"
     )
     suspend fun getIdentifiersForEntry(entryId: String): List<EntryIdentifierEntity>

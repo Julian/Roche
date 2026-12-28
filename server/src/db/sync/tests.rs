@@ -2184,6 +2184,7 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
             duration: None,
             content_type: ContentType::Article,
             tags: &initial_tags,
+            found_in: None,
         })
         .await
         .unwrap();
@@ -2316,6 +2317,7 @@ async fn test_unicode_tags_membership_tombstones_and_mid_pagination_writes() {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();
@@ -2385,6 +2387,7 @@ async fn test_manual_item_tombstone_deletes_want_to_read_item() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -2558,6 +2561,7 @@ async fn test_tag_unread_count_unified_and_entry_merge_bumps_log_sync_seq() {
             duration: None,
             content_type: ContentType::Article,
             tags: &["essays".to_owned()],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -2724,6 +2728,7 @@ async fn test_starred_batch_generator_rejected_and_collection_tombstone_enforced
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -3332,6 +3337,7 @@ async fn test_manual_wtr_and_feed_items_cannot_resurrect_past_item_tombstones() 
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -3607,6 +3613,7 @@ async fn test_renamed_tag_sync_updates_in_place_without_duplication() {
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -5135,6 +5142,7 @@ async fn test_all_local_repo_writes_stamp_valid_causal_hlcs_and_single_insert_me
             duration: None,
             content_type: ContentType::Article,
             tags: &["hlc-tag".to_owned()],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -12260,6 +12268,7 @@ async fn test_fetch_error_sync_lww_clearing_html_protection_and_tombstone_skip()
             duration: None,
             content_type: ContentType::Article,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();
@@ -12444,4 +12453,322 @@ async fn test_fetch_error_sync_lww_clearing_html_protection_and_tombstone_skip()
         db.catalog().get_entry(&dead_item.id).await.unwrap().is_none(),
         "tombstoned pure-inbox article with fetch_error must not resurrect as a catalog entry"
     );
+}
+
+#[tokio::test]
+async fn test_found_in_peer_sync_incremental_export_crdt_convergence_tombstone_and_merge() {
+    use roche_core::found_in::{FoundInSource, extract_found_in_from_value};
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. `attach_found_in(..., add_to_queue = false)` advances `entries.sync_seq` and exports
+    //    updated `found_in` via incremental `merge_peer_state(since_seq)`.
+    let url1 = Url::parse("https://example.com/found-in-inc-export").unwrap();
+    let (item1, _) =
+        db.items().save_manual_with_tags(&url1, "Incremental Target", &[]).await.unwrap();
+    let (baseline_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-inc".to_owned(),
+            since_seq: 0,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let baseline_seq = baseline_resp.sync_seq;
+
+    let src_b = FoundInSource {
+        entry_id: Some("origin-b".to_owned()),
+        title: "Origin B".to_owned(),
+        url: Some("https://origin.example.com/b".to_owned()),
+        source_name: Some("Blog B".to_owned()),
+        saved_at: Some("2026-12-28T12:00:00Z".to_owned()),
+    };
+    let attached = db.items().attach_found_in(&item1.id, &src_b, false).await.unwrap().unwrap();
+    assert_eq!(attached.found_in.len(), 1);
+
+    let seq_after_attach: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&item1.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        seq_after_attach > baseline_seq,
+        "attach_found_in(add_to_queue=false) must advance entries.sync_seq"
+    );
+
+    let (inc_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-inc".to_owned(),
+            since_seq: baseline_seq,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let exported = inc_resp
+        .entries
+        .iter()
+        .find(|e| e.id == item1.id)
+        .expect("incremental sync must export entry after attach_found_in");
+    let exported_fi = extract_found_in_from_value(exported.metadata.as_ref());
+    assert_eq!(exported_fi.len(), 1);
+    assert_eq!(exported_fi[0].entry_id.as_deref(), Some("origin-b"));
+
+    // 2. Concurrent bidirectional CRDT convergence:
+    //    Server has `found_in = [B]` at HLC T2; incoming peer pushes `found_in = [A]` at T1 < T2.
+    //    Server must union -> `[A, B]` (preserving HLC T2), return `[A, B]` to peer, and then
+    //    converge cleanly on the next sync with zero echo!
+    let t2_hlc = "009999999999990-0000-server-t2";
+    sqlx::query("UPDATE entries SET hlc = ? WHERE id = ?")
+        .bind(t2_hlc)
+        .bind(&item1.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let seq_before_concurrent: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    let src_a_json = serde_json::json!({
+        "found_in": [{
+            "entry_id": "origin-a",
+            "title": "Origin A",
+            "url": "https://origin.example.com/a",
+            "source_name": "Blog A",
+            "saved_at": "2026-12-28T11:00:00Z"
+        }]
+    });
+    let t1_hlc = "001000000000000-0000-peer-a";
+    let (conv_resp1, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: seq_before_concurrent,
+            entries: vec![SyncEntryRecord {
+                id: item1.id.clone(),
+                kind: EntryKind::Article,
+                title: "Incremental Target".to_owned(),
+                creators: Vec::new(),
+                url: Some(url1.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(src_a_json),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: t1_hlc.to_owned(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Server persisted [A, B] while retaining newer HLC T2, and returned [A, B] to peer-a.
+    let persisted = db.catalog().get_entry(&item1.id).await.unwrap().unwrap();
+    let persisted_fi = extract_found_in_from_value(Some(&persisted.metadata));
+    assert_eq!(persisted_fi.len(), 2, "concurrent CRDT merge must union [A, B]");
+    assert_eq!(persisted_fi[0].entry_id.as_deref(), Some("origin-a"));
+    assert_eq!(persisted_fi[1].entry_id.as_deref(), Some("origin-b"));
+    let persisted_hlc: String = sqlx::query_scalar("SELECT hlc FROM entries WHERE id = ?")
+        .bind(&item1.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(persisted_hlc, t2_hlc);
+
+    let echoed_union = conv_resp1
+        .entries
+        .iter()
+        .find(|e| e.id == item1.id)
+        .expect("server must return unioned [A, B] so peer-a learns about B");
+    let echoed_fi = extract_found_in_from_value(echoed_union.metadata.as_ref());
+    assert_eq!(echoed_fi.len(), 2);
+    assert_eq!(echoed_union.hlc, t2_hlc);
+
+    // Next sync: peer-a now holds the converged [A, B] at T2 and pushes it back with
+    // `since_seq = conv_resp1.sync_seq` -> zero update, zero infinite echo!
+    let seq_at_convergence: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&item1.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let (conv_resp2, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-a".to_owned(),
+            since_seq: conv_resp1.sync_seq,
+            entries: vec![SyncEntryRecord {
+                id: item1.id.clone(),
+                kind: EntryKind::Article,
+                title: "Incremental Target".to_owned(),
+                creators: Vec::new(),
+                url: Some(url1.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: echoed_union.metadata.clone(),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: t2_hlc.to_owned(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        conv_resp2.entries.iter().all(|e| e.id != item1.id),
+        "converged [A, B] re-sync must not echo back infinitely"
+    );
+    let seq_after_noop: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+        .bind(&item1.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(seq_after_noop, seq_at_convergence, "converged sync must not advance sync_seq");
+
+    // 3. Tombstone suppression for a pure reader item whose only metadata is `{"found_in": [...]}`.
+    let dead_url = Url::parse("https://example.com/deleted-found-in-only").unwrap();
+    let (dead_item, _) = db
+        .items()
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &dead_url,
+            title: "Deleted Found-In Article",
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Article,
+            tags: &[],
+            found_in: Some(&src_b),
+        })
+        .await
+        .unwrap();
+    assert!(db.items().delete(&dead_item.id).await.unwrap());
+    assert!(db.catalog().get_entry(&dead_item.id).await.unwrap().is_none());
+
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-stale-fi".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: dead_item.id.clone(),
+                kind: EntryKind::Article,
+                title: "Deleted Found-In Article".to_owned(),
+                creators: Vec::new(),
+                url: Some(dead_url.as_str().to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: Some(serde_json::json!({
+                    "found_in": [{
+                        "entry_id": "origin-b",
+                        "title": "Origin B",
+                        "url": "https://origin.example.com/b",
+                        "saved_at": "2026-12-28T12:00:00Z"
+                    }]
+                })),
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: None,
+                hlc: "000000000000001-0000-peer-stale-fi".to_owned(),
+                content: Some(SyncEntryContent {
+                    content_type: ContentType::Article,
+                    content_html: None,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                }),
+                state: Some(SyncEntryState {
+                    inbox_state: InboxState::None,
+                    read_at: None,
+                    progress: 0.0,
+                    interaction_updated_at: None,
+                    hlc: "000000000000001-0000-peer-stale-fi".to_owned(),
+                }),
+                collection_spec: None,
+                feed_source: None,
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        db.catalog().get_entry(&dead_item.id).await.unwrap().is_none(),
+        "tombstoned pure reader item whose only metadata is found_in must stay suppressed"
+    );
+
+    // 4. `merge_entries` preserves unioned `found_in` from `dup` into `canon`.
+    let canon_url = Url::parse("https://example.com/merge-fi-canon").unwrap();
+    let dup_url = Url::parse("https://example.com/merge-fi-dup").unwrap();
+    let (canon_item, _) = db
+        .items()
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &canon_url,
+            title: "Canon Entry",
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Article,
+            tags: &[],
+            found_in: Some(&FoundInSource {
+                entry_id: Some("src-canon".to_owned()),
+                title: "Canon Referrer".to_owned(),
+                url: Some("https://ref.example.com/canon".to_owned()),
+                source_name: None,
+                saved_at: Some("2026-12-28T14:00:00Z".to_owned()),
+            }),
+        })
+        .await
+        .unwrap();
+    let (dup_item, _) = db
+        .items()
+        .save_manual_input_with_tags(&ManualItemInput {
+            url: &dup_url,
+            title: "Dup Entry",
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: ContentType::Article,
+            tags: &[],
+            found_in: Some(&FoundInSource {
+                entry_id: Some("src-dup".to_owned()),
+                title: "Dup Referrer".to_owned(),
+                url: Some("https://ref.example.com/dup".to_owned()),
+                source_name: Some("Dup Blog".to_owned()),
+                saved_at: Some("2026-12-28T13:00:00Z".to_owned()),
+            }),
+        })
+        .await
+        .unwrap();
+
+    db.catalog().merge_entries(&dup_item.id, &canon_item.id).await.unwrap();
+    let merged_canon = db.catalog().get_entry(&canon_item.id).await.unwrap().unwrap();
+    let merged_fi = extract_found_in_from_value(Some(&merged_canon.metadata));
+    assert_eq!(merged_fi.len(), 2, "merge_entries must union found_in from dup into canon");
+    assert_eq!(merged_fi[0].entry_id.as_deref(), Some("src-dup"));
+    assert_eq!(merged_fi[0].source_name.as_deref(), Some("Dup Blog"));
+    assert_eq!(merged_fi[1].entry_id.as_deref(), Some("src-canon"));
 }

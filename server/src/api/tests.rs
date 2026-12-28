@@ -2694,6 +2694,7 @@ async fn test_patch_catalog_entry_and_document_refresh_api() {
             duration: None,
             content_type: crate::domain::ContentType::Pdf,
             tags: &[],
+            found_in: None,
         })
         .await
         .unwrap();

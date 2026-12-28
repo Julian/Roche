@@ -769,6 +769,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Video,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();
@@ -805,6 +806,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();
@@ -889,6 +891,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();

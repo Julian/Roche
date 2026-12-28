@@ -1,7 +1,7 @@
 <script lang="ts">
   import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type { CatalogEntry } from '../lib/api/types';
+  import type { CatalogEntry, ReaderFoundInLink } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -10,6 +10,7 @@
   import { distinctFeedTitle } from '../lib/utils/textSearch';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
+  import FoundInCue from './FoundInCue.svelte';
   import MathTitle from './MathTitle.svelte';
   import QueueEntryActions from './QueueEntryActions.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -22,6 +23,7 @@
     titleHtml?: string;
     titlePlain?: string;
     feedTitle?: string;
+    foundInLinks?: readonly ReaderFoundInLink[];
     artistLinks?: Record<string, string>;
     isReader?: boolean;
     isSubscribedFeed?: boolean;
@@ -40,6 +42,7 @@
     titleHtml,
     titlePlain,
     feedTitle,
+    foundInLinks = [],
     artistLinks = {},
     isReader = false,
     isSubscribedFeed = false,
@@ -173,6 +176,7 @@
           <span class="byline-item">{entry.release_year}</span>
         {/if}
         <span class="byline-item">Started {formatShortDate(ts)}</span>
+        <FoundInCue links={foundInLinks} {returnTo} />
         {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
           <a
             class="meta-details-link catalog-meta-link"

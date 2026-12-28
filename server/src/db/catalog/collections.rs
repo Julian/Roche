@@ -541,7 +541,7 @@ impl CatalogRepo<'_> {
         Ok(())
     }
 
-    pub(super) async fn remove_collection_member_by_id_in_tx(
+    pub(crate) async fn remove_collection_member_by_id_in_tx(
         tx: &mut WriteTx<'_>,
         col_id: &str,
         target_entry_id: &str,

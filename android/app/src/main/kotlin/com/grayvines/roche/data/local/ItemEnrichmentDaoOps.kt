@@ -24,6 +24,8 @@ import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 
+private const val INBOX_STATE_DELETED_ENRICH = "deleted"
+
 internal data class DocumentEnrichmentPatch(
     val entryId: String,
     val title: String? = null,
@@ -45,8 +47,14 @@ internal data class DocumentEnrichmentPatch(
 internal suspend fun RocheDao.applyDocumentEnrichment(patch: DocumentEnrichmentPatch): Boolean =
     executeInTransaction {
         val existingEntry = getEntryById(patch.entryId)
+        val isDeleted =
+            existingEntry != null &&
+                getEntryStateById(existingEntry.id)
+                    ?.inboxState
+                    .equals(INBOX_STATE_DELETED_ENRICH, ignoreCase = true)
         val isEditableKind =
             existingEntry != null &&
+                !isDeleted &&
                 !existingEntry.kind.equals(ENTRY_KIND_COLLECTION, ignoreCase = true)
         val userEdited = existingEntry != null && isEntryUserEdited(existingEntry.metadataJson)
         if (isEditableKind && (!userEdited || patch.forceRefresh)) {
@@ -111,9 +119,11 @@ private suspend fun RocheDao.recordEntryFetchErrorInTx(
     nodeId: String,
 ): Boolean {
     val existingEntry = getEntryById(entryId) ?: return false
+    val isDeleted =
+        getEntryStateById(entryId)?.inboxState.equals(INBOX_STATE_DELETED_ENRICH, ignoreCase = true)
     val isCollection = existingEntry.kind.equals(ENTRY_KIND_COLLECTION, ignoreCase = true)
     val hasExistingHtml = !getEntryContentById(entryId)?.contentHtml.isNullOrBlank()
-    if (isCollection || hasExistingHtml) return false
+    if (isDeleted || isCollection || hasExistingHtml) return false
     val nextMeta = setEntryFetchError(existingEntry.metadataJson, error)
     if (nextMeta == existingEntry.metadataJson) return false
     val nowIso = nowUtcIso()

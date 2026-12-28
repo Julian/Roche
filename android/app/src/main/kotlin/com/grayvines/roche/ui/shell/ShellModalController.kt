@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.EntryContextModalData
 import com.grayvines.roche.data.FeedContextModalData
@@ -68,6 +69,7 @@ private data class ModalDataPayload(
     val editingEntry: CatalogEntryItem? = null,
     val catalog: CatalogSnapshot = CatalogSnapshot(),
     val entryById: Map<String, InboxEntry> = emptyMap(),
+    val contextSheetFoundInLinks: List<ResolvedFoundInLink>? = null,
     val linkEntryCandidates: List<LinkCandidate> = emptyList(),
     val isLinkEntrySearching: Boolean = false,
     val linkEntryErrorMessage: String? = null,
@@ -239,6 +241,7 @@ internal class ShellModalController(
                         wantEntryIds = if (data.isInWantQueue) setOf(entryId) else emptySet()
                     ),
                 entryById = effectiveEntry?.let { mapOf(it.id to it) }.orEmpty(),
+                contextSheetFoundInLinks = data.foundInLinks,
             )
         }
 
@@ -578,6 +581,7 @@ internal class ShellModalController(
             browseCatalogMatches = payload.fallback.browseCatalogMatches,
             catalog = payload.catalog,
             entryById = payload.entryById,
+            contextSheetFoundInLinks = payload.contextSheetFoundInLinks,
             linkEntryCandidates = payload.linkEntryCandidates,
             isLinkEntrySearching = payload.isLinkEntrySearching,
             linkEntryErrorMessage = payload.linkEntryErrorMessage,

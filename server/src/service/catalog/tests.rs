@@ -2726,6 +2726,7 @@ async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() 
                 duration: None,
                 content_type: crate::db::ContentType::Article,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();

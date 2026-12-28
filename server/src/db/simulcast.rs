@@ -2847,6 +2847,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Paper,
                 tags: &[],
+                found_in: None,
             })
             .await
             .unwrap();

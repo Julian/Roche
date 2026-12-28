@@ -996,6 +996,7 @@
               titleHtml={homeData.title_html[row.item.id]}
               titlePlain={homeData.title_plain[row.item.id]}
               faviconCandidates={homeData.favicon_candidates[row.item.id] ?? []}
+              foundInLinks={homeData.found_in_by_entry_id?.[row.item.id] ?? []}
               feedThumbnailUrl={row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null}
               feedType={row.item.feed_id ? (feedTypeById[row.item.feed_id] ?? null) : null}
               {tagIdByLowerName}
@@ -1011,6 +1012,7 @@
               notes={row.notes}
               titleHtml={homeData.title_html[row.entry.id]}
               titlePlain={homeData.title_plain[row.entry.id]}
+              foundInLinks={homeData.found_in_by_entry_id?.[row.entry.id] ?? []}
               artistLinks={homeData.artist_links}
               isReader={readerIds.has(row.entry.id)}
               isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}

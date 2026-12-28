@@ -81,8 +81,9 @@ pub use feeds::{
 pub use items::NewItem;
 pub use items::SearchTerm;
 pub use items::{
-    ArchiveBatchOutcome, Item, ItemFilter, ItemPage, ItemRepo, MAX_SEARCH_QUERY_CHARS,
-    ManualItemInput, set_favorite_membership_in_tx,
+    ArchiveBatchOutcome, FoundInTargetResolution, Item, ItemFilter, ItemPage, ItemRepo,
+    ItemUrlLookupMatch, MAX_SEARCH_QUERY_CHARS, ManualItemInput, ResolvedFoundInTarget,
+    SaveManualItemOutcome, UndoInlineQueueOutcome, set_favorite_membership_in_tx,
 };
 pub use maintenance::{
     DbCompactReport, PeriodicMaintenanceReport, PodcastCollisionRepairReport,

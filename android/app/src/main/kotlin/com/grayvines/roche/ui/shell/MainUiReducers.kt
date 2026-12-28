@@ -85,6 +85,12 @@ private fun reduceOverlayUiAction(
         MainAction.OpenSearch,
         is MainAction.OpenReader -> state.copy(activeModal = null)
         MainAction.DismissMessages -> state.copy(undoEvent = null, statusBanner = null)
+        is MainAction.ShowStatusMessage ->
+            state.copy(
+                undoEvent = null,
+                statusBanner = action.message,
+                messageSequence = state.messageSequence + 1,
+            )
         is MainAction.OpenLinkEntrySheet ->
             state.copy(activeModal = ActiveModalSheet.LinkEntry(action.entryId, mode = action.mode))
         MainAction.CloseLinkEntrySheet ->

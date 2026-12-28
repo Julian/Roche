@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.FoundInSource
 import com.grayvines.roche.data.ArchiveStateSnapshot
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.DEFAULT_BOARD_POLL_INTERVAL_MINUTES
@@ -115,6 +116,13 @@ sealed interface UndoActionKind {
     data class UndoQuickSkip(val logId: String) : UndoActionKind
 
     data class RestoreBottomNavTabs(val previousTabs: List<AppTab>) : UndoActionKind
+
+    data class UndoQueueInlineLink(
+        val entryId: String,
+        val collectionId: String,
+        val queueTitle: String,
+        val wasNewlyInserted: Boolean,
+    ) : UndoActionKind
 }
 
 data class UndoActionEvent(
@@ -135,6 +143,7 @@ data class UndoActionEvent(
                 is UndoActionKind.RestoreEntryStar -> kind.entryId
                 is UndoActionKind.UndoQuickSkip -> kind.logId
                 is UndoActionKind.RestoreBottomNavTabs -> null
+                is UndoActionKind.UndoQueueInlineLink -> kind.entryId
             }
 }
 
@@ -214,6 +223,7 @@ sealed interface MainAction {
         val entryId: String,
         val forceArticleView: Boolean = false,
         val exactEdition: Boolean = false,
+        val push: Boolean = false,
     ) : OverlayUi
 
     data object CloseReader : OverlayUi
@@ -260,6 +270,8 @@ sealed interface MainAction {
     data object CloseSmartTubeRemote : OverlayUi
 
     data object DismissMessages : OverlayUi
+
+    data class ShowStatusMessage(val message: String) : OverlayUi
 
     data object OpenFullscreenPlayer : PlayerChromeUi
 
@@ -373,6 +385,17 @@ sealed interface MainAction {
         val mode: AddSheetMode? = null,
         val feedType: FeedType? = null,
         val showInInbox: Boolean? = null,
+    ) : EntryMutation
+
+    data class QueueReaderLink(
+        val url: String,
+        val foundIn: FoundInSource? = null,
+        val existingEntryId: String? = null,
+    ) : EntryMutation
+
+    data class AttachReaderLinkProvenance(
+        val entryId: String,
+        val foundIn: FoundInSource,
     ) : EntryMutation
 
     data class RefreshFeed(val feedId: String) : FeedManagementAction

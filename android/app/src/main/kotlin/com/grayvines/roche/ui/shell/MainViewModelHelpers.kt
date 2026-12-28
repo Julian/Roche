@@ -127,7 +127,11 @@ private fun dispatchOverlayNavigation(
         MainAction.OpenSearch -> navController.openSearch()
         MainAction.CloseSearch -> navController.closeSearch()
         is MainAction.OpenReader ->
-            navController.openReader(action.entryId, exactEdition = action.exactEdition)
+            navController.openReader(
+                entryId = action.entryId,
+                exactEdition = action.exactEdition,
+                push = action.push,
+            )
         MainAction.CloseReader -> navController.closeReader()
         is MainAction.OpenBoardReader ->
             navController.openBoardReader(action.boardId, action.externalId)
@@ -153,8 +157,9 @@ internal fun dispatchFeatureUiTransition(
             applySearchQueryTransition(null, searchFeature, catalogCollectionFeature)
         is MainAction.UpdateSearchQuery ->
             applySearchQueryTransition(action.query, searchFeature, catalogCollectionFeature)
-        is MainAction.OpenReader -> openInboxReader(action.entryId, readerFeature, boardsFeature)
-        MainAction.CloseReader -> readerFeature.closeReader()
+        is MainAction.OpenReader ->
+            openInboxReader(action.entryId, action.push, readerFeature, boardsFeature)
+        MainAction.CloseReader -> Unit
         is MainAction.SelectTab,
         is MainAction.OpenSettingsSubpage,
         is MainAction.FilterByTag,
@@ -207,11 +212,14 @@ private fun openSearchOverlay(
 
 private fun openInboxReader(
     entryId: String,
+    push: Boolean,
     readerFeature: ReaderFeatureModel,
     boardsFeature: BoardsFeatureModel,
 ) {
-    boardsFeature.cancelBoardReaderLoad()
-    boardsFeature.clearBoardReaderState()
+    if (!push) {
+        boardsFeature.cancelBoardReaderLoad()
+        boardsFeature.clearBoardReaderState()
+    }
     readerFeature.openReader(entryId)
 }
 
@@ -237,9 +245,16 @@ internal suspend fun findMissingRestoredSelectionNarrow(
     repository.catalog.ensureSystemSeeded()
     val stack = restored.resolveInitialBackStack()
     val boardReader = stack.selectedBoardReader
+    val stackedReaderIds =
+        stack.filterIsInstance<RocheNavKey.Reader>().map { it.entryId }.distinct()
+    val liveReaderIds =
+        if (stackedReaderIds.isEmpty()) {
+            emptySet()
+        } else {
+            dao.getLiveInboxEntryIdsIn(stackedReaderIds).toHashSet()
+        }
     return MissingRestoredSelection(
-        readerId =
-            stack.selectedReaderEntryId?.takeIf { targetId -> !dao.isLiveInboxEntry(targetId) },
+        missingReaderIds = stackedReaderIds.filterNot { it in liveReaderIds }.toSet(),
         feedId =
             stack.selectedFeedId?.takeIf { targetFeedId ->
                 !dao.feedExists(targetFeedId) && !dao.hasAnyFeedScopedInboxItem(targetFeedId)
@@ -424,6 +439,7 @@ internal suspend fun observeRemovedActiveReaderNarrow(host: MainViewModel) {
             if (!stillExists) {
                 host.readerFeature.pruneMissingReader(openReaderId)
                 host.navController.closeReaderIfMatches(openReaderId)
+                syncReaderFeatureWithBackStackForHost(host)
             }
         }
 }
@@ -455,8 +471,12 @@ internal suspend fun cleanupRemovedEntriesForHost(
     if (clearingActivePlayer) {
         host.playerController.stopAndClear()
     }
+    val affectedActiveReader = host.navController.current().selectedReaderEntryId in closeUiForIds
     host.readerFeature.clearRemovedEntries(closeUiForIds)
     host.navController.clearRemovedEntries(closeUiForIds, clearingActivePlayer)
+    if (affectedActiveReader) {
+        syncReaderFeatureWithBackStackForHost(host)
+    }
     host.updateActiveModal { modal ->
         modal.clearForRemovedEntries(closeUiForIds, clearingActivePlayer)
     }

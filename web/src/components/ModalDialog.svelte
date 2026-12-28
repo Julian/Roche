@@ -21,6 +21,7 @@
     busy?: boolean;
     returnFocusEl?: HTMLElement | null;
     fallbackFocusEl?: HTMLElement | null;
+    preventScrollOnRestore?: boolean;
     onOpen?: () => void;
     onClose: () => void;
     headerExtra?: Snippet;
@@ -40,6 +41,7 @@
     busy = false,
     returnFocusEl = null,
     fallbackFocusEl = null,
+    preventScrollOnRestore = false,
     onOpen,
     onClose,
     headerExtra,
@@ -86,14 +88,15 @@
 
   function restoreTriggerFocus(): void {
     const primary = untrack(() => returnFocusEl) ?? previousFocus;
+    const focusOpts = untrack(() => preventScrollOnRestore) ? { preventScroll: true } : undefined;
     previousFocus = null;
     if (canReceiveFocus(primary)) {
-      primary.focus();
+      primary.focus(focusOpts);
       return;
     }
     const fallback = untrack(() => fallbackFocusEl);
     if (canReceiveFocus(fallback)) {
-      fallback.focus();
+      fallback.focus(focusOpts);
     }
   }
 
@@ -218,6 +221,7 @@
   {id}
   bind:this={dialogEl}
   class={dialogClass ? `roche-modal ${dialogClass}` : 'roche-modal'}
+  aria-modal="true"
   aria-labelledby={titleId}
   aria-describedby={describedBy}
   onkeydown={handleDialogKeyDown}

@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -94,6 +95,7 @@ import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
+import com.grayvines.roche.ui.reader.formatFoundInQueueSummary
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.QueueUiState
@@ -1392,6 +1394,10 @@ private fun WantQueueRow(
         remember(item.entry, item.addedAt, duration) {
             buildWantMetaLine(item, duration = duration)
         }
+    val foundInSummary =
+        remember(item.entry.metadataJson) {
+            formatFoundInQueueSummary(extractFoundInSources(item.entry.metadataJson))
+        }
 
     RocheCatalogEntryRow(
         title = deArrow.displayTitle,
@@ -1412,7 +1418,12 @@ private fun WantQueueRow(
             )
         },
         subtitleContent = {
-            WantQueueRowSubtitle(inProgressBadge = inProgressBadge, meta = meta)
+            WantQueueRowSubtitle(
+                entryId = item.entry.id,
+                inProgressBadge = inProgressBadge,
+                meta = meta,
+                foundInSummary = foundInSummary,
+            )
         },
         trailingContent = {
             HeaderActionButton(label = "✓ Done", onClick = onFinish, horizontalPadding = 10.dp)
@@ -1463,23 +1474,40 @@ private fun WantQueueRowLeading(
 }
 
 @Composable
-private fun WantQueueRowSubtitle(inProgressBadge: String?, meta: String) {
+private fun WantQueueRowSubtitle(
+    entryId: String,
+    inProgressBadge: String?,
+    meta: String,
+    foundInSummary: String?,
+) {
     val colors = LocalRocheColors.current
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (inProgressBadge != null) {
-            RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (inProgressBadge != null) {
+                RocheMetaPill(text = inProgressBadge, textColor = colors.accentBlue)
+            }
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
         }
-        if (meta.isNotBlank()) {
+        if (foundInSummary != null) {
             Text(
-                text = meta,
-                color = colors.textSecondary,
-                fontSize = 11.5.sp,
+                text = foundInSummary,
+                color = colors.textMuted,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.testTag("want_row_found_in_$entryId"),
             )
         }
     }

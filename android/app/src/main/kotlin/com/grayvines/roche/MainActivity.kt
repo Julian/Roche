@@ -46,6 +46,8 @@ import com.grayvines.roche.ui.player.VideoLaunchEffect
 import com.grayvines.roche.ui.reader.LocalArticleBlockCache
 import com.grayvines.roche.ui.reader.LocalOfflineCacheDir
 import com.grayvines.roche.ui.reader.LocalPdfDocumentStore
+import com.grayvines.roche.ui.reader.LocalReaderLinkLookup
+import com.grayvines.roche.ui.reader.ReaderLinkLookup
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainScreenSlices
@@ -105,12 +107,6 @@ class MainActivity : ComponentActivity() {
             viewModel.triggerStartupSyncIfConfigured()
         }
         val appGraph = (application as RocheApp).graph
-        val imageEngine = appGraph.imageEngine
-        val offlineCacheDir = appGraph.offlineCacheDir
-        val pdfDocumentStore = appGraph.pdfDocumentStore
-        val articleBlockCache = appGraph.articleBlockCache
-        val deArrowRepository = appGraph.deArrowRepository
-        val boardPreviewRepository = appGraph.boardPreviewRepository
 
         setContent {
             val initialRootConfig =
@@ -128,14 +124,7 @@ class MainActivity : ComponentActivity() {
                 onOpenExternalUrl = ::openUrlInBrowser,
                 onScheduleSync = { PeerSyncScheduler.schedulePeriodicSync(this@MainActivity) },
             )
-            CompositionLocalProvider(
-                LocalRocheImageEngine provides imageEngine,
-                LocalOfflineCacheDir provides offlineCacheDir,
-                LocalPdfDocumentStore provides pdfDocumentStore,
-                LocalArticleBlockCache provides articleBlockCache,
-                LocalDeArrowRepository provides deArrowRepository,
-                LocalBoardPreviewRepository provides boardPreviewRepository,
-            ) {
+            ProvideAppGraphLocals(appGraph = appGraph) {
                 RocheTheme(
                     themeMode = rootConfig.themeMode,
                     headlineFont = rootConfig.headlineFont,
@@ -458,6 +447,27 @@ internal fun MainActivityLaunchEffects(
             onScheduleSync()
         }
     }
+}
+
+@Composable
+internal fun ProvideAppGraphLocals(
+    appGraph: AppGraph,
+    content: @Composable () -> Unit,
+) {
+    val readerLinkLookup =
+        remember(appGraph) {
+            ReaderLinkLookup { url -> appGraph.repository.feeds.lookupUrlInLibrary(url) }
+        }
+    CompositionLocalProvider(
+        LocalRocheImageEngine provides appGraph.imageEngine,
+        LocalOfflineCacheDir provides appGraph.offlineCacheDir,
+        LocalPdfDocumentStore provides appGraph.pdfDocumentStore,
+        LocalArticleBlockCache provides appGraph.articleBlockCache,
+        LocalDeArrowRepository provides appGraph.deArrowRepository,
+        LocalBoardPreviewRepository provides appGraph.boardPreviewRepository,
+        LocalReaderLinkLookup provides readerLinkLookup,
+        content = content,
+    )
 }
 
 @Composable

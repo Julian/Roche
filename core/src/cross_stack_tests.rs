@@ -13,7 +13,7 @@ use crate::{
         BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
         EntryBibliographicSnapshot, FeedTitleMergeInput, FeedTitleMergeOutcome,
         GeneratorMergeOutcome, GeneratorMergeSnapshot, MergedEntryFields, PollTelemetrySnapshot,
-        ResolvedConsumptionLogId, resolve_edit_merge_authority,
+        ResolvedConsumptionLogId, merge_entry_metadata_json, resolve_edit_merge_authority,
         resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
         resolve_merged_collection_entry, resolve_merged_entry_fields,
         resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
@@ -30,6 +30,10 @@ use crate::{
     domain::{ContentType, EntryKind, FeedType},
     external_links::external_identifier_url_for_kind,
     feeds::parse_feed_xml,
+    found_in::{
+        FoundInSource, extract_found_in_from_metadata_json, is_self_reference,
+        merge_found_in_json_arrays,
+    },
     hrw::{FeedPollState, NetworkTier, PeerNode, should_peer_poll_feed},
     identity::{
         board_natural_key, canonicalize_and_digest_memberships, deterministic_board_id,
@@ -494,6 +498,29 @@ struct DeArrowPresentationVector {
 }
 
 #[derive(Deserialize)]
+struct FoundInMergeVector {
+    name: String,
+    existing: Vec<serde_json::Value>,
+    incoming: Vec<serde_json::Value>,
+    expected: Vec<FoundInSource>,
+}
+
+#[derive(Deserialize)]
+struct FoundInSelfReferenceVector {
+    name: String,
+    source: FoundInSource,
+    target_entry_id: Option<String>,
+    target_url: Option<String>,
+    expected: bool,
+}
+
+#[derive(Deserialize)]
+struct FoundInProvenanceSuite {
+    merges: Vec<FoundInMergeVector>,
+    self_references: Vec<FoundInSelfReferenceVector>,
+}
+
+#[derive(Deserialize)]
 struct CoreCrossStackVectors {
     url_classification: Vec<UrlClassificationVector>,
     ssrf_url_validation: SsrfValidationSuite,
@@ -518,6 +545,7 @@ struct CoreCrossStackVectors {
     dearrow_fallback_titles: Vec<DeArrowFallbackTitleVector>,
     dearrow_thumbnail_urls: Vec<DeArrowThumbnailUrlVector>,
     dearrow_presentations: Vec<DeArrowPresentationVector>,
+    found_in_provenance: FoundInProvenanceSuite,
 }
 
 fn load_core_vectors() -> CoreCrossStackVectors {
@@ -1354,5 +1382,60 @@ fn test_cross_stack_dearrow_vectors() {
             case.show_original,
         );
         assert_eq!(actual, case.expected, "dearrow presentation mismatch for '{}'", case.name);
+    }
+}
+
+#[test]
+fn test_cross_stack_found_in_provenance() {
+    let suite = load_core_vectors().found_in_provenance;
+    assert!(suite.merges.len() >= 3);
+    assert!(suite.self_references.len() >= 6);
+
+    for case in &suite.merges {
+        let ab_json = merge_found_in_json_arrays(&case.existing, &case.incoming);
+        let ba_json = merge_found_in_json_arrays(&case.incoming, &case.existing);
+        assert_eq!(ab_json, ba_json, "found_in merge commutativity mismatch for '{}'", case.name);
+
+        let parsed: Vec<FoundInSource> =
+            ab_json.iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect();
+        assert_eq!(parsed, case.expected, "found_in merge mismatch for '{}'", case.name);
+
+        // Verify metadata CRDT merge parity regardless of `inc_newer` and merge order.
+        let meta_a = serde_json::json!({ "found_in": case.existing });
+        let meta_b = serde_json::json!({ "found_in": case.incoming });
+        let merged_ab_older = merge_entry_metadata_json(&meta_a.to_string(), Some(&meta_b), false);
+        let merged_ab_newer = merge_entry_metadata_json(&meta_a.to_string(), Some(&meta_b), true);
+        let merged_ba_older = merge_entry_metadata_json(&meta_b.to_string(), Some(&meta_a), false);
+        assert_eq!(
+            extract_found_in_from_metadata_json(&merged_ab_older),
+            case.expected,
+            "metadata merge (ab, inc_newer=false) mismatch for '{}'",
+            case.name
+        );
+        assert_eq!(
+            extract_found_in_from_metadata_json(&merged_ab_newer),
+            case.expected,
+            "metadata merge (ab, inc_newer=true) mismatch for '{}'",
+            case.name
+        );
+        assert_eq!(
+            extract_found_in_from_metadata_json(&merged_ba_older),
+            case.expected,
+            "metadata merge (ba, inc_newer=false) mismatch for '{}'",
+            case.name
+        );
+    }
+
+    for case in &suite.self_references {
+        assert_eq!(
+            is_self_reference(
+                &case.source,
+                case.target_entry_id.as_deref(),
+                case.target_url.as_deref(),
+            ),
+            case.expected,
+            "found_in self_reference mismatch for '{}'",
+            case.name
+        );
     }
 }

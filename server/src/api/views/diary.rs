@@ -8,9 +8,9 @@ use roche_core::math::strip_inline_math_delimiters;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LIST_PAGE_SIZE, ViewHydrationInput, resolve_item_favicon_candidates,
-    resolve_web_favicon_candidates, sanitize_catalog_creators, sanitize_collection_plain_fields,
-    sanitize_in_progress_plain_fields, sanitize_opt_plain,
+    LIST_PAGE_SIZE, ReaderFoundInLink, ViewHydrationInput, resolve_found_in_links_batch,
+    resolve_item_favicon_candidates, resolve_web_favicon_candidates, sanitize_catalog_creators,
+    sanitize_collection_plain_fields, sanitize_in_progress_plain_fields, sanitize_opt_plain,
 };
 use crate::{
     api::{
@@ -187,6 +187,64 @@ pub(in crate::api) struct QueuesPayload {
     favicon_candidates: HashMap<String, Vec<String>>,
     entry_durations: HashMap<String, i64>,
     entry_feed_titles: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
+    found_in_by_entry_id: HashMap<String, Vec<ReaderFoundInLink>>,
+}
+
+fn collect_queues_found_in_inputs(
+    queues: &[RankedCollectionView],
+    in_progress: &[InProgressRow],
+) -> (HashMap<String, Vec<roche_core::found_in::FoundInSource>>, Vec<String>) {
+    let mut raw_by_entry = HashMap::new();
+    let mut in_progress_item_ids = Vec::new();
+    for q in queues {
+        for r in &q.rows {
+            let sources =
+                roche_core::found_in::extract_found_in_from_value(Some(&r.entry.metadata));
+            if !sources.is_empty() {
+                raw_by_entry.entry(r.entry.id.clone()).or_insert(sources);
+            }
+        }
+    }
+    for row in in_progress {
+        match row {
+            InProgressRow::Catalog { entry, .. } => {
+                let sources =
+                    roche_core::found_in::extract_found_in_from_value(Some(&entry.metadata));
+                if !sources.is_empty() {
+                    raw_by_entry.entry(entry.id.clone()).or_insert(sources);
+                }
+            }
+            InProgressRow::Item { item, .. } => {
+                in_progress_item_ids.push(item.id.clone());
+            }
+        }
+    }
+    (raw_by_entry, in_progress_item_ids)
+}
+
+async fn load_queues_found_in_map(
+    service: &RocheService,
+    queues: &[RankedCollectionView],
+    in_progress: &[InProgressRow],
+) -> HashMap<String, Vec<ReaderFoundInLink>> {
+    let (mut raw_by_entry, in_progress_item_ids) =
+        collect_queues_found_in_inputs(queues, in_progress);
+    match service.db().items().load_found_in_for_entry_ids(&in_progress_item_ids).await {
+        Ok(in_prog_found_in) => {
+            for (eid, sources) in in_prog_found_in {
+                raw_by_entry.entry(eid).or_insert(sources);
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to load found_in provenance for in-progress queue items"
+            );
+        }
+    }
+    resolve_found_in_links_batch(service, raw_by_entry).await
 }
 
 pub(in crate::api) async fn queues_get(
@@ -235,10 +293,11 @@ pub(in crate::api) async fn queues_get(
         hydration.push_in_progress(row);
         entry_ids.push(row.entry_id().to_owned());
     }
-    let (meta, entry_durations_res, entry_feed_titles_res) = tokio::join!(
+    let (meta, entry_durations_res, entry_feed_titles_res, found_in_by_entry_id) = tokio::join!(
         hydration.hydrate(&service),
         service.load_entry_durations(&entry_ids),
         catalog_repo.load_primary_feed_titles_for_entries(&entry_ids),
+        load_queues_found_in_map(&service, &queues, &in_progress),
     );
     let entry_durations = entry_durations_res?;
     let entry_feed_titles = entry_feed_titles_res?;
@@ -282,6 +341,7 @@ pub(in crate::api) async fn queues_get(
         favicon_candidates,
         entry_durations,
         entry_feed_titles,
+        found_in_by_entry_id,
     }))
 }
 

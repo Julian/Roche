@@ -741,6 +741,7 @@
                     titleHtml={data.title_html[row.item.id]}
                     titlePlain={data.title_plain[row.item.id]}
                     faviconCandidates={data.favicon_candidates[row.item.id] ?? []}
+                    foundInLinks={data.found_in_by_entry_id?.[row.item.id] ?? []}
                     feedThumbnailUrl={row.item.feed_thumbnail_url}
                     returnTo={router.fullPath}
                     queueFinish={{
@@ -785,6 +786,7 @@
                     titleHtml={data.title_html[row.entry.id]}
                     titlePlain={data.title_plain[row.entry.id]}
                     feedTitle={data.entry_feed_titles?.[row.entry.id]}
+                    foundInLinks={data.found_in_by_entry_id?.[row.entry.id] ?? []}
                     artistLinks={data.artist_links}
                     isReader={readerIds.has(row.entry.id)}
                     isSubscribedFeed={subscribedFeedIds.has(row.entry.id)}

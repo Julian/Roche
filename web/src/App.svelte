@@ -112,7 +112,11 @@
       if (!auth.authenticated) return;
 
       if (e.key === '?') {
-        const otherModalOpen = modals.quickLogOpen || modals.castModalOpen || confirmDialog.open;
+        const otherModalOpen =
+          modals.quickLogOpen ||
+          modals.castModalOpen ||
+          modals.readerLinkSheetOpen ||
+          confirmDialog.open;
         if (
           shouldIgnoreGlobalShortcut(e, otherModalOpen, {
             allowInsideDialog: modals.shortcutsOpen,

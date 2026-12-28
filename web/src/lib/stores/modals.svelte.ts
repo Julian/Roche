@@ -7,9 +7,18 @@ class ModalsStore {
   quickLogTab = $state<QuickLogTab>('media');
   shortcutsOpen = $state(false);
   castModalOpen = $state(false);
+  readerLinkSheetOpen = $state(false);
   anyOpen = $derived(
-    this.quickLogOpen || this.shortcutsOpen || this.castModalOpen || confirmDialog.open,
+    this.quickLogOpen ||
+      this.shortcutsOpen ||
+      this.castModalOpen ||
+      this.readerLinkSheetOpen ||
+      confirmDialog.open,
   );
+
+  setReaderLinkSheetOpen(open: boolean): void {
+    this.readerLinkSheetOpen = open;
+  }
 
   openQuickLog(tab: QuickLogTab = 'media'): void {
     this.shortcutsOpen = false;

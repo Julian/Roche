@@ -101,6 +101,7 @@
             titleHtml={data.title_html[item.id]}
             titlePlain={data.title_plain[item.id]}
             faviconCandidates={data.favicon_candidates[item.id] ?? []}
+            foundInLinks={data.found_in_by_entry_id?.[item.id] ?? []}
             feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
             feedType={item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null}
             {tagIdByLowerName}

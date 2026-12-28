@@ -36,7 +36,7 @@ internal fun parseMetadataJsonObject(rawMetadataJson: String?): JsonObject? {
     return runCatching { coreJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
 }
 
-private fun mayContainDiscussionsKey(metadataJson: String?): Boolean {
+internal fun mayContainDiscussionsKey(metadataJson: String?): Boolean {
     if (metadataJson.isNullOrBlank() || metadataJson == "{}") return false
     return metadataJson.contains(METADATA_KEY_DISCUSSIONS) || metadataJson.contains("\\u")
 }

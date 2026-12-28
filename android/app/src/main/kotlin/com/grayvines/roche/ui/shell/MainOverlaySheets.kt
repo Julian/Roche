@@ -117,6 +117,7 @@ private fun EntryContextSheetSlot(
         isSmartTubeConnected = isSmartTubeConnected,
         hasFeedSettings = contextFeed != null,
         feedAffinitySummary = contextFeed?.computeAffinity()?.summary,
+        foundInLinks = state.contextSheetFoundInLinks,
         onAction = onAction,
         onShareEntry = onShareEntry,
         onOpenExternalUrl = onOpenExternalUrl,

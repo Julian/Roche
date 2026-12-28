@@ -50,12 +50,20 @@ describe('matchRoute & activeNavForRoute', () => {
     expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Fboards%2F1'))).toBe(
       'boards',
     );
+    expect(
+      activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Fboards%2F1%2Fread%2F42')),
+    ).toBe('boards');
     expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Flists%2Fstarred'))).toBe(
       'starred',
     );
     expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Flists%2Fbooks'))).toBe(
       'lists',
     );
+    expect(
+      activeNavForRoute(
+        matchRoute('/reader/item-2', '?return_to=%2Freader%2Fitem-1%3Freturn_to%3D%252Fqueue'),
+      ),
+    ).toBe('queue');
   });
 
   it('memoizes router.route via $derived and updates reactively when pathname/search change', () => {

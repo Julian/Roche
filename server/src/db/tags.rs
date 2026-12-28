@@ -599,6 +599,7 @@ mod tests {
                 duration: None,
                 content_type: ContentType::Article,
                 tags: &["essays".to_owned()],
+                found_in: None,
             })
             .await
             .unwrap();

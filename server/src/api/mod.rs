@@ -5,6 +5,8 @@ mod catalog;
 mod dearrow;
 mod error;
 mod feeds;
+#[cfg(test)]
+mod found_in_tests;
 pub mod http_auth;
 mod http_media;
 mod items;
@@ -308,8 +310,11 @@ impl ApiRoutes {
             )
             // Items
             .route("/api/v1/items/inbox", get(views::inbox_page_get))
+            .route("/api/v1/items/lookup", get(items::items_lookup))
             .route("/api/v1/items/save", post(items::items_save))
             .route("/api/v1/items/{id}", get(items::items_get).patch(items::items_update))
+            .route("/api/v1/items/{id}/found-in", post(items::items_attach_found_in))
+            .route("/api/v1/items/{id}/undo-queue", post(items::items_undo_queue))
             .route("/api/v1/items/{id}/finish", post(views::item_finish_post))
             .route("/api/v1/items/{id}/unfinish", post(views::item_unfinish_post))
             .route("/api/v1/items/{id}/dismiss", post(items::items_dismiss))
