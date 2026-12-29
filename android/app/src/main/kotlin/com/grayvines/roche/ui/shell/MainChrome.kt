@@ -102,6 +102,7 @@ internal fun computeChromeFlags(topKey: RocheNavKey): MainChromeFlags {
     val showChrome =
         topKey !is RocheNavKey.Reader &&
             topKey !is RocheNavKey.BoardReader &&
+            topKey !is RocheNavKey.CatalogDetail &&
             topKey !is RocheNavKey.FullscreenPlayer
     val topTab = (topKey as? RocheNavKey.Tab)?.tab
     val isInboxTop = topKey is RocheNavKey.ScopedInbox || topTab == AppTab.INBOX

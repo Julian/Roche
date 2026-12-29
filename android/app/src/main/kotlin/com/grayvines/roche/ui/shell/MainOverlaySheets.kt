@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.catalog.generatorFor
 import com.grayvines.roche.data.feeds.cursorForFeed
 import com.grayvines.roche.model.AppTab
@@ -16,7 +15,6 @@ import com.grayvines.roche.ui.boards.BoardStoryContextBottomSheet
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.boards.EditBoardBottomSheet
 import com.grayvines.roche.ui.boards.resolveLiveBoardReaderItem
-import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
 import com.grayvines.roche.ui.catalog.CatalogEntryContextBottomSheet
 import com.grayvines.roche.ui.catalog.CollectionDrawNoteModalSheet
 import com.grayvines.roche.ui.catalog.CreateCustomListBottomSheet
@@ -51,7 +49,6 @@ internal fun MainOverlaySheetsHost(
         onShareEntry = callbacks.onShareEntry,
         onShareLink = callbacks.onShareLink,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,
-        onOpenCollectionDraw = callbacks.onOpenCollectionDraw,
         onImportAntennaPod = callbacks.onImportAntennaPod,
     )
 }
@@ -66,7 +63,6 @@ internal fun MainOverlaySheets(
     castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
-    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit = {},
 ) {
     EntryContextSheetSlot(
         state,
@@ -86,7 +82,6 @@ internal fun MainOverlaySheets(
         smartTubeState.isConnected,
         onAction,
         onShareLink,
-        onOpenCollectionDraw,
         onOpenExternalUrl,
     )
     BoardOverlaySheetSlots(
@@ -320,7 +315,6 @@ private fun CatalogOverlaySheetSlots(
     isSmartTubeConnected: Boolean,
     onAction: (MainAction) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
-    onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val drawDialog = state.activeModal.drawNoteDialog
@@ -340,16 +334,6 @@ private fun CatalogOverlaySheetSlots(
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
             isSmartTubeConnected = isSmartTubeConnected,
-        )
-    }
-    val catalogDetailId = state.catalogDetailEntryId
-    if (catalogDetailId != null) {
-        CatalogDetailBottomSheet(
-            entryId = catalogDetailId,
-            state = state,
-            onAction = onAction,
-            onOpenCollectionDraw = onOpenCollectionDraw,
-            onOpenExternalUrl = onOpenExternalUrl,
         )
     }
     val editingEntryId = state.editingCatalogEntryId
@@ -383,6 +367,7 @@ private fun QuickLogSheetSlot(state: ModalUiState, onAction: (MainAction) -> Uni
         prefillThumbnailUrl = quickLog.prefillThumbnailUrl,
         prefillAppleMusicId = quickLog.prefillAppleMusicId,
         prefillReleaseType = quickLog.prefillReleaseType,
+        defaultRankAfterLog = quickLog.defaultRankAfterLog,
         onAction = onAction,
     )
 }

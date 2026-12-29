@@ -522,7 +522,7 @@ class ReaderLinkActionSheetModelTest {
                 isLoading = true,
             )
         assertEquals(ReaderLinkTargetState.SELF_LINK, simUrlPres.targetState)
-        assertEquals("Current article", simUrlPres.statusBadge?.label)
+        assertEquals("Current episode", simUrlPres.statusBadge?.label)
         assertFalse(simUrlPres.primaryActions.any { it.id == ReaderLinkActionId.ADD_TO_QUEUE })
 
         // Tapping a link whose library match is a rebroadcast edition in selfEntryIds resolves to

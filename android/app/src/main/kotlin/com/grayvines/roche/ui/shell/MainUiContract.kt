@@ -568,11 +568,11 @@ sealed interface MainAction {
 
     data object LoadMoreCatalogSearch : CatalogUi
 
-    data class OpenCatalogDetailSheet(val entryId: String) : CatalogUi
+    data class OpenCatalogDetail(val entryId: String) : CatalogUi
 
-    data object PopCatalogDetailSheet : CatalogUi
+    data object PopCatalogDetail : CatalogUi
 
-    data object CloseCatalogDetailSheet : CatalogUi
+    data object CloseCatalogDetail : CatalogUi
 
     data class OpenCatalogEntryContextSheet(val target: CatalogEntryContextTarget) : CatalogUi
 
@@ -600,6 +600,7 @@ sealed interface MainAction {
         val prefillThumbnailUrl: String? = null,
         val prefillAppleMusicId: String? = null,
         val prefillReleaseType: String? = null,
+        val defaultRankAfterLog: Boolean = true,
     ) : CatalogUi
 
     data object CloseQuickLogSheet : CatalogUi

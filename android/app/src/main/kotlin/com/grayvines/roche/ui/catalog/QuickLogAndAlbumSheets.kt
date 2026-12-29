@@ -39,8 +39,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.formatInlineMathAnnotated
+import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -53,6 +56,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
 import com.grayvines.roche.ui.components.RocheSegmentedTrack
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
+import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -259,6 +263,7 @@ private class QuickLogFormState(
         )
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun rememberQuickLogFormState(
     formKey: Any,
@@ -268,6 +273,7 @@ private fun rememberQuickLogFormState(
     prefillTitle: String,
     prefillCreators: String,
     prefillReleaseYear: Int?,
+    defaultRankAfterLog: Boolean,
 ): QuickLogFormState {
     val initial =
         remember(formKey) {
@@ -280,7 +286,7 @@ private fun rememberQuickLogFormState(
                 addToListOnly = hasTargetList && !defaultToWant,
                 kind = prefillKind ?: EntryKind.ALBUM,
                 status = ConsumptionStatus.CONSUMED,
-                rankAfterLog = true,
+                rankAfterLog = defaultRankAfterLog,
             )
         }
     return QuickLogFormState(
@@ -298,6 +304,7 @@ private fun rememberQuickLogFormState(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList")
 @Composable
 internal fun QuickLogBottomSheet(
     defaultToWant: Boolean,
@@ -311,6 +318,7 @@ internal fun QuickLogBottomSheet(
     prefillThumbnailUrl: String? = null,
     prefillAppleMusicId: String? = null,
     prefillReleaseType: String? = null,
+    defaultRankAfterLog: Boolean = true,
     onAction: (MainAction) -> Unit,
 ) {
     val hasTargetList = !targetCollectionId.isNullOrBlank()
@@ -323,6 +331,7 @@ internal fun QuickLogBottomSheet(
             prefillTitle,
             prefillCreators,
             prefillReleaseYear,
+            defaultRankAfterLog,
         )
     val form =
         rememberQuickLogFormState(
@@ -333,6 +342,7 @@ internal fun QuickLogBottomSheet(
             prefillTitle = prefillTitle,
             prefillCreators = prefillCreators,
             prefillReleaseYear = prefillReleaseYear,
+            defaultRankAfterLog = defaultRankAfterLog,
         )
     RocheFormModalBottomSheet(
         hasUnsavedChanges = form.hasUnsavedChanges(),
@@ -372,6 +382,11 @@ private fun QuickLogSheetBody(
     onCancel: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
+    val isStreamlinedExistingLog =
+        !existingEntryId.isNullOrBlank() &&
+            !hasTargetList &&
+            !form.addToWant.value &&
+            !form.addToListOnly.value
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -381,29 +396,23 @@ private fun QuickLogSheetBody(
                 .testTag("quick_log_sheet"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        QuickLogSelectorsSection(
-            addToListOnly = form.addToListOnly.value,
-            addToWant = form.addToWant.value,
-            hasTargetList = hasTargetList,
-            targetCollectionTitle = targetCollectionTitle,
-            selectedKind = form.kind.value,
-            selectedStatus = form.status.value,
-            onSelectMode = { listOnly, want ->
-                form.addToListOnly.value = listOnly
-                form.addToWant.value = want
-            },
-            onSelectKind = { form.kind.value = it },
-            onSelectStatus = { form.status.value = it },
-        )
-        QuickLogMetadataFields(
-            selectedKind = form.kind.value,
-            title = form.title.value,
-            creators = form.creators.value,
-            yearText = form.yearText.value,
-            onTitleChange = { form.title.value = it },
-            onCreatorsChange = { form.creators.value = it },
-            onYearChange = { form.yearText.value = it.filter(Char::isDigit).take(MAX_YEAR_DIGITS) },
-        )
+        if (isStreamlinedExistingLog) {
+            QuickLogExistingEntryHeader(
+                kind = form.kind.value,
+                title = form.title.value,
+                creators = form.creators.value,
+                yearText = form.yearText.value,
+                thumbnailUrl = prefillThumbnailUrl,
+                selectedStatus = form.status.value,
+                onSelectStatus = { form.status.value = it },
+            )
+        } else {
+            QuickLogCreateEntryFields(
+                form = form,
+                hasTargetList = hasTargetList,
+                targetCollectionTitle = targetCollectionTitle,
+            )
+        }
         if (!form.addToWant.value && !form.addToListOnly.value) {
             QuickLogDiaryOptions(
                 form.notes.value,
@@ -514,6 +523,122 @@ internal fun buildQuickLogAction(
         releaseType =
             prefillReleaseType?.trim()?.takeIf { it.isNotEmpty() && kind == EntryKind.ALBUM },
     )
+}
+
+@Composable
+private fun QuickLogCreateEntryFields(
+    form: QuickLogFormState,
+    hasTargetList: Boolean,
+    targetCollectionTitle: String?,
+) {
+    QuickLogSelectorsSection(
+        addToListOnly = form.addToListOnly.value,
+        addToWant = form.addToWant.value,
+        hasTargetList = hasTargetList,
+        targetCollectionTitle = targetCollectionTitle,
+        selectedKind = form.kind.value,
+        selectedStatus = form.status.value,
+        onSelectMode = { listOnly, want ->
+            form.addToListOnly.value = listOnly
+            form.addToWant.value = want
+        },
+        onSelectKind = { form.kind.value = it },
+        onSelectStatus = { form.status.value = it },
+    )
+    QuickLogMetadataFields(
+        selectedKind = form.kind.value,
+        title = form.title.value,
+        creators = form.creators.value,
+        yearText = form.yearText.value,
+        onTitleChange = { form.title.value = it },
+        onCreatorsChange = { form.creators.value = it },
+        onYearChange = { form.yearText.value = it.filter(Char::isDigit).take(MAX_YEAR_DIGITS) },
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun QuickLogExistingEntryHeader(
+    kind: EntryKind,
+    title: String,
+    creators: String,
+    yearText: String,
+    thumbnailUrl: String?,
+    selectedStatus: ConsumptionStatus,
+    onSelectStatus: (ConsumptionStatus) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val formattedTitle = remember(title) { formatInlineMathAnnotated(title.trim()) }
+    val subtitle =
+        remember(creators, yearText) {
+            listOf(stripInlineMathDelimiters(creators).trim(), yearText.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "Log to Diary",
+            color = colors.textPrimary,
+            fontFamily = currentHeadlineFontFamily(),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.semantics { heading() },
+        )
+        if (formattedTitle.isNotEmpty()) {
+            QuickLogExistingEntryPreviewCard(
+                kind = kind,
+                formattedTitle = formattedTitle,
+                subtitle = subtitle,
+                thumbnailUrl = thumbnailUrl,
+            )
+        }
+        ConsumptionStatusSegmentedRow(
+            selected = selectedStatus,
+            onSelect = onSelectStatus,
+            testTagPrefix = "quick_log_status_",
+        )
+    }
+}
+
+@Composable
+private fun QuickLogExistingEntryPreviewCard(
+    kind: EntryKind,
+    formattedTitle: androidx.compose.ui.text.AnnotatedString,
+    subtitle: String,
+    thumbnailUrl: String?,
+) {
+    val colors = LocalRocheColors.current
+    RocheSurfaceCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CatalogCoverThumbnail(thumbnailUrl = thumbnailUrl, kind = kind, size = 40.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = formattedTitle,
+                    color = colors.textPrimary,
+                    fontFamily = currentHeadlineFontFamily(),
+                    fontSize = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -153,12 +153,15 @@ class DomainStreamsReviewFixesTest {
                 assertNotNull(updatedDiary.diary.entries.first { it.entryId == bookIds[0] }.tier)
                 assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
 
-                vm.dispatch(MainAction.OpenCatalogDetailSheet(bookIds[0]))
+                val detailJob =
+                    launch(UnconfinedTestDispatcher()) { vm.catalogDetailState.collect {} }
+                vm.dispatch(MainAction.OpenCatalogDetail(bookIds[0]))
                 val detail =
-                    vm.modalState
+                    vm.catalogDetailState
                         .first { it.catalogDetail?.entry?.id == bookIds[0] }
                         .catalogDetail!!
                 assertNotNull(detail.appearances.firstOrNull { it.tier != null })
+                detailJob.cancel()
             } finally {
                 homeJob.cancel()
                 queueJob.cancel()

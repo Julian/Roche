@@ -31,10 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
-import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
-import com.grayvines.roche.core.isLocalPdfUrl
-import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -42,13 +39,12 @@ import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
-import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
-import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
+import com.grayvines.roche.ui.components.RocheStarActionButton
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.addSmartTubeSheetActions
 import com.grayvines.roche.ui.components.rememberDeArrowUi
@@ -153,7 +149,6 @@ private fun rememberEntryContextState(
         state.activeCollection,
         state.starredCollection,
         state.activeWantQueue.entries,
-        state.catalogDetail,
         state.searchCatalogMatches,
         state.browseCatalogMatches,
         state.diaryEntries,
@@ -322,6 +317,9 @@ private fun CatalogEntryContextMainBody(
             entry = presentation.entry,
             rank = presentation.rank,
             tier = presentation.tier,
+            isStarred = presentation.isStarred,
+            showStarAction = presentation.sourceCollectionId != STARRED_COLLECTION_ID,
+            onToggleStar = { onAction(MainAction.ToggleCatalogStar(presentation.entry.id)) },
         )
         RocheSheetActionCardGroup(primaryGroup)
         RocheSheetActionCardGroup(libraryGroup)
@@ -337,6 +335,9 @@ private fun CatalogEntryContextHeader(
     entry: CatalogEntryItem,
     rank: Int?,
     tier: Char?,
+    isStarred: Boolean,
+    showStarAction: Boolean,
+    onToggleStar: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val deArrow = rememberDeArrowUi(entry.url, entry.title, entry.thumbnailUrl)
@@ -348,7 +349,7 @@ private fun CatalogEntryContextHeader(
         }
     Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CatalogCoverThumbnail(
@@ -384,6 +385,14 @@ private fun CatalogEntryContextHeader(
             }
         }
         CatalogEntryContextRankBadge(rank = rank, tier = tier)
+        if (showStarAction) {
+            RocheStarActionButton(
+                isStarred = isStarred,
+                noun = "entry",
+                onClick = onToggleStar,
+                modifier = Modifier.testTag("catalog_ctx_star_btn"),
+            )
+        }
     }
 }
 
@@ -418,7 +427,13 @@ internal fun buildPrimaryContextActions(
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
     val playMusicAction = resolveEntryMusicLaunchAction(entry)
-    val castRequest = resolveCatalogCastRequest(presentation, isSmartTubeConnected)
+    val castRequest =
+        resolveCatalogEntryCastVideoRequest(
+            entry = entry,
+            isReadable = presentation.isReadable,
+            isSmartTubeConnected = isSmartTubeConnected,
+            readableEntry = presentation.readableEntry,
+        )
     val hasPrimaryBeforeReader =
         presentation.isSubscribedFeed ||
             playMusicAction != null ||
@@ -449,41 +464,12 @@ internal fun buildPrimaryContextActions(
         RocheSheetActionSpec(
             label = "View Details",
             textColor = if (presentation.isReadable || hasPrimaryBeforeReader) null else accentBlue,
-            onClick = { onAction(MainAction.OpenCatalogDetailSheet(entry.id)) },
+            onClick = { onAction(MainAction.OpenCatalogDetail(entry.id)) },
             modifier = Modifier.testTag("catalog_ctx_view_details_btn"),
         )
     )
     addWantQueueCompletionActions(presentation, onAction)
     addPrimaryRankAction(presentation, onAction)
-}
-
-private fun resolveCatalogCleanExternalUrl(entry: CatalogEntryItem): String? =
-    entry.url
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
-        ?.let { raw ->
-            if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
-        }
-
-private fun resolveCatalogCastRequest(
-    presentation: CatalogEntryContextState,
-    isSmartTubeConnected: Boolean,
-): SmartTubeVideoRequest? {
-    val entry = presentation.entry
-    val cleanUrl = resolveCatalogCleanExternalUrl(entry)
-    if (!shouldCastVideoToSmartTube(isSmartTubeConnected, cleanUrl, entry.kind)) return null
-    val videoUrl = requireNotNull(cleanUrl)
-    val readable = presentation.readableEntry
-    return if (presentation.isReadable && readable != null) {
-        readable.toSmartTubeVideoRequest().copy(url = videoUrl)
-    } else {
-        SmartTubeVideoRequest(
-            entryId = entry.id.takeIf { presentation.isReadable },
-            url = videoUrl,
-            title = entry.title,
-            channel = entry.creators.firstOrNull(),
-        )
-    }
 }
 
 private fun MutableList<RocheSheetActionSpec>.addWantQueueCompletionActions(
@@ -572,7 +558,7 @@ internal fun buildLibraryContextActions(
     onAction: (MainAction) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     addLibraryToggleActions(presentation, onAction)
-    addLibraryEditAndLogActions(presentation.entry, onAction)
+    addLibraryEditAndLogActions(presentation.entry, presentation.rank == null, onAction)
     addLibraryMetaAndReaderActions(presentation, accentBlue, onAction)
 }
 
@@ -581,15 +567,6 @@ private fun MutableList<RocheSheetActionSpec>.addLibraryToggleActions(
     onAction: (MainAction) -> Unit,
 ) {
     val entry = presentation.entry
-    if (presentation.sourceCollectionId != STARRED_COLLECTION_ID) {
-        add(
-            RocheSheetActionSpec(
-                label = if (presentation.isStarred) "Remove Star" else "Star Entry",
-                onClick = { onAction(MainAction.ToggleCatalogStar(entry.id)) },
-                modifier = Modifier.testTag("catalog_ctx_star_btn"),
-            )
-        )
-    }
     if (
         !presentation.isWantQueueSource &&
             entry.kind != EntryKind.ARTIST &&
@@ -607,21 +584,18 @@ private fun MutableList<RocheSheetActionSpec>.addLibraryToggleActions(
 
 private fun MutableList<RocheSheetActionSpec>.addLibraryEditAndLogActions(
     entry: CatalogEntryItem,
+    defaultRankAfterLog: Boolean,
     onAction: (MainAction) -> Unit,
 ) {
-    if (entry.kind != EntryKind.ARTIST && entry.kind != EntryKind.COLLECTION) {
+    if (entry.kind.isDiaryVisibleKind) {
         add(
             RocheSheetActionSpec(
                 label = "Log to Diary…",
                 onClick = {
                     onAction(
-                        MainAction.OpenQuickLogSheet(
-                            defaultToWant = false,
-                            prefillKind = entry.kind,
-                            prefillTitle = entry.title,
-                            prefillCreators = entry.creators.joinToString(", "),
-                            prefillReleaseYear = entry.releaseYear,
-                            existingEntryId = entry.id,
+                        buildLogExistingEntryAction(
+                            entry = entry,
+                            defaultRankAfterLog = defaultRankAfterLog,
                         )
                     )
                 },
@@ -709,7 +683,7 @@ internal fun buildExternalContextActions(
     onOpenExternalUrl: (String) -> Unit,
 ): List<RocheSheetActionSpec> = buildList {
     val entry = presentation.entry
-    val cleanUrl = resolveCatalogCleanExternalUrl(entry)
+    val cleanUrl = resolveCatalogExternalUrl(entry.url)
     val wikiUrl = presentation.wikiUrl
     val shareUrl = cleanUrl ?: wikiUrl
     if (shareUrl != null) {

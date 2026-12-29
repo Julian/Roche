@@ -46,6 +46,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -453,6 +454,8 @@ class CatalogScaleAndOnDemandTest {
             val starredJob =
                 launch(UnconfinedTestDispatcher()) { viewModel.starredState.collect {} }
             val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
+            val detailJob =
+                launch(UnconfinedTestDispatcher()) { viewModel.catalogDetailState.collect {} }
 
             val withBoard =
                 viewModel.boardsState.first { st ->
@@ -464,9 +467,9 @@ class CatalogScaleAndOnDemandTest {
             assertEquals(2026, starred.entryById[articleId]?.releaseYear)
             assertEquals(0, env.repository.domainStreams.catalogOverviewLoadCount.get())
 
-            viewModel.dispatch(MainAction.OpenCatalogDetailSheet(albumId))
+            viewModel.dispatch(MainAction.OpenCatalogDetail(albumId))
             val albumDetail =
-                viewModel.modalState
+                viewModel.catalogDetailState
                     .first { it.catalogDetail?.entry?.id == albumId }
                     .catalogDetail!!
             assertTrue(albumDetail.isStarred)
@@ -474,12 +477,12 @@ class CatalogScaleAndOnDemandTest {
             assertTrue(albumDetail.appearances.any { it.title == "Albums" })
             val catalogBuildsAfterFirstDetail = env.repository.catalog.catalogSnapshotBuilds
 
-            viewModel.dispatch(MainAction.OpenCatalogDetailSheet(artistId))
-            val artistDetail =
-                viewModel.modalState
-                    .first { it.catalogDetail?.entry?.id == artistId }
-                    .catalogDetail!!
-            assertEquals("In Rainbows", artistDetail.previousEntryTitle)
+            viewModel.dispatch(MainAction.OpenCatalogDetail(artistId))
+            val artistDetailState =
+                viewModel.catalogDetailState.first { it.catalogDetail?.entry?.id == artistId }
+            val artistDetail = artistDetailState.catalogDetail!!
+            assertEquals(listOf(albumId, artistId), artistDetailState.entryStack)
+            assertNull(artistDetail.previousEntryTitle)
             assertEquals(listOf(albumId), artistDetail.artistLibraryAlbums.map { it.entry.id })
 
             viewModel.dispatch(MainAction.OpenEditEntrySheet(albumId))
@@ -501,6 +504,7 @@ class CatalogScaleAndOnDemandTest {
 
             boardsJob.cancel()
             starredJob.cancel()
+            detailJob.cancel()
             modalJob.cancel()
         }
 

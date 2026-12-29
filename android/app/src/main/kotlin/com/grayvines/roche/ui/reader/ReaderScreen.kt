@@ -65,6 +65,7 @@ import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.media.isFetchableFullReaderUrl
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
@@ -1110,7 +1111,6 @@ private fun ReaderVideoMediaSlot(
             onWatchExternal = callbacks.onWatchVideo,
             onMarkFinished = callbacks.onMarkFinished,
             onUnfinish = callbacks.onUnfinish,
-            onToggleDismiss = callbacks.onToggleArchive,
             isSmartTubeConnected = callbacks.isSmartTubeConnected,
             onQueueOnSmartTube = callbacks.onQueueOnSmartTube,
             modifier = modifier,
@@ -1213,10 +1213,13 @@ private fun LazyListScope.readerEmptyBodyItem(
         }
     } else {
         val emptyMsg =
-            if (entry.isVideo) {
-                "No video description available."
-            } else {
-                "Full article text is not cached locally for this item."
+            when {
+                entry.isVideo -> "No video description available."
+                entry.isPodcastEpisode || entry.isPlayableAudio ->
+                    "Show notes are not cached locally for this episode."
+                entry.entryKind == EntryKind.PAPER ->
+                    "Full paper text is not cached locally for this item."
+                else -> "Full article text is not cached locally for this item."
             }
         val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
         item(key = "reader_empty") {
@@ -1349,31 +1352,33 @@ internal fun resolveReaderEndCardModel(
     isLocalPdf: Boolean,
 ): ReaderEndCardPresentation {
     val isWantEntry = !entry.inFeedInbox
-    val isVideo = entry.isVideo
-    val headingText =
-        when {
-            entry.isFinished -> LABEL_FINISHED
-            entry.isDismissed -> "Dismissed"
-            isVideo -> "Finished watching?"
-            else -> "Finished reading?"
-        }
-    val dismissLabel =
-        when {
-            entry.isDismissed && isWantEntry -> "Restore to Queue"
-            entry.isDismissed -> "Mark New"
-            entry.isFinished && isWantEntry -> null
-            isWantEntry -> "Remove from Queue"
-            else -> "Dismiss"
-        }
     return ReaderEndCardPresentation(
         showFinishCta = !entry.isFinished,
         showUnfinishCta = entry.isFinished,
-        headingText = headingText,
-        dismissLabel = dismissLabel,
+        headingText = resolveReaderEndCardHeading(entry),
+        dismissLabel = resolveReaderEndCardDismissLabel(entry, isWantEntry),
         externalUrl = entry.url.takeIf { !isLocalPdf && it.isNotBlank() },
         discussions = visibleExternalDiscussions(entry),
     )
 }
+
+private fun resolveReaderEndCardHeading(entry: InboxEntry): String =
+    when {
+        entry.isFinished -> LABEL_FINISHED
+        entry.isDismissed -> "Dismissed"
+        entry.isVideo -> "Finished watching?"
+        entry.isPodcastEpisode || entry.isPlayableAudio -> "Finished listening?"
+        else -> "Finished reading?"
+    }
+
+private fun resolveReaderEndCardDismissLabel(entry: InboxEntry, isWantEntry: Boolean): String? =
+    when {
+        entry.isDismissed && isWantEntry -> "Restore to Queue"
+        entry.isDismissed -> "Mark New"
+        entry.isFinished && isWantEntry -> null
+        isWantEntry -> "Remove from Queue"
+        else -> "Dismiss"
+    }
 
 @Composable
 private fun ReaderEndCard(

@@ -83,7 +83,7 @@ class DeadZoneInteractionUiTest {
         composeRule.onNodeWithTag("companion_draw_abandon_btn").performClick()
         assertEquals(
             listOf(
-                MainAction.OpenCatalogDetailSheet("album-kind-of-blue"),
+                MainAction.OpenCatalogDetail("album-kind-of-blue"),
                 MainAction.OpenDrawNoteDialog("col-1001", DrawNoteDialogMode.FINISH_AND_RANK),
                 MainAction.OpenDrawNoteDialog("col-1001", DrawNoteDialogMode.ABANDON),
             ),
@@ -122,7 +122,7 @@ class DeadZoneInteractionUiTest {
         composeRule.onRoot().tryPerformAccessibilityChecks()
         composeRule.onNodeWithTag("collection_draw_media_meta").performClick()
         composeRule.onNodeWithTag("collection_draw_cover").performClick()
-        assertEquals(listOf(MainAction.OpenCatalogDetailSheet(draw.entryId)), actions)
+        assertEquals(listOf(MainAction.OpenCatalogDetail(draw.entryId)), actions)
         assertEquals(listOf(draw), openedDraws)
     }
 

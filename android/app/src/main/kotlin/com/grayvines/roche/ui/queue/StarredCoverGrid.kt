@@ -371,7 +371,7 @@ private fun resolveStarredCatalogOpenAction(
         onOpenReader = { entryId -> onAction(MainAction.OpenReader(entryId)) },
         onOpenExternalUrl = onOpenExternalUrl,
         entryKind = item.entry.kind,
-        onOpenCatalogDetail = { entryId -> onAction(MainAction.OpenCatalogDetailSheet(entryId)) },
+        onOpenCatalogDetail = { entryId -> onAction(MainAction.OpenCatalogDetail(entryId)) },
         title = item.entry.title,
         channel = inboxMatch?.feedTitle ?: item.entry.creators.firstOrNull(),
         readProgress = inboxMatch?.readProgress ?: 0.0,

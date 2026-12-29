@@ -212,7 +212,7 @@ private fun DiaryCoverTileHost(
             },
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = diary.kind,
-            onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetail(it)) },
             title = stripInlineMathDelimiters(diary.title),
             channel = diary.creators.firstOrNull(),
             onOpenVideo = onOpenVideo,

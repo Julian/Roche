@@ -1328,7 +1328,7 @@ internal fun resolveSearchCatalogOpenAction(
     if (entryKind == EntryKind.PODCAST && entryId in subscribedFeedIds) {
         MainAction.FilterByFeed(entryId)
     } else {
-        MainAction.OpenCatalogDetailSheet(entryId)
+        MainAction.OpenCatalogDetail(entryId)
     }
 
 internal fun resolveSearchDiaryOpenAction(
@@ -1341,7 +1341,7 @@ internal fun resolveSearchDiaryOpenAction(
             MainAction.FilterByFeed(log.entryId)
         log.entryId in readableEntryIds ->
             MainAction.OpenReader(log.entryId, forceArticleView = true, exactEdition = true)
-        else -> MainAction.OpenCatalogDetailSheet(log.entryId)
+        else -> MainAction.OpenCatalogDetail(log.entryId)
     }
 
 private fun searchCatalogContextAction(

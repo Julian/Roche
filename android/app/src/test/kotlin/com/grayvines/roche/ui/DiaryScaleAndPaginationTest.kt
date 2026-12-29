@@ -177,13 +177,14 @@ class DiaryScaleAndPaginationTest {
     fun `entry detail sheet paginates past 500 logs and refreshes edits outside top 12`() =
         runTest {
             seedScaleFixture(songPlayCount = 520, bookCount = 40)
-            val modalJob = launch(UnconfinedTestDispatcher()) { viewModel.modalState.collect {} }
+            val detailJob =
+                launch(UnconfinedTestDispatcher()) { viewModel.catalogDetailState.collect {} }
 
-            // Open detail sheet for song whose logs are all in 2025 (outside the top 12 recent
+            // Open detail screen for song whose logs are all in 2025 (outside the top 12 recent
             // logs!)
-            viewModel.dispatch(MainAction.OpenCatalogDetailSheet(REPEAT_SONG_ID))
+            viewModel.dispatch(MainAction.OpenCatalogDetail(REPEAT_SONG_ID))
             val detailInitial =
-                viewModel.modalState.first {
+                viewModel.catalogDetailState.first {
                     it.catalogDetailLogs?.entryId == REPEAT_SONG_ID &&
                         it.catalogDetailLogs.logs.size == DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
                 }
@@ -198,7 +199,7 @@ class DiaryScaleAndPaginationTest {
                 tsIso = "2025-04-28T23:59:00.000Z",
             )
             val detailAfterEdit =
-                viewModel.modalState.first { st ->
+                viewModel.catalogDetailState.first { st ->
                     st.catalogDetailLogs?.logs?.any {
                         it.id == targetLogId &&
                             it.notes == "Updated deep note" &&
@@ -207,16 +208,18 @@ class DiaryScaleAndPaginationTest {
                 }
             assertNotNull(detailAfterEdit.catalogDetailLogs)
 
-            // Paginate detail sheet past 500 all the way to 520
+            // Paginate detail screen past 500 all the way to 520
             repeat(10) { step ->
                 val targetSize = minOf(520, DEFAULT_ENTRY_DETAIL_LOGS_LIMIT * (step + 2))
                 viewModel.dispatch(MainAction.LoadMoreCatalogDetailLogs)
                 val next =
-                    viewModel.modalState.first { it.catalogDetailLogs?.logs?.size == targetSize }
+                    viewModel.catalogDetailState.first {
+                        it.catalogDetailLogs?.logs?.size == targetSize
+                    }
                 assertEquals(targetSize < 520, requireNotNull(next.catalogDetailLogs).hasMore)
             }
 
-            modalJob.cancel()
+            detailJob.cancel()
         }
 
     @Test

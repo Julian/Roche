@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,7 +77,6 @@ internal fun LinkEntryBottomSheet(
             modifier =
                 Modifier.fillMaxWidth()
                     .imePadding()
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 10.dp)
                     .testTag("link_entry_bottom_sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -93,13 +94,21 @@ internal fun LinkEntryBottomSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("link_entry_search_input"),
             )
-            LinkEntryCandidatesContent(
-                candidates = candidates,
-                isLoading = isLoading,
-                errorMessage = errorMessage,
-                onLinkTarget = onLinkTarget,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                LinkEntryCandidatesContent(
+                    candidates = candidates,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    onLinkTarget = onLinkTarget,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
         }
     }
 }
@@ -118,6 +127,7 @@ private fun LinkEntrySheetHeader(
         fontFamily = currentHeadlineFontFamily(),
         fontSize = 18.sp,
         fontWeight = FontWeight.Normal,
+        modifier = Modifier.semantics { heading() },
     )
     if (cleanSourceTitle.isNotBlank()) {
         Text(

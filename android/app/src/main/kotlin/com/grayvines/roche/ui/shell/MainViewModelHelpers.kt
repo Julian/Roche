@@ -7,6 +7,8 @@ import androidx.savedstate.serialization.decodeFromSavedState
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.local.RocheDao
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.toSqlFormatMode
 import com.grayvines.roche.data.toSqlStatusMode
 import com.grayvines.roche.model.AppTab
@@ -136,6 +138,9 @@ private fun dispatchOverlayNavigation(
         is MainAction.OpenBoardReader ->
             navController.openBoardReader(action.boardId, action.externalId)
         MainAction.CloseBoardReader -> navController.closeBoardReader()
+        is MainAction.OpenCatalogDetail -> navController.openCatalogDetail(action.entryId)
+        MainAction.PopCatalogDetail -> navController.popCatalogDetail()
+        MainAction.CloseCatalogDetail -> navController.closeCatalogDetail()
         MainAction.OpenFullscreenPlayer ->
             activeAudioEntryId?.let { navController.openFullscreenPlayer(it) }
         MainAction.CloseFullscreenPlayer -> navController.closeFullscreenPlayer()
@@ -253,8 +258,12 @@ internal suspend fun findMissingRestoredSelectionNarrow(
         } else {
             dao.getLiveInboxEntryIdsIn(stackedReaderIds).toHashSet()
         }
+    val stackedDetailIds = stack.catalogDetailStack.distinct()
+    val (missingDetailIds, detailRedirects) = resolveRestoredCatalogDetailIds(dao, stackedDetailIds)
     return MissingRestoredSelection(
         missingReaderIds = stackedReaderIds.filterNot { it in liveReaderIds }.toSet(),
+        missingCatalogDetailIds = missingDetailIds,
+        catalogDetailRedirects = detailRedirects,
         feedId =
             stack.selectedFeedId?.takeIf { targetFeedId ->
                 !dao.feedExists(targetFeedId) && !dao.hasAnyFeedScopedInboxItem(targetFeedId)
@@ -264,6 +273,32 @@ internal suspend fun findMissingRestoredSelectionNarrow(
         boardReaderId =
             boardReader?.boardId?.takeIf { targetBoardId -> !dao.boardExists(targetBoardId) },
     )
+}
+
+private suspend fun resolveRestoredCatalogDetailIds(
+    dao: RocheDao,
+    stackedDetailIds: List<String>,
+): Pair<Set<String>, Map<String, String>> {
+    if (stackedDetailIds.isEmpty()) return emptySet<String>() to emptyMap()
+    val rowsById = dao.getEntriesByIds(stackedDetailIds).associateBy { it.id }
+    val missingIds = LinkedHashSet<String>()
+    val redirects = LinkedHashMap<String, String>()
+    for (id in stackedDetailIds) {
+        val row = rowsById[id]
+        if (row != null && row.mergedIntoId.isNullOrBlank()) continue
+        val resolvedId = followMergedIdInDao(dao, id)
+        val resolvedRow = resolvedId?.let { targetId ->
+            rowsById[targetId] ?: dao.getEntryById(targetId)
+        }
+        if (resolvedRow != null && resolvedRow.mergedIntoId.isNullOrBlank()) {
+            if (resolvedRow.id != id) {
+                redirects[id] = resolvedRow.id
+            }
+        } else {
+            missingIds.add(id)
+        }
+    }
+    return missingIds to redirects
 }
 
 internal fun createBoardsFeatureForHost(
@@ -409,12 +444,52 @@ private suspend fun hydrateSmartTubeVideoRequest(
     )
 }
 
+internal fun restoreNavigationSideEffectsForHost(
+    host: MainViewModel,
+    restored: SavedNavigationUiState,
+    stack: List<RocheNavKey>,
+) {
+    stack.selectedReaderEntryId?.let(host.readerFeature::hydrateEntryIfNeeded)
+    val boardReader = stack.selectedBoardReader
+    if (boardReader != null) {
+        host.boardsFeature.loadBoardReader(boardReader.boardId, boardReader.externalId, null)
+    }
+    if (stack.isSearchOpen && restored.searchQuery.isNotBlank()) {
+        host.searchFeature.scheduleWorkspaceSearch(restored.searchQuery)
+    }
+    if (hasRestoredSelection(restored, stack)) {
+        host.viewModelScope.launch { reconcileRestoredSelectionForHost(host, restored) }
+    }
+}
+
+private suspend fun reconcileRestoredSelectionForHost(
+    host: MainViewModel,
+    restored: SavedNavigationUiState,
+) {
+    val missing = findMissingRestoredSelectionNarrow(restored, host.repository)
+    host.navController.pruneMissing(
+        feedId = missing.feedId,
+        boardReaderId = missing.boardReaderId,
+        missingReaderIds = missing.missingReaderIds,
+        missingCatalogDetailIds = missing.missingCatalogDetailIds,
+        catalogDetailRedirects = missing.catalogDetailRedirects,
+    )
+    if (missing.missingReaderIds.isNotEmpty()) {
+        host.readerFeature.clearRemovedEntries(missing.missingReaderIds)
+        syncReaderFeatureWithBackStackForHost(host)
+    }
+    if (missing.boardId != null || missing.boardReaderId != null) {
+        host.boardsFeature.pruneMissingBoardSelection(missing.boardId, missing.boardReaderId)
+    }
+}
+
 internal fun hasRestoredSelection(
     restored: SavedNavigationUiState,
     stack: List<RocheNavKey>,
 ): Boolean =
     listOfNotNull(
             stack.selectedReaderEntryId,
+            stack.selectedCatalogDetailEntryId,
             stack.selectedFeedId,
             restored.selectedBoardId,
             stack.selectedBoardReader?.boardId,
@@ -456,11 +531,47 @@ internal suspend fun observeActiveEpisodeNotesForHost(host: MainViewModel) {
         }
 }
 
+internal fun reconcileUnwoundReadersForHost(host: MainViewModel) {
+    val stack = host.navController.current()
+    val expectedReaderId = stack.selectedReaderEntryId
+    if (host.readerFeature.state.value.selectedReaderEntryId != expectedReaderId) {
+        syncReaderFeatureWithBackStackForHost(host)
+    }
+    val expectedBoard = stack.selectedBoardReader
+    val activeBoard = host.boardsFeature.state.value.readerState
+    val boardMismatch =
+        activeBoard != null &&
+            (expectedBoard == null ||
+                activeBoard.boardId != expectedBoard.boardId ||
+                activeBoard.externalId != expectedBoard.externalId)
+    if (boardMismatch) {
+        host.boardsFeature.cancelBoardReaderLoad()
+        host.boardsFeature.clearBoardReaderState()
+    }
+}
+
+internal suspend fun observeCatalogDetailLifecycleNarrow(host: MainViewModel) {
+    host.catalogDetailFeature.loadedState.collect { loaded ->
+        val requestedId = loaded.requestedEntryId
+        val topId = host.navController.current().selectedCatalogDetailEntryId
+        if (requestedId != null && requestedId == topId) {
+            val canonicalId = loaded.detail?.entry?.id
+            when {
+                loaded.isResolvedMissing ->
+                    host.navController.popCatalogDetailIfMatches(requestedId)
+                canonicalId != null && canonicalId != requestedId ->
+                    host.navController.redirectCatalogDetailToCanonical(requestedId, canonicalId)
+            }
+        }
+    }
+}
+
 internal suspend fun cleanupRemovedEntriesForHost(
     host: MainViewModel,
     removedIds: Set<String>,
     evictFromAudioQueue: Boolean = true,
     closeUiForIds: Set<String> = removedIds,
+    closeCatalogDetail: Boolean = false,
 ) {
     if (removedIds.isEmpty()) return
     if (evictFromAudioQueue) {
@@ -473,7 +584,11 @@ internal suspend fun cleanupRemovedEntriesForHost(
     }
     val affectedActiveReader = host.navController.current().selectedReaderEntryId in closeUiForIds
     host.readerFeature.clearRemovedEntries(closeUiForIds)
-    host.navController.clearRemovedEntries(closeUiForIds, clearingActivePlayer)
+    host.navController.clearRemovedEntries(
+        removedIds = closeUiForIds,
+        clearingActivePlayer = clearingActivePlayer,
+        pruneCatalogDetail = closeCatalogDetail,
+    )
     if (affectedActiveReader) {
         syncReaderFeatureWithBackStackForHost(host)
     }

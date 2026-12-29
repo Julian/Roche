@@ -156,7 +156,11 @@ internal suspend fun executeUndoQueueInlineLink(
         )
     if (undone) {
         if (kind.wasNewlyInserted && !host.repository.inbox.isLiveReaderEntry(kind.entryId)) {
-            host.cleanupRemovedEntries(setOf(kind.entryId), evictFromRecentCache = true)
+            host.cleanupRemovedEntries(
+                removedIds = setOf(kind.entryId),
+                evictFromRecentCache = true,
+                closeCatalogDetail = true,
+            )
         }
         host.showStatusMessage("Removed from ${kind.queueTitle}")
     }

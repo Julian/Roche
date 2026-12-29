@@ -7,11 +7,8 @@ import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 
 /**
- * Typed representation of the single active modal bottom sheet overlay, replacing 23 flat boolean
- * and nullable ID flags previously spread across `TransientUiState`.
- *
- * [CatalogDetail] natively preserves its underlying navigation stack when the user opens
- * [EditEntrySheet] from within a detail sheet (`editingEntryId != null`).
+ * Typed representation of the single active modal bottom sheet overlay, replacing flat boolean and
+ * nullable ID flags previously spread across `TransientUiState`.
  */
 enum class LinkEntrySheetMode {
     SIMULCAST,
@@ -53,14 +50,6 @@ sealed interface ActiveModalSheet {
 
     data object CreateCustomList : ActiveModalSheet
 
-    data class CatalogDetail(
-        val entryStack: List<String>,
-        val editingEntryId: String? = null,
-    ) : ActiveModalSheet {
-        val topEntryId: String?
-            get() = entryStack.lastOrNull()
-    }
-
     data class EditCatalogEntry(val entryId: String) : ActiveModalSheet
 
     data class QuickLog(
@@ -75,6 +64,7 @@ sealed interface ActiveModalSheet {
         val prefillThumbnailUrl: String? = null,
         val prefillAppleMusicId: String? = null,
         val prefillReleaseType: String? = null,
+        val defaultRankAfterLog: Boolean = true,
     ) : ActiveModalSheet
 
     data object PlayerSpeed : ActiveModalSheet
@@ -131,19 +121,8 @@ internal val ActiveModalSheet?.drawNoteDialog: DrawNoteDialogState?
 internal val ActiveModalSheet?.isCreateCustomListOpen: Boolean
     get() = this is ActiveModalSheet.CreateCustomList
 
-internal val ActiveModalSheet?.catalogDetailStack: List<String>
-    get() = (this as? ActiveModalSheet.CatalogDetail)?.entryStack.orEmpty()
-
-internal val ActiveModalSheet?.catalogDetailEntryId: String?
-    get() = (this as? ActiveModalSheet.CatalogDetail)?.topEntryId
-
 internal val ActiveModalSheet?.editingCatalogEntryId: String?
-    get() =
-        when (this) {
-            is ActiveModalSheet.CatalogDetail -> editingEntryId
-            is ActiveModalSheet.EditCatalogEntry -> entryId
-            else -> null
-        }
+    get() = (this as? ActiveModalSheet.EditCatalogEntry)?.entryId
 
 internal val ActiveModalSheet?.quickLog: ActiveModalSheet.QuickLog?
     get() = this as? ActiveModalSheet.QuickLog
@@ -163,48 +142,11 @@ internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
 internal val ActiveModalSheet?.antennaPodImport: ActiveModalSheet.AntennaPodImport?
     get() = this as? ActiveModalSheet.AntennaPodImport
 
-internal fun ActiveModalSheet?.openCatalogDetail(entryId: String): ActiveModalSheet? {
-    val nextStack = pushCatalogDetailEntry(catalogDetailStack, entryId)
-    return if (nextStack.isEmpty()) {
-        this
-    } else {
-        ActiveModalSheet.CatalogDetail(
-            entryStack = nextStack,
-            editingEntryId = (this as? ActiveModalSheet.CatalogDetail)?.editingEntryId,
-        )
-    }
-}
-
-internal fun ActiveModalSheet?.popCatalogDetail(): ActiveModalSheet? {
-    val detail = this as? ActiveModalSheet.CatalogDetail ?: return this
-    val nextStack = detail.entryStack.dropLast(1)
-    return if (nextStack.isEmpty()) {
-        detail.editingEntryId?.let(ActiveModalSheet::EditCatalogEntry)
-    } else {
-        detail.copy(entryStack = nextStack)
-    }
-}
-
-internal fun ActiveModalSheet?.closeCatalogDetail(): ActiveModalSheet? =
-    if (this is ActiveModalSheet.CatalogDetail) {
-        editingEntryId?.let(ActiveModalSheet::EditCatalogEntry)
-    } else {
-        this
-    }
-
 internal fun ActiveModalSheet?.openEditEntry(entryId: String): ActiveModalSheet =
-    if (this is ActiveModalSheet.CatalogDetail) {
-        copy(editingEntryId = entryId)
-    } else {
-        ActiveModalSheet.EditCatalogEntry(entryId)
-    }
+    ActiveModalSheet.EditCatalogEntry(entryId)
 
 internal fun ActiveModalSheet?.closeEditEntry(): ActiveModalSheet? =
-    when (this) {
-        is ActiveModalSheet.CatalogDetail -> copy(editingEntryId = null)
-        is ActiveModalSheet.EditCatalogEntry -> null
-        else -> this
-    }
+    if (this is ActiveModalSheet.EditCatalogEntry) null else this
 
 internal fun ActiveModalSheet?.clearForRemovedEntries(
     removedIds: Set<String>,
@@ -215,8 +157,6 @@ internal fun ActiveModalSheet?.clearForRemovedEntries(
         is ActiveModalSheet.LinkEntry -> takeUnless { it.entryId in removedIds }
         is ActiveModalSheet.CatalogEntryContext -> takeUnless { it.target.entry.id in removedIds }
         is ActiveModalSheet.EditCatalogEntry -> takeUnless { it.entryId in removedIds }
-        is ActiveModalSheet.CatalogDetail ->
-            if (editingEntryId in removedIds) copy(editingEntryId = null) else this
         ActiveModalSheet.PlayerSpeed,
         is ActiveModalSheet.PlayerDrawer -> if (clearingActivePlayer) null else this
         else -> this

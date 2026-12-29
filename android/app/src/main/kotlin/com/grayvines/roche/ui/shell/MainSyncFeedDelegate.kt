@@ -356,7 +356,10 @@ internal class MainSyncFeedDelegate(
             .onSuccess { title ->
                 invalidateBackfillFeed(feedId)
                 if (feedEntryIds.isNotEmpty()) {
-                    host.cleanupRemovedEntries(feedEntryIds)
+                    host.cleanupRemovedEntries(
+                        removedIds = feedEntryIds,
+                        closeCatalogDetail = true,
+                    )
                 }
                 host.navController.clearDeletedFeedScope(feedId)
                 host.updateTransient { current ->

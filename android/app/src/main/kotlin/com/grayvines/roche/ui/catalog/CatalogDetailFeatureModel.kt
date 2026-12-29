@@ -8,6 +8,8 @@ import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListAppearance
 import com.grayvines.roche.data.catalog.CatalogListSummary
+import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
+import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
@@ -17,6 +19,7 @@ import com.grayvines.roche.data.catalog.extractMetadataGenres
 import com.grayvines.roche.data.catalog.extractReleaseType
 import com.grayvines.roche.data.catalog.normalizeDiscographyTitleKey
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
+import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.shell.ModalUiState
@@ -65,8 +68,10 @@ data class CatalogEntryContextMembership(
 )
 
 internal data class CatalogDetailLoadedState(
+    val requestedEntryId: String? = null,
     val detail: CatalogEntryDetailResult? = null,
     val parsedMetadata: CatalogDetailParsedMetadata? = null,
+    val isResolvedMissing: Boolean = false,
 )
 
 internal data class CatalogDetailModel(
@@ -85,13 +90,11 @@ internal data class CatalogDetailModel(
     val artistExternalDiscography: List<DiscographyAlbumItem>,
     val isStarred: Boolean,
     val isInWantQueue: Boolean,
+    val isReadable: Boolean = false,
     val isSubscribedFeed: Boolean = false,
+    val isResolvingMusic: Boolean = false,
     val addableManualLists: List<CatalogListSummary>,
-)
-
-private data class DetailStackTarget(
-    val entryId: String? = null,
-    val previousEntryId: String? = null,
+    val removableManualListIds: Set<String> = emptySet(),
 )
 
 internal class CatalogDetailFeatureModel(
@@ -108,24 +111,30 @@ internal class CatalogDetailFeatureModel(
     val contextMembershipState: StateFlow<CatalogEntryContextMembership?> =
         _contextMembershipState.asStateFlow()
 
+    fun clearDetailState() {
+        _loadedState.value = CatalogDetailLoadedState()
+    }
+
+    fun clearEditingEntryState() {
+        _editingEntryState.value = null
+    }
+
+    fun clearContextMembershipState() {
+        _contextMembershipState.value = null
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeDetailSheet(
         catalogRevisionFlow: Flow<String>,
         epWarmupRevisionFlow: Flow<Long>,
         detailStackFlow: Flow<List<String>>,
     ): Flow<CatalogDetailLoadedState> {
-        val detailTargetFlow =
+        val topEntryIdFlow =
             detailStackFlow
-                .map { stack ->
-                    DetailStackTarget(
-                        entryId = stack.lastOrNull(),
-                        previousEntryId = stack.dropLast(1).lastOrNull(),
-                    )
-                }
+                .map { stack -> stack.lastOrNull()?.trim()?.takeIf { it.isNotEmpty() } }
                 .distinctUntilChanged()
-        return detailTargetFlow
-            .flatMapLatest { target ->
-                val entryId = target.entryId?.trim()?.takeIf { it.isNotEmpty() }
+        return topEntryIdFlow
+            .flatMapLatest { entryId ->
                 if (entryId == null) {
                     _loadedState.value = CatalogDetailLoadedState()
                     flowOf(CatalogDetailLoadedState())
@@ -134,7 +143,7 @@ internal class CatalogDetailFeatureModel(
                         .distinctUntilChanged()
                         .conflate()
                         .map {
-                            refreshDetailSheet(entryId, target.previousEntryId)
+                            refreshDetailSheet(entryId)
                             _loadedState.value
                         }
                 }
@@ -142,25 +151,48 @@ internal class CatalogDetailFeatureModel(
             .flowOn(computationDispatcher)
     }
 
-    private suspend fun refreshDetailSheet(entryId: String, previousEntryId: String?) {
+    private suspend fun refreshDetailSheet(entryId: String) {
         val tiers = catalog.loadGlobalTiersFast()
-        val loaded = runSuspendCatching {
+        val result = runSuspendCatching {
             catalog.loadEntryDetail(
                 entryId = entryId,
-                previousEntryId = previousEntryId,
+                previousEntryId = null,
                 globalTiers = tiers,
             )
         }
-            .getOrNull()
-        if (loaded != null) {
-            val parsed =
-                withContext(computationDispatcher) {
-                    parseCatalogDetailMetadata(loaded.entry, loaded.artistLibraryAlbums)
+        result
+            .onSuccess { loaded ->
+                if (loaded != null) {
+                    val parsed =
+                        withContext(computationDispatcher) {
+                            parseCatalogDetailMetadata(
+                                loaded.entry,
+                                loaded.artistLibraryAlbums,
+                            )
+                        }
+                    _loadedState.value =
+                        CatalogDetailLoadedState(
+                            requestedEntryId = entryId,
+                            detail = loaded,
+                            parsedMetadata = parsed,
+                            isResolvedMissing = false,
+                        )
+                } else {
+                    _loadedState.value =
+                        CatalogDetailLoadedState(
+                            requestedEntryId = entryId,
+                            isResolvedMissing = true,
+                        )
                 }
-            _loadedState.value = CatalogDetailLoadedState(detail = loaded, parsedMetadata = parsed)
-        } else if (_loadedState.value.detail?.entry?.id != entryId) {
-            _loadedState.value = CatalogDetailLoadedState()
-        }
+            }
+            .onFailure {
+                val existing = _loadedState.value
+                val matchesCurrent =
+                    existing.requestedEntryId == entryId || existing.detail?.entry?.id == entryId
+                if (!matchesCurrent) {
+                    _loadedState.value = CatalogDetailLoadedState()
+                }
+            }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -261,8 +293,11 @@ internal fun CatalogDetailParsedMetadata.matches(
         return false
     }
     if (identifiers != entry.identifiers) return false
-    if (entry.kind != EntryKind.ARTIST) return true
-    return artistLibraryTitleKeys == buildOwnedDiscographyKeys(artistLibraryAlbums)
+    return if (entry.kind == EntryKind.ARTIST) {
+        artistLibraryTitleKeys == buildOwnedDiscographyKeys(artistLibraryAlbums)
+    } else {
+        true
+    }
 }
 
 private fun buildOwnedDiscographyKeys(artistLibraryAlbums: List<ArtistLibraryAlbum>): Set<String> =
@@ -282,51 +317,116 @@ private fun buildOwnedDiscographyKeys(artistLibraryAlbums: List<ArtistLibraryAlb
         }
     }
 
-internal fun buildCatalogDetailModel(entryId: String, state: ModalUiState): CatalogDetailModel? {
+internal fun buildCatalogDetailModel(
+    entryId: String,
+    state: CatalogDetailUiState,
+): CatalogDetailModel? {
     val catalog = state.catalog
-    val loadedDetail = state.catalogDetail?.takeIf { it.entry.id == entryId }
+    val loadedDetail =
+        state.catalogDetail?.takeIf {
+            it.entry.id == entryId || state.catalogDetailRequestedEntryId == entryId
+        }
     val entry = loadedDetail?.entry ?: resolveCatalogEntryById(entryId, state) ?: return null
     val appearances = loadedDetail?.appearances.orEmpty()
     val artistAlbums = loadedDetail?.artistLibraryAlbums.orEmpty()
     val parsedMeta =
-        state.catalogDetailParsedMetadata?.takeIf { it.matches(entry, artistAlbums) }
-            ?: parseCatalogDetailMetadata(entry, artistAlbums)
-    val isStarred = loadedDetail?.isStarred ?: (entry.id in catalog.starredEntryIds)
-    val isInWantQueue = loadedDetail?.isInWantQueue ?: (entry.id in catalog.wantEntryIds)
-    val appearanceIds = appearances.mapTo(HashSet()) { it.collectionId }
-    val addableManualLists =
-        catalog.lists.filter { list ->
-            isEditableManualUserList(list) &&
-                list.collectionId != STARRED_COLLECTION_ID &&
-                list.collectionId !in appearanceIds
-        }
-    val loadedDetailLogs = state.catalogDetailLogs?.takeIf { it.entryId == entry.id }
-    val diaryLogs =
-        loadedDetailLogs?.logs ?: catalog.recentDiaryEntries.filter { it.entryId == entry.id }
-    val isLoadingDiaryLogs =
-        loadedDetailLogs == null &&
-            (entry.kind == EntryKind.SONG || catalog.totalDiaryCount > 0) &&
-            state.catalogDetailStack.lastOrNull() == entry.id
+        resolveDetailParsedMetadata(
+            entry = entry,
+            artistAlbums = artistAlbums,
+            cached = state.catalogDetailParsedMetadata,
+        )
+    val (addableLists, removableIds) = resolveDetailManualLists(catalog, appearances)
+    val logsSlice = resolveDetailLogsSlice(state, catalog, entry, entryId)
+    val isTopEntry = state.topEntryId == entryId || state.topEntryId == entry.id
+    val flagsMatch = resolveDetailTargetFlagsMatch(state, entryId, entry.id, isTopEntry)
     return CatalogDetailModel(
         entry = entry,
         appearances = appearances,
         primaryAppearance = pickPrimaryAppearance(appearances),
         matchingArtistId = loadedDetail?.matchingArtistId,
-        diaryLogs = diaryLogs,
-        diaryLogsTotalCount = loadedDetailLogs?.totalCount ?: diaryLogs.size,
-        hasMoreDiaryLogs = loadedDetailLogs?.hasMore == true,
-        isLoadingDiaryLogs = isLoadingDiaryLogs,
+        diaryLogs = logsSlice.logs,
+        diaryLogsTotalCount = logsSlice.totalCount,
+        hasMoreDiaryLogs = logsSlice.hasMore,
+        isLoadingDiaryLogs = logsSlice.isLoading && isTopEntry,
         genres = parsedMeta.genres,
         tracks = parsedMeta.tracks,
         wikiUrl = parsedMeta.wikiUrl,
         artistLibraryAlbums = artistAlbums,
         artistExternalDiscography = parsedMeta.externalDiscography,
-        isStarred = isStarred,
-        isInWantQueue = isInWantQueue,
-        isSubscribedFeed = entry.id in state.subscribedFeedIds,
-        addableManualLists = addableManualLists,
+        isStarred = loadedDetail?.isStarred ?: (entry.id in catalog.starredEntryIds),
+        isInWantQueue = loadedDetail?.isInWantQueue ?: (entry.id in catalog.wantEntryIds),
+        isReadable = flagsMatch && state.isReadable,
+        isSubscribedFeed = flagsMatch && state.isSubscribedFeed,
+        isResolvingMusic = isDetailMusicResolving(entry, state.resolvingMusicEntryId),
+        addableManualLists = addableLists,
+        removableManualListIds = removableIds,
     )
 }
+
+private data class DetailLogsSlice(
+    val logs: List<DiaryEntryItem>,
+    val totalCount: Int,
+    val hasMore: Boolean,
+    val isLoading: Boolean,
+)
+
+private fun resolveDetailLogsSlice(
+    state: CatalogDetailUiState,
+    catalog: CatalogSnapshot,
+    entry: CatalogEntryItem,
+    requestedEntryId: String,
+): DetailLogsSlice {
+    val loaded =
+        state.catalogDetailLogs?.takeIf { it.entryId == entry.id || it.entryId == requestedEntryId }
+    val logs = loaded?.logs ?: catalog.recentDiaryEntries.filter { it.entryId == entry.id }
+    val isLoading = loaded == null && (entry.kind == EntryKind.SONG || catalog.totalDiaryCount > 0)
+    return DetailLogsSlice(
+        logs = logs,
+        totalCount = loaded?.totalCount ?: logs.size,
+        hasMore = loaded?.hasMore == true,
+        isLoading = isLoading,
+    )
+}
+
+private fun resolveDetailParsedMetadata(
+    entry: CatalogEntryItem,
+    artistAlbums: List<ArtistLibraryAlbum>,
+    cached: CatalogDetailParsedMetadata?,
+): CatalogDetailParsedMetadata =
+    cached?.takeIf { it.matches(entry, artistAlbums) }
+        ?: parseCatalogDetailMetadata(entry, artistAlbums)
+
+private fun resolveDetailManualLists(
+    catalog: CatalogSnapshot,
+    appearances: List<CatalogListAppearance>,
+): Pair<List<CatalogListSummary>, Set<String>> {
+    val appearanceIds = appearances.mapTo(HashSet()) { it.collectionId }
+    val editableManualLists =
+        catalog.lists.filter { list ->
+            isEditableManualUserList(list) && list.collectionId != STARRED_COLLECTION_ID
+        }
+    return editableManualLists.filter { it.collectionId !in appearanceIds } to
+        editableManualLists.mapTo(HashSet()) { it.collectionId }
+}
+
+private fun resolveDetailTargetFlagsMatch(
+    state: CatalogDetailUiState,
+    requestedEntryId: String,
+    canonicalEntryId: String,
+    isTopEntry: Boolean,
+): Boolean =
+    if (state.targetFlagsEntryId != null) {
+        state.targetFlagsEntryId == requestedEntryId || state.targetFlagsEntryId == canonicalEntryId
+    } else {
+        isTopEntry
+    }
+
+private fun isDetailMusicResolving(
+    entry: CatalogEntryItem,
+    resolvingMusicEntryId: String?,
+): Boolean =
+    (entry.kind == EntryKind.ALBUM || entry.kind == EntryKind.SONG) &&
+        entry.toMusicLaunchSnapshot().isResolvingMusic(resolvingMusicEntryId)
 
 private fun pickPrimaryAppearance(
     appearances: List<CatalogListAppearance>
@@ -335,15 +435,53 @@ private fun pickPrimaryAppearance(
         ?: appearances.firstOrNull { it.totalCount >= 1 }
         ?: appearances.firstOrNull()
 
-internal fun resolveCatalogEntryById(entryId: String, state: ModalUiState): CatalogEntryItem? =
+internal fun resolveCatalogEntryById(
+    entryId: String,
+    state: CatalogDetailUiState,
+): CatalogEntryItem? =
     state.catalogDetail?.entry?.takeIf { it.id == entryId }
-        ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.catalog.wantToReadPreview.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.searchCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.browseCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
-        ?: (state.catalog.recentDiaryEntries + state.diaryEntries)
+        ?: resolveCatalogEntryFromFallbacks(
+            entryId = entryId,
+            catalog = state.catalog,
+            activeCollection = state.activeCollection,
+            activeWantQueue = state.activeWantQueue,
+            starredCollection = state.starredCollection,
+            diaryEntries = state.diaryEntries,
+            searchCatalogMatches = state.searchCatalogMatches,
+            browseCatalogMatches = state.browseCatalogMatches,
+        )
+
+internal fun resolveCatalogEntryById(entryId: String, state: ModalUiState): CatalogEntryItem? =
+    state.editingCatalogEntry?.takeIf { it.id == entryId }
+        ?: resolveCatalogEntryFromFallbacks(
+            entryId = entryId,
+            catalog = state.catalog,
+            activeCollection = state.activeCollection,
+            activeWantQueue = state.activeWantQueue,
+            starredCollection = state.starredCollection,
+            diaryEntries = state.diaryEntries,
+            searchCatalogMatches = state.searchCatalogMatches,
+            browseCatalogMatches = state.browseCatalogMatches,
+        )
+
+@Suppress("LongParameterList")
+private fun resolveCatalogEntryFromFallbacks(
+    entryId: String,
+    catalog: CatalogSnapshot,
+    activeCollection: CatalogCollectionUiState,
+    activeWantQueue: CatalogCollectionUiState,
+    starredCollection: CatalogCollectionUiState,
+    diaryEntries: List<DiaryEntryItem>,
+    searchCatalogMatches: List<CatalogSearchEntryMatch>,
+    browseCatalogMatches: List<CatalogSearchEntryMatch>,
+): CatalogEntryItem? =
+    activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
+        ?: catalog.wantToReadPreview.firstOrNull { it.entry.id == entryId }?.entry
+        ?: searchCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
+        ?: browseCatalogMatches.firstOrNull { it.entry.id == entryId }?.entry
+        ?: (catalog.recentDiaryEntries + diaryEntries)
             .firstOrNull { it.entryId == entryId }
             ?.let { diary ->
                 CatalogEntryItem(

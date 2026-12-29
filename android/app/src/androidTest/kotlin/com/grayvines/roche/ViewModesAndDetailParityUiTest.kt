@@ -23,11 +23,11 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
-import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
+import com.grayvines.roche.ui.catalog.CatalogDetailScreen
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainScreen
 import com.grayvines.roche.ui.shell.MainScreenSlices
-import com.grayvines.roche.ui.shell.ModalUiState
 import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.tabBaseBackStack
 import com.grayvines.roche.ui.theme.RocheTheme
@@ -44,7 +44,7 @@ class ViewModesAndDetailParityUiTest {
     @get:Rule val composeRule = createComposeRule()
 
     @Test
-    fun catalogDetailBottomSheetRendersPortraitBookCoverAutoEnrichesAndShowsEnrichingBanner() {
+    fun catalogDetailScreenRendersPortraitBookCoverAutoEnrichesAndShowsEnrichingBanner() {
         val dispatched = mutableListOf<MainAction>()
         val book =
             CatalogEntryItem(
@@ -59,9 +59,10 @@ class ViewModesAndDetailParityUiTest {
                 thumbnailUrl = null,
                 identifiers = emptyList(),
             )
-        val modalFlow =
+        val detailFlow =
             MutableStateFlow(
-                ModalUiState(
+                CatalogDetailUiState(
+                    entryStack = listOf(book.id),
                     catalogDetail = CatalogEntryDetailResult(entry = book),
                     hasBearerToken = true,
                 )
@@ -69,14 +70,14 @@ class ViewModesAndDetailParityUiTest {
 
         composeRule.setContent {
             RocheTheme {
-                val modalState by modalFlow.collectAsState()
-                CatalogDetailBottomSheet(
+                val detailState by detailFlow.collectAsState()
+                CatalogDetailScreen(
                     entryId = book.id,
-                    state = modalState,
+                    state = detailState,
                     onAction = { action ->
                         dispatched.add(action)
                         if (action is MainAction.RefreshCatalogEntryMetadata) {
-                            modalFlow.update { cur ->
+                            detailFlow.update { cur ->
                                 cur.copy(
                                     enrichingCatalogEntryIds =
                                         cur.enrichingCatalogEntryIds + action.entryId
@@ -84,6 +85,7 @@ class ViewModesAndDetailParityUiTest {
                             }
                         }
                     },
+                    onShareLink = { _, _ -> },
                     onOpenCollectionDraw = {},
                     onOpenExternalUrl = {},
                 )
@@ -96,17 +98,38 @@ class ViewModesAndDetailParityUiTest {
             dispatched.filterIsInstance<MainAction.RefreshCatalogEntryMetadata>(),
         )
 
-        val portraitBounds =
-            composeRule.onNodeWithTag("catalog_detail_portrait_cover").getUnclippedBoundsInRoot()
-        assertTrue("Expected non-zero portrait width", portraitBounds.width > 40.dp)
-        val aspectRatio = portraitBounds.height.value / portraitBounds.width.value
-        assertTrue(
-            "Expected 2:3 portrait cover ratio (~1.5), got $aspectRatio (${portraitBounds.width} x ${portraitBounds.height})",
-            abs(aspectRatio - 1.5f) <= 0.1f,
-        )
-
+        assertPortraitCoverBounds(minWidth = 80.dp, maxWidth = 96.dp)
         composeRule.onNodeWithTag("catalog_detail_enriching_banner").assertExists()
         composeRule.onNodeWithText("Fetching book cover & metadata…").assertExists()
+
+        detailFlow.update { cur ->
+            cur.copy(
+                catalogDetail =
+                    CatalogEntryDetailResult(
+                        entry = book.copy(thumbnailUrl = "https://covers.example.com/dune.jpg")
+                    ),
+                enrichingCatalogEntryIds = emptySet(),
+            )
+        }
+        composeRule.waitForIdle()
+        assertPortraitCoverBounds(minWidth = 120.dp, maxWidth = 200.dp)
+    }
+
+    private fun assertPortraitCoverBounds(
+        minWidth: androidx.compose.ui.unit.Dp,
+        maxWidth: androidx.compose.ui.unit.Dp,
+    ) {
+        val bounds =
+            composeRule.onNodeWithTag("catalog_detail_portrait_cover").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected portrait width in $minWidth..$maxWidth, got ${bounds.width}",
+            bounds.width in minWidth..maxWidth,
+        )
+        val aspectRatio = bounds.height.value / bounds.width.value
+        assertTrue(
+            "Expected 2:3 portrait cover ratio (~1.5), got $aspectRatio (${bounds.width} x ${bounds.height})",
+            abs(aspectRatio - 1.5f) <= 0.1f,
+        )
     }
 
     @Test

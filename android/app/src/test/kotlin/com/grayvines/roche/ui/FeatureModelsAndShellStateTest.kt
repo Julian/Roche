@@ -34,13 +34,11 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SettingsNavKey
 import com.grayvines.roche.ui.shell.StarredUiState
-import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.UndoActionKind
-import com.grayvines.roche.ui.shell.catalogDetailEntryId
 import com.grayvines.roche.ui.shell.catalogDetailStack
 import com.grayvines.roche.ui.shell.entriesForScope
 import com.grayvines.roche.ui.shell.isUnpinnedDestination
-import com.grayvines.roche.ui.shell.reduceUiAction
+import com.grayvines.roche.ui.shell.selectedCatalogDetailEntryId
 import com.grayvines.roche.ui.theme.DarkRocheColors
 import java.io.File
 import java.time.Instant
@@ -446,18 +444,15 @@ class FeatureModelsAndShellStateTest {
             viewModel.shellState.first { it.activeSettingsSubpage == null }.activeSettingsSubpage
         )
 
-        val stacked =
-            reduceUiAction(
-                reduceUiAction(TransientUiState(), MainAction.OpenCatalogDetailSheet("alb-1")),
-                MainAction.OpenCatalogDetailSheet("artist-1"),
-            )
-        assertEquals(listOf("alb-1", "artist-1"), stacked.activeModal.catalogDetailStack)
-        assertEquals("artist-1", stacked.activeModal.catalogDetailEntryId)
-        val popped = reduceUiAction(stacked, MainAction.PopCatalogDetailSheet)
-        assertEquals(listOf("alb-1"), popped.activeModal.catalogDetailStack)
-        val closed = reduceUiAction(popped, MainAction.CloseCatalogDetailSheet)
-        assertTrue(closed.activeModal.catalogDetailStack.isEmpty())
-        assertNull(closed.activeModal.catalogDetailEntryId)
+        viewModel.dispatch(MainAction.OpenCatalogDetail("alb-1"))
+        viewModel.dispatch(MainAction.OpenCatalogDetail("artist-1"))
+        assertEquals(listOf("alb-1", "artist-1"), viewModel.navBackStack.value.catalogDetailStack)
+        assertEquals("artist-1", viewModel.navBackStack.value.selectedCatalogDetailEntryId)
+        viewModel.dispatch(MainAction.PopCatalogDetail)
+        assertEquals(listOf("alb-1"), viewModel.navBackStack.value.catalogDetailStack)
+        viewModel.dispatch(MainAction.CloseCatalogDetail)
+        assertTrue(viewModel.navBackStack.value.catalogDetailStack.isEmpty())
+        assertNull(viewModel.navBackStack.value.selectedCatalogDetailEntryId)
         shellJob.cancel()
     }
 

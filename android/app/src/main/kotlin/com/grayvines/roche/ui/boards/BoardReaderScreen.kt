@@ -82,10 +82,10 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFallbackPreviewImage
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
+import com.grayvines.roche.ui.components.RocheStarActionButton
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.RocheTappablePill
 import com.grayvines.roche.ui.components.SiteFaviconBadge
-import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.reader.LocalOnReaderLinkTap
@@ -340,13 +340,20 @@ private fun BoardReaderOverlays(
     }
     activeTappedLink?.let { tappedLink ->
         val origin =
-            remember(board?.title, item, bundle.content?.linkedEntryId) {
+            remember(board?.title, item, bundle.content?.linkedEntryId, bundle.content?.isPaper) {
                 item?.let { story ->
+                    val originNoun =
+                        when {
+                            inferContentType(story.url) == ContentType.VIDEO -> "video"
+                            bundle.content?.isPaper == true || isArxivPaperUrl(story.url) -> "paper"
+                            else -> "article"
+                        }
                     ReaderLinkOrigin(
                         entryId = story.linkedEntryId ?: bundle.content?.linkedEntryId,
                         title = story.title,
                         url = story.url.takeIf { it.isNotBlank() } ?: story.discussionUrl,
                         sourceName = board?.title?.takeIf { it.isNotBlank() },
+                        originNoun = originNoun,
                     )
                 }
             }
@@ -550,6 +557,12 @@ private fun BoardReaderScaffold(
     onAction: (MainAction) -> Unit,
 ) {
     val showVideoHero = shouldShowBoardReaderVideoHero(item, bundle)
+    val showFallbackCard =
+        !bundle.isLoading &&
+            !bundle.parsedState.isParsing &&
+            !showVideoHero &&
+            !(bundle.hasReadableBody &&
+                (bundle.parsedState.blocks.isNotEmpty() || bundle.plainParagraphs.isNotEmpty()))
     ReaderScaffoldFrame(
         listState = listState,
         listTestTag = "board_reader_list",
@@ -580,6 +593,7 @@ private fun BoardReaderScaffold(
                     item = item,
                     content = bundle.content,
                     showDeArrowToggle = !showVideoHero,
+                    suppressPrimaryExternalLinks = showVideoHero || showFallbackCard,
                     onOpenExternalUrl = callbacks.onOpenExternalUrl,
                 )
             }
@@ -726,22 +740,14 @@ private fun BoardReaderItemToolbarActions(
         onClick = onToggleQueue,
         modifier = Modifier.testTag("board_reader_top_queue_btn"),
     )
-    RocheIconActionButton(
-        contentDescription = if (item.isStarred) "Remove star" else "Star story",
-        outlined = false,
+    RocheStarActionButton(
+        isStarred = item.isStarred,
+        noun = "story",
         enabled = enabled,
+        iconSize = 16.dp,
         onClick = onToggleStar,
         modifier = Modifier.testTag("board_reader_star_btn"),
-    ) {
-        StarIcon(
-            tint =
-                (if (item.isStarred) colors.accentEcru else colors.textSecondary).copy(
-                    alpha = iconAlpha
-                ),
-            isStarred = item.isStarred,
-            size = 16.dp,
-        )
-    }
+    )
     RocheIconActionButton(
         contentDescription = "More story actions",
         outlined = false,
@@ -835,6 +841,7 @@ private fun BoardReaderArticleHeader(
     item: BoardItemView,
     content: BoardReaderContent?,
     showDeArrowToggle: Boolean,
+    suppressPrimaryExternalLinks: Boolean,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -876,6 +883,7 @@ private fun BoardReaderArticleHeader(
         BoardReaderExternalLinksRow(
             item = item,
             content = content,
+            suppressPrimaryLinks = suppressPrimaryExternalLinks,
             onOpenExternalUrl = onOpenExternalUrl,
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -944,20 +952,6 @@ private fun BoardReaderHeaderBadges(item: BoardItemView) {
         if (item.isFinished) {
             BoardFinishedBadgePill(modifier = Modifier.testTag("board_reader_finished_badge"))
         }
-        if (item.isInQueue) {
-            RocheMetaPill(
-                text = "In Queue",
-                textColor = colors.accentBlue,
-                modifier = Modifier.testTag("board_reader_queue_badge"),
-            )
-        }
-        if (item.isStarred) {
-            RocheMetaPill(
-                text = "★ Starred",
-                textColor = colors.accentEcru,
-                modifier = Modifier.testTag("board_reader_star_badge"),
-            )
-        }
     }
 }
 
@@ -966,6 +960,7 @@ private fun BoardReaderHeaderBadges(item: BoardItemView) {
 private fun BoardReaderExternalLinksRow(
     item: BoardItemView,
     content: BoardReaderContent?,
+    suppressPrimaryLinks: Boolean,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val discussionUrl = item.discussionUrl?.takeIf { it.isNotBlank() }
@@ -976,19 +971,22 @@ private fun BoardReaderExternalLinksRow(
                 canonDiscussion == null || canonicalizeSyncUrl(it.url) != canonDiscussion
             }
         }
+    val showOriginal = !suppressPrimaryLinks && !item.isSelfPost && item.url.isNotBlank()
+    val showDiscussion = !suppressPrimaryLinks && discussionUrl != null
+    if (!showOriginal && !showDiscussion && extraDiscussions.isEmpty()) return
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!item.isSelfPost && item.url.isNotBlank()) {
+        if (showOriginal) {
             HeaderActionButton(
                 label = "Original ↗",
                 onClick = { onOpenExternalUrl(item.url) },
                 modifier = Modifier.testTag("board_reader_original_btn"),
             )
         }
-        if (discussionUrl != null) {
+        if (showDiscussion) {
             BoardDiscussionLinkButton(
                 label = formatBoardCommentsLabel(item.commentCount),
                 onClick = { onOpenExternalUrl(discussionUrl) },
@@ -1531,8 +1529,15 @@ private fun BoardReaderEndCard(
     isPromoting: Boolean,
     callbacks: BoardReaderCallbacks,
 ) {
+    val isVideo = remember(item.url) { inferContentType(item.url) == ContentType.VIDEO }
+    val headingText =
+        when {
+            item.isFinished -> "✓ Finished · Saved to Diary"
+            isVideo -> "Finished watching?"
+            else -> "Finished reading?"
+        }
     ReaderEndCardShell(
-        headingText = if (item.isFinished) "✓ Finished · Saved to Diary" else "Finished reading?",
+        headingText = headingText,
         isFinished = item.isFinished,
         bottomPadding = 24.dp,
     ) {
@@ -1583,18 +1588,6 @@ private fun BoardReaderPromotionButtons(
             item = item,
             enabled = actionsEnabled,
             callbacks = callbacks,
-        )
-        HeaderActionButton(
-            label = if (item.isInQueue) "✓ In Queue" else "+ Queue",
-            enabled = actionsEnabled,
-            onClick = callbacks.onToggleQueue,
-            modifier = Modifier.testTag("board_reader_queue_btn"),
-        )
-        HeaderActionButton(
-            label = if (item.isStarred) "★ Starred" else "☆ Star",
-            enabled = actionsEnabled,
-            onClick = callbacks.onToggleStar,
-            modifier = Modifier.testTag("board_reader_end_star_btn"),
         )
         HeaderActionButton(
             label = if (item.isDismissed) "Restore" else "Dismiss",

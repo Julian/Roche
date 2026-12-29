@@ -37,6 +37,8 @@ sealed interface RocheNavKey : NavKey {
 
     @Serializable data class BoardReader(val boardId: String, val externalId: String) : RocheNavKey
 
+    @Serializable data class CatalogDetail(val entryId: String) : RocheNavKey
+
     @Serializable data class FullscreenPlayer(val entryId: String) : RocheNavKey
 }
 
@@ -105,8 +107,17 @@ internal val List<RocheNavKey>.previousReaderEntryId: String?
 internal val List<RocheNavKey>.previousBoardReaderId: String?
     get() = (keyBelowTopReader as? RocheNavKey.BoardReader)?.boardId
 
+internal val List<RocheNavKey>.catalogDetailBelowTopReaderId: String?
+    get() = (keyBelowTopReader as? RocheNavKey.CatalogDetail)?.entryId
+
 internal val List<RocheNavKey>.selectedBoardReader: RocheNavKey.BoardReader?
     get() = filterIsInstance<RocheNavKey.BoardReader>().lastOrNull()
+
+internal val List<RocheNavKey>.catalogDetailStack: List<String>
+    get() = filterIsInstance<RocheNavKey.CatalogDetail>().map { it.entryId }
+
+internal val List<RocheNavKey>.selectedCatalogDetailEntryId: String?
+    get() = filterIsInstance<RocheNavKey.CatalogDetail>().lastOrNull()?.entryId
 
 internal val List<RocheNavKey>.isPlayerFullscreenOpen: Boolean
     get() = any { it is RocheNavKey.FullscreenPlayer }
@@ -151,6 +162,7 @@ internal fun buildScopedInboxBackStack(
 internal fun popActionForTopKey(topKey: RocheNavKey): MainAction? =
     when (topKey) {
         is RocheNavKey.FullscreenPlayer -> MainAction.CloseFullscreenPlayer
+        is RocheNavKey.CatalogDetail -> MainAction.PopCatalogDetail
         is RocheNavKey.BoardReader -> MainAction.CloseBoardReader
         is RocheNavKey.Reader -> MainAction.CloseReader
         RocheNavKey.Search -> MainAction.CloseSearch
@@ -362,6 +374,83 @@ internal class RocheNavController(
         }
     }
 
+    internal fun openCatalogDetail(entryId: String) {
+        val cleanId = entryId.trim()
+        if (cleanId.isEmpty()) return
+        _backStack.update { current ->
+            normalizeRocheBackStack(pushCatalogDetailOntoStack(current, cleanId))
+        }
+    }
+
+    internal fun popCatalogDetail() {
+        _backStack.update { current ->
+            val topIdx = current.indexOfLast { it is RocheNavKey.CatalogDetail }
+            if (topIdx < 0) {
+                current
+            } else {
+                val popped = current.toMutableList().apply { removeAt(topIdx) }
+                normalizeRocheBackStack(popped)
+            }
+        }
+    }
+
+    internal fun popCatalogDetailIfMatches(entryId: String) {
+        _backStack.update { current ->
+            if (current.selectedCatalogDetailEntryId == entryId) {
+                val topIdx = current.indexOfLast {
+                    it is RocheNavKey.CatalogDetail && it.entryId == entryId
+                }
+                if (topIdx >= 0) {
+                    val popped = current.toMutableList().apply { removeAt(topIdx) }
+                    normalizeRocheBackStack(popped)
+                } else {
+                    current
+                }
+            } else {
+                current
+            }
+        }
+    }
+
+    internal fun redirectCatalogDetailToCanonical(
+        requestedEntryId: String,
+        canonicalEntryId: String,
+    ): Boolean {
+        if (requestedEntryId == canonicalEntryId || canonicalEntryId.isBlank()) return false
+        var redirected = false
+        _backStack.update { current ->
+            val topIdx = current.indexOfLast {
+                it is RocheNavKey.CatalogDetail && it.entryId == requestedEntryId
+            }
+            if (topIdx < 0) {
+                current
+            } else {
+                redirected = true
+                val replacement = RocheNavKey.CatalogDetail(canonicalEntryId)
+                val updated = ArrayList<RocheNavKey>(current.size)
+                current.forEachIndexed { idx, key ->
+                    when {
+                        idx == topIdx -> updated.add(replacement)
+                        key is RocheNavKey.CatalogDetail && key.entryId == canonicalEntryId -> Unit
+                        else -> updated.add(key)
+                    }
+                }
+                normalizeRocheBackStack(updated)
+            }
+        }
+        return redirected
+    }
+
+    internal fun closeCatalogDetail() {
+        _backStack.update { current ->
+            if (current.none { it is RocheNavKey.CatalogDetail }) {
+                current
+            } else {
+                normalizeRocheBackStack(current.filterNot { it is RocheNavKey.CatalogDetail })
+            }
+        }
+    }
+
     internal fun openFullscreenPlayer(entryId: String, closeReader: Boolean = false) {
         _backStack.update { current ->
             val stripped = current.filterNot { key ->
@@ -395,11 +484,18 @@ internal class RocheNavController(
         }
     }
 
-    internal fun clearRemovedEntries(removedIds: Set<String>, clearingActivePlayer: Boolean) {
+    internal fun clearRemovedEntries(
+        removedIds: Set<String>,
+        clearingActivePlayer: Boolean,
+        pruneCatalogDetail: Boolean = false,
+    ) {
         if (removedIds.isEmpty() && !clearingActivePlayer) return
         _backStack.update { current ->
             val pruned = current.filterNot { key ->
                 key is RocheNavKey.Reader && key.entryId in removedIds ||
+                    pruneCatalogDetail &&
+                        key is RocheNavKey.CatalogDetail &&
+                        key.entryId in removedIds ||
                     clearingActivePlayer && key is RocheNavKey.FullscreenPlayer
             }
             normalizeRocheBackStack(pruned)
@@ -411,22 +507,91 @@ internal class RocheNavController(
         feedId: String? = null,
         boardReaderId: String? = null,
         missingReaderIds: Set<String> = setOfNotNull(readerId),
+        missingCatalogDetailIds: Set<String> = emptySet(),
+        catalogDetailRedirects: Map<String, String> = emptyMap(),
     ) {
-        if (missingReaderIds.isEmpty() && feedId == null && boardReaderId == null) return
+        val spec =
+            PruneNavSpec(
+                feedId = feedId,
+                boardReaderId = boardReaderId,
+                missingReaderIds = missingReaderIds,
+                missingCatalogDetailIds = missingCatalogDetailIds,
+                catalogDetailRedirects = catalogDetailRedirects,
+            )
+        if (spec.isNoOp) return
         _backStack.update { current ->
-            val pruned = current.filterNot { key ->
-                key is RocheNavKey.Reader && key.entryId in missingReaderIds ||
-                    feedId != null && key is RocheNavKey.ScopedInbox && key.feedId == feedId ||
-                    boardReaderId != null &&
-                        key is RocheNavKey.BoardReader &&
-                        key.boardId == boardReaderId
-            }
-            normalizeRocheBackStack(pruned)
+            normalizeRocheBackStack(current.mapNotNull { key -> key.reconcileForPrune(spec) })
         }
     }
 }
 
+internal data class PruneNavSpec(
+    val feedId: String?,
+    val boardReaderId: String?,
+    val missingReaderIds: Set<String>,
+    val missingCatalogDetailIds: Set<String>,
+    val catalogDetailRedirects: Map<String, String>,
+) {
+    val isNoOp: Boolean
+        get() =
+            missingReaderIds.isEmpty() &&
+                missingCatalogDetailIds.isEmpty() &&
+                catalogDetailRedirects.isEmpty() &&
+                feedId == null &&
+                boardReaderId == null
+}
+
+internal fun RocheNavKey.reconcileForPrune(spec: PruneNavSpec): RocheNavKey? =
+    when (this) {
+        is RocheNavKey.Reader -> takeUnless { entryId in spec.missingReaderIds }
+        is RocheNavKey.CatalogDetail ->
+            when {
+                entryId in spec.missingCatalogDetailIds -> null
+                entryId in spec.catalogDetailRedirects ->
+                    RocheNavKey.CatalogDetail(requireNotNull(spec.catalogDetailRedirects[entryId]))
+                else -> this
+            }
+        is RocheNavKey.ScopedInbox -> takeIf { spec.feedId == null || feedId != spec.feedId }
+        is RocheNavKey.BoardReader ->
+            takeIf { spec.boardReaderId == null || boardId != spec.boardReaderId }
+        else -> this
+    }
+
 internal const val MAX_READER_BACK_STACK_DEPTH = 8
+internal const val MAX_CATALOG_DETAIL_STACK_DEPTH = 12
+
+internal fun pushCatalogDetailOntoStack(
+    current: List<RocheNavKey>,
+    entryId: String,
+): List<RocheNavKey> {
+    val cleanId = entryId.trim()
+    if (cleanId.isEmpty()) return current
+    val withoutPlayer = current.filterNot { it is RocheNavKey.FullscreenPlayer }
+    val target = RocheNavKey.CatalogDetail(cleanId)
+    if (withoutPlayer.lastOrNull() == target) return withoutPlayer
+    val existingIdx = withoutPlayer.indexOfFirst { it == target }
+    if (existingIdx >= 0) {
+        return withoutPlayer.subList(0, existingIdx + 1)
+    }
+    return capStackedCatalogDetails(withoutPlayer + target, MAX_CATALOG_DETAIL_STACK_DEPTH)
+}
+
+private fun capStackedCatalogDetails(
+    keys: List<RocheNavKey>,
+    maxDetails: Int,
+): List<RocheNavKey> {
+    val detailCount = keys.count { it is RocheNavKey.CatalogDetail }
+    if (detailCount <= maxDetails) return keys
+    var toDrop = detailCount - maxDetails
+    return keys.filter { key ->
+        if (key is RocheNavKey.CatalogDetail && toDrop > 0) {
+            toDrop--
+            false
+        } else {
+            true
+        }
+    }
+}
 
 internal fun pushReaderOntoStack(
     current: List<RocheNavKey>,
@@ -463,10 +628,13 @@ internal fun RocheNavKey.isOverlayKey(): Boolean =
     this is RocheNavKey.Search ||
         this is RocheNavKey.Reader ||
         this is RocheNavKey.BoardReader ||
+        this is RocheNavKey.CatalogDetail ||
         this is RocheNavKey.FullscreenPlayer
 
 internal data class MissingRestoredSelection(
     val missingReaderIds: Set<String> = emptySet(),
+    val missingCatalogDetailIds: Set<String> = emptySet(),
+    val catalogDetailRedirects: Map<String, String> = emptyMap(),
     val feedId: String?,
     val boardId: String?,
     val boardReaderId: String?,

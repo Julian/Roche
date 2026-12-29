@@ -98,7 +98,6 @@ internal fun ReaderVideoHeroCard(
     modifier: Modifier = Modifier,
     isPrimaryTitleYouTube: Boolean = true,
     onUnfinish: () -> Unit = {},
-    onToggleDismiss: () -> Unit = {},
     isSmartTubeConnected: Boolean = false,
     onQueueOnSmartTube: (() -> Unit)? = null,
 ) {
@@ -136,7 +135,6 @@ internal fun ReaderVideoHeroCard(
             onQueueOnSmartTube = onQueueOnSmartTube,
             onMarkFinished = onMarkFinished,
             onUnfinish = onUnfinish,
-            onToggleDismiss = onToggleDismiss,
             deArrowShowingOriginal = deArrow.isShowingOriginal,
             onToggleDeArrowOriginal = if (canToggleDeArrow) deArrow.onToggleShowOriginal else null,
         )
@@ -287,7 +285,6 @@ private fun VideoHeroActionRow(
     onQueueOnSmartTube: (() -> Unit)?,
     onMarkFinished: () -> Unit,
     onUnfinish: () -> Unit,
-    onToggleDismiss: () -> Unit,
     deArrowShowingOriginal: Boolean,
     onToggleDeArrowOriginal: (() -> Unit)?,
 ) {
@@ -306,7 +303,6 @@ private fun VideoHeroActionRow(
             hasExternalUrl = externalUrl != null,
             onMarkFinished = onMarkFinished,
             onUnfinish = onUnfinish,
-            onToggleDismiss = onToggleDismiss,
         )
         if (onToggleDeArrowOriginal != null) {
             DeArrowToggleButton(
@@ -348,7 +344,6 @@ private fun VideoHeroStatusButtons(
     hasExternalUrl: Boolean,
     onMarkFinished: () -> Unit,
     onUnfinish: () -> Unit,
-    onToggleDismiss: () -> Unit,
 ) {
     if (entry.isFinished) {
         HeaderActionButton(
@@ -366,12 +361,6 @@ private fun VideoHeroStatusButtons(
             modifier = Modifier.testTag("reader_video_finished_btn"),
         )
     }
-    HeaderActionButton(
-        label = if (entry.isDismissed) "Mark New" else "Dismiss",
-        style = RocheButtonStyle.SECONDARY,
-        onClick = onToggleDismiss,
-        modifier = Modifier.testTag("reader_video_dismiss_btn"),
-    )
 }
 
 @Composable

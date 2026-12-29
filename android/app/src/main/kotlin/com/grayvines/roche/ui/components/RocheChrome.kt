@@ -606,10 +606,11 @@ private fun Modifier.drawPillOutlineSurface(
 
 private fun Modifier.filterChipSemantics(role: Role, selected: Boolean): Modifier = semantics {
     this.role = role
-    if (role == Role.Checkbox) {
-        toggleableState = ToggleableState(selected)
-    } else {
-        this.selected = selected
+    when (role) {
+        Role.Checkbox -> toggleableState = ToggleableState(selected)
+        Role.Tab,
+        Role.RadioButton -> this.selected = selected
+        else -> Unit
     }
 }
 
@@ -872,6 +873,30 @@ fun RocheIconActionButton(
         ) {
             content()
         }
+    }
+}
+
+@Composable
+fun RocheStarActionButton(
+    isStarred: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    noun: String = "entry",
+    outlined: Boolean = false,
+    enabled: Boolean = true,
+    iconSize: Dp = 18.dp,
+) {
+    val colors = LocalRocheColors.current
+    val baseTint = if (isStarred) colors.accentEcru else colors.textSecondary
+    val effectiveTint = if (enabled) baseTint else baseTint.copy(alpha = 0.45f)
+    RocheIconActionButton(
+        contentDescription = if (isStarred) "Remove star" else "Star $noun",
+        outlined = outlined,
+        enabled = enabled,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        StarIcon(tint = effectiveTint, isStarred = isStarred, size = iconSize)
     }
 }
 

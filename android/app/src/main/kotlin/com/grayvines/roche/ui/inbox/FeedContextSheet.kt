@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -125,7 +127,7 @@ private fun FeedContextSheetBody(
     hasMoreBackfill: Boolean,
     isBackfillEnabled: Boolean,
 ) {
-    val colors = LocalRocheColors.current
+    var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
     val dispatcher =
         rememberGuardedSheetDispatcher(
             guard = guard,
@@ -147,13 +149,6 @@ private fun FeedContextSheetBody(
             feed = feed,
             onRetryRefresh = { dispatcher.dismissAndDispatch(MainAction.RefreshFeed(feed.id)) },
         )
-        FeedContextConfigSections(
-            feed = feed,
-            availableTags = availableTags,
-            defaultVolumeBoost = defaultVolumeBoost,
-            onAction = onAction,
-        )
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
         FeedContextActionsList(
             feed = feed,
             batchDismissSummary = batchDismissSummary,
@@ -164,8 +159,69 @@ private fun FeedContextSheetBody(
             onDismissAndAction = dispatcher::dismissAndDispatch,
             onOpenExternalUrl = { url -> dispatcher.dismissAndRun { onOpenExternalUrl(url) } },
         )
+        FeedContextSettingsBlock(
+            feed = feed,
+            availableTags = availableTags,
+            defaultVolumeBoost = defaultVolumeBoost,
+            onAction = onAction,
+            onRequestUnsubscribe = { confirmDeleteFeed = true },
+        )
         Spacer(modifier = Modifier.height(14.dp))
     }
+    if (confirmDeleteFeed) {
+        FeedUnsubscribeConfirmDialog(
+            feed = feed,
+            onDismiss = { confirmDeleteFeed = false },
+            onConfirm = {
+                confirmDeleteFeed = false
+                onAction(MainAction.DeleteFeed(feed.id))
+            },
+        )
+    }
+}
+
+@Composable
+private fun FeedContextSettingsBlock(
+    feed: FeedItem,
+    availableTags: List<String>,
+    defaultVolumeBoost: VolumeBoost,
+    onAction: (MainAction) -> Unit,
+    onRequestUnsubscribe: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    Text(
+        text = "FEED SETTINGS",
+        color = colors.textMuted,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.5.sp,
+        letterSpacing = 0.8.sp,
+    )
+    FeedContextConfigSections(
+        feed = feed,
+        availableTags = availableTags,
+        defaultVolumeBoost = defaultVolumeBoost,
+        onAction = onAction,
+    )
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    FeedUnsubscribeActionCard(feedId = feed.id, onClick = onRequestUnsubscribe)
+}
+
+@Composable
+private fun FeedUnsubscribeConfirmDialog(
+    feed: FeedItem,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
+    DestructiveConfirmDialog(
+        title = "Unsubscribe from feed?",
+        message = "Unsubscribe from \"$cleanFeedTitle\" and remove its entries from your Inbox?",
+        confirmLabel = "Unsubscribe",
+        confirmTestTag = "confirm_delete_feed_${feed.id}",
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+    )
 }
 
 @Composable
@@ -222,6 +278,7 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = "${feed.feedType.wireValue.uppercase()} · ${feed.displayDomain}",
@@ -561,7 +618,6 @@ internal fun FeedContextActionsList(
     val colors = LocalRocheColors.current
     val effectiveSummary =
         batchDismissSummary ?: InboxBatchDismissSummary(dismissibleCount = feed.unreadCount)
-    var confirmDeleteFeed by rememberSaveable(feed.id) { mutableStateOf(false) }
     var pendingDismissConfirm by
         rememberSaveable(feed.id, stateSaver = pendingBatchDismissConfirmSaver) {
             mutableStateOf(null)
@@ -581,16 +637,11 @@ internal fun FeedContextActionsList(
             onOpenExternalUrl = onOpenExternalUrl,
             onDismissAndAction = onDismissAndAction,
         )
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        RocheSheetActionCardGroup(feedActions)
-        FeedUnsubscribeActionCard(feedId = feed.id, onClick = { confirmDeleteFeed = true })
-    }
+    RocheSheetActionCardGroup(feedActions)
     FeedContextConfirmDialogs(
         feed = feed,
         pendingDismissConfirm = pendingDismissConfirm,
-        confirmDeleteFeed = confirmDeleteFeed,
         onDismissArchiveUnread = { pendingDismissConfirm = null },
-        onDismissDeleteFeed = { confirmDeleteFeed = false },
         onAction = onAction,
     )
 }
@@ -614,9 +665,7 @@ private fun FeedUnsubscribeActionCard(feedId: String, onClick: () -> Unit) {
 private fun FeedContextConfirmDialogs(
     feed: FeedItem,
     pendingDismissConfirm: PendingBatchDismissConfirm?,
-    confirmDeleteFeed: Boolean,
     onDismissArchiveUnread: () -> Unit,
-    onDismissDeleteFeed: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val cleanFeedTitle = stripInlineMathDelimiters(feed.title)
@@ -640,20 +689,6 @@ private fun FeedContextConfirmDialogs(
                         expectedMaxCount = confirm.count,
                     )
                 )
-            },
-        )
-    }
-    if (confirmDeleteFeed) {
-        DestructiveConfirmDialog(
-            title = "Unsubscribe from feed?",
-            message =
-                "Unsubscribe from \"$cleanFeedTitle\" and remove its entries from your Inbox?",
-            confirmLabel = "Unsubscribe",
-            confirmTestTag = "confirm_delete_feed_${feed.id}",
-            onDismiss = onDismissDeleteFeed,
-            onConfirm = {
-                onDismissDeleteFeed()
-                onAction(MainAction.DeleteFeed(feed.id))
             },
         )
     }

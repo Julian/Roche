@@ -70,6 +70,7 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionRow
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
+import com.grayvines.roche.ui.components.RocheStarActionButton
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.SiteFaviconBadge
@@ -477,6 +478,7 @@ private fun EditBoardHeaderBlock(board: BoardSummary) {
             fontFamily = currentHeadlineFontFamily(),
             fontSize = 18.5.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.semantics { heading() },
         )
         Text(
             text = sourceMeta,
@@ -651,7 +653,12 @@ private fun BoardStoryContextSheetBody(
                 .testTag("board_story_context_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        BoardStoryContextHeader(item = item)
+        BoardStoryContextHeader(
+            item = item,
+            onToggleStar = {
+                onAction(MainAction.ToggleBoardItemStar(item.boardId, item.externalId, item))
+            },
+        )
         BoardStoryContextLinksCard(
             item = item,
             isSmartTubeConnected = isSmartTubeConnected,
@@ -670,7 +677,10 @@ private fun BoardStoryContextSheetBody(
 }
 
 @Composable
-private fun BoardStoryContextHeader(item: BoardItemView) {
+private fun BoardStoryContextHeader(
+    item: BoardItemView,
+    onToggleStar: () -> Unit,
+) {
     val colors = LocalRocheColors.current
     val previewThumb = rememberBoardPreviewThumbnail(item.url, item.thumbnailUrl)
     val deArrow = rememberDeArrowUi(item.url, item.title, previewThumb)
@@ -704,11 +714,18 @@ private fun BoardStoryContextHeader(item: BoardItemView) {
                 fontWeight = FontWeight.Medium,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
             )
             if (metaLine.isNotEmpty()) {
                 BoardStoryContextMetaRow(item = item, metaLine = metaLine)
             }
         }
+        RocheStarActionButton(
+            isStarred = item.isStarred,
+            noun = "story",
+            onClick = onToggleStar,
+            modifier = Modifier.testTag("board_ctx_star"),
+        )
     }
 }
 
@@ -901,14 +918,6 @@ private fun BoardStoryContextLibraryCard(
             },
             modifier = Modifier.testTag("board_ctx_queue"),
         )
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-        RocheSheetActionRow(
-            label = if (item.isStarred) "Remove Star" else "Star Story",
-            onClick = {
-                onAction(MainAction.ToggleBoardItemStar(item.boardId, item.externalId, item))
-            },
-            modifier = Modifier.testTag("board_ctx_star"),
-        )
     }
 }
 
@@ -940,6 +949,7 @@ private fun BoardStoryContextListsBlock(
                 FilterChipPill(
                     label = "+ ${list.title}",
                     selected = false,
+                    role = Role.Button,
                     onClick = {
                         onAction(
                             MainAction.PromoteBoardItemToList(

@@ -21,6 +21,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.buildCatalogDetailModel
 import com.grayvines.roche.ui.catalog.matches
@@ -37,10 +38,10 @@ import com.grayvines.roche.ui.shell.DrawNoteDialogState
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.ModalUiState
+import com.grayvines.roche.ui.shell.RocheNavController
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.addUrlOrFeed
 import com.grayvines.roche.ui.shell.boardContextTarget
-import com.grayvines.roche.ui.shell.catalogDetailEntryId
 import com.grayvines.roche.ui.shell.catalogDetailStack
 import com.grayvines.roche.ui.shell.catalogEntryContextTarget
 import com.grayvines.roche.ui.shell.clearCreateCustomList
@@ -61,12 +62,11 @@ import com.grayvines.roche.ui.shell.isPlayerFullscreenOpen
 import com.grayvines.roche.ui.shell.isPlayerSpeedOpen
 import com.grayvines.roche.ui.shell.isSmartTubeRemoteOpen
 import com.grayvines.roche.ui.shell.keepOnlyPlayerSheet
-import com.grayvines.roche.ui.shell.openCatalogDetail
 import com.grayvines.roche.ui.shell.openEditEntry
 import com.grayvines.roche.ui.shell.playerDrawerTab
-import com.grayvines.roche.ui.shell.popCatalogDetail
 import com.grayvines.roche.ui.shell.quickLog
 import com.grayvines.roche.ui.shell.reduceUiAction
+import com.grayvines.roche.ui.shell.selectedCatalogDetailEntryId
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -89,27 +89,25 @@ import org.junit.jupiter.api.io.TempDir
 class UiFeatureModelsAndModalSheetTest {
 
     @Test
-    fun `ActiveModalSheet preserves nested CatalogDetail stack across EditEntry open and close`() {
-        var modal: ActiveModalSheet? = null
-        modal = modal.openCatalogDetail("alb-1")
-        modal = modal.openCatalogDetail("artist-1")
-        assertEquals(listOf("alb-1", "artist-1"), modal.catalogDetailStack)
-        assertEquals("artist-1", modal.catalogDetailEntryId)
-        assertNull(modal.editingCatalogEntryId)
+    fun `RocheNavController preserves CatalogDetail stack independently of EditEntry modal`() {
+        val nav = RocheNavController()
+        nav.openCatalogDetail("alb-1")
+        nav.openCatalogDetail("artist-1")
+        assertEquals(listOf("alb-1", "artist-1"), nav.current().catalogDetailStack)
+        assertEquals("artist-1", nav.current().selectedCatalogDetailEntryId)
 
+        var modal: ActiveModalSheet? = null
         modal = modal.openEditEntry("artist-1")
-        assertEquals(listOf("alb-1", "artist-1"), modal.catalogDetailStack)
         assertEquals("artist-1", modal.editingCatalogEntryId)
 
         modal = modal.closeEditEntry()
-        assertEquals(listOf("alb-1", "artist-1"), modal.catalogDetailStack)
         assertNull(modal.editingCatalogEntryId)
+        assertEquals(listOf("alb-1", "artist-1"), nav.current().catalogDetailStack)
 
-        modal = modal.popCatalogDetail()
-        assertEquals(listOf("alb-1"), modal.catalogDetailStack)
+        nav.popCatalogDetail()
+        assertEquals(listOf("alb-1"), nav.current().catalogDetailStack)
 
         val pruned = modal.openEditEntry("alb-1").clearForRemovedEntries(setOf("alb-1"), false)
-        assertEquals(listOf("alb-1"), pruned.catalogDetailStack)
         assertNull(pruned.editingCatalogEntryId)
     }
 
@@ -205,7 +203,8 @@ class UiFeatureModelsAndModalSheetTest {
         assertEquals("https://en.wikipedia.org/wiki/OK_Computer", parsed.wikiUrl)
 
         val state =
-            ModalUiState(
+            CatalogDetailUiState(
+                entryStack = listOf("alb-1"),
                 catalogDetail = CatalogEntryDetailResult(entry = album),
                 catalogDetailParsedMetadata = parsed,
             )
@@ -277,10 +276,6 @@ class UiFeatureModelsAndModalSheetTest {
             note,
             ModalUiState(activeModal = ActiveModalSheet.DrawNote(note)).activeModal.drawNoteDialog,
         )
-        val detail =
-            ModalUiState(activeModal = ActiveModalSheet.CatalogDetail(listOf("a", "b"), "b"))
-        assertEquals(listOf("a", "b"), detail.catalogDetailStack)
-        assertEquals("b", detail.editingCatalogEntryId)
         assertEquals(
             "c",
             ModalUiState(activeModal = ActiveModalSheet.EditCatalogEntry("c"))

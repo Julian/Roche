@@ -349,6 +349,7 @@ class MainUiSlicesTest {
             val modalJob = backgroundScope.launch(testDispatcher) { vm.modalState.collect {} }
 
             val settings = vm.settingsState.first { it.hasBearerToken && it.feeds.size == 1 }
+            vm.dispatch(MainAction.OpenAddSheet())
             val modal = vm.modalState.first { it.hasBearerToken }
 
             assertTrue(settings.hasBearerToken)
@@ -357,6 +358,7 @@ class MainUiSlicesTest {
             assertTrue(modal.hasBearerToken)
             assertEquals("", modal.settings.bearerToken)
 
+            vm.dispatch(MainAction.CloseAddSheet)
             settingsJob.cancel()
             modalJob.cancel()
         }
@@ -819,36 +821,41 @@ class MainUiSlicesLifecycleTest {
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                     vm.modalState.collect { emissions.incrementAndGet() }
                 }
+            val detailJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    vm.catalogDetailState.collect {}
+                }
             advanceUntilIdle()
 
-            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookId))
+            vm.dispatch(MainAction.OpenCatalogDetail(bookId))
             val detailLoaded =
-                vm.modalState.first {
+                vm.catalogDetailState.first {
                     it.catalogDetail?.entry?.id == bookId && it.catalogDetailLogs?.entryId == bookId
                 }
             assertNotNull(detailLoaded.catalogDetailParsedMetadata)
 
-            // Nested edit sheet inside CatalogDetail exposes both detail and edit payloads.
+            // Opening EditEntry over full-screen CatalogDetail preserves detail while loading edit.
             vm.dispatch(MainAction.OpenEditEntrySheet(bookId))
             val nestedEdit = vm.modalState.first { it.editingCatalogEntry?.id == bookId }
-            assertEquals(bookId, nestedEdit.catalogDetail?.entry?.id)
+            assertEquals(bookId, nestedEdit.editingCatalogEntry?.id)
+            assertEquals(bookId, vm.catalogDetailState.value.catalogDetail?.entry?.id)
 
-            // Closing nested edit immediately clears editingCatalogEntry while keeping detail open.
+            // Closing edit clears modal editingCatalogEntry while keeping full-screen detail open.
             vm.dispatch(MainAction.CloseEditEntrySheet)
             val backToDetail = vm.modalState.first { it.editingCatalogEntryId == null }
             assertNull(backToDetail.editingCatalogEntry)
-            assertEquals(bookId, backToDetail.catalogDetail?.entry?.id)
-            assertEquals(bookId, backToDetail.catalogDetailLogs?.entryId)
+            assertEquals(bookId, vm.catalogDetailState.value.catalogDetail?.entry?.id)
+            assertEquals(bookId, vm.catalogDetailState.value.catalogDetailLogs?.entryId)
 
-            // Switching to CatalogEntryContext immediately clears detail/logs before async cancel
-            // finishes.
+            // Closing CatalogDetail clears detail/logs immediately.
+            vm.dispatch(MainAction.CloseCatalogDetail)
+            val detailClosed = vm.catalogDetailState.first { it.entryStack.isEmpty() }
+            assertNull(detailClosed.catalogDetail)
+            assertNull(detailClosed.catalogDetailParsedMetadata)
+            assertNull(detailClosed.catalogDetailLogs)
+
             val ctxTarget = sampleDuneContextTarget(listId, bookId)
             vm.dispatch(MainAction.OpenCatalogEntryContextSheet(ctxTarget))
-            val ctxOpened =
-                vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogEntryContext }
-            assertNull(ctxOpened.catalogDetail)
-            assertNull(ctxOpened.catalogDetailParsedMetadata)
-            assertNull(ctxOpened.catalogDetailLogs)
             val ctxLoaded =
                 vm.modalState.first { it.catalogEntryContextMembership?.entryId == bookId }
             assertTrue(listId in ctxLoaded.catalogEntryContextMembership!!.collectionIds)
@@ -857,8 +864,6 @@ class MainUiSlicesLifecycleTest {
             vm.dispatch(MainAction.CloseCatalogEntryContextSheet)
             val closed = vm.modalState.first { it.activeModal == null }
             assertNull(closed.catalogEntryContextMembership)
-            assertNull(closed.catalogDetail)
-            assertNull(closed.catalogDetailLogs)
             assertNull(closed.editingCatalogEntry)
             val countAfterClose = emissions.get()
             vm.dispatch(MainAction.UpdateSearchQuery("Dune"))
@@ -866,6 +871,7 @@ class MainUiSlicesLifecycleTest {
             advanceUntilIdle()
             assertEquals(countAfterClose, emissions.get())
 
+            detailJob.cancel()
             modalJob.cancel()
         }
 
@@ -906,7 +912,7 @@ class MainUiSlicesLifecycleTest {
         }
 
     @Test
-    fun `modalState gates CatalogDetail payload by entryId across stacked detail switches`() =
+    fun `catalogDetailState gates CatalogDetail payload by entryId across stacked detail switches`() =
         runTest {
             val (_, bookAId) = seedCatalogOverlayFixture()
             val bookBId =
@@ -921,24 +927,24 @@ class MainUiSlicesLifecycleTest {
                 )
             val vm = createViewModel()
             val observed = CopyOnWriteArrayList<Pair<String?, String?>>()
-            val modalJob =
+            val detailJob =
                 backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    vm.modalState.collect { st ->
-                        observed.add(st.catalogDetailEntryId to st.catalogDetail?.entry?.id)
+                    vm.catalogDetailState.collect { st ->
+                        observed.add(st.topEntryId to st.catalogDetail?.entry?.id)
                     }
                 }
-            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookAId))
-            vm.modalState.first { it.catalogDetail?.entry?.id == bookAId }
+            vm.dispatch(MainAction.OpenCatalogDetail(bookAId))
+            vm.catalogDetailState.first { it.catalogDetail?.entry?.id == bookAId }
 
             observed.clear()
-            vm.dispatch(MainAction.OpenCatalogDetailSheet(bookBId))
-            vm.modalState.first { it.catalogDetail?.entry?.id == bookBId }
+            vm.dispatch(MainAction.OpenCatalogDetail(bookBId))
+            vm.catalogDetailState.first { it.catalogDetail?.entry?.id == bookBId }
             assertTrue(
                 observed.none { (targetId, payloadId) ->
                     targetId == bookBId && payloadId == bookAId
                 }
             )
-            modalJob.cancel()
+            detailJob.cancel()
         }
 
     private suspend fun TestScope.assertCatalogOverlayLifecycle(
@@ -947,8 +953,12 @@ class MainUiSlicesLifecycleTest {
         bookId: String,
         emissions: AtomicInteger,
     ) {
-        vm.dispatch(MainAction.OpenCatalogDetailSheet(bookId))
-        val detailOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogDetail }
+        val detailJob =
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.catalogDetailState.collect {}
+            }
+        vm.dispatch(MainAction.OpenCatalogDetail(bookId))
+        val detailOpen = vm.catalogDetailState.first { it.topEntryId == bookId }
         assertTrue(detailOpen.activeCollection.entries.any { it.entry.id == bookId })
         assertTrue(detailOpen.diaryEntries.any { it.entryId == bookId })
         assertTrue(detailOpen.searchCatalogMatches.any { it.entry.id == bookId })
@@ -958,15 +968,18 @@ class MainUiSlicesLifecycleTest {
                 UpsertCatalogEntryInput(kind = EntryKind.BOOK, title = "Dune Messiah"),
                 ConsumptionStatus.CONSUMED,
             )
-        val liveUpdated = vm.modalState.first { it.diaryEntries.any { d -> d.entryId == book2Id } }
+        val liveUpdated =
+            vm.catalogDetailState.first { it.diaryEntries.any { d -> d.entryId == book2Id } }
         assertTrue(liveUpdated.diaryEntries.any { it.entryId == book2Id })
+
+        vm.dispatch(MainAction.CloseCatalogDetail)
+        vm.catalogDetailState.first { it.entryStack.isEmpty() }
+        detailJob.cancel()
 
         val ctxTarget = sampleDuneContextTarget(listId, bookId)
         vm.dispatch(MainAction.OpenCatalogEntryContextSheet(ctxTarget))
         val ctxOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.CatalogEntryContext }
         assertTrue(ctxOpen.activeCollection.entries.any { it.entry.id == bookId })
-        assertNull(ctxOpen.catalogDetail)
-        assertNull(ctxOpen.catalogDetailLogs)
 
         vm.dispatch(MainAction.OpenEditEntrySheet(bookId))
         val editOpen = vm.modalState.first { it.activeModal is ActiveModalSheet.EditCatalogEntry }
@@ -976,8 +989,6 @@ class MainUiSlicesLifecycleTest {
         vm.dispatch(MainAction.CloseEditEntrySheet)
         val closed = vm.modalState.first { it.activeModal == null }
         assertNull(closed.editingCatalogEntry)
-        assertNull(closed.catalogDetail)
-        assertNull(closed.catalogDetailLogs)
         assertNull(closed.catalogEntryContextMembership)
         advanceUntilIdle()
         val countAfterClose = emissions.get()

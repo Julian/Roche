@@ -5,13 +5,11 @@ import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
-import com.grayvines.roche.data.catalog.CatalogEntryDetailResult
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CollectionGeneratorState
 import com.grayvines.roche.data.catalog.DiaryEntryItem
-import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.sync.SyncProgressState
@@ -29,7 +27,7 @@ import com.grayvines.roche.playback.findNextQueuedAudioEntry
 import com.grayvines.roche.ui.boards.BoardPaginationState
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
-import com.grayvines.roche.ui.catalog.CatalogDetailParsedMetadata
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.diary.DiaryUiState
 import com.grayvines.roche.ui.home.computeInProgressItems
@@ -209,10 +207,7 @@ data class OfflineUiState(
 
 data class ModalUiState(
     val activeModal: ActiveModalSheet? = null,
-    val catalogDetail: CatalogEntryDetailResult? = null,
-    val catalogDetailParsedMetadata: CatalogDetailParsedMetadata? = null,
     val catalogEntryContextMembership: CatalogEntryContextMembership? = null,
-    val catalogDetailLogs: EntryDiaryLogsResult? = null,
     val editingCatalogEntry: CatalogEntryItem? = null,
     val enrichingCatalogEntryIds: Set<String> = emptySet(),
     val manualRefreshingCatalogEntryIds: Set<String> = emptySet(),
@@ -262,12 +257,6 @@ data class ModalUiState(
     val editBoardSheetBoard: BoardSummary?
         get() = activeModal.editBoardId?.let { id -> boards.firstOrNull { it.id == id } }
 
-    val catalogDetailStack: List<String>
-        get() = activeModal.catalogDetailStack
-
-    val catalogDetailEntryId: String?
-        get() = activeModal.catalogDetailEntryId
-
     val editingCatalogEntryId: String?
         get() = activeModal.editingCatalogEntryId
 
@@ -292,6 +281,8 @@ data class MainScreenSlices(
     val searchState: StateFlow<SearchUiState>,
     val settingsState: StateFlow<SettingsUiState>,
     val modalState: StateFlow<ModalUiState>,
+    val catalogDetailState: StateFlow<CatalogDetailUiState> =
+        MutableStateFlow(CatalogDetailUiState()),
     val rankSessionState: StateFlow<ActiveRankSessionUiState?> = MutableStateFlow(null),
 ) {
     companion object {
@@ -312,6 +303,7 @@ data class MainScreenSlices(
                 searchState = viewModel.searchState,
                 settingsState = viewModel.settingsState,
                 modalState = viewModel.modalState,
+                catalogDetailState = viewModel.catalogDetailState,
                 rankSessionState = viewModel.rankSessionState,
             )
 
@@ -331,6 +323,7 @@ data class MainScreenSlices(
             searchState: SearchUiState = SearchUiState(),
             settingsState: SettingsUiState = SettingsUiState(),
             modalState: ModalUiState = ModalUiState(),
+            catalogDetailState: CatalogDetailUiState = CatalogDetailUiState(),
             rankSessionState: ActiveRankSessionUiState? = null,
         ): MainScreenSlices {
             val resolvedShell =
@@ -360,6 +353,7 @@ data class MainScreenSlices(
                 searchState = MutableStateFlow(searchState),
                 settingsState = MutableStateFlow(settingsState),
                 modalState = MutableStateFlow(modalState),
+                catalogDetailState = MutableStateFlow(catalogDetailState),
                 rankSessionState = MutableStateFlow(rankSessionState),
             )
         }

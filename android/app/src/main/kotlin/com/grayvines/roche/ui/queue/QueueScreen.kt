@@ -1272,7 +1272,7 @@ internal fun resolveWantQueueRowOpenAction(
         onOpenReader = { onAction(MainAction.OpenReader(it)) },
         onOpenExternalUrl = onOpenExternalUrl,
         entryKind = item.entry.kind,
-        onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+        onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetail(it)) },
         title = item.entry.title,
         channel = item.entry.creators.firstOrNull(),
         durationSeconds = parseDurationToSecondsLong(duration),

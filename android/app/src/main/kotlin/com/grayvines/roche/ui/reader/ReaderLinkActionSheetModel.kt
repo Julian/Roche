@@ -26,6 +26,8 @@ import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import java.net.URI
 import java.util.Locale
 
+private const val DEFAULT_ORIGIN_NOUN = "article"
+
 data class TappedReaderLink(
     val url: String,
     val anchorText: String? = null,
@@ -38,6 +40,7 @@ data class ReaderLinkOrigin(
     val sourceName: String?,
     val selfEntryIds: Set<String> = emptySet(),
     val selfUrls: Set<String> = emptySet(),
+    val originNoun: String = DEFAULT_ORIGIN_NOUN,
 ) {
     fun toFoundInSource(): FoundInSource? =
         buildFoundInSource(
@@ -91,6 +94,13 @@ internal fun buildReaderLinkOrigin(
         addId(reb.richerProseEntryId)
         addUrl(reb.richerProseBaseUrl)
     }
+    val originNoun =
+        when {
+            entry.isVideo -> "video"
+            entry.isPodcastEpisode || entry.isPlayableAudio -> "episode"
+            entry.entryKind == EntryKind.PAPER -> "paper"
+            else -> DEFAULT_ORIGIN_NOUN
+        }
     return ReaderLinkOrigin(
         entryId = entry.id,
         title = entry.title,
@@ -98,6 +108,7 @@ internal fun buildReaderLinkOrigin(
         sourceName = cleanFoundInSourceName(entry.feedTitle),
         selfEntryIds = selfIds,
         selfUrls = selfUrlSet,
+        originNoun = originNoun,
     )
 }
 
@@ -233,6 +244,7 @@ internal fun resolveReaderLinkActionSheetPresentation(
         lookupResult != null &&
             originSource != null &&
             lookupResult.foundIn.containsFoundInSource(originSource)
+    val originNoun = origin?.originNoun ?: DEFAULT_ORIGIN_NOUN
     val (primary, secondary) =
         buildActionGroups(
             targetState = targetState,
@@ -241,6 +253,7 @@ internal fun resolveReaderLinkActionSheetPresentation(
             canCastSmartTube = canCastSmartTube,
             lookupResult = lookupResult,
             canNoteFoundIn = !alreadyHasSource && originSource != null,
+            originNoun = originNoun,
         )
     val effectiveMatch = lookupResult.takeUnless {
         targetState == ReaderLinkTargetState.LOADING ||
@@ -253,7 +266,7 @@ internal fun resolveReaderLinkActionSheetPresentation(
         displayAnchorText = formatDisplayAnchorText(tappedLink.anchorText, url),
         domainLabel = resolveDomainOrSchemeLabel(url),
         displayUrlPreview = formatUrlPreview(url),
-        statusBadge = resolveStatusBadge(targetState),
+        statusBadge = resolveStatusBadge(targetState, originNoun),
         libraryTitle =
             effectiveMatch?.title?.let(::stripInlineMathDelimiters)?.trim()?.takeIf {
                 it.isNotEmpty()
@@ -330,7 +343,10 @@ private fun resolveDomainOrSchemeLabel(url: String): String {
 private fun formatUrlPreview(url: String): String =
     url.removePrefix(PREFIX_HTTPS).removePrefix(PREFIX_HTTP).removePrefix(PREFIX_MAILTO)
 
-private fun resolveStatusBadge(state: ReaderLinkTargetState): ReaderLinkStatusBadge? =
+private fun resolveStatusBadge(
+    state: ReaderLinkTargetState,
+    originNoun: String = DEFAULT_ORIGIN_NOUN,
+): ReaderLinkStatusBadge? =
     when (state) {
         ReaderLinkTargetState.LOADING ->
             ReaderLinkStatusBadge("Checking library…", ReaderLinkStatusTone.MUTED)
@@ -345,7 +361,7 @@ private fun resolveStatusBadge(state: ReaderLinkTargetState): ReaderLinkStatusBa
         ReaderLinkTargetState.IN_LIBRARY_OTHER ->
             ReaderLinkStatusBadge("In Library", ReaderLinkStatusTone.MUTED)
         ReaderLinkTargetState.SELF_LINK ->
-            ReaderLinkStatusBadge("Current article", ReaderLinkStatusTone.MUTED)
+            ReaderLinkStatusBadge("Current $originNoun", ReaderLinkStatusTone.MUTED)
         ReaderLinkTargetState.NOT_IN_LIBRARY,
         ReaderLinkTargetState.NON_QUEUEABLE -> null
     }
@@ -357,6 +373,7 @@ private fun buildActionGroups(
     canCastSmartTube: Boolean,
     lookupResult: UrlLibraryMatch?,
     canNoteFoundIn: Boolean,
+    originNoun: String = DEFAULT_ORIGIN_NOUN,
 ): Pair<List<ReaderLinkActionItem>, List<ReaderLinkActionItem>> =
     when (targetState) {
         ReaderLinkTargetState.LOADING -> buildLoadingActions(url)
@@ -382,7 +399,7 @@ private fun buildActionGroups(
         ReaderLinkTargetState.NOT_IN_LIBRARY ->
             buildNotInLibraryActions(url, isVideoUrl, canCastSmartTube)
         ReaderLinkTargetState.ALREADY_IN_QUEUE ->
-            buildAlreadyInQueueActions(lookupResult, canNoteFoundIn, canCastSmartTube)
+            buildAlreadyInQueueActions(lookupResult, canNoteFoundIn, canCastSmartTube, originNoun)
         ReaderLinkTargetState.IN_INBOX,
         ReaderLinkTargetState.DISMISSED,
         ReaderLinkTargetState.IN_LIBRARY_OTHER ->
@@ -425,11 +442,12 @@ private fun buildAlreadyInQueueActions(
     match: UrlLibraryMatch?,
     canNoteFoundIn: Boolean,
     canCastSmartTube: Boolean,
+    originNoun: String,
 ): Pair<List<ReaderLinkActionItem>, List<ReaderLinkActionItem>> {
     val primary = buildList {
         add(openLibraryEntryAction(match, emphasis = ReaderLinkActionEmphasis.PRIMARY))
         if (canNoteFoundIn) {
-            add(actionItem(ReaderLinkActionId.NOTE_FOUND_IN, "Note \"Found in this article\""))
+            add(actionItem(ReaderLinkActionId.NOTE_FOUND_IN, "Note \"Found in this $originNoun\""))
         }
         add(actionItem(ReaderLinkActionId.REMOVE_FROM_QUEUE, "Remove from Queue"))
         addSmartTubeActionItems(canCastSmartTube)

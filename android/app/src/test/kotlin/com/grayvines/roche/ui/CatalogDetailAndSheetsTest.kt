@@ -9,11 +9,12 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.settings.DockSlotBounds
 import com.grayvines.roche.ui.settings.resolveHoveredDockSlot
 import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.RocheNavController
 import com.grayvines.roche.ui.shell.TransientUiState
-import com.grayvines.roche.ui.shell.catalogDetailEntryId
 import com.grayvines.roche.ui.shell.editingCatalogEntryId
 import com.grayvines.roche.ui.shell.quickLog
 import com.grayvines.roche.ui.shell.reduceUiAction
+import com.grayvines.roche.ui.shell.selectedCatalogDetailEntryId
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -50,9 +51,13 @@ class CatalogDetailAndSheetsTest {
     }
 
     @Test
-    fun `catalog detail sheet reducer and open action routing handle media vs reader entries`() {
-        val opened = reduceUiAction(TransientUiState(), MainAction.OpenCatalogDetailSheet("alb-1"))
-        assertEquals("alb-1", opened.activeModal.catalogDetailEntryId)
+    fun `catalog detail navigation and modal sheets compose cleanly across media vs reader entries`() {
+        val nav = RocheNavController()
+        nav.openCatalogDetail("alb-1")
+        assertEquals("alb-1", nav.current().selectedCatalogDetailEntryId)
+
+        val opened = reduceUiAction(TransientUiState(), MainAction.OpenCatalogDetail("alb-1"))
+        assertNull(opened.activeModal)
 
         val prefilled =
             reduceUiAction(
@@ -64,7 +69,8 @@ class CatalogDetailAndSheetsTest {
                     prefillReleaseYear = 2011,
                 ),
             )
-        assertNull(prefilled.activeModal.catalogDetailEntryId)
+        // QuickLog modal leaves the underlying full-screen CatalogDetail stack intact.
+        assertEquals("alb-1", nav.current().selectedCatalogDetailEntryId)
         val quickLog = prefilled.activeModal.quickLog
         assertNotNull(quickLog)
         assertEquals(EntryKind.ALBUM, quickLog?.prefillKind)

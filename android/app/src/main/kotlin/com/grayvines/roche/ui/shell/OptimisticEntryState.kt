@@ -317,6 +317,7 @@ internal fun closeActiveUiForRemovedEntryOnFrame1(
     host: MainViewModel,
     entryId: String,
     stopActivePlayer: Boolean,
+    closeCatalogDetail: Boolean = false,
 ) {
     val stoppingPlayer =
         stopActivePlayer && host.playerController.state.value.currentEntryId == entryId
@@ -327,6 +328,9 @@ internal fun closeActiveUiForRemovedEntryOnFrame1(
     val wasOpenReader = host.navController.current().selectedReaderEntryId == entryId
     host.readerFeature.clearIfEntryMatches(entryId)
     host.navController.closeReaderIfMatches(entryId)
+    if (closeCatalogDetail) {
+        host.navController.pruneMissing(missingCatalogDetailIds = setOf(entryId))
+    }
     if (wasOpenReader) {
         syncReaderFeatureWithBackStackForHost(host)
     }
@@ -730,7 +734,12 @@ internal fun prepareOptimisticDeleteEntryOp(
             previousPatch = previousPatch,
         )
     val opId = coordinator.begin(entryId)
-    closeActiveUiForRemovedEntryOnFrame1(host, entryId, stopActivePlayer = true)
+    closeActiveUiForRemovedEntryOnFrame1(
+        host = host,
+        entryId = entryId,
+        stopActivePlayer = true,
+        closeCatalogDetail = true,
+    )
     host.updateTransient { current ->
         current.copy(
             optimisticArchives = current.optimisticArchives + (entryId to deletePatch),
@@ -760,7 +769,11 @@ private suspend fun executeOptimisticDeleteEntry(
             .deleteItem(entryId)
             .onSuccess { title ->
                 requiredStamp = computeRequiredArchiveStamp(stampBefore, dao.getRepositoryStamp())
-                host.cleanupRemovedEntries(setOf(entryId), evictFromRecentCache = true)
+                host.cleanupRemovedEntries(
+                    removedIds = setOf(entryId),
+                    evictFromRecentCache = true,
+                    closeCatalogDetail = true,
+                )
                 if (coordinator.isCurrentTarget(entryId, opId)) {
                     val cleanTitle = stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT)
                     host.showCompletionStatusIfNoNewerUndo("Deleted \"$cleanTitle\"", startedSeq)

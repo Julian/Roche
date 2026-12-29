@@ -241,12 +241,9 @@ private fun reduceCatalogSheetUiAction(
     action: MainAction.CatalogUi,
 ): TransientUiState =
     when (action) {
-        is MainAction.OpenCatalogDetailSheet ->
-            state.copy(activeModal = state.activeModal.openCatalogDetail(action.entryId))
-        MainAction.PopCatalogDetailSheet ->
-            state.copy(activeModal = state.activeModal.popCatalogDetail())
-        MainAction.CloseCatalogDetailSheet ->
-            state.copy(activeModal = state.activeModal.closeCatalogDetail())
+        is MainAction.OpenCatalogDetail -> state.copy(activeModal = null)
+        MainAction.PopCatalogDetail,
+        MainAction.CloseCatalogDetail -> state
         is MainAction.OpenCatalogEntryContextSheet ->
             state.copy(activeModal = ActiveModalSheet.CatalogEntryContext(action.target))
         MainAction.CloseCatalogEntryContextSheet ->
@@ -270,6 +267,7 @@ private fun reduceCatalogSheetUiAction(
                         prefillThumbnailUrl = action.prefillThumbnailUrl,
                         prefillAppleMusicId = action.prefillAppleMusicId,
                         prefillReleaseType = action.prefillReleaseType,
+                        defaultRankAfterLog = action.defaultRankAfterLog,
                     )
             )
         MainAction.CloseQuickLogSheet -> state.copy(activeModal = state.activeModal.clearQuickLog())
@@ -324,18 +322,3 @@ private fun reduceBoardModalAction(
         is MainAction.OpenBoardReader -> state.copy(activeModal = null)
         else -> state
     }
-
-internal fun pushCatalogDetailEntry(stack: List<String>, entryId: String): List<String> {
-    if (entryId.isBlank()) return stack
-    if (stack.lastOrNull() == entryId) return stack
-    val existingIdx = stack.indexOf(entryId)
-    val next =
-        if (existingIdx >= 0) {
-            stack.subList(0, existingIdx + 1)
-        } else {
-            (stack + entryId).takeLast(MAX_CATALOG_DETAIL_STACK_DEPTH)
-        }
-    return next
-}
-
-private const val MAX_CATALOG_DETAIL_STACK_DEPTH = 12

@@ -38,7 +38,8 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.EditBoardBottomSheet
-import com.grayvines.roche.ui.catalog.CatalogDetailBottomSheet
+import com.grayvines.roche.ui.catalog.CatalogDetailScreen
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextBottomSheet
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
@@ -61,34 +62,37 @@ class UnsavedChangesGuardSheetsUiTest {
     @get:Rule val composeRule = createComposeRule()
 
     @Test
-    fun nestedEditEntrySheetOverCatalogDetailGuardsOnlyTopSheet() {
+    fun editEntrySheetOverCatalogDetailScreenGuardsOnlyModalSheet() {
         val actions = mutableListOf<MainAction>()
         val entry = sampleBook("entry-nested", "The Left Hand of Darkness")
         var showEdit by mutableStateOf(true)
         var showDetail by mutableStateOf(true)
         val handleAction: (MainAction) -> Unit = { action ->
             actions.add(action)
-            if (action == MainAction.CloseCatalogDetailSheet) showDetail = false
+            if (action == MainAction.PopCatalogDetail || action == MainAction.CloseCatalogDetail) {
+                showDetail = false
+            }
             if (action == MainAction.CloseEditEntrySheet) showEdit = false
         }
 
         composeRule.setContent {
             RocheTheme {
+                val detailState =
+                    CatalogDetailUiState(
+                        entryStack = listOf(entry.id),
+                        catalogDetail = CatalogEntryDetailResult(entry = entry),
+                    )
                 val modalState =
                     ModalUiState(
-                        catalogDetail = CatalogEntryDetailResult(entry = entry),
-                        activeModal =
-                            ActiveModalSheet.CatalogDetail(
-                                entryStack = listOf(entry.id),
-                                editingEntryId = entry.id,
-                            ),
+                        activeModal = ActiveModalSheet.EditCatalogEntry(entry.id),
                         editingCatalogEntry = entry,
                     )
                 if (showDetail) {
-                    CatalogDetailBottomSheet(
+                    CatalogDetailScreen(
                         entryId = entry.id,
-                        state = modalState,
+                        state = detailState,
                         onAction = handleAction,
+                        onShareLink = { _, _ -> },
                         onOpenCollectionDraw = {},
                         onOpenExternalUrl = {},
                     )
@@ -114,7 +118,8 @@ class UnsavedChangesGuardSheetsUiTest {
         assertFalse(showEdit)
         assertTrue(showDetail)
         assertTrue(MainAction.CloseEditEntrySheet in actions)
-        assertFalse(MainAction.CloseCatalogDetailSheet in actions)
+        assertFalse(MainAction.PopCatalogDetail in actions)
+        assertFalse(MainAction.CloseCatalogDetail in actions)
     }
 
     @Test

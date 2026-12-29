@@ -622,7 +622,7 @@ private fun StarredEntriesList(
                                     onOpenExternalUrl = onOpenExternalUrl,
                                     entryKind = catItem.entry.kind,
                                     onOpenCatalogDetail = { entryId ->
-                                        onAction(MainAction.OpenCatalogDetailSheet(entryId))
+                                        onAction(MainAction.OpenCatalogDetail(entryId))
                                     },
                                     title = catItem.entry.title,
                                     channel =

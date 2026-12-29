@@ -53,11 +53,18 @@ import kotlin.math.abs
 private const val SPEED_MATCH_EPSILON = 0.02f
 
 @OptIn(ExperimentalMaterial3Api::class)
+private val EXPANDED_ONLY_SHEET_VALUES = setOf(SheetValue.Hidden, SheetValue.Expanded)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RocheModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden),
+    sheetState: SheetState =
+        rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = EXPANDED_ONLY_SHEET_VALUES,
+        ),
     sheetGesturesEnabled: Boolean = true,
     dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,

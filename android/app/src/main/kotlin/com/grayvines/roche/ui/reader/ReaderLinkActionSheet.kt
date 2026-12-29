@@ -75,6 +75,34 @@ internal fun ReaderLinkActionSheet(
     onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
     lookupUrl: (suspend (String) -> UrlLibraryMatch?)? = null,
 ) {
+    RocheModalBottomSheet(onDismissRequest = onDismiss) {
+        ReaderLinkActionSheetContent(
+            tappedLink = tappedLink,
+            origin = origin,
+            onDismiss = onDismiss,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onShareLink = onShareLink,
+            isSmartTubeConnected = isSmartTubeConnected,
+            onOpenVideo = onOpenVideo,
+            lookupUrl = lookupUrl,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun ReaderLinkActionSheetContent(
+    tappedLink: TappedReaderLink,
+    origin: ReaderLinkOrigin?,
+    onDismiss: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onShareLink: ((title: String, url: String) -> Unit)? = LocalOnShareLink.current,
+    isSmartTubeConnected: Boolean = LocalSmartTubeConnected.current,
+    onOpenVideo: ((SmartTubeVideoRequest) -> Unit)? = null,
+    lookupUrl: (suspend (String) -> UrlLibraryMatch?)? = null,
+) {
     val effectiveLookup =
         lookupUrl ?: LocalReaderLinkLookup.current?.let { provider -> provider::lookup }
     val effectiveOnOpenVideo = onOpenVideo ?: resolveVideoOpenCallback(onOpenExternalUrl)
@@ -117,12 +145,10 @@ internal fun ReaderLinkActionSheet(
         )
     }
 
-    RocheModalBottomSheet(onDismissRequest = onDismiss) {
-        ReaderLinkActionSheetBody(
-            presentation = presentation,
-            onSelectAction = onSelectAction,
-        )
-    }
+    ReaderLinkActionSheetBody(
+        presentation = presentation,
+        onSelectAction = onSelectAction,
+    )
 }
 
 @Composable
@@ -371,7 +397,7 @@ private fun handleReaderLinkAction(
         }
         ReaderLinkActionId.VIEW_DETAILS -> {
             onDismiss()
-            presentation.match?.entryId?.let { onAction(MainAction.OpenCatalogDetailSheet(it)) }
+            presentation.match?.entryId?.let { onAction(MainAction.OpenCatalogDetail(it)) }
         }
         else -> {
             handleExternalOrCastReaderLinkAction(

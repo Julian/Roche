@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
+import com.grayvines.roche.ui.components.SheetActionFooter
 import com.grayvines.roche.ui.components.digitsOnlyInputTransformation
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.ModalUiState
@@ -113,7 +115,7 @@ internal fun hasEditEntryUnsavedChanges(
         current.isbn.trim() != initial.isbn.trim()
 
 private class EditEntryFormState(
-    val initial: EditEntryInitialValues,
+    val initial: MutableState<EditEntryInitialValues>,
     val title: MutableState<String>,
     val kindWire: MutableState<String>,
     val creators: MutableState<String>,
@@ -128,11 +130,11 @@ private class EditEntryFormState(
     val error: MutableState<String?>,
 ) {
     val initialYear: String
-        get() = initial.year
+        get() = initial.value.year
 
     fun hasUnsavedChanges(): Boolean =
         hasEditEntryUnsavedChanges(
-            initial = initial,
+            initial = initial.value,
             current =
                 EditEntryInitialValues(
                     title = title.value,
@@ -148,6 +150,22 @@ private class EditEntryFormState(
                     thumbnailUrl = thumbnailUrl.value,
                 ),
         )
+
+    fun syncCleanValuesFrom(next: EditEntryInitialValues) {
+        if (next == initial.value || hasUnsavedChanges()) return
+        initial.value = next
+        title.value = next.title
+        kindWire.value = next.kindWire
+        creators.value = next.creators
+        date.value = next.date
+        year.value = next.year
+        url.value = next.url
+        thumbnailUrl.value = next.thumbnailUrl
+        summary.value = next.summary
+        doi.value = next.doi
+        arxiv.value = next.arxiv
+        isbn.value = next.isbn
+    }
 }
 
 private val EditEntryInitialSaver =
@@ -184,39 +202,47 @@ private val EditEntryInitialSaver =
         },
     )
 
+private fun CatalogEntryItem.toEditEntryInitialValues(): EditEntryInitialValues =
+    EditEntryInitialValues(
+        title = title,
+        kindWire = kind.wireValue,
+        creators = creators.joinToString(", "),
+        date = extractIsoDatePrefix(publishedAt),
+        year = releaseYear?.toString().orEmpty(),
+        url = url.orEmpty(),
+        summary = summary.orEmpty(),
+        doi = findIdentVal(this, SCHEME_DOI),
+        arxiv = findIdentVal(this, SCHEME_ARXIV),
+        isbn = findIdentVal(this, SCHEME_ISBN),
+        thumbnailUrl = thumbnailUrl.orEmpty(),
+    )
+
 @Composable
 private fun rememberEditEntryFormState(entry: CatalogEntryItem): EditEntryFormState {
+    val latestInitial = remember(entry) { entry.toEditEntryInitialValues() }
     val initial =
-        rememberSaveable(entry.id, saver = EditEntryInitialSaver) {
-            EditEntryInitialValues(
-                title = entry.title,
-                kindWire = entry.kind.wireValue,
-                creators = entry.creators.joinToString(", "),
-                date = extractIsoDatePrefix(entry.publishedAt),
-                year = entry.releaseYear?.toString().orEmpty(),
-                url = entry.url.orEmpty(),
-                summary = entry.summary.orEmpty(),
-                doi = findIdentVal(entry, SCHEME_DOI),
-                arxiv = findIdentVal(entry, SCHEME_ARXIV),
-                isbn = findIdentVal(entry, SCHEME_ISBN),
-                thumbnailUrl = entry.thumbnailUrl.orEmpty(),
-            )
+        rememberSaveable(entry.id, stateSaver = EditEntryInitialSaver) {
+            mutableStateOf(latestInitial)
         }
-    return EditEntryFormState(
-        initial = initial,
-        title = rememberSaveable(entry.id) { mutableStateOf(initial.title) },
-        kindWire = rememberSaveable(entry.id) { mutableStateOf(initial.kindWire) },
-        creators = rememberSaveable(entry.id) { mutableStateOf(initial.creators) },
-        date = rememberSaveable(entry.id) { mutableStateOf(initial.date) },
-        year = rememberSaveable(entry.id) { mutableStateOf(initial.year) },
-        url = rememberSaveable(entry.id) { mutableStateOf(initial.url) },
-        thumbnailUrl = rememberSaveable(entry.id) { mutableStateOf(initial.thumbnailUrl) },
-        summary = rememberSaveable(entry.id) { mutableStateOf(initial.summary) },
-        doi = rememberSaveable(entry.id) { mutableStateOf(initial.doi) },
-        arxiv = rememberSaveable(entry.id) { mutableStateOf(initial.arxiv) },
-        isbn = rememberSaveable(entry.id) { mutableStateOf(initial.isbn) },
-        error = rememberSaveable(entry.id) { mutableStateOf<String?>(null) },
-    )
+    val form =
+        EditEntryFormState(
+            initial = initial,
+            title = rememberSaveable(entry.id) { mutableStateOf(initial.value.title) },
+            kindWire = rememberSaveable(entry.id) { mutableStateOf(initial.value.kindWire) },
+            creators = rememberSaveable(entry.id) { mutableStateOf(initial.value.creators) },
+            date = rememberSaveable(entry.id) { mutableStateOf(initial.value.date) },
+            year = rememberSaveable(entry.id) { mutableStateOf(initial.value.year) },
+            url = rememberSaveable(entry.id) { mutableStateOf(initial.value.url) },
+            thumbnailUrl =
+                rememberSaveable(entry.id) { mutableStateOf(initial.value.thumbnailUrl) },
+            summary = rememberSaveable(entry.id) { mutableStateOf(initial.value.summary) },
+            doi = rememberSaveable(entry.id) { mutableStateOf(initial.value.doi) },
+            arxiv = rememberSaveable(entry.id) { mutableStateOf(initial.value.arxiv) },
+            isbn = rememberSaveable(entry.id) { mutableStateOf(initial.value.isbn) },
+            error = rememberSaveable(entry.id) { mutableStateOf<String?>(null) },
+        )
+    LaunchedEffect(latestInitial) { form.syncCleanValuesFrom(latestInitial) }
+    return form
 }
 
 @Composable
@@ -269,31 +295,37 @@ private fun EditEntrySheetBody(
 
 @Composable
 private fun EditEntryCoreFields(form: EditEntryFormState) {
+    val selectedKind =
+        remember(form.kindWire.value) { EntryKind.fromWireValue(form.kindWire.value) }
+    val titleLabel = if (selectedKind == EntryKind.ARTIST) "Name" else "Title"
+    val showCreators = selectedKind != EntryKind.ARTIST || form.initial.value.creators.isNotBlank()
     RocheOutlinedTextField(
         value = form.title.value,
         onValueChange = {
             form.title.value = it
             form.error.value = null
         },
-        label = { Text("Title") },
+        label = { Text(titleLabel) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag("edit_entry_title_input"),
     )
     EditEntryKindStrip(
-        selected = EntryKind.fromWireValue(form.kindWire.value),
+        selected = selectedKind,
         onSelect = { form.kindWire.value = it.wireValue },
     )
-    RocheOutlinedTextField(
-        value = form.creators.value,
-        onValueChange = {
-            form.creators.value = it
-            form.error.value = null
-        },
-        label = { Text("Authors / Creators") },
-        placeholder = { Text("Comma-separated names") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("edit_entry_creators_input"),
-    )
+    if (showCreators) {
+        RocheOutlinedTextField(
+            value = form.creators.value,
+            onValueChange = {
+                form.creators.value = it
+                form.error.value = null
+            },
+            label = { Text(creatorFieldLabelForKind(selectedKind)) },
+            placeholder = { Text("Comma-separated names") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("edit_entry_creators_input"),
+        )
+    }
 }
 
 @Composable
@@ -412,43 +444,57 @@ private fun EditEntryThumbnailUrlField(form: EditEntryFormState) {
 
 @Composable
 private fun EditEntryIdentifierFields(form: EditEntryFormState) {
-    RocheOutlinedTextField(
-        value = form.doi.value,
-        onValueChange = {
-            form.doi.value = it
-            form.error.value = null
-        },
-        label = { Text("DOI") },
-        placeholder = { Text("10.xxxx/…") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("edit_entry_doi_input"),
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    val selectedKind =
+        remember(form.kindWire.value) { EntryKind.fromWireValue(form.kindWire.value) }
+    val showDoi = selectedKind in DOI_IDENTIFIER_KINDS || form.initial.value.doi.isNotBlank()
+    val showArxiv = selectedKind in ARXIV_IDENTIFIER_KINDS || form.initial.value.arxiv.isNotBlank()
+    val showIsbn = selectedKind == EntryKind.BOOK || form.initial.value.isbn.isNotBlank()
+    if (!showDoi && !showArxiv && !showIsbn) return
+    if (showDoi) {
         RocheOutlinedTextField(
-            value = form.arxiv.value,
+            value = form.doi.value,
             onValueChange = {
-                form.arxiv.value = it
+                form.doi.value = it
                 form.error.value = null
             },
-            label = { Text("arXiv ID") },
-            placeholder = { Text("2610.12345") },
+            label = { Text("DOI") },
+            placeholder = { Text("10.xxxx/…") },
             singleLine = true,
-            modifier = Modifier.weight(1f).testTag("edit_entry_arxiv_input"),
+            modifier = Modifier.fillMaxWidth().testTag("edit_entry_doi_input"),
         )
-        RocheOutlinedTextField(
-            value = form.isbn.value,
-            onValueChange = {
-                form.isbn.value = it
-                form.error.value = null
-            },
-            label = { Text("ISBN") },
-            placeholder = { Text("978…") },
-            singleLine = true,
-            modifier = Modifier.weight(1f).testTag("edit_entry_isbn_input"),
-        )
+    }
+    if (showArxiv || showIsbn) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showArxiv) {
+                RocheOutlinedTextField(
+                    value = form.arxiv.value,
+                    onValueChange = {
+                        form.arxiv.value = it
+                        form.error.value = null
+                    },
+                    label = { Text("arXiv ID") },
+                    placeholder = { Text("2610.12345") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("edit_entry_arxiv_input"),
+                )
+            }
+            if (showIsbn) {
+                RocheOutlinedTextField(
+                    value = form.isbn.value,
+                    onValueChange = {
+                        form.isbn.value = it
+                        form.error.value = null
+                    },
+                    label = { Text("ISBN") },
+                    placeholder = { Text("978…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("edit_entry_isbn_input"),
+                )
+            }
+        }
     }
 }
 
@@ -457,24 +503,14 @@ private fun EditEntryActionButtons(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        HeaderActionButton(
-            label = "Cancel",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onDismiss,
-            modifier = Modifier.testTag("edit_entry_cancel_btn"),
-        )
-        HeaderActionButton(
-            label = "Save Details",
-            style = RocheButtonStyle.PRIMARY,
-            onClick = onSave,
-            modifier = Modifier.testTag("edit_entry_save_btn"),
-        )
-    }
+    SheetActionFooter(
+        confirmLabel = "Save Details",
+        cancelTestTag = "edit_entry_cancel_btn",
+        confirmTestTag = "edit_entry_save_btn",
+        onCancel = onDismiss,
+        onConfirm = onSave,
+        modifier = Modifier.padding(top = 4.dp),
+    )
 }
 
 @Composable
@@ -526,7 +562,7 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
             }
         val cleanUrl = parseOptionalEditUrl(form.url.value)
         val (thumbPatchUrl, clearThumb) =
-            resolveEditedThumbnailPatch(form.thumbnailUrl.value, form.initial.thumbnailUrl)
+            resolveEditedThumbnailPatch(form.thumbnailUrl.value, form.initial.value.thumbnailUrl)
         val normDoi = parseOptionalIdent(form.doi.value, ::normalizeDoi, "Invalid DOI format")
         val normArxiv =
             parseOptionalIdent(form.arxiv.value, ::extractArxivIdentifier, "Invalid arXiv ID")
@@ -609,11 +645,10 @@ private fun findIdentVal(entry: CatalogEntryItem, scheme: String): String =
     entry.identifiers.firstOrNull { it.scheme.equals(scheme, ignoreCase = true) }?.value.orEmpty()
 
 private fun resolveEditableEntry(entryId: String, state: ModalUiState): CatalogEntryItem? =
-    state.editingCatalogEntry?.takeIf { it.id == entryId }
-        ?: state.catalogDetail?.entry?.takeIf { it.id == entryId }
-        ?: state.activeCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.activeWantQueue.entries.firstOrNull { it.entry.id == entryId }?.entry
-        ?: state.starredCollection.entries.firstOrNull { it.entry.id == entryId }?.entry
+    resolveCatalogEntryById(entryId, state)
+
+private val DOI_IDENTIFIER_KINDS = setOf(EntryKind.PAPER, EntryKind.ARTICLE, EntryKind.BOOK)
+private val ARXIV_IDENTIFIER_KINDS = setOf(EntryKind.PAPER, EntryKind.ARTICLE)
 
 private fun extractIsoDatePrefix(publishedAt: String?): String {
     val clean = publishedAt?.trim().orEmpty()

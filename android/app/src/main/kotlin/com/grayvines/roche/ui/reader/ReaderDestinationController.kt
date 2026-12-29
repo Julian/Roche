@@ -4,6 +4,7 @@ import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ReaderDomainData
 import com.grayvines.roche.data.ReaderTargetSpec
 import com.grayvines.roche.data.SLICE_KEY_READER
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxEntry
@@ -16,6 +17,7 @@ import com.grayvines.roche.ui.shell.activeTab
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
 import com.grayvines.roche.ui.shell.applySingleEntryOverlays
+import com.grayvines.roche.ui.shell.catalogDetailBelowTopReaderId
 import com.grayvines.roche.ui.shell.isSearchOpen
 import com.grayvines.roche.ui.shell.previousBoardReaderId
 import com.grayvines.roche.ui.shell.previousReaderEntryId
@@ -25,9 +27,14 @@ import com.grayvines.roche.ui.shell.selectedReaderExactEdition
 import com.grayvines.roche.ui.shell.selectedReaderRequestedEntryId
 import com.grayvines.roche.ui.shell.selectedTag
 import com.grayvines.roche.ui.shell.stateInTrackedDestination
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 
@@ -38,6 +45,8 @@ private data class ReaderNavContext(
     val selectedReaderEntryId: String?,
     val previousReaderEntryId: String?,
     val previousBoardReaderId: String?,
+    val previousCatalogDetailEntryId: String?,
+    val previousCatalogDetailTitle: String? = null,
     val isSearchOpen: Boolean,
 )
 
@@ -101,12 +110,42 @@ internal class ReaderDestinationController(
             )
             .distinctUntilChanged()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val previousCatalogDetailTitleFlow: Flow<String?> =
+        env.navBackStack
+            .map { it.catalogDetailBelowTopReaderId }
+            .distinctUntilChanged()
+            .flatMapLatest { detailId ->
+                if (detailId == null) {
+                    flowOf<String?>(null)
+                } else {
+                    flow {
+                        val cached = lookupCachedCatalogDetailTitle(detailId)
+                        emit(cached)
+                        val resolved = resolveCatalogDetailTitleFromDao(detailId)
+                        if (resolved != null && resolved != cached) {
+                            emit(resolved)
+                        }
+                    }
+                }
+            }
+            .distinctUntilChanged()
+
+    private val readerNavContextFlow: Flow<ReaderNavContext> =
+        combine(
+                env.navBackStack.map { it.toReaderNavContext() }.distinctUntilChanged(),
+                previousCatalogDetailTitleFlow,
+            ) { nav, detailTitle ->
+                nav.copy(previousCatalogDetailTitle = detailTitle)
+            }
+            .distinctUntilChanged()
+
     val state: StateFlow<ReaderUiState> =
         combine(
                 readerDataWithOptFlow,
                 env.redactedSettingsForUi,
                 readerFeature.state,
-                env.navBackStack.map { it.toReaderNavContext() }.distinctUntilChanged(),
+                readerNavContextFlow,
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
             ) { dataAndOpt, settings, reader, nav, inFlightOffline ->
                 assembleState(dataAndOpt, settings, reader, nav, inFlightOffline) to
@@ -197,6 +236,26 @@ internal class ReaderDestinationController(
 
     private fun lookupCachedBoardTitle(boardId: String?): String? = boardId?.let { id ->
         env.domainStreams.latestBoards?.boards?.firstOrNull { it.id == id }?.title
+    }
+
+    private fun lookupCachedCatalogDetailTitle(entryId: String?): String? {
+        val id = entryId ?: return null
+        return env.domainStreams.recentEntries.get(id)?.title
+            ?: env.domainStreams.latestCatalogOverview
+                ?.recentDiaryEntries
+                ?.firstOrNull { it.entryId == id }
+                ?.title
+            ?: env.domainStreams.latestCatalogOverview
+                ?.wantToReadPreview
+                ?.firstOrNull { it.entry.id == id }
+                ?.entry
+                ?.title
+    }
+
+    private suspend fun resolveCatalogDetailTitleFromDao(entryId: String): String? {
+        val dao = env.domainStreams.dao
+        val resolvedId = followMergedIdInDao(dao, entryId) ?: entryId
+        return dao.getEntryById(resolvedId)?.title
     }
 
     private fun assembleState(
@@ -296,6 +355,10 @@ internal class ReaderDestinationController(
             isAboveBoardReader = nav.previousBoardReaderId != null,
             previousBoardTitle =
                 data.previousBoardTitle ?: lookupCachedBoardTitle(nav.previousBoardReaderId),
+            isAboveCatalogDetail = nav.previousCatalogDetailEntryId != null,
+            previousCatalogDetailTitle =
+                nav.previousCatalogDetailTitle
+                    ?: lookupCachedCatalogDetailTitle(nav.previousCatalogDetailEntryId),
             simulcastBundlesByEntryId = effectiveBundles,
             rebroadcastBundlesByEntryId = data.rebroadcastBundlesByEntryId,
             foundInLinksByEntryId = data.foundInLinksByEntryId,
@@ -393,6 +456,9 @@ internal class ReaderDestinationController(
             selectedReaderEntryId = selectedReaderEntryId,
             previousReaderEntryId = previousReaderEntryId,
             previousBoardReaderId = previousBoardReaderId,
+            previousCatalogDetailEntryId = catalogDetailBelowTopReaderId,
+            previousCatalogDetailTitle =
+                lookupCachedCatalogDetailTitle(catalogDetailBelowTopReaderId),
             isSearchOpen = isSearchOpen,
         )
 }

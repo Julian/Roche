@@ -155,7 +155,7 @@ private fun InProgressStartedRowForItem(
             onOpenReader = { onAction(MainAction.OpenReader(it)) },
             onOpenExternalUrl = onOpenExternalUrl,
             entryKind = item.kind,
-            onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+            onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetail(it)) },
             title = item.title,
             channel = item.creators.firstOrNull(),
             durationSeconds = parseDurationToSecondsLong(matchedEntry?.duration),
@@ -163,7 +163,7 @@ private fun InProgressStartedRowForItem(
             onOpenVideo = onOpenVideo,
             subscribedFeedIds = subscribedFeedIds,
             onOpenFeed = { onAction(MainAction.FilterByFeed(it)) },
-        ) ?: { onAction(MainAction.OpenCatalogDetailSheet(item.entryId)) }
+        ) ?: { onAction(MainAction.OpenCatalogDetail(item.entryId)) }
     val openContextSheet = {
         onAction(
             MainAction.OpenCatalogEntryContextSheet(

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -24,26 +25,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.ArtistLibraryAlbum
-import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.CatalogListAppearance
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
 import com.grayvines.roche.data.catalog.extractArtistSubtitle
 import com.grayvines.roche.data.catalog.extractReleaseType
@@ -56,6 +54,7 @@ import com.grayvines.roche.ui.components.PORTRAIT_FOCAL_ALIGNMENT
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.rememberGridCoverState
+import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -63,12 +62,11 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import java.util.Locale
 
 @Composable
-internal fun ArtistDetailSheetBody(
+internal fun ArtistDetailBody(
     model: CatalogDetailModel,
     isWide: Boolean,
-    refreshState: CatalogMetaRefreshState,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    callbacks: CatalogDetailCallbacks,
+    onHeroTitleBottomChanged: (Float) -> Unit,
 ) {
     val portraitUrl =
         model.entry.thumbnailUrl
@@ -77,27 +75,26 @@ internal fun ArtistDetailSheetBody(
                 ?.entry
                 ?.thumbnailUrl
     ArtistDetailHero(
-        entry = model.entry,
+        model = model,
         portraitUrl = portraitUrl,
-        inLibraryCount = model.artistLibraryAlbums.size,
-        primaryAppearance = model.primaryAppearance,
-        onRank = { startFocusedRank(model.primaryAppearance, model.entry.id, onAction) },
+        isWide = isWide,
+        onAction = callbacks.onAction,
+        onHeroTitleBottomChanged = onHeroTitleBottomChanged,
     )
-    CatalogDetailActionStrip(model, refreshState, onAction)
-    val bio = model.entry.summary?.trim()
-    if (!bio.isNullOrEmpty()) {
-        ArtistBioCard(entryId = model.entry.id, bio = bio)
-    }
+    CatalogSummaryCard(
+        entryId = model.entry.id,
+        summary = model.entry.summary,
+        testTag = "catalog_artist_bio",
+    )
     ArtistDiscographySection(
         artistId = model.entry.id,
         artistName = model.entry.title,
         inLibraryAlbums = model.artistLibraryAlbums,
         externalAlbums = model.artistExternalDiscography,
-        columns = if (isWide) 3 else 2,
-        wikiUrl = model.wikiUrl,
-        onOpenAlbum = { albumId -> onAction(MainAction.OpenCatalogDetailSheet(albumId)) },
+        columns = if (isWide) WIDE_DISCOG_COLUMNS else COMPACT_DISCOG_COLUMNS,
+        onOpenAlbum = { albumId -> callbacks.onAction(MainAction.OpenCatalogDetail(albumId)) },
         onAddExternalAlbum = { ext ->
-            onAction(
+            callbacks.onAction(
                 MainAction.OpenQuickLogSheet(
                     defaultToWant = false,
                     prefillKind = EntryKind.ALBUM,
@@ -110,77 +107,126 @@ internal fun ArtistDetailSheetBody(
                 )
             )
         },
-        onOpenExternalUrl = onOpenExternalUrl,
+    )
+    CatalogListsSection(
+        entryId = model.entry.id,
+        appearances = model.appearances,
+        removableManualListIds = model.removableManualListIds,
+        onAction = callbacks.onAction,
     )
 }
 
 @Composable
 private fun ArtistDetailHero(
-    entry: CatalogEntryItem,
+    model: CatalogDetailModel,
     portraitUrl: String?,
-    inLibraryCount: Int,
-    primaryAppearance: CatalogListAppearance?,
-    onRank: () -> Unit,
+    isWide: Boolean,
+    onAction: (MainAction) -> Unit,
+    onHeroTitleBottomChanged: (Float) -> Unit,
+) {
+    val avatarSize = if (isWide) ARTIST_WIDE_AVATAR_SIZE else ARTIST_PORTRAIT_AVATAR_SIZE
+    CatalogDetailHeroLayout(
+        isWide = isWide,
+        artwork = {
+            ArtistPortraitAvatar(
+                entryTitle = model.entry.title,
+                portraitUrl = portraitUrl,
+                size = avatarSize,
+            )
+        },
+        meta = { metaModifier ->
+            ArtistHeroMetaColumn(
+                model = model,
+                centered = !isWide,
+                onAction = onAction,
+                onHeroTitleBottomChanged = onHeroTitleBottomChanged,
+                modifier = metaModifier,
+            )
+        },
+    )
+}
+
+@Composable
+private fun ArtistHeroMetaColumn(
+    model: CatalogDetailModel,
+    centered: Boolean,
+    onAction: (MainAction) -> Unit,
+    onHeroTitleBottomChanged: (Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val headlineFamily = currentHeadlineFontFamily()
+    val entry = model.entry
+    val inLibraryCount = model.artistLibraryAlbums.size
+    val hasAnyReleases = inLibraryCount > 0 || model.artistExternalDiscography.isNotEmpty()
     val countLabel =
         if (inLibraryCount == 1) "1 release in library" else "$inLibraryCount releases in library"
     val artistSubtitle =
         remember(entry.metadataJson) {
             extractArtistSubtitle(entry.metadataJson)?.let(::stripInlineMathDelimiters)
         }
-    val formattedTitle = remember(entry.title) { formatInlineMathAnnotated(entry.title) }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    val textAlign = if (centered) TextAlign.Center else TextAlign.Start
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = alignment,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ArtistPortraitAvatar(entryTitle = entry.title, portraitUrl = portraitUrl)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = "ARTIST",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            letterSpacing = 0.8.sp,
+        )
+        CatalogHeroTitle(
+            title = entry.title,
+            centered = centered,
+            onBottomChanged = onHeroTitleBottomChanged,
+        )
+        if (!artistSubtitle.isNullOrBlank()) {
             Text(
-                text = "ARTIST",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                letterSpacing = 0.8.sp,
-            )
-            Text(
-                text = formattedTitle,
-                color = colors.textPrimary,
-                fontFamily = headlineFamily,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Normal,
+                text = artistSubtitle,
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                textAlign = textAlign,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("artist_detail_subtitle"),
             )
-            if (!artistSubtitle.isNullOrBlank()) {
-                Text(
-                    text = artistSubtitle,
-                    color = colors.textSecondary,
-                    fontSize = 12.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("artist_detail_subtitle"),
-                )
-            }
-            Text(text = countLabel, color = colors.textMuted, fontSize = 11.5.sp)
         }
-        HeroCompactRankBadge(appearance = primaryAppearance, onClick = onRank)
+        if (hasAnyReleases) {
+            Text(
+                text = countLabel,
+                color = colors.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                textAlign = textAlign,
+            )
+        }
+        CatalogStandingPill(
+            appearance = model.primaryAppearance,
+            onClick = { startFocusedRank(model.primaryAppearance, entry.id, onAction) },
+        )
+        CatalogDetailActionBar(model = model, centered = centered, onAction = onAction)
     }
 }
 
 @Composable
-private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?) {
+private fun ArtistPortraitAvatar(entryTitle: String, portraitUrl: String?, size: Dp) {
     val painter =
-        rememberGridCoverState(thumbnailUrl = portraitUrl, contentScale = ContentScale.Crop).painter
+        rememberHighResImagePainter(
+            primaryKey = portraitUrl,
+            contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
+        )
     CoverArtworkFrame(
         aspectRatio = 1f,
         painter = painter,
         shape = CircleShape,
         contentScale = ContentScale.Crop,
         alignment = PORTRAIT_FOCAL_ALIGNMENT,
-        modifier = Modifier.size(70.dp).testTag("artist_detail_portrait_avatar"),
+        modifier = Modifier.size(size).testTag("artist_detail_portrait_avatar"),
         fallbackContent = {
             GridMonogramArtworkFallback(title = entryTitle, kind = EntryKind.ARTIST)
         },
@@ -215,6 +261,7 @@ private fun computeDiscographyReleaseTypeCounts(
         .sortedBy { releaseTypeSortRank(it.key) }
         .map { it.key to it.value }
 
+@Suppress("LongParameterList")
 @Composable
 private fun ArtistDiscographySection(
     artistId: String,
@@ -222,38 +269,25 @@ private fun ArtistDiscographySection(
     inLibraryAlbums: List<ArtistLibraryAlbum>,
     externalAlbums: List<DiscographyAlbumItem>,
     columns: Int,
-    wikiUrl: String?,
     onOpenAlbum: (String) -> Unit,
     onAddExternalAlbum: (DiscographyAlbumItem) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val tiles =
         remember(inLibraryAlbums, externalAlbums) {
             buildSortedDiscographyTiles(inLibraryAlbums, externalAlbums)
         }
     val releaseTypeCounts = remember(tiles) { computeDiscographyReleaseTypeCounts(tiles) }
     var selectedReleaseType by rememberSaveable(artistId) { mutableStateOf<String?>(null) }
+    var showAllDiscog by rememberSaveable(artistId, selectedReleaseType) { mutableStateOf(false) }
     val activeReleaseType = selectedReleaseType?.takeIf { sel ->
         releaseTypeCounts.any { it.first == sel }
     }
     val filteredTiles =
-        remember(tiles, activeReleaseType) {
-            if (activeReleaseType == null) {
-                tiles
-            } else {
-                tiles.filter { it.sortReleaseType.equals(activeReleaseType, ignoreCase = true) }
-            }
-        }
-    val note =
-        if (externalAlbums.isNotEmpty()) {
-            "${inLibraryAlbums.size} of ${tiles.size} in library"
-        } else {
-            "${inLibraryAlbums.size} in library"
-        }
+        remember(tiles, activeReleaseType) { filterDiscographyTiles(tiles, activeReleaseType) }
+    val note = formatDiscographyHeaderNote(inLibraryAlbums.size, tiles.size, externalAlbums.size)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ArtistDiscographyHeader(note, wikiUrl, onOpenExternalUrl)
+        DetailSectionHeaderRow(title = "Discography", trailingNote = note)
         if (releaseTypeCounts.size >= 2) {
             ArtistDiscographyReleaseFilterStrip(
                 totalCount = tiles.size,
@@ -262,18 +296,106 @@ private fun ArtistDiscographySection(
                 onSelectReleaseType = { selectedReleaseType = it },
             )
         }
-        if (filteredTiles.isEmpty()) {
-            val cleanArtistName = remember(artistName) { stripInlineMathDelimiters(artistName) }
-            RocheSurfaceCard {
-                Text(
-                    text = "No albums for $cleanArtistName in your library yet.",
-                    color = colors.textMuted,
-                    fontSize = 12.5.sp,
-                    modifier = Modifier.padding(14.dp),
-                )
+        ArtistDiscographyBody(
+            artistName = artistName,
+            filteredTiles = filteredTiles,
+            columns = columns,
+            showAllDiscog = showAllDiscog,
+            onToggleShowAll = { showAllDiscog = !showAllDiscog },
+            onOpenAlbum = onOpenAlbum,
+            onAddExternalAlbum = onAddExternalAlbum,
+        )
+    }
+}
+
+private fun filterDiscographyTiles(
+    tiles: List<DiscographyTile>,
+    activeReleaseType: String?,
+): List<DiscographyTile> =
+    if (activeReleaseType == null) {
+        tiles
+    } else {
+        tiles.filter { it.sortReleaseType.equals(activeReleaseType, ignoreCase = true) }
+    }
+
+private fun formatDiscographyHeaderNote(
+    inLibraryCount: Int,
+    totalTileCount: Int,
+    externalCount: Int,
+): String =
+    when {
+        totalTileCount == 0 -> ""
+        externalCount > 0 -> "$inLibraryCount of $totalTileCount in library"
+        else -> "$inLibraryCount in library"
+    }
+
+@Suppress("LongParameterList")
+@Composable
+private fun ArtistDiscographyBody(
+    artistName: String,
+    filteredTiles: List<DiscographyTile>,
+    columns: Int,
+    showAllDiscog: Boolean,
+    onToggleShowAll: () -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onAddExternalAlbum: (DiscographyAlbumItem) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    if (filteredTiles.isEmpty()) {
+        val cleanArtistName = remember(artistName) { stripInlineMathDelimiters(artistName) }
+        RocheSurfaceCard {
+            Text(
+                text = "No releases for $cleanArtistName in your library yet.",
+                color = colors.textMuted,
+                fontSize = 12.5.sp,
+                modifier = Modifier.padding(14.dp),
+            )
+        }
+        return
+    }
+    val isCollapsible = filteredTiles.size > DISCOG_COLLAPSE_THRESHOLD
+    val displayedTiles =
+        remember(filteredTiles, showAllDiscog, isCollapsible) {
+            if (isCollapsible && !showAllDiscog) {
+                filteredTiles.take(DISCOG_COLLAPSE_PREVIEW_COUNT)
+            } else {
+                filteredTiles
             }
-        } else {
-            ArtistDiscographyGrid(filteredTiles, columns, onOpenAlbum, onAddExternalAlbum)
+        }
+    ArtistDiscographyGrid(displayedTiles, columns, onOpenAlbum, onAddExternalAlbum)
+    if (isCollapsible) {
+        ArtistDiscographyToggleCard(
+            totalCount = filteredTiles.size,
+            expanded = showAllDiscog,
+            onToggle = onToggleShowAll,
+        )
+    }
+}
+
+@Composable
+private fun ArtistDiscographyToggleCard(
+    totalCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheSurfaceCard {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggle)
+                    .semantics { role = Role.Button }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("artist_discog_toggle_btn"),
+        ) {
+            Text(
+                text = if (expanded) "Show fewer releases" else "Show all $totalCount releases",
+                color = colors.accentBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
@@ -303,43 +425,6 @@ private fun ArtistDiscographyReleaseFilterStrip(
                 onClick = { onSelectReleaseType(releaseType) },
                 modifier = Modifier.testTag("artist_discog_filter_$releaseType"),
             )
-        }
-    }
-}
-
-@Composable
-private fun ArtistDiscographyHeader(
-    note: String,
-    wikiUrl: String?,
-    onOpenExternalUrl: (String) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "DISCOGRAPHY",
-            color = colors.textMuted,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.semantics { heading() },
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = note,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
-            if (wikiUrl != null) {
-                QuietWikiButton(onClick = { onOpenExternalUrl(wikiUrl) })
-            }
         }
     }
 }
@@ -454,7 +539,7 @@ private fun DiscographyExternalArt(title: String, thumbnailUrl: String?) {
         painter = painter,
         shape = RocheShapes.Card,
         contentScale = ContentScale.Crop,
-        artworkAlpha = 0.45f,
+        artworkAlpha = EXTERNAL_ARTWORK_ALPHA,
         fallbackContent = { GridMonogramArtworkFallback(title = title, kind = EntryKind.ALBUM) },
         overlayContent = {
             Box(
@@ -508,70 +593,6 @@ private fun DiscographyExternalCard(album: DiscographyAlbumItem, onClick: () -> 
     }
 }
 
-@Composable
-private fun ArtistBioCard(entryId: String, bio: String) {
-    var expanded by rememberSaveable(entryId) { mutableStateOf(false) }
-    val formattedBio = remember(bio) { formatInlineMathAnnotated(bio) }
-    val isLong = formattedBio.length > ARTIST_BIO_COLLAPSE_CHARS
-    RocheSurfaceCard {
-        ArtistBioCardBody(
-            formattedBio = formattedBio,
-            isLong = isLong,
-            expanded = expanded,
-            onToggleExpanded = { expanded = !expanded },
-        )
-    }
-}
-
-@Composable
-private fun ArtistBioCardBody(
-    formattedBio: AnnotatedString,
-    isLong: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    val actionLabel = if (expanded) "Show less" else "Read more"
-    val stateLabel = if (expanded) "Expanded" else "Collapsed"
-    val toggleModifier =
-        if (isLong) {
-            Modifier.clickable(
-                    role = Role.Button,
-                    onClickLabel = actionLabel,
-                    onClick = onToggleExpanded,
-                )
-                .semantics { stateDescription = stateLabel }
-        } else {
-            Modifier
-        }
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .then(toggleModifier)
-                .padding(14.dp)
-                .testTag("catalog_artist_bio"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = formattedBio,
-            color = colors.textSecondary,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            maxLines = if (expanded || !isLong) Int.MAX_VALUE else 4,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (isLong) {
-            Text(
-                text = actionLabel,
-                color = colors.accentBlue,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-    }
-}
-
 private val DiscographyTile.sortYear: Int?
     get() =
         when (this) {
@@ -604,15 +625,14 @@ private fun formatDiscogFilterLabel(releaseType: String): String =
     }
 
 private fun formatDiscogMeta(releaseType: String, year: Int?): String {
-    val label =
-        when (releaseType.lowercase(Locale.ROOT)) {
-            "ep" -> "EP"
-            "single" -> "Single"
-            "live" -> "Live"
-            "compilation" -> "Compilation"
-            else -> "Album"
-        }
+    val label = formatReleaseTypeLabel(releaseType)
     return if (year != null && year > 0) "$label · $year" else label
 }
 
-private const val ARTIST_BIO_COLLAPSE_CHARS = 220
+private val ARTIST_PORTRAIT_AVATAR_SIZE = 128.dp
+private val ARTIST_WIDE_AVATAR_SIZE = 116.dp
+private const val COMPACT_DISCOG_COLUMNS = 2
+private const val WIDE_DISCOG_COLUMNS = 3
+private const val DISCOG_COLLAPSE_THRESHOLD = 24
+private const val DISCOG_COLLAPSE_PREVIEW_COUNT = 18
+private const val EXTERNAL_ARTWORK_ALPHA = 0.45f

@@ -29,7 +29,9 @@ import com.grayvines.roche.ui.boards.BoardsDestinationController
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.boards.observeSettledBoardDismissNarrow
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
+import com.grayvines.roche.ui.catalog.CatalogDetailDestinationController
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
 import com.grayvines.roche.ui.catalog.ListsDestinationController
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
@@ -167,7 +169,7 @@ internal constructor(
             catalog = repository.catalog,
             computationDispatcher = repository.dispatchers.default,
         )
-    private val catalogDetailFeature =
+    internal val catalogDetailFeature =
         CatalogDetailFeatureModel(
             catalog = repository.catalog,
             computationDispatcher = repository.dispatchers.default,
@@ -190,7 +192,7 @@ internal constructor(
             onShowStatusMessage = ::showStatusMessage,
             onSessionOpened = {
                 updateActiveModal { modal ->
-                    modal.closeCatalogDetail().clearCatalogEntryContext().clearBoardContext()
+                    modal.clearCatalogEntryContext().clearBoardContext()
                 }
             },
             runSerialized = { block -> catalogActionMutex.withLock { block() } },
@@ -258,6 +260,15 @@ internal constructor(
             catalogDetailFeature = catalogDetailFeature,
             searchFeature = searchFeature,
         )
+    private val catalogDetailController =
+        CatalogDetailDestinationController(
+            env = destinationEnv,
+            diaryFeature = diaryFeature,
+            catalogCollectionFeature = catalogCollectionFeature,
+            catalogDetailFeature = catalogDetailFeature,
+            searchFeature = searchFeature,
+            drawLauncherFeature = drawLauncherFeature,
+        )
 
     val shellState: StateFlow<ShellUiState> =
         buildNarrowShellStateFlow(destinationEnv, rankSessionFeature)
@@ -274,6 +285,7 @@ internal constructor(
     val searchState: StateFlow<SearchUiState> = searchController.state
     val settingsState: StateFlow<SettingsUiState> = settingsController.state
     val modalState: StateFlow<ModalUiState> = modalController.state
+    val catalogDetailState: StateFlow<CatalogDetailUiState> = catalogDetailController.state
 
     internal val inboxReaderDelegate =
         MainInboxReaderDelegate(
@@ -391,6 +403,7 @@ internal constructor(
 
     private fun observeRemovedActiveReader() {
         viewModelScope.launch { observeRemovedActiveReaderNarrow(this@MainViewModel) }
+        viewModelScope.launch { observeCatalogDetailLifecycleNarrow(this@MainViewModel) }
     }
 
     private fun observeActiveCollectionDraws() {
@@ -525,6 +538,7 @@ internal constructor(
                 launchReaderOpenSideEffects(action.entryId, action.exactEdition)
             MainAction.CloseReader -> handleCloseReaderSideEffectsForHost(this)
             is MainAction.OpenBoardReader -> cancelReaderOpenJob()
+            is MainAction.OpenCatalogDetail -> reconcileUnwoundReadersForHost(this)
             is MainAction.FilterByFeed ->
                 action.feedId?.let { feedId ->
                     feedScopeFilterJob = launchFeedScopeFilterFallbackForHost(this, feedId)
@@ -569,34 +583,7 @@ internal constructor(
     }
 
     private fun restoreNavigationSideEffects(restored: SavedNavigationUiState) {
-        val stack = restoredBackStack
-        stack.selectedReaderEntryId?.let(readerFeature::hydrateEntryIfNeeded)
-        val boardReader = stack.selectedBoardReader
-        if (boardReader != null) {
-            boardsFeature.loadBoardReader(boardReader.boardId, boardReader.externalId, null)
-        }
-        if (stack.isSearchOpen && restored.searchQuery.isNotBlank()) {
-            searchFeature.scheduleWorkspaceSearch(restored.searchQuery)
-        }
-        if (hasRestoredSelection(restored, stack)) {
-            viewModelScope.launch { reconcileRestoredSelection(restored) }
-        }
-    }
-
-    private suspend fun reconcileRestoredSelection(restored: SavedNavigationUiState) {
-        val missing = findMissingRestoredSelectionNarrow(restored, repository)
-        navController.pruneMissing(
-            feedId = missing.feedId,
-            boardReaderId = missing.boardReaderId,
-            missingReaderIds = missing.missingReaderIds,
-        )
-        if (missing.missingReaderIds.isNotEmpty()) {
-            readerFeature.clearRemovedEntries(missing.missingReaderIds)
-            syncReaderFeatureWithBackStackForHost(this)
-        }
-        if (missing.boardId != null || missing.boardReaderId != null) {
-            boardsFeature.pruneMissingBoardSelection(missing.boardId, missing.boardReaderId)
-        }
+        restoreNavigationSideEffectsForHost(this, restored, restoredBackStack)
     }
 
     internal fun isManualRefreshing(): Boolean = inboxFeedsFeature.isManualRefreshing.value
@@ -652,6 +639,7 @@ internal constructor(
         evictFromAudioQueue: Boolean = true,
         evictFromRecentCache: Boolean = true,
         closeUiForIds: Set<String> = removedIds,
+        closeCatalogDetail: Boolean = false,
     ) {
         if (evictFromRecentCache) {
             repository.domainStreams.recentEntries.removeAll(removedIds)
@@ -663,6 +651,7 @@ internal constructor(
             removedIds = removedIds,
             evictFromAudioQueue = evictFromAudioQueue,
             closeUiForIds = closeUiForIds,
+            closeCatalogDetail = closeCatalogDetail,
         )
     }
 

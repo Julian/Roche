@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -390,6 +391,7 @@ internal fun ReaderLinkedSourcesBottomSheet(
                 fontFamily = currentHeadlineFontFamily(),
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Normal,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = "Non-destructive cross-feed group. Splitting restores each feed's entry.",

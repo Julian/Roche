@@ -101,7 +101,7 @@ private fun resolveDrawDetailAction(
             { onAction(MainAction.FilterByFeed(draw.entryId)) }
         }
         draw.entryId.isNotBlank() -> {
-            { onAction(MainAction.OpenCatalogDetailSheet(draw.entryId)) }
+            { onAction(MainAction.OpenCatalogDetail(draw.entryId)) }
         }
         else -> null
     }
@@ -815,7 +815,6 @@ private fun CollectionDrawCoverStatusOverlay(
     isResolvingMusic: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalRocheColors.current
     if (isResolvingMusic) {
         Box(
             contentAlignment = Alignment.Center,
@@ -825,14 +824,14 @@ private fun CollectionDrawCoverStatusOverlay(
                     .testTag("collection_draw_resolving_spinner"),
         ) {
             CircularProgressIndicator(
-                color = colors.accentVerdigris,
+                color = PLAY_BADGE_ACCENT,
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(22.dp),
             )
         }
     } else {
         AlbumCoverPlayBadge(
-            accentColor = colors.accentVerdigris,
+            accentColor = PLAY_BADGE_ACCENT,
             modifier = modifier.padding(4.dp),
         )
     }

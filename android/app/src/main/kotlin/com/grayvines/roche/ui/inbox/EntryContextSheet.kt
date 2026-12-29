@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -291,6 +293,7 @@ private fun ContextSheetHeaderAndTags(
                         fontSize = 17.5.sp,
                         lineHeight = 23.sp,
                         fontWeight = FontWeight.Normal,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     ContextSheetSourceMetaRow(entry = entry)
@@ -298,6 +301,7 @@ private fun ContextSheetHeaderAndTags(
                 CompactStarAndArchiveButtons(
                     entry = entry,
                     tagPrefix = "sheet",
+                    outlined = false,
                     onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
                     onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
                 )
@@ -803,12 +807,6 @@ private fun MutableList<RocheSheetActionSpec>.addEntryTriageActions(
             )
         )
     }
-    add(
-        RocheSheetActionSpec(
-            if (entry.isDismissed) "Mark New" else "Dismiss",
-            { onAction(MainAction.ToggleArchive(entry)) },
-        )
-    )
 }
 
 private fun buildOfflineActionSpec(

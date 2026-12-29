@@ -113,7 +113,7 @@ class DeadZoneReviewRegressionUiTest {
         composeRule
             .onNodeWithText("The Left Hand of Darkness", useUnmergedTree = true)
             .performClick()
-        assertEquals(listOf(MainAction.OpenCatalogDetailSheet("book-1")), actions)
+        assertEquals(listOf(MainAction.OpenCatalogDetail("book-1")), actions)
         assertEquals(0, openCount)
 
         composeRule.runOnIdle { resolving = true }

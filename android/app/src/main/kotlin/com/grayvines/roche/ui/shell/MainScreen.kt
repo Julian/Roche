@@ -37,6 +37,7 @@ import com.grayvines.roche.ui.boards.BoardReaderDestination
 import com.grayvines.roche.ui.boards.BoardsTabContent
 import com.grayvines.roche.ui.boards.BoardsUiState
 import com.grayvines.roche.ui.boards.boardScrollKey
+import com.grayvines.roche.ui.catalog.CatalogDetailDestination
 import com.grayvines.roche.ui.catalog.MediaCompanionScreen
 import com.grayvines.roche.ui.catalog.resolveMusicLaunchAction
 import com.grayvines.roche.ui.components.CastHeaderController
@@ -354,6 +355,9 @@ private fun MainNavDisplay(
                 entry<RocheNavKey.Search> { SearchEntry(scrollStates, stateEnv, callbacks) }
                 entry<RocheNavKey.Reader> { key -> ReaderEntry(key, stateEnv, callbacks) }
                 entry<RocheNavKey.BoardReader> { key -> BoardReaderEntry(key, stateEnv, callbacks) }
+                entry<RocheNavKey.CatalogDetail> { key ->
+                    CatalogDetailEntry(key, stateEnv, callbacks)
+                }
                 entry<RocheNavKey.FullscreenPlayer> { key -> PlayerEntry(key, stateEnv, callbacks) }
             }
         }
@@ -457,6 +461,22 @@ private fun BoardReaderEntry(
         onOpenVideo = callbacks.onOpenVideo,
         onAction = callbacks.onAction,
         onShareLink = callbacks.onShareLink,
+        onOpenExternalUrl = callbacks.onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun CatalogDetailEntry(
+    key: RocheNavKey.CatalogDetail,
+    stateEnv: MainScreenStateEnv,
+    callbacks: MainScreenCallbacksEnv,
+) {
+    CatalogDetailDestination(
+        entryId = key.entryId,
+        catalogDetailStateFlow = stateEnv.slicesProvider().catalogDetailState,
+        onAction = callbacks.onAction,
+        onShareLink = callbacks.onShareLink,
+        onOpenCollectionDraw = callbacks.onOpenCollectionDraw,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,
     )
 }

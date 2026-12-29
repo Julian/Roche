@@ -78,8 +78,8 @@ import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
+import com.grayvines.roche.ui.components.RocheStarActionButton
 import com.grayvines.roche.ui.components.SkipNextIcon
-import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.horizontalSwipeToDismiss
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -326,7 +326,6 @@ fun FullscreenPodcastPlayer(
         FullscreenPlayerTopBar(
             entry = entry,
             playerState = playerState,
-            upNextCount = upNextAudioEntries.size,
             isEntryDownloading = isEntryDownloading,
             castDeviceName = castDeviceName,
             onAction = onAction,
@@ -492,7 +491,6 @@ private fun PlayerConfirmDownloadDialog(
 private fun FullscreenPlayerTopBar(
     entry: InboxEntry,
     playerState: PodcastPlayerState,
-    upNextCount: Int,
     isEntryDownloading: Boolean,
     castDeviceName: String?,
     onAction: (MainAction) -> Unit,
@@ -503,7 +501,6 @@ private fun FullscreenPlayerTopBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val starTint = if (entry.isFavorite) colors.accentEcru else colors.textSecondary
     val isCasting = !castDeviceName.isNullOrBlank()
 
     Row(
@@ -538,14 +535,13 @@ private fun FullscreenPlayerTopBar(
                 )
             }
 
-            RocheIconActionButton(
-                contentDescription = if (entry.isFavorite) "Remove Star" else "Star Episode",
-                outlined = false,
+            RocheStarActionButton(
+                isStarred = entry.isFavorite,
+                noun = "episode",
+                iconSize = 17.dp,
                 onClick = { onAction(MainAction.ToggleStar(entry.id)) },
                 modifier = Modifier.testTag("player_star_btn"),
-            ) {
-                StarIcon(tint = starTint, isStarred = entry.isFavorite, size = 17.dp)
-            }
+            )
 
             PlayerSleepTimerMenuButton(
                 playerState = playerState,
@@ -555,7 +551,6 @@ private fun FullscreenPlayerTopBar(
             PlayerOverflowMenuButton(
                 entry = entry,
                 playerState = playerState,
-                upNextCount = upNextCount,
                 isEntryDownloading = isEntryDownloading,
                 onAction = onAction,
                 onRequestDeleteDownload = onRequestDeleteDownload,
@@ -685,7 +680,6 @@ private fun PlayerSleepTimerMenuButton(
 private fun PlayerOverflowMenuButton(
     entry: InboxEntry,
     playerState: PodcastPlayerState,
-    upNextCount: Int,
     isEntryDownloading: Boolean,
     onAction: (MainAction) -> Unit,
     onRequestDeleteDownload: () -> Unit,
@@ -735,14 +729,6 @@ private fun PlayerOverflowMenuButton(
                     modifier = Modifier.testTag("player_delete_download_btn"),
                 )
             }
-            DropdownMenuItem(
-                text = { Text("Share Episode") },
-                onClick = {
-                    showOverflowMenu = false
-                    onShareEntry(entry)
-                },
-                modifier = Modifier.testTag("player_share_btn"),
-            )
             DropdownMenuItem(
                 text = { Text("Open Full Show Notes in Reader") },
                 onClick = {
@@ -811,14 +797,12 @@ private fun PlayerOverflowMenuButton(
                 },
             )
             DropdownMenuItem(
-                text = {
-                    Text(if (upNextCount > 0) "Up Next ($upNextCount)" else "Up Next")
-                },
+                text = { Text("Share Episode") },
                 onClick = {
                     showOverflowMenu = false
-                    onAction(MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.UP_NEXT))
+                    onShareEntry(entry)
                 },
-                modifier = Modifier.testTag("player_overflow_up_next_btn"),
+                modifier = Modifier.testTag("player_share_btn"),
             )
             DropdownMenuItem(
                 text = { Text("Share at ${playerState.formattedElapsed}…") },

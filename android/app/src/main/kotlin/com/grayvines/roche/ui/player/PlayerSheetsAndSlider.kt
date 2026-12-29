@@ -2,6 +2,7 @@
 
 package com.grayvines.roche.ui.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -68,8 +70,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.grayvines.roche.core.cleanFoundInSourceName
-import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
@@ -83,6 +83,8 @@ import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
+import com.grayvines.roche.ui.components.BackArrowIcon
+import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.components.LocalSmartTubeConnected
@@ -96,9 +98,9 @@ import com.grayvines.roche.ui.queue.formatQueueRemainingLabel
 import com.grayvines.roche.ui.queue.moveItemInList
 import com.grayvines.roche.ui.queue.rememberQueueDragReorderState
 import com.grayvines.roche.ui.reader.ReaderBodyContent
-import com.grayvines.roche.ui.reader.ReaderLinkActionSheet
-import com.grayvines.roche.ui.reader.ReaderLinkOrigin
+import com.grayvines.roche.ui.reader.ReaderLinkActionSheetContent
 import com.grayvines.roche.ui.reader.TappedReaderLink
+import com.grayvines.roche.ui.reader.buildReaderLinkOrigin
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -298,24 +300,26 @@ internal fun PlayerContentDrawerSheet(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val scope = rememberCoroutineScope()
     val showNotesScrollState = rememberScrollState()
     val chaptersListState = rememberLazyListState()
     val upNextListState = rememberLazyListState()
     val activeChapterIndex = playerState.currentChapter?.index
     var activeTappedLink by remember(entry.id) { mutableStateOf<TappedReaderLink?>(null) }
-    val showNotesLinkOrigin =
-        remember(entry.id, entry.title, entry.url, entry.feedTitle) {
-            ReaderLinkOrigin(
-                entryId = entry.id,
-                title = entry.title,
-                url = entry.url.takeIf { it.isNotBlank() && !isLocalPdfUrl(it) },
-                sourceName = cleanFoundInSourceName(entry.feedTitle),
-            )
+    val showNotesLinkOrigin = remember(entry) { buildReaderLinkOrigin(entry) }
+    val isUpNextDragTab = activeTab == PlayerDrawerTab.UP_NEXT && activeTappedLink == null
+    val closeDrawer = { onAction(MainAction.SelectPlayerDrawerTab(null)) }
+    val dragHandle: (@Composable () -> Unit)? =
+        if (isUpNextDragTab) {
+            null
+        } else {
+            { BottomSheetDefaults.DragHandle() }
         }
 
     LaunchedEffect(activeTab) {
+        if (activeTab != PlayerDrawerTab.SHOW_NOTES) {
+            activeTappedLink = null
+        }
         if (activeTab == PlayerDrawerTab.CHAPTERS && activeChapterIndex != null) {
             val targetIdx = playerState.chapters.indexOfFirst { it.index == activeChapterIndex }
             if (targetIdx >= 0) {
@@ -324,97 +328,217 @@ internal fun PlayerContentDrawerSheet(
         }
     }
 
-    RocheModalBottomSheet(onDismissRequest = { onAction(MainAction.SelectPlayerDrawerTab(null)) }) {
-        Column(modifier = Modifier.fillMaxWidth().testTag("player_content_drawer_sheet")) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+    RocheModalBottomSheet(
+        onDismissRequest = closeDrawer,
+        sheetGesturesEnabled = !isUpNextDragTab,
+        dragHandle = dragHandle,
+    ) {
+        val tappedLink = activeTappedLink
+        if (tappedLink != null) {
+            PlayerDrawerLinkActionsBody(
+                tappedLink = tappedLink,
+                origin = showNotesLinkOrigin,
+                onBack = { activeTappedLink = null },
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        } else {
+            PlayerDrawerMainTabsBody(
+                entry = entry,
+                playerState = playerState,
+                upNextAudioEntries = upNextAudioEntries,
+                activeTab = activeTab,
+                activeChapterIndex = activeChapterIndex,
+                isUpNextDragTab = isUpNextDragTab,
+                showNotesScrollState = showNotesScrollState,
+                chaptersListState = chaptersListState,
+                upNextListState = upNextListState,
+                onScrollActiveTabTop = { tapped ->
+                    scope.launch {
+                        scrollPlayerDrawerTabToTop(
+                            tapped,
+                            showNotesScrollState,
+                            chaptersListState,
+                            upNextListState,
+                        )
+                    }
+                },
+                onLinkTap = { activeTappedLink = it },
+                onCloseDrawer = closeDrawer,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+            )
+        }
+    }
+}
+
+private suspend fun scrollPlayerDrawerTabToTop(
+    tab: PlayerDrawerTab,
+    showNotesScrollState: androidx.compose.foundation.ScrollState,
+    chaptersListState: LazyListState,
+    upNextListState: LazyListState,
+) {
+    when (tab) {
+        PlayerDrawerTab.SHOW_NOTES -> showNotesScrollState.animateScrollTo(0)
+        PlayerDrawerTab.CHAPTERS -> chaptersListState.animateScrollToItem(0)
+        PlayerDrawerTab.UP_NEXT -> upNextListState.animateScrollToItem(0)
+    }
+}
+
+@Composable
+private fun PlayerDrawerLinkActionsBody(
+    tappedLink: TappedReaderLink,
+    origin: com.grayvines.roche.ui.reader.ReaderLinkOrigin,
+    onBack: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    BackHandler(onBack = onBack)
+    Column(modifier = Modifier.fillMaxWidth().testTag("player_content_drawer_sheet")) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            RocheIconActionButton(
+                contentDescription = "Back to show notes",
+                outlined = false,
+                onClick = onBack,
+                modifier = Modifier.testTag("player_link_actions_back_btn"),
+            ) {
+                BackArrowIcon(tint = colors.textSecondary, size = 18.dp)
+            }
+            Text(
+                text = "Show Notes",
+                color = colors.textSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        ReaderLinkActionSheetContent(
+            tappedLink = tappedLink,
+            origin = origin,
+            onDismiss = onBack,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun PlayerDrawerMainTabsBody(
+    entry: InboxEntry,
+    playerState: PodcastPlayerState,
+    upNextAudioEntries: List<InboxEntry>,
+    activeTab: PlayerDrawerTab,
+    activeChapterIndex: Int?,
+    isUpNextDragTab: Boolean,
+    showNotesScrollState: androidx.compose.foundation.ScrollState,
+    chaptersListState: LazyListState,
+    upNextListState: LazyListState,
+    onScrollActiveTabTop: (PlayerDrawerTab) -> Unit,
+    onLinkTap: (TappedReaderLink) -> Unit,
+    onCloseDrawer: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(modifier = Modifier.fillMaxWidth().testTag("player_content_drawer_sheet")) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(
+                        start = 20.dp,
+                        end = if (isUpNextDragTab) 8.dp else 20.dp,
+                        top = if (isUpNextDragTab) 12.dp else 8.dp,
+                        bottom = 8.dp,
+                    ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
                 FullscreenPlayerDrawerBar(
                     playerState = playerState,
                     upNextCount = upNextAudioEntries.size,
                     activeDrawerTab = activeTab,
                     onSelectTab = { tapped ->
                         if (tapped == activeTab) {
-                            scope.launch {
-                                when (tapped) {
-                                    PlayerDrawerTab.SHOW_NOTES ->
-                                        showNotesScrollState.animateScrollTo(0)
-                                    PlayerDrawerTab.CHAPTERS ->
-                                        chaptersListState.animateScrollToItem(0)
-                                    PlayerDrawerTab.UP_NEXT ->
-                                        upNextListState.animateScrollToItem(0)
-                                }
-                            }
+                            onScrollActiveTabTop(tapped)
                         } else {
                             onAction(MainAction.SelectPlayerDrawerTab(tapped))
                         }
                     },
                 )
             }
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
-
-            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-                when (activeTab) {
-                    PlayerDrawerTab.SHOW_NOTES -> {
-                        Column(
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .verticalScroll(showNotesScrollState)
-                                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                        ) {
-                            ReaderBodyContent(
-                                entry = entry,
-                                onOpenExternalUrl = onOpenExternalUrl,
-                                onLinkTap = { tapped -> activeTappedLink = tapped },
-                            )
-                            Spacer(modifier = Modifier.height(20.dp))
-                        }
-                    }
-                    PlayerDrawerTab.CHAPTERS -> {
-                        PlayerChaptersTabBody(
-                            chapters = playerState.chapters,
-                            currentChapterIndex = activeChapterIndex,
-                            listState = chaptersListState,
-                            onSelectChapter = { startMs ->
-                                onAction(MainAction.SeekPlayerToMs(startMs))
-                                onAction(MainAction.SelectPlayerDrawerTab(null))
-                            },
-                            onOpenExternalUrl = onOpenExternalUrl,
-                        )
-                    }
-                    PlayerDrawerTab.UP_NEXT -> {
-                        PlayerUpNextTabBody(
-                            entries = upNextAudioEntries,
-                            listState = upNextListState,
-                            onPlayEntry = { targetId ->
-                                onAction(MainAction.PlayAudioEntry(targetId, openFullscreen = true))
-                                onAction(MainAction.SelectPlayerDrawerTab(null))
-                            },
-                            onMoveToTop = { targetId ->
-                                onAction(MainAction.MoveQueueItemToTop(targetId))
-                            },
-                            onMoveToEnd = { targetId ->
-                                onAction(MainAction.MoveQueueItemToEnd(targetId))
-                            },
-                            onReorderQueue = { orderedIds ->
-                                onAction(MainAction.ReorderQueue(orderedIds))
-                            },
-                            onRemoveFromQueue = { targetId ->
-                                onAction(MainAction.RemoveFromQueue(targetId))
-                            },
-                        )
-                    }
+            if (isUpNextDragTab) {
+                RocheIconActionButton(
+                    contentDescription = "Close drawer",
+                    outlined = false,
+                    onClick = onCloseDrawer,
+                    modifier = Modifier.testTag("player_drawer_close_btn"),
+                ) {
+                    DismissIcon(tint = colors.textSecondary, size = 18.dp)
                 }
             }
         }
-    }
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
 
-    activeTappedLink?.let { tappedLink ->
-        ReaderLinkActionSheet(
-            tappedLink = tappedLink,
-            origin = showNotesLinkOrigin,
-            onDismiss = { activeTappedLink = null },
-            onAction = onAction,
-            onOpenExternalUrl = onOpenExternalUrl,
-        )
+        Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            when (activeTab) {
+                PlayerDrawerTab.SHOW_NOTES -> {
+                    Column(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .verticalScroll(showNotesScrollState)
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                    ) {
+                        ReaderBodyContent(
+                            entry = entry,
+                            onOpenExternalUrl = onOpenExternalUrl,
+                            onLinkTap = onLinkTap,
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
+                }
+                PlayerDrawerTab.CHAPTERS -> {
+                    PlayerChaptersTabBody(
+                        chapters = playerState.chapters,
+                        currentChapterIndex = activeChapterIndex,
+                        listState = chaptersListState,
+                        onSelectChapter = { startMs ->
+                            onAction(MainAction.SeekPlayerToMs(startMs))
+                            onCloseDrawer()
+                        },
+                        onOpenExternalUrl = onOpenExternalUrl,
+                    )
+                }
+                PlayerDrawerTab.UP_NEXT -> {
+                    PlayerUpNextTabBody(
+                        entries = upNextAudioEntries,
+                        listState = upNextListState,
+                        onPlayEntry = { targetId ->
+                            onAction(MainAction.PlayAudioEntry(targetId, openFullscreen = true))
+                            onCloseDrawer()
+                        },
+                        onMoveToTop = { targetId ->
+                            onAction(MainAction.MoveQueueItemToTop(targetId))
+                        },
+                        onMoveToEnd = { targetId ->
+                            onAction(MainAction.MoveQueueItemToEnd(targetId))
+                        },
+                        onReorderQueue = { orderedIds ->
+                            onAction(MainAction.ReorderQueue(orderedIds))
+                        },
+                        onRemoveFromQueue = { targetId ->
+                            onAction(MainAction.RemoveFromQueue(targetId))
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -14,213 +14,350 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.AlbumTrackItem
 import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.MusicTrackLaunchRequest
+import com.grayvines.roche.data.catalog.extractReleaseType
+import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
+import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.rememberHighResImagePainter
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
-import com.grayvines.roche.ui.theme.RochePalette
 import com.grayvines.roche.ui.theme.RocheShapes
 import java.util.Locale
 
+@Suppress("LongParameterList")
 @Composable
-internal fun AlbumDetailSheetBody(
+internal fun AlbumDetailBody(
     model: CatalogDetailModel,
     isWide: Boolean,
+    availableWidth: Dp,
     refreshState: CatalogMetaRefreshState,
-    onAction: (MainAction) -> Unit,
-    onEditDiaryLog: (DiaryEntryItem) -> Unit,
-    onPlayAlbum: () -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    callbacks: CatalogDetailCallbacks,
+    onHeroTitleBottomChanged: (Float) -> Unit,
 ) {
-    val openList: (String) -> Unit = { colId -> onAction(MainAction.OpenCatalogCollection(colId)) }
+    val onPlayAlbum = { callbacks.onOpenCollectionDraw(model.entry.toMusicLaunchSnapshot()) }
     val onPlayTrack: (MusicTrackLaunchRequest) -> Unit = { track ->
-        onAction(MainAction.PlayMusicTrack(track))
+        callbacks.onAction(MainAction.PlayMusicTrack(track))
     }
     AlbumDetailHero(
         model = model,
+        isWide = isWide,
+        availableWidth = availableWidth,
         onPlayAlbum = onPlayAlbum,
         onOpenArtist =
             model.matchingArtistId?.let { id ->
-                { onAction(MainAction.OpenCatalogDetailSheet(id)) }
+                { callbacks.onAction(MainAction.OpenCatalogDetail(id)) }
             },
-        onRank = { startFocusedRank(model.primaryAppearance, model.entry.id, onAction) },
+        onAction = callbacks.onAction,
+        onOpenExternalUrl = callbacks.onOpenExternalUrl,
+        onHeroTitleBottomChanged = onHeroTitleBottomChanged,
     )
-    CatalogDetailActionStrip(model, refreshState, onAction)
+    CatalogSummaryCard(entryId = model.entry.id, summary = model.entry.summary)
     if (isWide) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(modifier = Modifier.weight(ALBUM_TRACKLIST_WEIGHT)) {
-                AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayTrack)
-            }
-            Column(
-                modifier = Modifier.weight(ALBUM_SIDE_WEIGHT),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                CatalogListsSection(
-                    model.appearances,
-                    model.wikiUrl,
-                    null,
-                    openList,
-                    onOpenExternalUrl,
-                )
-                CatalogDiarySection(
-                    entry = model.entry,
-                    logs = model.diaryLogs,
-                    totalCount = model.diaryLogsTotalCount,
-                    isLoading = model.isLoadingDiaryLogs,
-                    onAction = onAction,
-                    onEditDiaryLog = onEditDiaryLog,
-                )
-            }
-        }
+        AlbumDetailWideBody(
+            model = model,
+            refreshState = refreshState,
+            onPlayTrack = onPlayTrack,
+            callbacks = callbacks,
+        )
     } else {
-        AlbumTracklistSection(model.entry, model.tracks, onPlayAlbum, onPlayTrack)
-        CatalogListsSection(model.appearances, model.wikiUrl, null, openList, onOpenExternalUrl)
+        AlbumTracklistSection(
+            entry = model.entry,
+            tracks = model.tracks,
+            refreshState = refreshState,
+            onPlayMusicTrack = onPlayTrack,
+            onRefreshMetadata = {
+                callbacks.onAction(MainAction.RefreshCatalogEntryMetadata(model.entry.id))
+            },
+        )
+        CatalogListsSection(
+            entryId = model.entry.id,
+            appearances = model.appearances,
+            removableManualListIds = model.removableManualListIds,
+            onAction = callbacks.onAction,
+        )
         CatalogDiarySection(
             entry = model.entry,
             logs = model.diaryLogs,
             totalCount = model.diaryLogsTotalCount,
             isLoading = model.isLoadingDiaryLogs,
-            onAction = onAction,
-            onEditDiaryLog = onEditDiaryLog,
+            onEditDiaryLog = callbacks.onEditDiaryLog,
         )
     }
 }
 
 @Composable
+private fun AlbumDetailWideBody(
+    model: CatalogDetailModel,
+    refreshState: CatalogMetaRefreshState,
+    onPlayTrack: (MusicTrackLaunchRequest) -> Unit,
+    callbacks: CatalogDetailCallbacks,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(WIDE_COLUMN_SPACING),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(modifier = Modifier.weight(ALBUM_TRACKLIST_WEIGHT)) {
+            AlbumTracklistSection(
+                entry = model.entry,
+                tracks = model.tracks,
+                refreshState = refreshState,
+                onPlayMusicTrack = onPlayTrack,
+                onRefreshMetadata = {
+                    callbacks.onAction(MainAction.RefreshCatalogEntryMetadata(model.entry.id))
+                },
+            )
+        }
+        Column(
+            modifier = Modifier.weight(ALBUM_SIDE_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(WIDE_COLUMN_SPACING),
+        ) {
+            CatalogListsSection(
+                entryId = model.entry.id,
+                appearances = model.appearances,
+                removableManualListIds = model.removableManualListIds,
+                onAction = callbacks.onAction,
+            )
+            CatalogDiarySection(
+                entry = model.entry,
+                logs = model.diaryLogs,
+                totalCount = model.diaryLogsTotalCount,
+                isLoading = model.isLoadingDiaryLogs,
+                onEditDiaryLog = callbacks.onEditDiaryLog,
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
 private fun AlbumDetailHero(
     model: CatalogDetailModel,
+    isWide: Boolean,
+    availableWidth: Dp,
     onPlayAlbum: () -> Unit,
     onOpenArtist: (() -> Unit)?,
-    onRank: () -> Unit,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onHeroTitleBottomChanged: (Float) -> Unit,
+) {
+    val coverSize =
+        if (isWide) {
+            ALBUM_HERO_WIDE_COVER_SIZE
+        } else {
+            (availableWidth * ALBUM_HERO_PORTRAIT_WIDTH_FRACTION).coerceIn(
+                ALBUM_HERO_MIN_COVER_SIZE,
+                ALBUM_HERO_MAX_COVER_SIZE,
+            )
+        }
+    CatalogDetailHeroLayout(
+        isWide = isWide,
+        artwork = {
+            PlayableCoverHero(
+                entry = model.entry,
+                size = coverSize,
+                isResolvingMusic = model.isResolvingMusic,
+                onClick = onPlayAlbum,
+            )
+        },
+        meta = { metaModifier ->
+            AlbumHeroMetaColumn(
+                model = model,
+                centered = !isWide,
+                onOpenArtist = onOpenArtist,
+                onAction = onAction,
+                onOpenExternalUrl = onOpenExternalUrl,
+                onHeroTitleBottomChanged = onHeroTitleBottomChanged,
+                modifier = metaModifier,
+            )
+        },
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun AlbumHeroMetaColumn(
+    model: CatalogDetailModel,
+    centered: Boolean,
+    onOpenArtist: (() -> Unit)?,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onHeroTitleBottomChanged: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    Column(
+        modifier = modifier,
+        horizontalAlignment = alignment,
+        verticalArrangement = Arrangement.spacedBy(HERO_META_ROW_SPACING),
+    ) {
+        AlbumHeroTextStack(
+            model = model,
+            centered = centered,
+            onOpenArtist = onOpenArtist,
+            onHeroTitleBottomChanged = onHeroTitleBottomChanged,
+        )
+        CatalogStandingPill(
+            appearance = model.primaryAppearance,
+            onClick = { startFocusedRank(model.primaryAppearance, model.entry.id, onAction) },
+        )
+        CatalogDetailActionBar(
+            model = model,
+            centered = centered,
+            onAction = onAction,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
+    }
+}
+
+@Composable
+private fun AlbumHeroTextStack(
+    model: CatalogDetailModel,
+    centered: Boolean,
+    onOpenArtist: (() -> Unit)?,
+    onHeroTitleBottomChanged: (Float) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val entry = model.entry
-    val genresLine = remember(model.genres) { model.genres.take(3).joinToString(" · ") }
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val metaLine =
+        remember(
+            entry.metadataJson,
+            entry.title,
+            entry.releaseYear,
+            model.tracks,
+            model.diaryLogsTotalCount,
         ) {
-            AlbumHeroCoverButton(entry = entry, onClick = onPlayAlbum)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                HeroTitleWithYear(
-                    title = entry.title,
-                    releaseYear = entry.releaseYear,
-                    onClick = onPlayAlbum,
-                    onClickLabel = "Play in music app",
-                    contentAlignment =
-                        if (onOpenArtist != null) Alignment.BottomStart else Alignment.CenterStart,
-                    testTag = "catalog_detail_play_title",
-                )
-                AlbumHeroCreatorsBlock(entry = entry, onOpenArtist = onOpenArtist)
-            }
-            HeroCompactRankBadge(
-                appearance = model.primaryAppearance,
-                onClick = onRank,
+            buildAlbumHeroMetaLine(
+                entry = entry,
+                tracks = model.tracks,
+                diaryCount = model.diaryLogsTotalCount,
             )
         }
-        if (genresLine.isNotBlank()) {
-            Text(
-                text = genresLine,
-                color = colors.textSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    val genresLine =
+        remember(model.genres) { model.genres.take(MAX_HERO_GENRES).joinToString(" · ") }
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    val textAlign = if (centered) TextAlign.Center else TextAlign.Start
+
+    Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        CatalogHeroTitle(
+            title = entry.title,
+            centered = centered,
+            onBottomChanged = onHeroTitleBottomChanged,
+        )
+        AlbumHeroCreatorsBlock(entry = entry, centered = centered, onOpenArtist = onOpenArtist)
+    }
+    if (metaLine.isNotBlank()) {
+        Text(
+            text = metaLine,
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            textAlign = textAlign,
+            modifier = Modifier.testTag("catalog_detail_meta_line"),
+        )
+    }
+    if (genresLine.isNotBlank()) {
+        Text(
+            text = genresLine,
+            color = colors.textSecondary,
+            fontSize = 12.5.sp,
+            textAlign = textAlign,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun AlbumHeroCreatorsBlock(
     entry: CatalogEntryItem,
+    centered: Boolean,
     onOpenArtist: (() -> Unit)?,
 ) {
     if (entry.primaryCreator.isBlank()) return
-    val cleanCreators =
-        remember(entry.creators) {
-            entry.creators
-                .map(::stripInlineMathDelimiters)
-                .filter { it.isNotEmpty() }
-                .joinToString(", ")
-        }
+    val cleanCreators = remember(entry.creators) { formatCatalogCreatorsLabel(entry.creators) }
     if (cleanCreators.isNotBlank()) {
-        AlbumHeroArtistLine(
+        CatalogHeroArtistLine(
             artistName = cleanCreators,
+            centered = centered,
             onOpenArtist = onOpenArtist,
         )
     }
 }
 
 @Composable
-internal fun AlbumHeroCoverButton(
+internal fun PlayableCoverHero(
     entry: CatalogEntryItem,
+    size: Dp,
     onClick: () -> Unit,
+    isResolvingMusic: Boolean = false,
     primaryThumbnailUrl: String? = entry.thumbnailUrl,
     fallbackThumbnailUrl: String? = null,
 ) {
     val colors = LocalRocheColors.current
-    val shape = RocheShapes.Control
+    val shape = RocheShapes.Card
     val painter =
         rememberHighResImagePainter(
             primaryKey = primaryThumbnailUrl,
             fallbackKey = fallbackThumbnailUrl,
-            filterQuality = FilterQuality.Medium,
+            filterQuality = FilterQuality.High,
         )
     val cleanTitle = remember(entry.title) { stripInlineMathDelimiters(entry.title) }
+    val playBadgeSize =
+        if (size >= LARGE_COVER_THRESHOLD) LARGE_PLAY_BADGE_SIZE else SMALL_PLAY_BADGE_SIZE
+    val playIconSize =
+        if (size >= LARGE_COVER_THRESHOLD) LARGE_PLAY_ICON_SIZE else SMALL_PLAY_ICON_SIZE
+
     Box(
         modifier =
-            Modifier.size(78.dp)
+            Modifier.size(size)
+                .shadow(elevation = COVER_SHADOW_ELEVATION, shape = shape, clip = false)
                 .clip(shape)
                 .background(colors.surfaceElevated)
                 .border(0.75.dp, colors.border.copy(alpha = 0.7f), shape)
-                .clickable(onClick = onClick)
+                .clickable(enabled = !isResolvingMusic, onClick = onClick)
                 .semantics {
                     role = Role.Button
                     contentDescription = "Play $cleanTitle in music app"
+                    if (isResolvingMusic) {
+                        stateDescription = "Opening music app"
+                    }
                 }
                 .testTag("catalog_detail_album_cover")
     ) {
@@ -234,100 +371,200 @@ internal fun AlbumHeroCoverButton(
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) { drawVinylSleeveArtwork(colors) }
         }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.align(Alignment.BottomEnd)
-                    .padding(5.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xD6141413))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
-        ) {
-            Canvas(modifier = Modifier.size(9.dp)) {
-                val w = size.width
-                val h = size.height
-                val tri =
-                    Path().apply {
-                        moveTo(w * 0.26f, h * 0.14f)
-                        lineTo(w * 0.88f, h * 0.50f)
-                        lineTo(w * 0.26f, h * 0.86f)
-                        close()
-                    }
-                drawPath(path = tri, color = RochePalette.Timberwolf)
-            }
-        }
+        HeroPlayOverlayBadge(
+            badgeSize = playBadgeSize,
+            iconSize = playIconSize,
+            isResolving = isResolvingMusic,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(PLAY_BADGE_INSET),
+        )
     }
 }
 
 @Composable
-private fun AlbumHeroArtistLine(
-    artistName: String,
-    onOpenArtist: (() -> Unit)?,
+internal fun HeroPlayOverlayBadge(
+    badgeSize: Dp,
+    iconSize: Dp,
+    modifier: Modifier = Modifier,
+    isResolving: Boolean = false,
 ) {
-    val colors = LocalRocheColors.current
-    if (onOpenArtist != null) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier =
-                Modifier.fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RocheShapes.Small)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "Open artist",
-                        onClick = onOpenArtist,
-                    )
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                    .testTag("catalog_detail_artist_link"),
-        ) {
-            Text(
-                text = artistName,
-                color = colors.accentBlue,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .size(badgeSize)
+                .shadow(elevation = PLAY_BADGE_SHADOW, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(PLAY_BADGE_SCRIM)
+                .border(1.5.dp, PLAY_BADGE_ACCENT, CircleShape),
+    ) {
+        if (isResolving) {
+            CircularProgressIndicator(
+                color = PLAY_BADGE_ACCENT,
+                strokeWidth = 2.dp,
+                modifier =
+                    Modifier.size(iconSize).testTag("catalog_detail_cover_resolving_spinner"),
             )
-            Text(
-                text = "→",
-                color = colors.accentBlue,
-                fontSize = 13.5.sp,
-                modifier = Modifier.clearAndSetSemantics {},
+        } else {
+            PlayPauseIcon(
+                isPlaying = false,
+                tint = PLAY_BADGE_ACCENT,
+                size = iconSize,
             )
         }
-    } else {
-        Text(
-            text = artistName,
-            color = colors.textSecondary,
-            fontSize = 13.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
     }
+}
+
+internal fun computeCollapsedTrackCount(tracks: List<AlbumTrackItem>): Int {
+    if (tracks.size <= ALBUM_TRACKLIST_COLLAPSE_THRESHOLD) return tracks.size
+    val distinctDiscs = tracks.map { it.disc }.distinct()
+    if (distinctDiscs.size > 1) {
+        val firstDisc = distinctDiscs.first()
+        val firstDiscCount = tracks.takeWhile { it.disc == firstDisc }.size
+        if (firstDiscCount in MULTI_DISC_MIN_PREVIEW..ALBUM_TRACKLIST_COLLAPSE_THRESHOLD) {
+            return firstDiscCount
+        }
+    }
+    return ALBUM_TRACKLIST_COLLAPSE_PREVIEW_COUNT
 }
 
 @Composable
 private fun AlbumTracklistSection(
     entry: CatalogEntryItem,
     tracks: List<AlbumTrackItem>,
-    onPlayAlbum: () -> Unit,
+    refreshState: CatalogMetaRefreshState,
     onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
+    onRefreshMetadata: () -> Unit,
 ) {
-    val summaryNote = remember(tracks) { formatTracklistSummary(tracks) }
+    val discCount = remember(tracks) { tracks.map { it.disc }.distinct().size }
+    val isMultiDisc = discCount > 1
+    val headerNote = if (isMultiDisc) "$discCount discs" else ""
+    val canRefresh =
+        remember(entry, refreshState.canRefreshOnline) {
+            canRefreshCatalogMetadata(entry, hasBearerToken = refreshState.canRefreshOnline)
+        }
+    var showAllTracks by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val collapsedCount = remember(tracks) { computeCollapsedTrackCount(tracks) }
+    val isCollapsible = collapsedCount < tracks.size
+    val displayedTracks =
+        remember(tracks, showAllTracks, isCollapsible, collapsedCount) {
+            if (isCollapsible && !showAllTracks) tracks.take(collapsedCount) else tracks
+        }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SheetSectionHeaderRow(title = "Tracklist", trailingNote = summaryNote)
+        DetailSectionHeaderRow(title = "Tracklist", trailingNote = headerNote)
         RocheSurfaceCard {
             if (tracks.isEmpty()) {
-                AlbumTracklistEmptyFallback(onPlayAlbum = onPlayAlbum)
+                AlbumTracklistEmptyFallback(
+                    isEnriching = refreshState.isEnriching,
+                    canRefresh = canRefresh,
+                    canRefreshOnline = refreshState.canRefreshOnline,
+                    onRefreshMetadata = onRefreshMetadata,
+                )
             } else {
                 AlbumTracklistRows(
                     entry = entry,
-                    tracks = tracks,
+                    tracks = displayedTracks,
+                    isMultiDisc = isMultiDisc,
                     onPlayMusicTrack = onPlayMusicTrack,
+                )
+                if (isCollapsible) {
+                    AlbumTracklistToggleRow(
+                        totalTrackCount = tracks.size,
+                        discCount = discCount,
+                        expanded = showAllTracks,
+                        onToggle = { showAllTracks = !showAllTracks },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumTracklistToggleRow(
+    totalTrackCount: Int,
+    discCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val expandLabel =
+        if (discCount > 1) {
+            "Show all $totalTrackCount tracks · $discCount discs"
+        } else {
+            "Show all $totalTrackCount tracks"
+        }
+    HorizontalDivider(color = colors.border, thickness = 1.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onToggle)
+                .semantics { role = Role.Button }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("catalog_tracklist_toggle_btn"),
+    ) {
+        Text(
+            text = if (expanded) "Show fewer tracks" else expandLabel,
+            color = colors.accentBlue,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+internal fun albumTracklistEmptyStatusText(
+    isEnriching: Boolean,
+    canRefresh: Boolean,
+    canRefreshOnline: Boolean,
+): String =
+    when {
+        isEnriching -> "Fetching tracklist from server…"
+        canRefresh -> "No tracklist cached yet."
+        canRefreshOnline -> "No tracklist available for this album."
+        else -> "No tracklist cached locally. Connect to a Roche server to enrich album tracklists."
+    }
+
+@Composable
+private fun AlbumTracklistEmptyFallback(
+    isEnriching: Boolean,
+    canRefresh: Boolean,
+    canRefreshOnline: Boolean,
+    onRefreshMetadata: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val statusText =
+        albumTracklistEmptyStatusText(
+            isEnriching = isEnriching,
+            canRefresh = canRefresh,
+            canRefreshOnline = canRefreshOnline,
+        )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = statusText,
+            color = colors.textMuted,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+        if (canRefresh && !isEnriching) {
+            HorizontalDivider(color = colors.border, thickness = 1.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(onClick = onRefreshMetadata)
+                        .semantics { role = Role.Button }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("catalog_detail_fetch_tracklist_btn"),
+            ) {
+                Text(
+                    text = "Fetch tracklist",
+                    color = colors.accentBlue,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -335,56 +572,42 @@ private fun AlbumTracklistSection(
 }
 
 @Composable
-private fun AlbumTracklistEmptyFallback(onPlayAlbum: () -> Unit) {
-    val colors = LocalRocheColors.current
-    Column(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clickable(onClick = onPlayAlbum)
-                .semantics { role = Role.Button }
-                .padding(horizontal = 14.dp, vertical = 14.dp)
-                .testTag("catalog_detail_play_album_fallback"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = "Open album in your music app",
-            color = colors.accentBlue,
-            fontSize = 13.5.sp,
-        )
-        Text(
-            text = "Tracklist appears automatically once album metadata is enriched.",
-            color = colors.textMuted,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp,
-        )
-    }
-}
-
-@Composable
 private fun AlbumTracklistRows(
     entry: CatalogEntryItem,
     tracks: List<AlbumTrackItem>,
+    isMultiDisc: Boolean,
     onPlayMusicTrack: (MusicTrackLaunchRequest) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val multiDisc = remember(tracks) { tracks.any { it.disc > 1 } }
     tracks.forEachIndexed { idx, track ->
-        val isNewDisc = multiDisc && (idx == 0 || tracks[idx - 1].disc != track.disc)
+        val isNewDisc = isMultiDisc && (idx == 0 || tracks[idx - 1].disc != track.disc)
         if (idx > 0) {
             HorizontalDivider(color = colors.border, thickness = 1.dp)
         }
         if (isNewDisc) {
-            Text(
-                text = "DISC ${track.disc}",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-            )
+            Box(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "DISC ${track.disc}",
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.8.sp,
+                )
+            }
+            HorizontalDivider(color = colors.border, thickness = 1.dp)
         }
+        val distinctArtists =
+            remember(track.artists, entry.creators) {
+                resolveDistinctTrackArtists(track.artists, entry.creators)
+            }
         AlbumTrackRow(
             track = track,
+            distinctArtistsLabel = distinctArtists,
             onClick = {
                 onPlayMusicTrack(
                     MusicTrackLaunchRequest(
@@ -402,21 +625,20 @@ private fun AlbumTracklistRows(
 @Composable
 private fun AlbumTrackRow(
     track: AlbumTrackItem,
+    distinctArtistsLabel: String,
     onClick: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val duration = remember(track.durationMs) { formatTrackDuration(track.durationMs) }
-    val cleanTrackTitle = remember(track.title) { stripInlineMathDelimiters(track.title) }
-    val formattedTrackTitle = remember(track.title) { formatInlineMathAnnotated(track.title) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .heightIn(min = 44.dp)
-                .clickable(onClick = onClick)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Play $cleanTrackTitle"
-                }
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Play",
+                    onClick = onClick,
+                )
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("catalog_track_${track.disc}_${track.number}"),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -427,15 +649,14 @@ private fun AlbumTrackRow(
             color = colors.textMuted,
             fontFamily = FontFamily.Monospace,
             fontSize = 11.5.sp,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(22.dp),
-        )
-        Text(
-            text = formattedTrackTitle,
-            color = colors.textPrimary,
-            fontSize = 13.5.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = 24.dp),
+        )
+        AlbumTrackTitleColumn(
+            track = track,
+            distinctArtistsLabel = distinctArtistsLabel,
             modifier = Modifier.weight(1f),
         )
         if (duration.isNotEmpty()) {
@@ -444,21 +665,81 @@ private fun AlbumTrackRow(
                 color = colors.textMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.5.sp,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
 
-private fun formatTracklistSummary(tracks: List<AlbumTrackItem>): String {
-    if (tracks.isEmpty()) return ""
-    val songWord = if (tracks.size == 1) "song" else "songs"
-    val totalMs = tracks.mapNotNull { it.durationMs }.sum()
-    val totalMinutes = (totalMs / MS_PER_MINUTE).toInt()
-    return if (totalMinutes > 0) {
-        "${tracks.size} $songWord · $totalMinutes min"
-    } else {
-        "${tracks.size} $songWord"
+@Composable
+private fun AlbumTrackTitleColumn(
+    track: AlbumTrackItem,
+    distinctArtistsLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val formattedTrackTitle = remember(track.title) { formatInlineMathAnnotated(track.title) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = formattedTrackTitle,
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            lineHeight = 18.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (distinctArtistsLabel.isNotBlank()) {
+            Text(
+                text = distinctArtistsLabel,
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("catalog_track_artists_${track.disc}_${track.number}"),
+            )
+        }
     }
+}
+
+internal fun resolveDistinctTrackArtists(
+    trackArtists: List<String>,
+    albumCreators: List<String>,
+): String {
+    val cleanTrack =
+        trackArtists.map { stripInlineMathDelimiters(it).trim() }.filter { it.isNotEmpty() }
+    if (cleanTrack.isEmpty()) return ""
+    val normalizedAlbum =
+        albumCreators
+            .map { stripInlineMathDelimiters(it).trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    val normalizedTrack = cleanTrack.map { it.lowercase(Locale.ROOT) }.toSet()
+    if (normalizedTrack == normalizedAlbum) return ""
+    return cleanTrack.joinToString(", ")
+}
+
+internal fun buildAlbumHeroMetaLine(
+    entry: CatalogEntryItem,
+    tracks: List<AlbumTrackItem>,
+    diaryCount: Int,
+): String {
+    val releaseTypeLabel =
+        formatReleaseTypeLabel(extractReleaseType(entry.metadataJson, entry.title))
+    val parts = buildList {
+        add(releaseTypeLabel)
+        entry.releaseYear?.takeIf { it > 0 }?.let { add(it.toString()) }
+        if (tracks.isNotEmpty()) {
+            val noun = if (tracks.size == 1) "track" else "tracks"
+            add("${tracks.size} $noun")
+            val totalMinutes = (tracks.mapNotNull { it.durationMs }.sum() / MS_PER_MINUTE).toInt()
+            if (totalMinutes > 0) {
+                add("$totalMinutes min")
+            }
+        }
+        formatLoggedCountLabel(entry.kind, diaryCount)?.let(::add)
+    }
+    return parts.joinToString(" · ")
 }
 
 private fun formatTrackDuration(durationMs: Long?): String {
@@ -469,33 +750,26 @@ private fun formatTrackDuration(durationMs: Long?): String {
     return "%d:%02d".format(Locale.US, min, sec)
 }
 
-@Composable
-private fun SheetSectionHeaderRow(title: String, trailingNote: String = "") {
-    val colors = LocalRocheColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title.uppercase(),
-            color = colors.textMuted,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.semantics { heading() },
-        )
-        if (trailingNote.isNotBlank()) {
-            Text(
-                text = trailingNote,
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
-        }
-    }
-}
-
+private val PLAY_BADGE_SCRIM = Color(0xEB141413)
+internal val PLAY_BADGE_ACCENT = Color(0xFF54B8B5)
+private val PLAY_BADGE_SHADOW = 4.dp
+private val ALBUM_HERO_WIDE_COVER_SIZE = 188.dp
+private val ALBUM_HERO_MIN_COVER_SIZE = 196.dp
+private val ALBUM_HERO_MAX_COVER_SIZE = 236.dp
+private const val ALBUM_HERO_PORTRAIT_WIDTH_FRACTION = 0.62f
+private val LARGE_COVER_THRESHOLD = 160.dp
+private val LARGE_PLAY_BADGE_SIZE = 44.dp
+private val SMALL_PLAY_BADGE_SIZE = 32.dp
+private val LARGE_PLAY_ICON_SIZE = 18.dp
+private val SMALL_PLAY_ICON_SIZE = 14.dp
+private val PLAY_BADGE_INSET = 10.dp
+private val COVER_SHADOW_ELEVATION = 6.dp
+private val HERO_META_ROW_SPACING = 4.dp
+private val WIDE_COLUMN_SPACING = 20.dp
+private const val MAX_HERO_GENRES = 3
+private const val ALBUM_TRACKLIST_COLLAPSE_THRESHOLD = 14
+private const val ALBUM_TRACKLIST_COLLAPSE_PREVIEW_COUNT = 12
+private const val MULTI_DISC_MIN_PREVIEW = 4
 private const val ALBUM_TRACKLIST_WEIGHT = 1.55f
 private const val ALBUM_SIDE_WEIGHT = 1f
 private const val MS_PER_SECOND = 1_000L

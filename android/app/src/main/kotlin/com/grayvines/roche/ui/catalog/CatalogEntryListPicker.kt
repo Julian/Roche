@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,11 +44,12 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.ui.components.BackArrowIcon
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.DeArrowUiResult
-import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheButtonStyle
+import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSurfaceCard
@@ -195,18 +197,19 @@ private fun CatalogListPickerHeader(
     onBack: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    FilterChipPill(
-        label = "← Back",
-        selected = false,
-        onClick = onBack,
-        role = Role.Button,
-        modifier = Modifier.testTag("catalog_ctx_picker_back_btn"),
-    )
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        RocheIconActionButton(
+            contentDescription = "Back",
+            outlined = false,
+            onClick = onBack,
+            modifier = Modifier.offset(x = (-12).dp).testTag("catalog_ctx_picker_back_btn"),
+        ) {
+            BackArrowIcon(tint = colors.textSecondary, size = 18.dp)
+        }
         CatalogCoverThumbnail(
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,

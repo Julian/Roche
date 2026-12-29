@@ -47,6 +47,8 @@ data class ReaderUiState(
     val previousReaderTitle: String? = null,
     val isAboveBoardReader: Boolean = false,
     val previousBoardTitle: String? = null,
+    val isAboveCatalogDetail: Boolean = false,
+    val previousCatalogDetailTitle: String? = null,
     val simulcastBundlesByEntryId: Map<String, ReaderSimulcastBundle> = emptyMap(),
     val rebroadcastBundlesByEntryId: Map<String, ReaderRebroadcastBundle> = emptyMap(),
     val foundInLinksByEntryId: Map<String, List<ResolvedFoundInLink>> = emptyMap(),
@@ -104,6 +106,8 @@ internal fun readerBackLabel(state: ReaderUiState): String =
     when {
         state.isAboveReader -> formatPreviousReaderBackLabel(state.previousReaderTitle)
         state.isAboveBoardReader -> formatPreviousBoardBackLabel(state.previousBoardTitle)
+        state.isAboveCatalogDetail ->
+            formatPreviousCatalogDetailBackLabel(state.previousCatalogDetailTitle)
         state.isSearchOpen -> "← Search"
         else -> tabOrScopeReaderBackLabel(state)
     }
@@ -125,20 +129,28 @@ private fun tabOrScopeReaderBackLabel(state: ReaderUiState): String =
             }
     }
 
-private fun formatPreviousReaderBackLabel(title: String?): String {
+private const val BACK_PREFIX = "← "
+
+private fun formatTruncatedBackLabel(title: String?, fallback: String): String {
     val clean = title?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
     return when {
-        clean == null -> "← Previous"
+        clean == null -> "$BACK_PREFIX$fallback"
         clean.length > READER_BACK_TITLE_MAX_CHARS ->
-            "← ${clean.take(READER_BACK_TITLE_MAX_CHARS - 1).trimEnd()}…"
-        else -> "← $clean"
+            "$BACK_PREFIX${clean.take(READER_BACK_TITLE_MAX_CHARS - 1).trimEnd()}…"
+        else -> "$BACK_PREFIX$clean"
     }
 }
 
+private fun formatPreviousReaderBackLabel(title: String?): String =
+    formatTruncatedBackLabel(title = title, fallback = "Previous")
+
 private fun formatPreviousBoardBackLabel(boardTitle: String?): String {
     val clean = boardTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
-    return if (clean == null) "← Board" else "← $clean"
+    return if (clean == null) "${BACK_PREFIX}Board" else "$BACK_PREFIX$clean"
 }
+
+private fun formatPreviousCatalogDetailBackLabel(title: String?): String =
+    formatTruncatedBackLabel(title = title, fallback = "Details")
 
 internal fun ReaderUiState.resolveActivePlayerEntry(activeAudioEntryId: String?): InboxEntry? {
     val activeId = activeAudioEntryId ?: return null

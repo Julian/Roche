@@ -8,10 +8,7 @@ import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.boards.BoardItemView
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.CatalogEntryItem
-import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSnapshot
-import com.grayvines.roche.data.catalog.DiaryEntryItem
-import com.grayvines.roche.data.catalog.EntryDiaryLogsResult
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.redactedForUi
@@ -29,10 +26,10 @@ import com.grayvines.roche.ui.boards.applyOptimisticBoardDismissToSummaries
 import com.grayvines.roche.ui.boards.hasEphemeralItems
 import com.grayvines.roche.ui.boards.reconcileBoardPaginationFromDao
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
-import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogDetailFeatureModel
-import com.grayvines.roche.ui.catalog.CatalogDetailLoadedState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
+import com.grayvines.roche.ui.catalog.CatalogFallbackSnapshot
+import com.grayvines.roche.ui.catalog.combineCatalogFallbackSnapshotFlow
 import com.grayvines.roche.ui.diary.DiaryFeatureModel
 import com.grayvines.roche.ui.search.SearchFeatureModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,8 +60,6 @@ private data class ModalDataPayload(
     val audioQueueEntryIds: List<String> = emptyList(),
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
-    val loadedDetail: CatalogDetailLoadedState? = null,
-    val detailLogs: EntryDiaryLogsResult? = null,
     val contextMembership: CatalogEntryContextMembership? = null,
     val editingEntry: CatalogEntryItem? = null,
     val catalog: CatalogSnapshot = CatalogSnapshot(),
@@ -76,16 +71,7 @@ private data class ModalDataPayload(
     val feedLinksOverview: FeedLinksOverviewState = FeedLinksOverviewState(),
     val isFeedLinksLoading: Boolean = false,
     val feedLinksErrorMessage: String? = null,
-    val fallback: ModalCatalogFallback = ModalCatalogFallback(),
-)
-
-private data class ModalCatalogFallback(
-    val activeCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val starredCollection: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val activeWantQueue: CatalogCollectionUiState = CatalogCollectionUiState(),
-    val diaryEntries: List<DiaryEntryItem> = emptyList(),
-    val searchCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
-    val browseCatalogMatches: List<CatalogSearchEntryMatch> = emptyList(),
+    val fallback: CatalogFallbackSnapshot = CatalogFallbackSnapshot(),
 )
 
 private data class ModalSignals(
@@ -148,45 +134,58 @@ internal class ShellModalController(
             .distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val gatedPayloadFlow: Flow<Pair<ActiveModalSheet?, ModalDataPayload>> =
+    val state: StateFlow<ModalUiState> =
         modalQueryFlow
             .flatMapLatest { key ->
-                combine(
-                    activeModalFlow.filter { normalizeModalForQueryKey(it) == key },
-                    buildPayloadFlowForModal(key),
-                    ::Pair,
-                )
+                if (key !is ActiveModalSheet.EditCatalogEntry) {
+                    catalogDetailFeature.clearEditingEntryState()
+                }
+                if (key !is ActiveModalSheet.CatalogEntryContext) {
+                    catalogDetailFeature.clearContextMembershipState()
+                }
+                if (key == null) {
+                    flowOf(ModalUiState())
+                } else {
+                    val modalAndPayloadFlow =
+                        combine(
+                            activeModalFlow.filter { normalizeModalForQueryKey(it) == key },
+                            buildPayloadFlowForModal(key),
+                            ::Pair,
+                        )
+                    combine(
+                        modalAndPayloadFlow,
+                        env.settingsForUi,
+                        signalsFlow,
+                        ::assembleState,
+                    )
+                }
             }
-            .distinctUntilChanged()
-
-    val state: StateFlow<ModalUiState> =
-        combine(
-                gatedPayloadFlow,
-                env.settingsForUi,
-                signalsFlow,
-                ::assembleState,
-            )
             .distinctUntilChanged()
             .stateInDestination(env) {
                 val modal = env.transientState.value.activeModal
-                assembleState(
-                    modalAndPayload = modal to ModalDataPayload(),
-                    rawSettings = env.currentRawSettings(),
-                    signals =
-                        ModalSignals(
-                            enrichingCatalogEntryIds =
-                                env.transientState.value.enrichingCatalogEntryIds,
-                            manualRefreshingCatalogEntryIds =
-                                env.transientState.value.manualRefreshingCatalogEntryIds,
-                            refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
-                            inFlightOfflineEntryIds =
-                                env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                            isScanningSimulcasts = env.transientState.value.isScanningSimulcasts,
-                            isScanningRebroadcasts =
-                                env.transientState.value.isScanningRebroadcasts,
-                            isMutatingFeedLinks = env.transientState.value.isMutatingFeedLinks,
-                        ),
-                )
+                if (modal == null) {
+                    ModalUiState()
+                } else {
+                    assembleState(
+                        modalAndPayload = modal to ModalDataPayload(),
+                        rawSettings = env.currentRawSettings(),
+                        signals =
+                            ModalSignals(
+                                enrichingCatalogEntryIds =
+                                    env.transientState.value.enrichingCatalogEntryIds,
+                                manualRefreshingCatalogEntryIds =
+                                    env.transientState.value.manualRefreshingCatalogEntryIds,
+                                refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
+                                inFlightOfflineEntryIds =
+                                    env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                                isScanningSimulcasts =
+                                    env.transientState.value.isScanningSimulcasts,
+                                isScanningRebroadcasts =
+                                    env.transientState.value.isScanningRebroadcasts,
+                                isMutatingFeedLinks = env.transientState.value.isMutatingFeedLinks,
+                            ),
+                    )
+                }
             }
 
     private fun buildPayloadFlowForModal(modal: ActiveModalSheet?): Flow<ModalDataPayload> =
@@ -210,7 +209,6 @@ internal class ShellModalController(
             is ActiveModalSheet.EditBoard -> buildBoardsOnlyModalFlow()
             is ActiveModalSheet.BoardStoryContext -> buildBoardContextModalFlow()
             is ActiveModalSheet.DrawNote,
-            is ActiveModalSheet.CatalogDetail,
             is ActiveModalSheet.EditCatalogEntry,
             is ActiveModalSheet.CatalogEntryContext -> buildCatalogOverlayFlow(modal)
         }
@@ -421,7 +419,7 @@ internal class ShellModalController(
 
     private fun buildCatalogOverlayFlow(modal: ActiveModalSheet): Flow<ModalDataPayload> {
         val revFlow = env.domainStreams.catalogRevisionStamp
-        val readableTargetId = modal.catalogEntryContextEntryId ?: modal.catalogDetailEntryId
+        val readableTargetId = modal.catalogEntryContextEntryId
         val targetEntryFlow: Flow<Pair<Map<String, InboxEntry>, Set<String>>> =
             if (readableTargetId != null) {
                 env.domainStreams.modalTargetEntryStamp.conflate().map {
@@ -444,12 +442,14 @@ internal class ShellModalController(
         return combine(
             env.domainStreams.catalogOverview,
             buildCatalogModalBundleFlow(modal, revFlow),
-            combineCatalogFallbackFlow(),
+            combineCatalogFallbackSnapshotFlow(
+                catalogCollectionFeature = catalogCollectionFeature,
+                diaryFeature = diaryFeature,
+                searchFeature = searchFeature,
+            ),
             targetEntryFlow,
         ) { catalog, bundle, fallback, (targetEntries, subscribedFeedIds) ->
             ModalDataPayload(
-                loadedDetail = bundle.detail,
-                detailLogs = bundle.logs,
                 editingEntry = bundle.editing,
                 contextMembership = bundle.membership,
                 catalog = catalog,
@@ -464,34 +464,22 @@ internal class ShellModalController(
         modal: ActiveModalSheet,
         revFlow: Flow<String>,
     ): Flow<CatalogModalBundle> {
-        val epFlow = env.repository.catalog.epWarmupRevision
-        val detailEntryId = modal.catalogDetailEntryId
         val editEntryId = modal.editingCatalogEntryId
         val contextEntryId = modal.catalogEntryContextEntryId
-        val detailFlow: Flow<CatalogDetailLoadedState?> =
-            if (detailEntryId != null) {
-                catalogDetailFeature
-                    .observeDetailSheet(revFlow, epFlow, flowOf(modal.catalogDetailStack))
-                    .onStart { emit(catalogDetailFeature.loadedState.value) }
-            } else {
-                flowOf(null)
-            }
-        val logsFlow: Flow<EntryDiaryLogsResult?> =
-            if (detailEntryId != null) {
-                diaryFeature
-                    .observeDetailLogs(
-                        revisionStampFlow = env.domainStreams.diaryRevisionStamp,
-                        epWarmupRevisionFlow = epFlow,
-                        detailEntryIdFlow = flowOf(detailEntryId),
-                    )
-                    .onStart { emit(diaryFeature.detailLogsState.value) }
-            } else {
-                flowOf(null)
-            }
         val editFlow: Flow<CatalogEntryItem?> =
             if (editEntryId != null) {
+                val liveDetailEntry =
+                    if (env.navBackStack.value.selectedCatalogDetailEntryId == editEntryId) {
+                        catalogDetailFeature.loadedState.value.detail?.entry?.takeIf {
+                            it.id == editEntryId
+                        }
+                    } else {
+                        null
+                    }
                 catalogDetailFeature.observeEditingEntry(revFlow, flowOf(editEntryId)).onStart {
-                    emit(catalogDetailFeature.editingEntryState.value)
+                    if (liveDetailEntry != null) {
+                        emit(liveDetailEntry)
+                    }
                 }
             } else {
                 flowOf(null)
@@ -500,42 +488,17 @@ internal class ShellModalController(
             if (contextEntryId != null) {
                 catalogDetailFeature
                     .observeContextMembership(revFlow, flowOf(contextEntryId))
-                    .onStart { emit(catalogDetailFeature.contextMembershipState.value) }
+                    .onStart {
+                        emit(
+                            catalogDetailFeature.contextMembershipState.value?.takeIf {
+                                it.entryId == contextEntryId
+                            }
+                        )
+                    }
             } else {
                 flowOf(null)
             }
-        return combine(detailFlow, logsFlow, editFlow, membershipFlow, ::CatalogModalBundle)
-    }
-
-    private fun combineCatalogFallbackFlow(): Flow<ModalCatalogFallback> {
-        val collectionsFlow =
-            combine(
-                catalogCollectionFeature.activeCollectionState,
-                catalogCollectionFeature.starredCollectionState,
-                catalogCollectionFeature.activeWantQueueState,
-                ::Triple,
-            )
-        val entriesFlow =
-            combine(
-                diaryFeature.diaryState.map { it.entries }.distinctUntilChanged(),
-                searchFeature.state
-                    .map { it.workspaceSearch.matchedCatalogEntries }
-                    .distinctUntilChanged(),
-                catalogCollectionFeature.catalogBrowseState
-                    .map { it.matches }
-                    .distinctUntilChanged(),
-                ::Triple,
-            )
-        return combine(collectionsFlow, entriesFlow) { collections, entries ->
-            ModalCatalogFallback(
-                activeCollection = collections.first,
-                starredCollection = collections.second,
-                activeWantQueue = collections.third,
-                diaryEntries = entries.first,
-                searchCatalogMatches = entries.second,
-                browseCatalogMatches = entries.third,
-            )
-        }
+        return combine(editFlow, membershipFlow, ::CatalogModalBundle)
     }
 
     private fun assembleState(
@@ -544,17 +507,12 @@ internal class ShellModalController(
         signals: ModalSignals,
     ): ModalUiState {
         val (activeModal, payload) = modalAndPayload
-        val detailId = activeModal.catalogDetailEntryId
         val contextId = activeModal.catalogEntryContextEntryId
         val editId = activeModal.editingCatalogEntryId
         return ModalUiState(
             activeModal = activeModal,
-            catalogDetail = payload.loadedDetail?.detail?.takeIf { it.entry.id == detailId },
-            catalogDetailParsedMetadata =
-                payload.loadedDetail?.parsedMetadata?.takeIf { it.entryId == detailId },
             catalogEntryContextMembership =
                 payload.contextMembership?.takeIf { it.entryId == contextId },
-            catalogDetailLogs = payload.detailLogs?.takeIf { it.entryId == detailId },
             editingCatalogEntry = payload.editingEntry?.takeIf { it.id == editId },
             enrichingCatalogEntryIds = signals.enrichingCatalogEntryIds,
             manualRefreshingCatalogEntryIds = signals.manualRefreshingCatalogEntryIds,
@@ -600,8 +558,6 @@ internal fun normalizeModalForQueryKey(modal: ActiveModalSheet?): ActiveModalShe
     if (modal is ActiveModalSheet.LinkEntry) modal.copy(hasUpdates = false) else modal
 
 private data class CatalogModalBundle(
-    val detail: CatalogDetailLoadedState?,
-    val logs: EntryDiaryLogsResult?,
     val editing: CatalogEntryItem?,
     val membership: CatalogEntryContextMembership?,
 )

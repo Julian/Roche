@@ -207,6 +207,12 @@ internal class DiaryFeatureModel(
         detailLogsLimitOverride.value = current.entryId to nextLimit
     }
 
+    fun clearDetailLogsState() {
+        lastLoadedDetailKey = null
+        detailLogsLimitOverride.value = null
+        _detailLogsState.value = null
+    }
+
     fun handleUiAction(action: MainAction.Ui): Boolean {
         when (action) {
             is MainAction.SetDiaryStatusFilter -> setStatusFilter(action.status)

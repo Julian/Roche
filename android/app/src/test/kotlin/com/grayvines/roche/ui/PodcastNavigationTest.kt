@@ -17,6 +17,7 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
+import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.catalog.CollectionDrawLauncherFeatureModel
 import com.grayvines.roche.ui.catalog.MusicLaunchEffect
@@ -145,7 +146,7 @@ class PodcastNavigationTest {
             resolveSearchCatalogOpenAction("pod-sub", EntryKind.PODCAST, subscribed),
         )
         assertEquals(
-            MainAction.OpenCatalogDetailSheet("pod-manual"),
+            MainAction.OpenCatalogDetail("pod-manual"),
             resolveSearchCatalogOpenAction("pod-manual", EntryKind.PODCAST, subscribed),
         )
 
@@ -201,7 +202,13 @@ class PodcastNavigationTest {
                 feeds = listOf(feed),
                 diaryEntries = listOf(diaryPod),
             )
-        val detailModel = requireNotNull(buildCatalogDetailModel("pod-sub", modalWithFeed))
+        val detailWithFeed =
+            CatalogDetailUiState(
+                entryStack = listOf("pod-sub"),
+                isSubscribedFeed = true,
+                diaryEntries = listOf(diaryPod),
+            )
+        val detailModel = requireNotNull(buildCatalogDetailModel("pod-sub", detailWithFeed))
         assertTrue(detailModel.isSubscribedFeed)
 
         val contextState =
@@ -408,6 +415,7 @@ class PodcastNavigationTest {
             val listsJob = launch(UnconfinedTestDispatcher()) { vm.listsState.collect {} }
             val homeJob = launch(UnconfinedTestDispatcher()) { vm.homeState.collect {} }
             val modalJob = launch(UnconfinedTestDispatcher()) { vm.modalState.collect {} }
+            val detailJob = launch(UnconfinedTestDispatcher()) { vm.catalogDetailState.collect {} }
             val shellJob = launch(UnconfinedTestDispatcher()) { vm.shellState.collect {} }
             try {
                 val lists =
@@ -421,13 +429,12 @@ class PodcastNavigationTest {
                 assertTrue("pod-zero-unread" in home.subscribedFeedIds)
                 assertFalse("pod-unsub-manual" in home.subscribedFeedIds)
 
-                vm.dispatch(MainAction.OpenCatalogDetailSheet("pod-zero-unread"))
-                val modalSub =
-                    vm.modalState.first {
-                        it.catalogDetailEntryId == "pod-zero-unread" &&
-                            "pod-zero-unread" in it.subscribedFeedIds
+                vm.dispatch(MainAction.OpenCatalogDetail("pod-zero-unread"))
+                val detailSub =
+                    vm.catalogDetailState.first {
+                        it.topEntryId == "pod-zero-unread" && it.isSubscribedFeed
                     }
-                assertTrue("pod-zero-unread" in modalSub.subscribedFeedIds)
+                assertTrue(detailSub.isSubscribedFeed)
 
                 // Launching a drawn subscribed podcast dispatches FilterByFeed.
                 val podDraw =
@@ -445,6 +452,7 @@ class PodcastNavigationTest {
             } finally {
                 listsJob.cancel()
                 homeJob.cancel()
+                detailJob.cancel()
                 modalJob.cancel()
                 shellJob.cancel()
             }

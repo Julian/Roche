@@ -840,7 +840,7 @@ private fun resolveHomeWantItemClick(
         onOpenReader = { onAction(MainAction.OpenReader(it)) },
         onOpenExternalUrl = onOpenExternalUrl,
         entryKind = want.entry.kind,
-        onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetailSheet(it)) },
+        onOpenCatalogDetail = { onAction(MainAction.OpenCatalogDetail(it)) },
         title = want.entry.title,
         channel = inboxMatch?.feedTitle ?: want.entry.creators.firstOrNull(),
         readProgress = inboxMatch?.readProgress ?: 0.0,
