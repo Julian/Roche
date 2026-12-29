@@ -44,7 +44,7 @@ private const val METADATA_KEY_DISCOGRAPHY_VERSION = "discography_version"
 private const val CURRENT_DISCOGRAPHY_VERSION = 2L
 private const val VARIOUS_ARTISTS_LABEL = "various artists"
 private val SPOTIFY_WEB_HOSTS = setOf("open.spotify.com", "play.spotify.com")
-private val APPLE_MUSIC_HOSTS = setOf("music.apple.com", "itunes.apple.com")
+private val APPLE_MUSIC_HOSTS = setOf("music.apple.com", "geo.music.apple.com", "itunes.apple.com")
 
 internal val AUTO_ENRICH_SUPPORTED_KINDS: Set<EntryKind> =
     EntryKind.entries.filterTo(linkedSetOf()) { it.supportsCatalogAutoEnrich }
@@ -73,9 +73,12 @@ internal fun hasArtistEnrichmentSource(entry: CatalogEntryItem): Boolean {
 private fun hasAlbumUrlOnHosts(rawUrl: String?, allowedHosts: Set<String>): Boolean {
     val parsed =
         rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { URI(it) }.getOrNull() }
+    val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
     val host = parsed?.host?.lowercase(Locale.ROOT)?.trimEnd('.')
     val path = parsed?.rawPath.orEmpty().lowercase(Locale.ROOT)
-    return host != null && host in allowedHosts && "/album/" in path
+    val validScheme = scheme == "http" || scheme == "https"
+    val afterAlbum = path.substringAfter("/album/", missingDelimiterValue = "").trim('/')
+    return validScheme && host != null && host in allowedHosts && afterAlbum.isNotEmpty()
 }
 
 internal fun hasAlbumEnrichmentSource(entry: CatalogEntryItem): Boolean {

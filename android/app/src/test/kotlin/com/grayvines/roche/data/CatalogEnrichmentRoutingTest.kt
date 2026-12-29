@@ -60,7 +60,7 @@ class CatalogEnrichmentRoutingTest {
                 request.url.endsWith("/api/v1/catalog/entries/book-1/refresh-metadata") ->
                     HttpResponse(statusCode = 200, body = """{"enriched":true}""")
                 request.url.endsWith("/api/v1/sync/peer") ->
-                    HttpResponse(statusCode = 200, body = emptySyncResponseJson())
+                    HttpResponse(statusCode = 200, body = bookSyncResponseJson("book-1", "Dune"))
                 else -> HttpResponse(statusCode = 404, body = "{}")
             }
         }
@@ -111,7 +111,17 @@ class CatalogEnrichmentRoutingTest {
                     request.url.endsWith("/api/v1/catalog/entries/book-2/enrich") ->
                         HttpResponse(statusCode = 200, body = """{"enriched":true}""")
                     request.url.endsWith("/api/v1/sync/peer") ->
-                        HttpResponse(statusCode = 200, body = emptySyncResponseJson())
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                if (book1RefreshAttempts >= 2 && called.none { "book-2" in it }) {
+                                    bookSyncResponseJson("book-1", "Dune")
+                                } else if (called.any { "book-2" in it }) {
+                                    bookSyncResponseJson("book-2", "Hyperion")
+                                } else {
+                                    emptySyncResponseJson()
+                                },
+                        )
                     else -> HttpResponse(statusCode = 404, body = "{}")
                 }
             }
@@ -361,6 +371,209 @@ class CatalogEnrichmentRoutingTest {
             assertTrue(noVpnResult.isFailure)
             assertTrue(noVpnResult.exceptionOrNull() is IOException)
         }
+
+    @Test
+    fun `manual refresh reports no additional metadata when sync yields no visible changes`() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            env.settings.update {
+                it.copy(serverUrl = "https://100.64.0.12:8080", bearerToken = "tok-noop")
+            }
+            var syncSeq = 1
+            val transport = HttpTransport { request ->
+                when {
+                    request.url.endsWith("/api/v1/catalog/entries/book-noop/refresh-metadata") ->
+                        HttpResponse(statusCode = 200, body = "{}")
+                    request.url.endsWith("/api/v1/sync/peer") ->
+                        HttpResponse(
+                            statusCode = 200,
+                            body = mediaArtAttemptOnlySyncResponseJson("book-noop", ++syncSeq),
+                        )
+                    else -> HttpResponse(statusCode = 404, body = "{}")
+                }
+            }
+            val repo =
+                mockRepository(
+                    database = env.database,
+                    settings = env.settings,
+                    transport = transport,
+                    networkTierProvider = tailnetNetworkTierProvider { NetworkTier.OFFLINE },
+                )
+            repo.catalog.upsertEntry(
+                UpsertCatalogEntryInput(
+                    id = "book-noop",
+                    kind = EntryKind.BOOK,
+                    title = "Obscure Book",
+                )
+            )
+            val vm = MainViewModel(repository = repo, settingsRepository = env.settings)
+            val delegate =
+                MainCatalogActionsDelegate(
+                    host = vm,
+                    rankSessionFeature =
+                        RankSessionFeatureModel(
+                            scope = vm.viewModelScope,
+                            catalog = repo.catalog,
+                            settingsRepository = env.settings,
+                            onShowStatusMessage = {},
+                        ),
+                )
+            try {
+                val outcome =
+                    repo.feeds
+                        .enrichCatalogEntryDetailed("book-noop", forceRefresh = true)
+                        .getOrThrow()
+                assertFalse(outcome.enriched)
+                assertFalse(outcome.shouldRetryAutoEnrich)
+
+                delegate.execute(
+                    MainAction.RefreshCatalogEntryMetadata("book-noop", forceRefresh = true)
+                )
+                assertEquals(
+                    "No additional metadata found",
+                    vm.currentTransientState().statusBanner,
+                )
+            } finally {
+                vm.playerController.releaseController()
+                runBlocking { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `artist refresh ignores unrelated substring albums and detects linked child album cover backfill`() =
+        runTest {
+            env.settings.update {
+                it.copy(serverUrl = "https://100.64.0.12:8080", bearerToken = "tok-artist")
+            }
+            var mode = "unrelated_album"
+            var syncSeq = 1
+            val transport = HttpTransport { request ->
+                when {
+                    request.url.endsWith("/api/v1/catalog/entries/artist-can/refresh-metadata") ->
+                        HttpResponse(statusCode = 200, body = "{}")
+                    request.url.endsWith("/api/v1/sync/peer") ->
+                        HttpResponse(
+                            statusCode = 200,
+                            body =
+                                if (mode == "unrelated_album") {
+                                    albumCoverSyncResponseJson(
+                                        id = "alb-unrelated",
+                                        title = "Tomb of the Mutilated",
+                                        creatorsJson = """["Cannibal Corpse"]""",
+                                        thumb = "https://cdn.example.com/unrelated.jpg",
+                                        syncSeq = ++syncSeq,
+                                    )
+                                } else {
+                                    albumCoverSyncResponseJson(
+                                        id = "alb-linked",
+                                        title = "Tago Mago",
+                                        creatorsJson = "[]",
+                                        thumb = "https://cdn.example.com/tago-mago.jpg",
+                                        syncSeq = ++syncSeq,
+                                    )
+                                },
+                        )
+                    else -> HttpResponse(statusCode = 404, body = "{}")
+                }
+            }
+            val repo =
+                mockRepository(
+                    database = env.database,
+                    settings = env.settings,
+                    transport = transport,
+                    networkTierProvider = tailnetNetworkTierProvider { NetworkTier.OFFLINE },
+                )
+            val dao = env.database.dao()
+            env.database.inWriteTx {
+                dao.upsertEntries(
+                    listOf(
+                        com.grayvines.roche.data.local.EntryEntity(
+                            id = "artist-can",
+                            kind = EntryKind.ARTIST.wireValue,
+                            title = "Can",
+                            createdAt = "2026-10-18T12:00:00Z",
+                            updatedAt = "2026-10-18T12:00:00Z",
+                            hlc = "001780000000100-0000-android",
+                        ),
+                        com.grayvines.roche.data.local.EntryEntity(
+                            id = "alb-unrelated",
+                            kind = EntryKind.ALBUM.wireValue,
+                            title = "Tomb of the Mutilated",
+                            creatorsJson = """["Cannibal Corpse"]""",
+                            createdAt = "2026-10-18T12:00:00Z",
+                            updatedAt = "2026-10-18T12:00:00Z",
+                            hlc = "001780000000100-0000-android",
+                        ),
+                        com.grayvines.roche.data.local.EntryEntity(
+                            id = "alb-linked",
+                            kind = EntryKind.ALBUM.wireValue,
+                            title = "Tago Mago",
+                            creatorsJson = "[]",
+                            createdAt = "2026-10-18T12:00:00Z",
+                            updatedAt = "2026-10-18T12:00:00Z",
+                            hlc = "001780000000100-0000-android",
+                        ),
+                    )
+                )
+                dao.upsertCollectionEntry(
+                    com.grayvines.roche.data.local.CollectionEntryEntity(
+                        collectionId = "artist-can",
+                        entryId = "alb-linked",
+                        addedAt = "2026-10-18T12:00:00Z",
+                        hlc = "001780000000100-0000-android",
+                    )
+                )
+            }
+
+            // Unrelated substring-matching album ("Cannibal Corpse" contains "Can") must NOT count.
+            mode = "unrelated_album"
+            val unrelatedOutcome =
+                repo.feeds
+                    .enrichCatalogEntryDetailed("artist-can", forceRefresh = true)
+                    .getOrThrow()
+            assertFalse(unrelatedOutcome.enriched)
+
+            // Child album linked via collection_entries (even with empty creatorsJson) MUST count.
+            mode = "linked_album"
+            val linkedOutcome =
+                repo.feeds
+                    .enrichCatalogEntryDetailed("artist-can", forceRefresh = true)
+                    .getOrThrow()
+            assertTrue(linkedOutcome.enriched)
+        }
+
+    private fun albumCoverSyncResponseJson(
+        id: String,
+        title: String,
+        creatorsJson: String,
+        thumb: String,
+        syncSeq: Int,
+    ): String =
+        """{"server_peer_id":"server","sync_seq":$syncSeq,"server_hlc":"00178000000${syncSeq}000-0000-server",""" +
+            """"sync_timestamp":"2026-10-18T12:00:00Z","active_peers":[],""" +
+            """"entries":[{"id":"$id","kind":"album","title":"$title","creators":$creatorsJson,""" +
+            """"thumbnail_url":"$thumb","hlc":"00178000000${syncSeq}000-0000-server"}],""" +
+            """"collection_entries":[],"collection_generators":[],"consumption_log":[],""" +
+            """"comparisons":[],"tombstones":[]}"""
+
+    private fun mediaArtAttemptOnlySyncResponseJson(id: String, syncSeq: Int): String =
+        """{"server_peer_id":"server","sync_seq":$syncSeq,"server_hlc":"00178000000${syncSeq}000-0000-server",""" +
+            """"sync_timestamp":"2026-10-18T12:00:00Z","active_peers":[],""" +
+            """"entries":[{"id":"$id","kind":"book","title":"Obscure Book",""" +
+            """"metadata":{"media_art_attempted_at":"2026-10-18T12:00:00Z"},""" +
+            """"hlc":"00178000000${syncSeq}000-0000-server"}],""" +
+            """"collection_entries":[],"collection_generators":[],"consumption_log":[],""" +
+            """"comparisons":[],"tombstones":[]}"""
+
+    private fun bookSyncResponseJson(id: String, title: String): String =
+        """{"server_peer_id":"server","sync_seq":1,"server_hlc":"001780000001000-0000-server",""" +
+            """"sync_timestamp":"2026-10-18T12:00:00Z","active_peers":[],""" +
+            """"entries":[{"id":"$id","kind":"book","title":"$title",""" +
+            """"thumbnail_url":"https://covers.openlibrary.org/b/id/8231990-L.jpg",""" +
+            """"hlc":"001780000001000-0000-server"}],""" +
+            """"collection_entries":[],"collection_generators":[],"consumption_log":[],""" +
+            """"comparisons":[],"tombstones":[]}"""
 
     private fun emptySyncResponseJson(): String =
         """{"server_peer_id":"server","sync_seq":1,"server_hlc":"001780000001000-0000-server",""" +

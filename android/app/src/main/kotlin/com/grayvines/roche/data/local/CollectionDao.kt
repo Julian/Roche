@@ -190,6 +190,27 @@ interface CollectionDao {
     suspend fun getCollectionEntriesForEntry(entryId: String): List<CollectionEntryEntity>
 
     @Query(
+        "SELECT e.* FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :albumId " +
+            "AND e.kind = 'song' " +
+            "AND $ACTIVE_ENTRY_WHERE " +
+            "ORDER BY CASE WHEN ce.position IS NULL THEN 1 ELSE 0 END ASC, " +
+            "ce.position ASC, $ENTRY_ORDER_BY_TITLE_ASC, e.id ASC " +
+            "LIMIT :limit"
+    )
+    suspend fun getAlbumChildSongs(albumId: String, limit: Int): List<EntryEntity>
+
+    @Query(
+        "SELECT e.* FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "WHERE ce.collectionId = :artistId " +
+            "AND e.kind = 'album' " +
+            "AND $ACTIVE_ENTRY_WHERE"
+    )
+    suspend fun getArtistChildAlbums(artistId: String): List<EntryEntity>
+
+    @Query(
         "SELECT ce.collectionId AS collectionId, " +
             "COUNT(*) AS totalCount, " +
             "SUM(CASE WHEN EXISTS (" +

@@ -13,11 +13,11 @@ import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.DiscographyAlbumItem
-import com.grayvines.roche.data.catalog.extractAlbumTracks
 import com.grayvines.roche.data.catalog.extractArtistDiscography
 import com.grayvines.roche.data.catalog.extractMetadataGenres
 import com.grayvines.roche.data.catalog.extractReleaseType
 import com.grayvines.roche.data.catalog.normalizeDiscographyTitleKey
+import com.grayvines.roche.data.catalog.resolveAlbumTracks
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.data.catalog.toMusicLaunchSnapshot
 import com.grayvines.roche.model.EntryIdentifierDto
@@ -45,6 +45,7 @@ data class CatalogDetailParsedMetadata(
     val metadataJson: String?,
     val identifiers: List<EntryIdentifierDto> = emptyList(),
     val artistLibraryTitleKeys: Set<String> = emptySet(),
+    val albumChildSongs: List<CatalogEntryItem> = emptyList(),
     val genres: List<String> = emptyList(),
     val tracks: List<AlbumTrackItem> = emptyList(),
     val externalDiscography: List<DiscographyAlbumItem> = emptyList(),
@@ -168,6 +169,7 @@ internal class CatalogDetailFeatureModel(
                             parseCatalogDetailMetadata(
                                 loaded.entry,
                                 loaded.artistLibraryAlbums,
+                                loaded.albumChildSongs,
                             )
                         }
                     _loadedState.value =
@@ -254,6 +256,7 @@ internal class CatalogDetailFeatureModel(
 internal fun parseCatalogDetailMetadata(
     entry: CatalogEntryItem,
     artistLibraryAlbums: List<ArtistLibraryAlbum>,
+    albumChildSongs: List<CatalogEntryItem> = emptyList(),
 ): CatalogDetailParsedMetadata {
     val inLibKeys = buildOwnedDiscographyKeys(artistLibraryAlbums)
     val externalDiscog =
@@ -268,7 +271,7 @@ internal fun parseCatalogDetailMetadata(
         }
     val tracks =
         if (entry.kind == EntryKind.ALBUM) {
-            extractAlbumTracks(entry.metadataJson)
+            resolveAlbumTracks(entry.metadataJson, albumChildSongs)
         } else {
             emptyList()
         }
@@ -278,6 +281,7 @@ internal fun parseCatalogDetailMetadata(
         metadataJson = entry.metadataJson,
         identifiers = entry.identifiers,
         artistLibraryTitleKeys = inLibKeys,
+        albumChildSongs = if (entry.kind == EntryKind.ALBUM) albumChildSongs else emptyList(),
         genres = extractMetadataGenres(entry.metadataJson),
         tracks = tracks,
         externalDiscography = externalDiscog,
@@ -288,15 +292,16 @@ internal fun parseCatalogDetailMetadata(
 internal fun CatalogDetailParsedMetadata.matches(
     entry: CatalogEntryItem,
     artistLibraryAlbums: List<ArtistLibraryAlbum>,
+    albumChildSongs: List<CatalogEntryItem> = emptyList(),
 ): Boolean {
     if (entryId != entry.id || kind != entry.kind || metadataJson != entry.metadataJson) {
         return false
     }
     if (identifiers != entry.identifiers) return false
-    return if (entry.kind == EntryKind.ARTIST) {
-        artistLibraryTitleKeys == buildOwnedDiscographyKeys(artistLibraryAlbums)
-    } else {
-        true
+    return when (entry.kind) {
+        EntryKind.ARTIST -> artistLibraryTitleKeys == buildOwnedDiscographyKeys(artistLibraryAlbums)
+        EntryKind.ALBUM -> this.albumChildSongs == albumChildSongs
+        else -> true
     }
 }
 
@@ -333,6 +338,7 @@ internal fun buildCatalogDetailModel(
         resolveDetailParsedMetadata(
             entry = entry,
             artistAlbums = artistAlbums,
+            albumChildSongs = loadedDetail?.albumChildSongs.orEmpty(),
             cached = state.catalogDetailParsedMetadata,
         )
     val (addableLists, removableIds) = resolveDetailManualLists(catalog, appearances)
@@ -391,10 +397,11 @@ private fun resolveDetailLogsSlice(
 private fun resolveDetailParsedMetadata(
     entry: CatalogEntryItem,
     artistAlbums: List<ArtistLibraryAlbum>,
+    albumChildSongs: List<CatalogEntryItem>,
     cached: CatalogDetailParsedMetadata?,
 ): CatalogDetailParsedMetadata =
-    cached?.takeIf { it.matches(entry, artistAlbums) }
-        ?: parseCatalogDetailMetadata(entry, artistAlbums)
+    cached?.takeIf { it.matches(entry, artistAlbums, albumChildSongs) }
+        ?: parseCatalogDetailMetadata(entry, artistAlbums, albumChildSongs)
 
 private fun resolveDetailManualLists(
     catalog: CatalogSnapshot,

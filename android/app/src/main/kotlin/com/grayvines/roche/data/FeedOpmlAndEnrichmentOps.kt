@@ -2,7 +2,9 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
+import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.feeds.MAX_OPML_INPUT_CHARS
 import com.grayvines.roche.data.feeds.buildLocalOpmlXml
@@ -10,8 +12,11 @@ import com.grayvines.roche.data.feeds.enrichDocumentEntryOnDevice
 import com.grayvines.roche.data.feeds.importOpmlOutlinesInDao
 import com.grayvines.roche.data.feeds.parseOpmlDocument
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
+import com.grayvines.roche.data.local.buildSqlContainsPattern
+import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.remote.HttpStatusException
 import com.grayvines.roche.data.remote.ProblemDetailsException
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -23,14 +28,42 @@ import com.grayvines.roche.model.hasValidArtworkUrl
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.util.Base64
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonElement
 
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_METHOD_NOT_ALLOWED = 405
 private const val MAX_BATCH_ENRICH_CONCURRENCY = 4
+private const val METADATA_KEY_MEDIA_ART_ATTEMPTED_AT = "media_art_attempted_at"
+private val CONTENT_SNAPSHOT_KINDS =
+    setOf(
+        EntryKind.ARTICLE,
+        EntryKind.PAPER,
+        EntryKind.BOOK,
+        EntryKind.VIDEO,
+        EntryKind.PODCAST_EPISODE,
+    )
+
+private data class EntryMetadataDiffSnapshot(
+    val resolvedId: String,
+    val title: String,
+    val creatorsJson: String,
+    val url: String?,
+    val publishedAt: String?,
+    val releaseYear: Int?,
+    val summary: String?,
+    val thumbnailUrl: String?,
+    val metadataMap: Map<String, JsonElement>?,
+    val rawMetadataJson: String,
+    val identifiers: Set<Pair<String, String>>,
+    val contentDigest: String?,
+    val artistChildAlbumThumbs: Map<String, String?>,
+)
 
 internal data class CatalogEnrichOutcome(
     val enriched: Boolean,
@@ -190,8 +223,8 @@ internal suspend fun enrichCatalogEntryOnlineCore(
     forceRefresh: Boolean = false,
 ): CatalogEnrichOutcome {
     val currentSettings = settings.settings.first()
-    val localEntry = dao.getEntryById(cleanId)
-    val isLocalOnlyPdf = localEntry?.url?.let(::isLocalPdfUrl) == true
+    val beforeSnapshot = captureEntryMetadataSnapshot(dao, cleanId)
+    val isLocalOnlyPdf = beforeSnapshot?.url?.let(::isLocalPdfUrl) == true
     val serverResult =
         runServerCatalogEnrichmentStep(
             currentSettings = currentSettings,
@@ -201,7 +234,6 @@ internal suspend fun enrichCatalogEntryOnlineCore(
             cleanId = cleanId,
             forceRefresh = forceRefresh,
         )
-    var enriched = serverResult.enriched
     val deviceEnriched =
         enrichDocumentEntryOnDevice(
             dao = dao,
@@ -213,9 +245,10 @@ internal suspend fun enrichCatalogEntryOnlineCore(
             writeLock = writeLock,
         )
     if (deviceEnriched) {
-        enriched = true
         mutationNotifier.notifyLocalMutation()
     }
+    val enriched =
+        deviceEnriched || hasServerMetadataChanges(dao, cleanId, beforeSnapshot, serverResult)
     if (forceRefresh && !enriched && serverResult.failure != null) {
         throw serverResult.failure
     }
@@ -224,6 +257,96 @@ internal suspend fun enrichCatalogEntryOnlineCore(
             !enriched &&
             serverResult.attempt == ServerEnrichAttempt.UNREACHABLE_OR_BACKOFF
     return CatalogEnrichOutcome(enriched = enriched, shouldRetryAutoEnrich = shouldRetryAuto)
+}
+
+private suspend fun hasServerMetadataChanges(
+    dao: RocheDao,
+    cleanId: String,
+    beforeSnapshot: EntryMetadataDiffSnapshot?,
+    serverResult: ServerEnrichResult,
+): Boolean {
+    if (!serverResult.enriched) return false
+    val afterSnapshot = captureEntryMetadataSnapshot(dao, cleanId)
+    return afterSnapshot != null && afterSnapshot != beforeSnapshot
+}
+
+private suspend fun captureEntryMetadataSnapshot(
+    dao: RocheDao,
+    entryId: String,
+): EntryMetadataDiffSnapshot? {
+    val resolvedId = followMergedIdInDao(dao, entryId) ?: entryId
+    val entity = dao.getEntryById(resolvedId) ?: return null
+    val kind = EntryKind.fromWireValue(entity.kind)
+    val identifiers =
+        dao.getIdentifiersForEntry(entity.id).mapTo(HashSet()) { it.scheme to it.value }
+    val normalizedMetaMap = normalizeMetadataForDiff(entity.metadataJson)
+    return EntryMetadataDiffSnapshot(
+        resolvedId = entity.id,
+        title = entity.title,
+        creatorsJson = entity.creatorsJson,
+        url = entity.url,
+        publishedAt = entity.publishedAt,
+        releaseYear = entity.releaseYear,
+        summary = entity.summary,
+        thumbnailUrl = entity.thumbnailUrl,
+        metadataMap = normalizedMetaMap,
+        rawMetadataJson = if (normalizedMetaMap == null) entity.metadataJson else "",
+        identifiers = identifiers,
+        contentDigest = captureContentDigest(dao, entity.id, kind),
+        artistChildAlbumThumbs = captureArtistChildAlbumThumbs(dao, entity, kind),
+    )
+}
+
+private fun normalizeMetadataForDiff(metadataJson: String): Map<String, JsonElement>? {
+    val trimmed = metadataJson.trim()
+    return if (trimmed.isEmpty() || trimmed == "{}") {
+        emptyMap()
+    } else {
+        parseMetadataJsonObject(trimmed)?.filterKeys { it != METADATA_KEY_MEDIA_ART_ATTEMPTED_AT }
+    }
+}
+
+private suspend fun captureContentDigest(
+    dao: RocheDao,
+    entryId: String,
+    kind: EntryKind,
+): String? {
+    if (kind !in CONTENT_SNAPSHOT_KINDS) return null
+    val content = dao.getEntryContentById(entryId) ?: return null
+    val digest = MessageDigest.getInstance("SHA-256")
+    val htmlBytes = content.contentHtml?.toByteArray() ?: ByteArray(0)
+    val textBytes = content.contentText?.toByteArray() ?: ByteArray(0)
+    digest.update(htmlBytes)
+    digest.update(0)
+    digest.update(textBytes)
+    val digestB64 = Base64.getEncoder().encodeToString(digest.digest())
+    return "${htmlBytes.size}:${textBytes.size}:$digestB64"
+}
+
+private suspend fun captureArtistChildAlbumThumbs(
+    dao: RocheDao,
+    entity: EntryEntity,
+    kind: EntryKind,
+): Map<String, String?> {
+    if (kind != EntryKind.ARTIST) return emptyMap()
+    val thumbs = LinkedHashMap<String, String?>()
+    for (album in dao.getArtistChildAlbums(entity.id)) {
+        thumbs[album.id] = album.thumbnailUrl
+    }
+    val cleanTitle = entity.title.trim()
+    if (cleanTitle.isNotEmpty()) {
+        val pattern = buildSqlContainsPattern(cleanTitle)
+        for (album in dao.getActiveAlbumsByCreatorLike(pattern)) {
+            val exactCreator =
+                decodeCreatorsJson(album.creatorsJson).any {
+                    it.trim().equals(cleanTitle, ignoreCase = true)
+                }
+            if (exactCreator) {
+                thumbs.putIfAbsent(album.id, album.thumbnailUrl)
+            }
+        }
+    }
+    return thumbs
 }
 
 /**

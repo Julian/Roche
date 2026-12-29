@@ -6,7 +6,7 @@ mod spotify;
 mod wikipedia;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -32,8 +32,8 @@ pub use self::itunes::{
 #[cfg(test)]
 pub use self::{
     itunes::{
-        parse_itunes_album_search_match, parse_itunes_artist_discography,
-        parse_itunes_lookup_album, parse_itunes_lookup_tracks,
+        extract_metadata_album_tracks, parse_itunes_album_search_match,
+        parse_itunes_artist_discography, parse_itunes_lookup_album, parse_itunes_lookup_tracks,
     },
     spotify::{
         extract_spotify_artist_uri_from_album_html, parse_spotify_embed_album,
@@ -47,7 +47,7 @@ pub use self::{
 use super::{AppError, RocheService};
 use crate::{
     content::{SafeHttpClient, TextFetcher},
-    db::{CatalogEntry, EntryDetailView, EntryIdentifier, UpsertEntryInput},
+    db::{CatalogEntry, EntryDetailView, EntryIdentifier},
     domain::EntryKind,
     util::url_guard::sanitize_public_http_href,
 };
@@ -118,7 +118,7 @@ impl ArtistEnricher {
     #[must_use]
     pub fn online_with_client(base_client: &SafeHttpClient) -> Self {
         Self {
-            http_client: Some(base_client.with_timeout(Duration::from_millis(2_500))),
+            http_client: Some(base_client.with_timeout(Duration::from_millis(4_000))),
             doc_http_client: Some(base_client.with_timeout(Duration::from_secs(12))),
             attempt_cache: EnrichAttemptCache::default(),
             semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ENRICH_TASKS)),
@@ -571,31 +571,7 @@ impl EnrichService<'_> {
                 if has_album_enrichment_source(&detail)
                     && (force_refresh || should_attempt_album_enrichment(&detail)) =>
             {
-                if let Some(client) = client_opt {
-                    let attempt_key = format!("on-demand|album|{}", detail.entry.id);
-                    let ttl =
-                        if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
-                    if let Some(_permit) = enricher
-                        .reserve_slot_bounded(
-                            attempt_key,
-                            Instant::now(),
-                            ttl,
-                            ON_DEMAND_PERMIT_WAIT,
-                        )
-                        .await
-                    {
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(6),
-                            enrich_album_detail_with_fetcher(
-                                self.service,
-                                &mut detail,
-                                client,
-                                force_refresh,
-                            ),
-                        )
-                        .await;
-                    }
-                }
+                self.run_album_enrichment(&mut detail, force_refresh).await;
             }
             EntryKind::Paper | EntryKind::Article => {
                 let is_user_edited = roche_core::crdt::extract_entry_edited_hlc_from_value(Some(
@@ -675,6 +651,32 @@ impl EnrichService<'_> {
         )
         .await;
         true
+    }
+
+    async fn run_album_enrichment(&self, detail: &mut EntryDetailView, force_refresh: bool) {
+        let enricher = &self.service.artist_enricher;
+        let Some(client) = enricher.active_http_client() else {
+            return;
+        };
+        let attempt_key = format!("on-demand|album|{}", detail.entry.id);
+        let ttl = if force_refresh { Duration::ZERO } else { ON_DEMAND_ENRICH_COOLDOWN };
+        if let Some(_permit) = enricher
+            .reserve_slot_bounded(attempt_key, Instant::now(), ttl, ON_DEMAND_PERMIT_WAIT)
+            .await
+        {
+            let album_id = detail.entry.id.clone();
+            let timed = tokio::time::timeout(
+                Duration::from_secs(10),
+                enrich_album_detail_with_fetcher(self.service, detail, client, force_refresh),
+            )
+            .await;
+            if timed.is_err()
+                && let Ok(Some(refreshed)) =
+                    self.service.db().catalog().get_entry_detail(&album_id).await
+            {
+                *detail = refreshed;
+            }
+        }
     }
 
     async fn run_media_art_enrichment(&self, detail: &mut EntryDetailView, force_refresh: bool) {
@@ -976,24 +978,33 @@ async fn fetch_album_enrichment_sources<M: TextFetcher>(
     let mut thumb: Option<String> = None;
     let mut discovered_am_id: Option<String> = None;
 
-    if let Some(sp_id) = spotify::extract_spotify_album_id(entry)
-        && let Ok(url) = Url::parse(&format!("https://open.spotify.com/embed/album/{sp_id}"))
-        && let Some(html) = fetcher.fetch_text(&url, spotify::MAX_SPOTIFY_HTML_BYTES).await
-    {
-        let parsed = spotify::parse_spotify_embed_album(&html);
-        if need_tracks && tracks.is_empty() {
-            tracks = parsed.tracks;
+    let still_needs_data = |tracks: &[AlbumTrack], thumb: Option<&str>| {
+        (need_tracks && tracks.is_empty()) || (need_thumb && thumb.is_none())
+    };
+
+    for sp_id in spotify::extract_spotify_album_ids(entry) {
+        if !still_needs_data(&tracks, thumb.as_deref()) {
+            break;
         }
-        if need_thumb && thumb.is_none() {
-            thumb = parsed.thumbnail_url;
+        if let Ok(url) = Url::parse(&format!("https://open.spotify.com/embed/album/{sp_id}"))
+            && let Some(html) = fetcher.fetch_text(&url, spotify::MAX_SPOTIFY_HTML_BYTES).await
+        {
+            let parsed = spotify::parse_spotify_embed_album(&html);
+            if need_tracks && tracks.is_empty() {
+                tracks = parsed.tracks;
+            }
+            if need_thumb && thumb.is_none() {
+                thumb = parsed.thumbnail_url;
+            }
         }
     }
 
-    let mut tried_am_id: Option<String> = None;
-    if ((need_tracks && tracks.is_empty()) || (need_thumb && thumb.is_none()))
-        && let Some(am_id) = itunes::extract_apple_music_album_id(entry)
-    {
-        tried_am_id = Some(am_id.clone());
+    let mut tried_am_ids: HashSet<String> = HashSet::new();
+    for am_id in itunes::extract_apple_music_album_ids(entry) {
+        if !still_needs_data(&tracks, thumb.as_deref()) {
+            break;
+        }
+        tried_am_ids.insert(am_id.clone());
         if let Ok(url) =
             Url::parse(&format!("https://itunes.apple.com/lookup?id={am_id}&entity=song"))
             && let Some(json_str) = fetcher.fetch_text(&url, itunes::MAX_ITUNES_JSON_BYTES).await
@@ -1008,7 +1019,7 @@ async fn fetch_album_enrichment_sources<M: TextFetcher>(
         }
     }
 
-    if ((need_tracks && tracks.is_empty()) || (need_thumb && thumb.is_none()))
+    if still_needs_data(&tracks, thumb.as_deref())
         && itunes::has_searchable_album_identity(entry)
         && let Some(matched) = itunes::resolve_itunes_album_match(
             &entry.title,
@@ -1025,9 +1036,9 @@ async fn fetch_album_enrichment_sources<M: TextFetcher>(
             if entry.identifier("apple_music").is_none() {
                 discovered_am_id = Some(am_id.clone());
             }
-            let already_tried = tried_am_id.as_deref() == Some(am_id.as_str());
+            let already_tried = tried_am_ids.contains(&am_id);
             if !already_tried
-                && ((need_tracks && tracks.is_empty()) || (need_thumb && thumb.is_none()))
+                && still_needs_data(&tracks, thumb.as_deref())
                 && let Ok(url) =
                     Url::parse(&format!("https://itunes.apple.com/lookup?id={am_id}&entity=song"))
                 && let Some(json_str) =
@@ -1059,10 +1070,13 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         return;
     }
 
+    let is_manually_edited =
+        roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+            .is_some();
     let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
-    let missing_tracks = itunes::extract_album_tracks(detail).is_empty();
-    let need_thumb = missing_thumb || force_refresh;
-    let need_tracks = missing_tracks;
+    let missing_tracks = itunes::extract_metadata_album_tracks(&detail.entry).is_empty();
+    let need_thumb = missing_thumb || (force_refresh && !is_manually_edited);
+    let need_tracks = missing_tracks || force_refresh;
 
     if !need_thumb && !need_tracks {
         return;
@@ -1072,8 +1086,11 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         fetch_album_enrichment_sources(&detail.entry, fetcher, need_tracks, need_thumb).await;
 
     let persist_tracks = need_tracks && !outcome.tracks.is_empty();
-    let persist_thumb =
-        outcome.thumb.filter(|u| detail.entry.thumbnail_url.as_deref() != Some(u.as_str()));
+    let persist_thumb = if need_thumb {
+        outcome.thumb.filter(|u| detail.entry.thumbnail_url.as_deref() != Some(u.as_str()))
+    } else {
+        None
+    };
     let new_identifiers: Vec<EntryIdentifier> = outcome
         .discovered_am_id
         .into_iter()
@@ -1081,36 +1098,37 @@ pub async fn enrich_album_detail_with_fetcher<M>(
         .collect();
 
     if !persist_tracks && persist_thumb.is_none() && new_identifiers.is_empty() {
+        tracing::debug!(
+            entry_id = %detail.entry.id,
+            title = %detail.entry.title,
+            need_tracks,
+            need_thumb,
+            "album enrichment found no new tracks or artwork"
+        );
         return;
     }
 
-    let new_metadata = persist_tracks.then(|| {
-        let mut merged_meta = match &detail.entry.metadata {
-            Value::Object(map) => map.clone(),
-            _ => serde_json::Map::new(),
-        };
-        merged_meta
-            .insert("tracks".to_owned(), Value::Array(serialize_album_tracks(&outcome.tracks)));
-        Value::Object(merged_meta)
-    });
-
     let entry_id = detail.entry.id.clone();
     let mut updated_any = false;
-    if let Some(metadata) = new_metadata {
-        let input = UpsertEntryInput {
-            id: Some(entry_id.clone()),
-            kind: Some(EntryKind::Album),
-            title: detail.entry.title.clone(),
-            metadata: Some(metadata),
-            ..UpsertEntryInput::default()
-        };
-        if service.db().catalog().upsert_entry(&input).await.is_ok() {
-            updated_any = true;
+    if persist_tracks {
+        let mut meta_patch = serde_json::Map::new();
+        meta_patch
+            .insert("tracks".to_owned(), Value::Array(serialize_album_tracks(&outcome.tracks)));
+        match service.db().catalog().replace_entry_metadata_keys(&entry_id, &meta_patch).await {
+            Ok(true) => updated_any = true,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    entry_id = %entry_id,
+                    error = %err,
+                    "failed to persist enriched album tracks"
+                );
+            }
         }
     }
 
-    if (persist_thumb.is_some() || !new_identifiers.is_empty())
-        && service
+    if persist_thumb.is_some() || !new_identifiers.is_empty() {
+        match service
             .db()
             .catalog()
             .apply_artwork_enrichment(
@@ -1120,9 +1138,17 @@ pub async fn enrich_album_detail_with_fetcher<M>(
                 force_refresh,
             )
             .await
-            .unwrap_or(false)
-    {
-        updated_any = true;
+        {
+            Ok(true) => updated_any = true,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    entry_id = %entry_id,
+                    error = %err,
+                    "failed to persist enriched album artwork or identifiers"
+                );
+            }
+        }
     }
 
     if updated_any
@@ -1225,8 +1251,8 @@ fn serialize_album_tracks(tracks: &[AlbumTrack]) -> Vec<Value> {
 
 fn album_entry_has_enrichment_source(entry: &CatalogEntry) -> bool {
     entry.kind == EntryKind::Album
-        && (spotify::extract_spotify_album_id(entry).is_some()
-            || itunes::extract_apple_music_album_id(entry).is_some()
+        && (!spotify::extract_spotify_album_ids(entry).is_empty()
+            || !itunes::extract_apple_music_album_ids(entry).is_empty()
             || itunes::has_searchable_album_identity(entry))
 }
 
@@ -1284,7 +1310,7 @@ fn should_attempt_album_enrichment(detail: &EntryDetailView) -> bool {
         return false;
     }
     let missing_thumb = !has_usable_artwork_url(detail.entry.thumbnail_url.as_deref());
-    let missing_tracks = itunes::extract_album_tracks(detail).is_empty();
+    let missing_tracks = itunes::extract_metadata_album_tracks(&detail.entry).is_empty();
     missing_thumb || missing_tracks
 }
 
@@ -1342,7 +1368,7 @@ mod tests {
     use super::*;
     use crate::{
         config::Config,
-        db::{Db, UpdateEntryInput},
+        db::{Db, UpdateEntryInput, UpsertEntryInput},
     };
 
     struct NoopFetcher;
@@ -3303,5 +3329,559 @@ mod tests {
             ..bare_article
         };
         assert!(!online.enrich().needs_ranking_enrichment(&summarized_article));
+    }
+
+    async fn seed_brothers_album_fixture(
+        service: &RocheService,
+    ) -> (CatalogEntry, CatalogEntry, CatalogEntry, CatalogEntry) {
+        let album = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Brothers".to_owned(),
+                creators: vec!["The Black Keys".to_owned()],
+                release_year: Some(2010),
+                thumbnail_url: Some(
+                    "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b2738f5567f5c20e8d5882c37afa"
+                        .to_owned(),
+                ),
+                metadata: Some(serde_json::json!({ "genres": ["rock", "blues"] })),
+                identifiers: vec![
+                    EntryIdentifier {
+                        scheme: "spotify".to_owned(),
+                        value: "spotify:album:0gVxPZ2tcMgyzLxyw8k1z7".to_owned(),
+                    },
+                    EntryIdentifier {
+                        scheme: "spotify".to_owned(),
+                        value: "spotify:album:7qE6RXYyz5kj5Tll7mJU0v".to_owned(),
+                    },
+                ],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let child_black_mud = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Black Mud".to_owned(),
+                creators: vec!["The Black Keys".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({
+                    "duration_ms": 129_440,
+                    "preferred_spotify_uri": "spotify:track:2y42MmBCfEhqIkFAJs0V8Z"
+                })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let child_everlasting = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Everlasting Light - Remaster".to_owned(),
+                creators: vec!["The Black Keys".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({})),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let child_next_girl = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "next girl".to_owned(),
+                creators: vec!["The Black Keys".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({
+                    "duration_ms": 198_213,
+                    "preferred_spotify_uri": "spotify:track:2UE4m8egf0aREmOi47sDOk"
+                })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        (album, child_black_mud, child_everlasting, child_next_girl)
+    }
+
+    #[tokio::test]
+    async fn test_enrich_album_with_child_songs_populates_ordered_tracks_and_links_song_ids() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+        let (album, child_black_mud, child_everlasting, child_next_girl) =
+            seed_brothers_album_fixture(&service).await;
+
+        let mut detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 0);
+        assert!(
+            should_attempt_album_enrichment(&detail),
+            "album with child Song rows but no metadata.tracks must still qualify for enrichment"
+        );
+        // Before enrichment, extract_album_tracks falls back to child Song entries and reads preferred_spotify_uri.
+        let fallback_tracks = extract_album_tracks(&detail);
+        assert_eq!(fallback_tracks.len(), 3);
+        assert_eq!(
+            fallback_tracks[0].spotify_uri.as_deref(),
+            Some("spotify:track:2y42MmBCfEhqIkFAJs0V8Z")
+        );
+
+        // First Spotify album ID returns 404 (not in map); second succeeds with true album order.
+        let second_embed_html = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "trackList":[
+                    {"title":"Everlasting Light","subtitle":"The Black Keys","duration":203773,"uri":"spotify:track:6dU5RxthbuaN31bRbEDlNw"},
+                    {"title":"Next Girl","subtitle":"The Black Keys","duration":198213},
+                    {"title":"Tighten Up","subtitle":"The Black Keys","duration":211080,"uri":"spotify:track:2MVwrvjmcdt4MsYYLCYMt8"},
+                    {"title":"Black Mud","subtitle":"The Black Keys","uri":"spotify:track:2y42MmBCfEhqIkFAJs0V8Z"}
+                ]
+            }}}}}
+        }</script>"#;
+        let fetcher = MapTextFetcher::new([(
+            "https://open.spotify.com/embed/album/7qE6RXYyz5kj5Tll7mJU0v",
+            second_embed_html,
+        )]);
+
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+
+        assert_eq!(detail.entry.metadata["genres"], serde_json::json!(["rock", "blues"]));
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 4);
+        assert!(!should_attempt_album_enrichment(&detail));
+
+        let tracks = extract_album_tracks(&detail);
+        assert_eq!(
+            tracks.iter().map(|t| (t.number, t.title.as_str())).collect::<Vec<_>>(),
+            vec![(1, "Everlasting Light"), (2, "Next Girl"), (3, "Tighten Up"), (4, "Black Mud")]
+        );
+        // Matched child songs preserve clickable entry_id and backfill missing duration/URI.
+        assert_eq!(tracks[0].entry_id.as_deref(), Some(child_everlasting.id.as_str()));
+        assert_eq!(tracks[1].entry_id.as_deref(), Some(child_next_girl.id.as_str()));
+        assert_eq!(tracks[1].spotify_uri.as_deref(), Some("spotify:track:2UE4m8egf0aREmOi47sDOk"));
+        assert_eq!(tracks[2].entry_id, None);
+        assert_eq!(tracks[3].entry_id.as_deref(), Some(child_black_mud.id.as_str()));
+        assert_eq!(tracks[3].duration_ms, Some(129_440));
+    }
+
+    #[tokio::test]
+    async fn test_force_refresh_album_replaces_empty_or_stale_tracks_and_preserves_on_failure() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let album = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "In Rainbows".to_owned(),
+                creators: vec!["Radiohead".to_owned()],
+                thumbnail_url: Some(
+                    "https://is1-ssl.mzstatic.com/inrainbows/600x600bb.jpg".to_owned(),
+                ),
+                metadata: Some(serde_json::json!({ "tracks": [], "genres": ["Alternative"] })),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:album:5vkqYmiPBYLaalcmjujWxK".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        assert!(should_attempt_album_enrichment(&detail));
+
+        let embed_v1 = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "trackList":[{"title":"15 Step","subtitle":"Radiohead","duration":237000}]
+            }}}}}
+        }</script>"#;
+        let fetcher_v1 = MapTextFetcher::new([(
+            "https://open.spotify.com/embed/album/5vkqYmiPBYLaalcmjujWxK",
+            embed_v1,
+        )]);
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher_v1, false).await;
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 1);
+        assert_eq!(detail.entry.metadata["genres"], serde_json::json!(["Alternative"]));
+
+        // Non-forced enrichment does not overwrite existing non-empty tracks.
+        let embed_v2 = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "trackList":[
+                    {"name":"15 Step","artists":[{"name":"Radiohead"}],"duration_ms":237000},
+                    {"name":"Bodysnatchers","artists":["Radiohead"],"duration_ms":242000}
+                ]
+            }}}}}
+        }</script>"#;
+        let fetcher_v2 = MapTextFetcher::new([(
+            "https://open.spotify.com/embed/album/5vkqYmiPBYLaalcmjujWxK",
+            embed_v2,
+        )]);
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher_v2, false).await;
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 1);
+
+        // Forced manual refresh replaces stale tracks with the updated list.
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher_v2, true).await;
+        let refreshed = extract_metadata_album_tracks(&detail.entry);
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(refreshed[1].title, "Bodysnatchers");
+        assert_eq!(refreshed[1].artists, vec!["Radiohead".to_owned()]);
+
+        // Forced refresh when upstream fails must preserve existing tracks.
+        let empty_fetcher = MapTextFetcher::new([]);
+        enrich_album_detail_with_fetcher(&service, &mut detail, &empty_fetcher, true).await;
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_apple_music_geo_and_id_prefix_identifiers_and_child_song_numbering_order() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let album = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Kind of Blue".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                url: Some(
+                    "https://geo.music.apple.com/us/album/_/268443092?mt=1&app=music".to_owned(),
+                ),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "apple_music".to_owned(),
+                    value: "https://music.apple.com/us/album/kind-of-blue/id999999".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        // Both the `/id...` identifier and the `geo.music.apple.com` URL ID must be extracted.
+        assert_eq!(
+            itunes::extract_apple_music_album_ids(&album),
+            vec!["999999".to_owned(), "268443092".to_owned()]
+        );
+
+        let _song_b = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Freddie Freeloader".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({ "disc_number": 1, "track_number": 2 })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let _song_a = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "So What".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({ "disc_number": 1, "track_number": 1 })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let mut detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let child_ordered = extract_album_tracks(&detail);
+        assert_eq!(
+            child_ordered.iter().map(|t| (t.number, t.title.as_str())).collect::<Vec<_>>(),
+            vec![(1, "So What"), (2, "Freddie Freeloader")]
+        );
+
+        // First Apple Music ID (999999) misses; second (268443092 from geo.music.apple.com URL) hits.
+        let lookup_json = r#"{"resultCount":2,"results":[
+            {"wrapperType":"collection","collectionId":268443092,"collectionName":"Kind of Blue","artworkUrl100":"https://is1-ssl.mzstatic.com/kob/100x100bb.jpg"},
+            {"wrapperType":"track","kind":"song","trackNumber":1,"discNumber":1,"trackName":"So What","trackTimeMillis":562000,"artistName":"Miles Davis"}
+        ]}"#;
+        let fetcher = MapTextFetcher::new([(
+            "https://itunes.apple.com/lookup?id=268443092&entity=song",
+            lookup_json,
+        )]);
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, false).await;
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 1);
+        assert_eq!(extract_metadata_album_tracks(&detail.entry)[0].title, "So What");
+    }
+
+    #[tokio::test]
+    async fn test_album_track_matching_prevents_uri_remaster_and_multidisc_stealing() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let album = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Double Album".to_owned(),
+                creators: vec!["Test Band".to_owned()],
+                metadata: Some(serde_json::json!({
+                    "tracks": [
+                        {"disc": 1, "number": 1, "title": "Intro"},
+                        {"disc": 1, "number": 2, "title": "Dreams - 2019 Remaster"},
+                        {"disc": 1, "number": 3, "title": "Dreams"},
+                        {"disc": 2, "number": 1, "title": "Intro", "spotify_uri": "spotify:track:2222222222222222222222"}
+                    ]
+                })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let child_disc2_intro = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Intro".to_owned(),
+                creators: vec!["Test Band".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:track:2222222222222222222222".to_owned(),
+                }],
+                metadata: Some(serde_json::json!({
+                    "disc_number": 2,
+                    "track_number": 1,
+                    "duration_ms": 95_000
+                })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let child_dreams_exact = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Song),
+                title: "Dreams".to_owned(),
+                creators: vec!["Test Band".to_owned()],
+                parent_collection_id: Some(album.id.clone()),
+                metadata: Some(serde_json::json!({ "duration_ms": 257_000 })),
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+
+        let detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let tracks = extract_album_tracks(&detail);
+        assert_eq!(tracks.len(), 4);
+        // Track 1 (Disc 1 Intro, no URI) must NOT steal Disc 2 Intro whose URI matches Track 4.
+        assert_eq!(tracks[0].entry_id, None);
+        assert_eq!(tracks[3].entry_id.as_deref(), Some(child_disc2_intro.id.as_str()));
+        assert_eq!(tracks[3].duration_ms, Some(95_000));
+        // Track 2 ("Dreams - 2019 Remaster") must NOT steal exact title child "Dreams" from Track 3.
+        assert_eq!(tracks[1].entry_id, None);
+        assert_eq!(tracks[2].entry_id.as_deref(), Some(child_dreams_exact.id.as_str()));
+        assert_eq!(tracks[2].duration_ms, Some(257_000));
+    }
+
+    #[tokio::test]
+    async fn test_child_song_fallback_numbering_stale_uri_and_parser_edge_cases() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db, NoopFetcher, Config::default());
+
+        let album = service
+            .db()
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Edge Cases".to_owned(),
+                creators: vec!["Test Band".to_owned()],
+                identifiers: vec![
+                    EntryIdentifier {
+                        scheme: "apple_music".to_owned(),
+                        value: "日本語".to_owned(),
+                    },
+                    EntryIdentifier {
+                        scheme: "apple_music".to_owned(),
+                        value: "a日本語".to_owned(),
+                    },
+                    EntryIdentifier {
+                        scheme: "apple_music".to_owned(),
+                        value: "https://music.apple.com/us/artist/test-band/44984".to_owned(),
+                    },
+                    EntryIdentifier {
+                        scheme: "apple_music".to_owned(),
+                        value: "https://music.apple.com/us/album/edge-cases/Id268443092".to_owned(),
+                    },
+                ],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        // Non-album Apple Music artist URL must be rejected; mixed-case `/Id...` album URL accepted.
+        assert_eq!(itunes::extract_apple_music_album_ids(&album), vec!["268443092".to_owned()]);
+
+        // Partially numbered disc 1 ([3, null, null]) + unnumbered disc 2 ([null, null]).
+        for (title, meta, idents) in [
+            (
+                "Track Three",
+                serde_json::json!({
+                    "disc_number": 1,
+                    "track_number": 3,
+                    "preferred_spotify_uri": "spotify:track:9999999999999999999999"
+                }),
+                vec![EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:track:1111111111111111111111".to_owned(),
+                }],
+            ),
+            ("Alpha Unnumbered", serde_json::json!({ "disc_number": 1 }), vec![]),
+            ("Beta Unnumbered", serde_json::json!({ "disc_number": 1 }), vec![]),
+            ("Disc Two First", serde_json::json!({ "disc_number": 2 }), vec![]),
+            ("Disc Two Second", serde_json::json!({ "disc_number": 2 }), vec![]),
+        ] {
+            service
+                .db()
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    kind: Some(EntryKind::Song),
+                    title: title.to_owned(),
+                    creators: vec!["Test Band".to_owned()],
+                    parent_collection_id: Some(album.id.clone()),
+                    metadata: Some(meta),
+                    identifiers: idents,
+                    ..UpsertEntryInput::default()
+                })
+                .await
+                .unwrap();
+        }
+
+        let detail = service.db().catalog().get_entry_detail(&album.id).await.unwrap().unwrap();
+        let tracks = extract_album_tracks(&detail);
+        assert_eq!(
+            tracks.iter().map(|t| (t.disc, t.number, t.title.as_str())).collect::<Vec<_>>(),
+            vec![
+                (1, 3, "Track Three"),
+                (1, 4, "Alpha Unnumbered"),
+                (1, 5, "Beta Unnumbered"),
+                (2, 1, "Disc Two First"),
+                (2, 2, "Disc Two Second"),
+            ]
+        );
+        // Attached spotify identifier must win over stale unattached preferred_spotify_uri.
+        assert_eq!(tracks[0].spotify_uri.as_deref(), Some("spotify:track:1111111111111111111111"));
+
+        // Spotify track parser: empty title falls back to name, duration 0 falls back to
+        // duration_ms, skipped blank item leaves no number gap, malformed URI rejected.
+        let embed = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "trackList":[
+                    {"title":"   ","name":""},
+                    {"title":"","name":"Fallback Name","duration":0,"duration_ms":180000,"uri":"spotify:track:bad/uri"},
+                    {"title":"Second Valid","duration":200000,"uri":"spotify:track:4vLYewWIvqHfKtJDk8c8tq"}
+                ]
+            }}}}}
+        }</script>"#;
+        let parsed = spotify::parse_spotify_embed_tracks(embed);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!((parsed[0].number, parsed[0].title.as_str()), (1, "Fallback Name"));
+        assert_eq!(parsed[0].duration_ms, Some(180_000));
+        assert_eq!(parsed[0].spotify_uri, None);
+        assert_eq!((parsed[1].number, parsed[1].title.as_str()), (2, "Second Valid"));
+        assert_eq!(parsed[1].spotify_uri.as_deref(), Some("spotify:track:4vLYewWIvqHfKtJDk8c8tq"));
+    }
+
+    #[tokio::test]
+    async fn test_force_refresh_user_edited_album_updates_tracks_without_chasing_artwork() {
+        struct RecordingFetcher {
+            responses: HashMap<String, String>,
+            requested: std::sync::Mutex<Vec<String>>,
+        }
+        impl TextFetcher for RecordingFetcher {
+            fn fetch_text_classified<'a>(
+                &'a self,
+                url: &'a Url,
+                _max_bytes: usize,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a,
+                >,
+            > {
+                self.requested.lock().unwrap().push(url.as_str().to_owned());
+                let res = self
+                    .responses
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or(crate::content::TextFetchError::NotFound);
+                Box::pin(async move { res })
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let service = RocheService::new(db.clone(), NoopFetcher, Config::default());
+        let album = db
+            .catalog()
+            .upsert_entry(&UpsertEntryInput {
+                kind: Some(EntryKind::Album),
+                title: "Kind of Blue".to_owned(),
+                creators: vec!["Miles Davis".to_owned()],
+                thumbnail_url: Some("https://cdn.example.com/custom-cover.jpg".to_owned()),
+                identifiers: vec![EntryIdentifier {
+                    scheme: "spotify".to_owned(),
+                    value: "spotify:album:1weenld61qoidwYuZ1GESA".to_owned(),
+                }],
+                ..UpsertEntryInput::default()
+            })
+            .await
+            .unwrap();
+        let mut detail = db
+            .catalog()
+            .update_entry(
+                &album.id,
+                &UpdateEntryInput {
+                    release_year: crate::util::Patch::Set(1959),
+                    ..UpdateEntryInput::default()
+                },
+            )
+            .await
+            .unwrap();
+        let orig_edited_hlc =
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+                .unwrap()
+                .to_owned();
+
+        // Spotify embed returns tracks WITHOUT artwork; iTunes fallback should NOT be called
+        // because user-edited album already has a usable cover (`need_thumb == false`).
+        let embed_no_art = r#"<script id="__NEXT_DATA__">{
+            "props":{"pageProps":{"state":{"data":{"entity":{
+                "trackList":[{"title":"So What","subtitle":"Miles Davis","duration":562000}]
+            }}}}}
+        }</script>"#;
+        let fetcher = RecordingFetcher {
+            responses: HashMap::from([(
+                "https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA".to_owned(),
+                embed_no_art.to_owned(),
+            )]),
+            requested: std::sync::Mutex::new(Vec::new()),
+        };
+
+        enrich_album_detail_with_fetcher(&service, &mut detail, &fetcher, true).await;
+        assert_eq!(extract_metadata_album_tracks(&detail.entry).len(), 1);
+        assert_eq!(
+            detail.entry.thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/custom-cover.jpg")
+        );
+        assert_eq!(
+            roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata)),
+            Some(orig_edited_hlc.as_str())
+        );
+        assert_eq!(
+            *fetcher.requested.lock().unwrap(),
+            vec!["https://open.spotify.com/embed/album/1weenld61qoidwYuZ1GESA".to_owned()],
+            "must not issue fallback iTunes requests chasing a thumbnail on a user-edited album"
+        );
     }
 }

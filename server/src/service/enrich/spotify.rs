@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(super) const MAX_SPOTIFY_HTML_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SPOTIFY_ALBUM_LOOKUP_IDS: usize = 4;
 
 pub(super) async fn resolve_spotify_artist_from_children<M: TextFetcher>(
     artist_name: &str,
@@ -60,13 +61,36 @@ pub struct SpotifyAlbumEmbed {
     pub thumbnail_url: Option<String>,
 }
 
-pub(super) fn extract_spotify_album_id(entry: &CatalogEntry) -> Option<String> {
+pub(super) fn extract_spotify_album_ids(entry: &CatalogEntry) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut push_unique = |id: String| {
+        if ids.len() < MAX_SPOTIFY_ALBUM_LOOKUP_IDS && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
     if let Some(raw) = entry.identifier("spotify")
         && let Some(id) = crate::util::extract_spotify_entity_id(raw, "album", true)
     {
-        return Some(id);
+        push_unique(id);
     }
-    entry.url.as_deref().and_then(|raw| crate::util::extract_spotify_web_entity_id(raw, "album"))
+    for ident in &entry.identifiers {
+        if ident.scheme.eq_ignore_ascii_case("spotify")
+            && let Some(id) = crate::util::extract_spotify_entity_id(&ident.value, "album", true)
+        {
+            push_unique(id);
+        }
+    }
+    if let Some(raw) = entry.url.as_deref()
+        && let Some(id) = crate::util::extract_spotify_web_entity_id(raw, "album")
+    {
+        push_unique(id);
+    }
+    ids
+}
+
+#[cfg(test)]
+pub(super) fn extract_spotify_album_id(entry: &CatalogEntry) -> Option<String> {
+    extract_spotify_album_ids(entry).into_iter().next()
 }
 
 #[must_use]
@@ -190,29 +214,44 @@ fn extract_spotify_embed_artwork(entity: &Value) -> Option<String> {
 
 fn parse_spotify_track_list(list: &[Value]) -> Vec<AlbumTrack> {
     let mut out = Vec::with_capacity(list.len().min(MAX_ALBUM_TRACKS));
-    for (idx, item) in list.iter().take(MAX_ALBUM_TRACKS).enumerate() {
-        let Some(title) = item.get("title").and_then(Value::as_str).map(str::trim) else {
+    for item in list.iter().take(MAX_ALBUM_TRACKS) {
+        let non_empty_str = |key: &str| {
+            item.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        };
+        let Some(title) = non_empty_str("title").or_else(|| non_empty_str("name")) else {
             continue;
         };
-        if title.is_empty() {
-            continue;
-        }
-        let duration_ms = item.get("duration").and_then(Value::as_u64).filter(|&ms| ms > 0);
+        let positive_u64 = |key: &str| item.get(key).and_then(Value::as_u64).filter(|&ms| ms > 0);
+        let duration_ms = positive_u64("duration").or_else(|| positive_u64("duration_ms"));
         let subtitle = item.get("subtitle").and_then(Value::as_str).unwrap_or("");
-        let artists: Vec<String> = subtitle
+        let mut artists: Vec<String> = subtitle
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .collect();
+        if artists.is_empty()
+            && let Some(arr) = item.get("artists").and_then(Value::as_array)
+        {
+            artists = arr
+                .iter()
+                .filter_map(|artist| {
+                    artist
+                        .as_str()
+                        .or_else(|| artist.get("name").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+        }
         let spotify_uri = item
             .get("uri")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| s.starts_with("spotify:track:"))
-            .map(ToOwned::to_owned);
+            .and_then(|s| crate::util::extract_spotify_entity_id(s, "track", false))
+            .map(|id| format!("spotify:track:{id}"));
         out.push(AlbumTrack {
-            number: u32::try_from(idx + 1).unwrap_or(1),
+            number: u32::try_from(out.len() + 1).unwrap_or(1),
             disc: 1,
             title: title.to_owned(),
             duration_ms,

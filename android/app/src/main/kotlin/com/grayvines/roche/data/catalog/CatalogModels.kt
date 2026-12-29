@@ -195,6 +195,7 @@ data class CatalogEntryDetailResult(
     val appearances: List<CatalogListAppearance> = emptyList(),
     val matchingArtistId: String? = null,
     val artistLibraryAlbums: List<ArtistLibraryAlbum> = emptyList(),
+    val albumChildSongs: List<CatalogEntryItem> = emptyList(),
     val isStarred: Boolean = false,
     val isInWantQueue: Boolean = false,
     val previousEntryTitle: String? = null,

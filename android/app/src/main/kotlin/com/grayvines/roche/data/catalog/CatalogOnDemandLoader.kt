@@ -1102,24 +1102,44 @@ internal suspend fun loadEntryDetailFromDao(
         } else {
             emptyList()
         }
-    val previousEntryTitle =
-        previousEntryId
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { prevId ->
-                val resolvedPrev = followMergedIdInDao(dao, prevId) ?: prevId
-                dao.getEntryById(resolvedPrev)?.title
-            }
+    val albumChildSongs = loadAlbumChildSongsFromDao(dao, entry)
+    val previousEntryTitle = loadPreviousEntryTitleFromDao(dao, previousEntryId)
     return CatalogEntryDetailResult(
         entry = entry,
         appearances = appearances,
         matchingArtistId = matchingArtistId,
         artistLibraryAlbums = artistLibraryAlbums,
+        albumChildSongs = albumChildSongs,
         isStarred = isStarred,
         isInWantQueue = isInWantQueue,
         previousEntryTitle = previousEntryTitle,
     )
 }
+
+private suspend fun loadAlbumChildSongsFromDao(
+    dao: RocheDao,
+    entry: CatalogEntryItem,
+): List<CatalogEntryItem> =
+    if (entry.kind == EntryKind.ALBUM) {
+        hydrateDomainEntriesFromDao(
+            dao,
+            dao.getAlbumChildSongs(entry.id, MAX_ALBUM_CHILD_SONGS),
+        )
+    } else {
+        emptyList()
+    }
+
+private suspend fun loadPreviousEntryTitleFromDao(
+    dao: RocheDao,
+    previousEntryId: String?,
+): String? =
+    previousEntryId
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { prevId ->
+            val resolvedPrev = followMergedIdInDao(dao, prevId) ?: prevId
+            dao.getEntryById(resolvedPrev)?.title
+        }
 
 private suspend fun loadAppearancesForEntry(
     dao: RocheDao,

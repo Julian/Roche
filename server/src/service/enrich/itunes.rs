@@ -18,6 +18,7 @@ use crate::{
 
 pub(super) const MAX_ITUNES_JSON_BYTES: usize = 512 * 1024;
 pub(super) const MAX_ALBUM_TRACKS: usize = 120;
+const MAX_APPLE_MUSIC_LOOKUP_IDS: usize = 4;
 const MAX_DISCOGRAPHY_ALBUMS: usize = 60;
 pub(super) const CURRENT_DISCOGRAPHY_VERSION: u64 = 2;
 
@@ -33,57 +34,16 @@ pub struct AlbumTrack {
     pub entry_id: Option<String>,
 }
 
-/// Returns the album's tracks from either explicit child `Song` entries or cached `metadata.tracks`.
+/// Parses cached enriched tracks from `entry.metadata["tracks"]` for an `Album` entry.
 ///
-/// Always returns an empty list for non-`Album` entries (such as `Artist`, which loads a bounded
-/// sample of library songs for internal Spotify artist-URI discovery).
+/// Always returns an empty list for non-`Album` entries or albums whose tracklist has not yet
+/// been enriched into `metadata.tracks`.
 #[must_use]
-pub fn extract_album_tracks(detail: &EntryDetailView) -> Vec<AlbumTrack> {
-    if detail.entry.kind != EntryKind::Album {
+pub fn extract_metadata_album_tracks(entry: &CatalogEntry) -> Vec<AlbumTrack> {
+    if entry.kind != EntryKind::Album {
         return Vec::new();
     }
-    let song_children: Vec<&CatalogEntry> =
-        detail.children.iter().filter(|c| c.kind == EntryKind::Song).collect();
-    if !song_children.is_empty() {
-        return song_children
-            .into_iter()
-            .enumerate()
-            .map(|(idx, child)| {
-                let disc = child
-                    .metadata
-                    .get("disc_number")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|&d| d > 0)
-                    .unwrap_or(1);
-                let number = child
-                    .metadata
-                    .get("track_number")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|&n| n > 0)
-                    .unwrap_or_else(|| u32::try_from(idx + 1).unwrap_or(1));
-                let duration_ms =
-                    child.metadata.get("duration_ms").and_then(Value::as_u64).filter(|&ms| ms > 0);
-                let spotify_uri = child
-                    .identifier("spotify")
-                    .map(str::trim)
-                    .filter(|s| s.starts_with("spotify:track:"))
-                    .map(ToOwned::to_owned);
-                AlbumTrack {
-                    number,
-                    disc,
-                    title: child.title.clone(),
-                    duration_ms,
-                    artists: child.creators.clone(),
-                    spotify_uri,
-                    entry_id: Some(child.id.clone()),
-                }
-            })
-            .collect();
-    }
-
-    let Some(arr) = detail.entry.metadata.get("tracks").and_then(Value::as_array) else {
+    let Some(arr) = entry.metadata.get("tracks").and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut tracks = Vec::with_capacity(arr.len().min(MAX_ALBUM_TRACKS));
@@ -118,9 +78,8 @@ pub fn extract_album_tracks(detail: &EntryDetailView) -> Vec<AlbumTrack> {
         let spotify_uri = item
             .get("spotify_uri")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| s.starts_with("spotify:track:"))
-            .map(ToOwned::to_owned);
+            .and_then(|s| crate::util::extract_spotify_entity_id(s, "track", false))
+            .map(|id| format!("spotify:track:{id}"));
         tracks.push(AlbumTrack {
             number,
             disc,
@@ -134,40 +93,316 @@ pub fn extract_album_tracks(detail: &EntryDetailView) -> Vec<AlbumTrack> {
     tracks
 }
 
+fn canonical_spotify_track_uri(raw: &str) -> Option<String> {
+    crate::util::extract_spotify_entity_id(raw, "track", false)
+        .map(|id| format!("spotify:track:{id}"))
+}
+
+fn child_song_spotify_uris(child: &CatalogEntry) -> Vec<String> {
+    let mut uris = Vec::new();
+    let mut push_unique = |raw: &str| {
+        if let Some(uri) = canonical_spotify_track_uri(raw)
+            && !uris.iter().any(|u| u == &uri)
+        {
+            uris.push(uri);
+        }
+    };
+    // Prioritize attached Spotify identifiers (with preferred_spotify_uri promoted only if still
+    // attached via `child.identifier("spotify")`), falling back to an unattached
+    // `preferred_spotify_uri` only after all attached identifiers.
+    if let Some(pref) = child.identifier("spotify") {
+        push_unique(pref);
+    }
+    for ident in &child.identifiers {
+        if ident.scheme.eq_ignore_ascii_case("spotify") {
+            push_unique(&ident.value);
+        }
+    }
+    if let Some(pref) = child.metadata.get("preferred_spotify_uri").and_then(Value::as_str) {
+        push_unique(pref);
+    }
+    uris
+}
+
+fn child_song_duration_ms(child: &CatalogEntry) -> Option<u64> {
+    child.metadata.get("duration_ms").and_then(Value::as_u64).filter(|&ms| ms > 0)
+}
+
+fn child_song_explicit_disc(child: &CatalogEntry) -> Option<u32> {
+    child
+        .metadata
+        .get("disc_number")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&d| d > 0)
+}
+
+fn child_song_explicit_track_number(child: &CatalogEntry) -> Option<u32> {
+    child
+        .metadata
+        .get("track_number")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&n| n > 0)
+}
+
+struct IndexedChildSong<'a> {
+    entry: &'a CatalogEntry,
+    spotify_uris: Vec<String>,
+    norm_title_key: String,
+    explicit_disc: Option<u32>,
+    explicit_number: Option<u32>,
+}
+
+fn assign_child_song_tier<F>(
+    meta_tracks: &[AlbumTrack],
+    indexed: &[IndexedChildSong<'_>],
+    assigned: &mut [Option<usize>],
+    used: &mut [bool],
+    matches: F,
+) where
+    F: Fn(&AlbumTrack, &IndexedChildSong<'_>) -> bool,
+{
+    for (track_idx, track) in meta_tracks.iter().enumerate() {
+        if assigned[track_idx].is_some() {
+            continue;
+        }
+        if let Some(child_idx) = indexed
+            .iter()
+            .enumerate()
+            .find_map(|(i, c)| (!used[i] && matches(track, c)).then_some(i))
+        {
+            assigned[track_idx] = Some(child_idx);
+            used[child_idx] = true;
+        }
+    }
+}
+
+fn link_meta_tracks_with_child_songs(
+    meta_tracks: &mut [AlbumTrack],
+    song_children: &[&CatalogEntry],
+) {
+    if song_children.is_empty() {
+        return;
+    }
+    let indexed: Vec<IndexedChildSong<'_>> = song_children
+        .iter()
+        .map(|&entry| IndexedChildSong {
+            entry,
+            spotify_uris: child_song_spotify_uris(entry),
+            norm_title_key: normalize_album_match_key(&entry.title),
+            explicit_disc: child_song_explicit_disc(entry),
+            explicit_number: child_song_explicit_track_number(entry),
+        })
+        .collect();
+    let track_norm_keys: Vec<String> =
+        meta_tracks.iter().map(|t| normalize_album_match_key(&t.title)).collect();
+    let mut assigned: Vec<Option<usize>> = vec![None; meta_tracks.len()];
+    let mut used = vec![false; indexed.len()];
+
+    // Pass 1: exact Spotify track URI match across all tracks.
+    assign_child_song_tier(meta_tracks, &indexed, &mut assigned, &mut used, |track, child| {
+        track.spotify_uri.as_deref().is_some_and(|uri| child.spotify_uris.iter().any(|u| u == uri))
+    });
+
+    // Pass 2: exact case-insensitive title match (preferring explicit disc+track, then disc, then any).
+    let exact_title = |track: &AlbumTrack, child: &IndexedChildSong<'_>| {
+        child.entry.title.trim().eq_ignore_ascii_case(track.title.trim())
+    };
+    assign_child_song_tier(meta_tracks, &indexed, &mut assigned, &mut used, |track, child| {
+        exact_title(track, child)
+            && child.explicit_disc == Some(track.disc)
+            && child.explicit_number == Some(track.number)
+    });
+    assign_child_song_tier(meta_tracks, &indexed, &mut assigned, &mut used, |track, child| {
+        exact_title(track, child) && child.explicit_disc == Some(track.disc)
+    });
+    assign_child_song_tier(meta_tracks, &indexed, &mut assigned, &mut used, exact_title);
+
+    // Pass 3: normalized title match (preferring explicit disc+track, then disc, then any).
+    let assign_norm_tier =
+        |assigned: &mut [Option<usize>],
+         used: &mut [bool],
+         extra: &dyn Fn(&AlbumTrack, &IndexedChildSong<'_>) -> bool| {
+            for (track_idx, track) in meta_tracks.iter().enumerate() {
+                if assigned[track_idx].is_some() {
+                    continue;
+                }
+                let norm_key = &track_norm_keys[track_idx];
+                if norm_key.is_empty() {
+                    continue;
+                }
+                if let Some(child_idx) = indexed.iter().enumerate().find_map(|(i, c)| {
+                    (!used[i] && c.norm_title_key == *norm_key && extra(track, c)).then_some(i)
+                }) {
+                    assigned[track_idx] = Some(child_idx);
+                    used[child_idx] = true;
+                }
+            }
+        };
+    assign_norm_tier(&mut assigned, &mut used, &|track, child| {
+        child.explicit_disc == Some(track.disc) && child.explicit_number == Some(track.number)
+    });
+    assign_norm_tier(&mut assigned, &mut used, &|track, child| {
+        child.explicit_disc == Some(track.disc)
+    });
+    assign_norm_tier(&mut assigned, &mut used, &|_, _| true);
+
+    for (track_idx, maybe_child_idx) in assigned.into_iter().enumerate() {
+        if let Some(child_idx) = maybe_child_idx {
+            let child = &indexed[child_idx];
+            let track = &mut meta_tracks[track_idx];
+            track.entry_id = Some(child.entry.id.clone());
+            if track.duration_ms.is_none() {
+                track.duration_ms = child_song_duration_ms(child.entry);
+            }
+            if track.spotify_uri.is_none() {
+                track.spotify_uri = child.spotify_uris.first().cloned();
+            }
+        }
+    }
+}
+
+fn build_tracks_from_child_songs(song_children: &[&CatalogEntry]) -> Vec<AlbumTrack> {
+    let mut rows: Vec<(u32, Option<u32>, usize, &CatalogEntry)> = song_children
+        .iter()
+        .enumerate()
+        .map(|(idx, &child)| {
+            let disc = child_song_explicit_disc(child).unwrap_or(1);
+            let explicit_number = child_song_explicit_track_number(child);
+            (disc, explicit_number, idx, child)
+        })
+        .collect();
+    let has_explicit_ordering = rows.iter().any(|(disc, num, _, _)| *disc > 1 || num.is_some());
+    if has_explicit_ordering {
+        rows.sort_by_key(|(disc, num, idx, _)| (*disc, num.unwrap_or(u32::MAX), *idx));
+    }
+    let mut current_disc: u32 = 0;
+    let mut next_num: u32 = 1;
+    rows.into_iter()
+        .take(MAX_ALBUM_TRACKS)
+        .map(|(disc, explicit_number, _, child)| {
+            if disc != current_disc {
+                current_disc = disc;
+                next_num = 1;
+            }
+            let number = if let Some(explicit) = explicit_number {
+                next_num = next_num.max(explicit.saturating_add(1));
+                explicit
+            } else {
+                let assigned = next_num;
+                next_num = next_num.saturating_add(1);
+                assigned
+            };
+            AlbumTrack {
+                number,
+                disc,
+                title: child.title.clone(),
+                duration_ms: child_song_duration_ms(child),
+                artists: child.creators.clone(),
+                spotify_uri: child_song_spotify_uris(child).into_iter().next(),
+                entry_id: Some(child.id.clone()),
+            }
+        })
+        .collect()
+}
+
+/// Returns the album's tracks, preferring enriched `metadata.tracks` (linked to any matching
+/// child `Song` entries so library links stay clickable) and falling back to owned child `Song`
+/// entries when `metadata.tracks` has not yet been enriched.
+///
+/// Always returns an empty list for non-`Album` entries (such as `Artist`, which loads a bounded
+/// sample of library songs for internal Spotify artist-URI discovery).
+#[must_use]
+pub fn extract_album_tracks(detail: &EntryDetailView) -> Vec<AlbumTrack> {
+    if detail.entry.kind != EntryKind::Album {
+        return Vec::new();
+    }
+    let song_children: Vec<&CatalogEntry> =
+        detail.children.iter().filter(|c| c.kind == EntryKind::Song).collect();
+    let mut meta_tracks = extract_metadata_album_tracks(&detail.entry);
+    if !meta_tracks.is_empty() {
+        link_meta_tracks_with_child_songs(&mut meta_tracks, &song_children);
+        return meta_tracks;
+    }
+
+    if !song_children.is_empty() {
+        return build_tracks_from_child_songs(&song_children);
+    }
+
+    Vec::new()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItunesAlbumLookup {
     pub tracks: Vec<AlbumTrack>,
     pub thumbnail_url: Option<String>,
 }
 
-pub(super) fn extract_apple_music_album_id(entry: &CatalogEntry) -> Option<String> {
-    if let Some(raw) = entry.identifier("apple_music").map(str::trim)
-        && let Some(id) = parse_numeric_apple_music_id(raw)
-    {
-        return Some(id);
+pub(super) fn extract_apple_music_album_ids(entry: &CatalogEntry) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut push_unique = |id: String| {
+        if ids.len() < MAX_APPLE_MUSIC_LOOKUP_IDS && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for ident in &entry.identifiers {
+        if ident.scheme.eq_ignore_ascii_case("apple_music") {
+            let trimmed = ident.value.trim();
+            let extracted = if trimmed.contains("://") {
+                parse_apple_music_album_id_from_url(trimmed)
+            } else {
+                parse_numeric_apple_music_id(trimmed)
+            };
+            if let Some(id) = extracted {
+                push_unique(id);
+            }
+        }
     }
-    entry.url.as_deref().and_then(parse_apple_music_album_id_from_url)
+    if let Some(raw) = entry.url.as_deref()
+        && let Some(id) = parse_apple_music_album_id_from_url(raw)
+    {
+        push_unique(id);
+    }
+    ids
+}
+
+#[cfg(test)]
+pub(super) fn extract_apple_music_album_id(entry: &CatalogEntry) -> Option<String> {
+    extract_apple_music_album_ids(entry).into_iter().next()
 }
 
 fn parse_numeric_apple_music_id(raw: &str) -> Option<String> {
-    let clean = raw.rsplit('/').next().unwrap_or(raw).split('?').next().unwrap_or(raw).trim();
-    let valid = !clean.is_empty() && clean.len() <= 32 && clean.bytes().all(|b| b.is_ascii_digit());
-    valid.then(|| clean.to_owned())
+    let without_query = raw.split(['?', '#']).next().unwrap_or(raw).trim().trim_end_matches('/');
+    let last_seg = without_query.rsplit('/').next().unwrap_or(without_query).trim();
+    let digits = if last_seg.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("id")) {
+        &last_seg[2..]
+    } else {
+        last_seg
+    };
+    let valid =
+        !digits.is_empty() && digits.len() <= 32 && digits.bytes().all(|b| b.is_ascii_digit());
+    valid.then(|| digits.to_owned())
 }
 
 fn parse_apple_music_album_id_from_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    if host != "music.apple.com" && host != "itunes.apple.com" {
+    if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    if !url.path().contains("/album/") {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let norm_host = host.trim_end_matches('.');
+    if norm_host != "music.apple.com"
+        && norm_host != "geo.music.apple.com"
+        && norm_host != "itunes.apple.com"
+    {
+        return None;
+    }
+    if !url.path().to_ascii_lowercase().contains("/album/") {
         return None;
     }
     let last_seg = url.path().trim_end_matches('/').rsplit('/').next()?;
-    let digits =
-        last_seg.strip_prefix("id").or_else(|| last_seg.strip_prefix("ID")).unwrap_or(last_seg);
-    parse_numeric_apple_music_id(digits)
+    parse_numeric_apple_music_id(last_seg)
 }
 
 fn upgrade_itunes_artwork_segment(raw_url: &str, from_dim: &str, to_dim: &str) -> Option<String> {
