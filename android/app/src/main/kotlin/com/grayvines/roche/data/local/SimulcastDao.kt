@@ -73,23 +73,23 @@ private const val OBSERVED_CROSS_FEED_LINKS_QUERY =
         "COUNT(*) AS linkCount FROM (" +
         "SELECT " +
         "(SELECT ce_a.collectionId FROM collection_entries ce_a " +
-        "INNER JOIN feed_sources fs_a ON fs_a.collectionId = ce_a.collectionId " +
-        "INNER JOIN entries fe_a ON fe_a.id = fs_a.collectionId AND fe_a.mergedIntoId IS NULL " +
+        "CROSS JOIN feed_sources fs_a ON fs_a.collectionId = ce_a.collectionId " +
+        "CROSS JOIN entries fe_a ON fe_a.id = fs_a.collectionId AND +fe_a.mergedIntoId IS NULL " +
         "WHERE ce_a.entryId = el.entry_a_id " +
         "ORDER BY ce_a.addedAt ASC, ce_a.collectionId ASC LIMIT 1) AS feedA, " +
         "(SELECT ce_b.collectionId FROM collection_entries ce_b " +
-        "INNER JOIN feed_sources fs_b ON fs_b.collectionId = ce_b.collectionId " +
-        "INNER JOIN entries fe_b ON fe_b.id = fs_b.collectionId AND fe_b.mergedIntoId IS NULL " +
+        "CROSS JOIN feed_sources fs_b ON fs_b.collectionId = ce_b.collectionId " +
+        "CROSS JOIN entries fe_b ON fe_b.id = fs_b.collectionId AND +fe_b.mergedIntoId IS NULL " +
         "WHERE ce_b.entryId = el.entry_b_id " +
         "ORDER BY ce_b.addedAt ASC, ce_b.collectionId ASC LIMIT 1) AS feedB " +
         "FROM entry_links el " +
-        "INNER JOIN entries ea ON ea.id = el.entry_a_id " +
+        "CROSS JOIN entries ea ON ea.id = el.entry_a_id " +
         "LEFT JOIN entry_state esa ON esa.entryId = ea.id " +
-        "INNER JOIN entries eb ON eb.id = el.entry_b_id " +
+        "CROSS JOIN entries eb ON eb.id = el.entry_b_id " +
         "LEFT JOIN entry_state esb ON esb.entryId = eb.id " +
         "WHERE el.status = 'linked' " +
-        "AND ea.mergedIntoId IS NULL AND COALESCE(esa.inboxState, 'none') != 'deleted' " +
-        "AND eb.mergedIntoId IS NULL AND COALESCE(esb.inboxState, 'none') != 'deleted'" +
+        "AND +ea.mergedIntoId IS NULL AND COALESCE(esa.inboxState, 'none') != 'deleted' " +
+        "AND +eb.mergedIntoId IS NULL AND COALESCE(esb.inboxState, 'none') != 'deleted'" +
         ") WHERE feedA IS NOT NULL AND feedB IS NOT NULL AND feedA != feedB " +
         "GROUP BY feedAId, feedBId"
 
@@ -113,10 +113,10 @@ private const val FEED_LINK_VIEW_SELECT =
         "fs_b.siteUrl AS feedBSiteUrl, " +
         "fs_b.feedUrl AS feedBUrl " +
         "FROM feed_links fl " +
-        "INNER JOIN feed_sources fs_a ON fs_a.collectionId = fl.feed_a_id " +
-        "INNER JOIN entries e_a ON e_a.id = fl.feed_a_id " +
-        "INNER JOIN feed_sources fs_b ON fs_b.collectionId = fl.feed_b_id " +
-        "INNER JOIN entries e_b ON e_b.id = fl.feed_b_id "
+        "CROSS JOIN feed_sources fs_a ON fs_a.collectionId = fl.feed_a_id " +
+        "CROSS JOIN entries e_a ON e_a.id = fl.feed_a_id " +
+        "CROSS JOIN feed_sources fs_b ON fs_b.collectionId = fl.feed_b_id " +
+        "CROSS JOIN entries e_b ON e_b.id = fl.feed_b_id "
 
 private const val ENTRY_SRC_SIMULCAST_RANK_SQL =
     "CASE e_src.kind " +
@@ -147,8 +147,8 @@ private const val ENTRY_SIMULCAST_PROJECTION_COLUMNS =
         "THEN 1 ELSE 0 END) AS isShadowedInGlobalInbox "
 
 private const val ENTRY_SIMULCAST_PROJECTION_TAIL =
-    "INNER JOIN entries e_src ON e_src.id = pairs.srcId " +
-        "INNER JOIN entries e_sib ON e_sib.id = pairs.sibId AND e_sib.mergedIntoId IS NULL " +
+    "CROSS JOIN entries e_src ON e_src.id = pairs.srcId " +
+        "CROSS JOIN entries e_sib ON e_sib.id = pairs.sibId AND +e_sib.mergedIntoId IS NULL " +
         "LEFT JOIN entry_content ec_sib ON ec_sib.entryId = e_sib.id " +
         "LEFT JOIN entry_state es_sib ON es_sib.entryId = e_sib.id " +
         "WHERE COALESCE(es_sib.inboxState, 'none') != 'deleted' " +
@@ -206,7 +206,7 @@ interface SimulcastDao {
 
     @Query(
         "${FEED_LINK_VIEW_SELECT}WHERE fl.status = 'linked' " +
-            "AND e_a.mergedIntoId IS NULL AND e_b.mergedIntoId IS NULL " +
+            "AND +e_a.mergedIntoId IS NULL AND +e_b.mergedIntoId IS NULL " +
             "ORDER BY LOWER(feedATitle) ASC, LOWER(feedBTitle) ASC, " +
             "fl.feed_a_id ASC, fl.feed_b_id ASC"
     )
@@ -285,14 +285,14 @@ interface SimulcastDao {
 
     @Query(
         "SELECT el.* FROM entry_links el " +
-            "INNER JOIN entries ea ON ea.id = el.entry_a_id " +
+            "CROSS JOIN entries ea ON ea.id = el.entry_a_id " +
             "LEFT JOIN entry_state esa ON esa.entryId = ea.id " +
-            "INNER JOIN entries eb ON eb.id = el.entry_b_id " +
+            "CROSS JOIN entries eb ON eb.id = el.entry_b_id " +
             "LEFT JOIN entry_state esb ON esb.entryId = eb.id " +
             "WHERE el.status = 'linked' " +
             "AND (el.entry_a_id IN (:entryIds) OR el.entry_b_id IN (:entryIds)) " +
-            "AND ea.mergedIntoId IS NULL AND COALESCE(esa.inboxState, 'none') != 'deleted' " +
-            "AND eb.mergedIntoId IS NULL AND COALESCE(esb.inboxState, 'none') != 'deleted' " +
+            "AND +ea.mergedIntoId IS NULL AND COALESCE(esa.inboxState, 'none') != 'deleted' " +
+            "AND +eb.mergedIntoId IS NULL AND COALESCE(esb.inboxState, 'none') != 'deleted' " +
             "ORDER BY el.entry_a_id ASC, el.entry_b_id ASC"
     )
     suspend fun getActiveLiveEntryLinksForEntries(entryIds: List<String>): List<EntryLinkEntity>
@@ -305,9 +305,9 @@ interface SimulcastDao {
             "SELECT el.entry_a_id AS sibId, el.origin AS origin " +
             "FROM entry_links el WHERE el.entry_b_id = :entryId AND el.status = 'linked'" +
             ") pairs " +
-            "INNER JOIN entries e ON e.id = pairs.sibId " +
+            "CROSS JOIN entries e ON e.id = pairs.sibId " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "WHERE e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+            "WHERE +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
             "ORDER BY CASE e.kind " +
             "WHEN 'podcast_episode' THEN 0 WHEN 'article' THEN 1 " +
             "WHEN 'paper' THEN 2 WHEN 'video' THEN 3 ELSE 4 END ASC, e.id ASC"

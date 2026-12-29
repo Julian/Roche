@@ -2,11 +2,13 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.core.rocheAsyncTrace
 import com.grayvines.roche.data.local.EntryHackerNewsIdRow
 import com.grayvines.roche.data.local.EntryRebroadcastProjectionRow
 import com.grayvines.roche.data.local.EntrySimulcastProjectionRow
 import com.grayvines.roche.data.local.FeedEntryLinkRow
 import com.grayvines.roche.data.local.FeedRow
+import com.grayvines.roche.data.local.FeedStatsRow
 import com.grayvines.roche.data.local.RawInboxPreviewRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.model.FeedItem
@@ -70,6 +72,7 @@ internal data class LightweightFeedsData(
     val feedRows: List<FeedRow> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
     val tags: List<TagItem> = emptyList(),
+    val feedsById: Map<String, FeedRow> = emptyMap(),
 )
 
 /**
@@ -79,20 +82,50 @@ internal data class LightweightFeedsData(
  */
 internal suspend fun loadLightweightFeeds(dao: RocheDao): LightweightFeedsData {
     val feedRows = dao.getAllFeeds()
+    val feedsById = HashMap<String, FeedRow>(hashCollectionCapacity(feedRows.size))
+    for (row in feedRows) {
+        feedsById[row.id] = row
+    }
     val domainFeeds =
         feedRows
             .map { feed -> feed.toDomainFeedItem(unreadCount = 0) }
             .sortedWith(
                 compareBy<FeedItem, String>(SORT_TITLE_COMPARATOR) { it.title }.thenBy { it.title }
             )
-    return LightweightFeedsData(feedRows = feedRows, feeds = domainFeeds)
+    return LightweightFeedsData(feedRows = feedRows, feeds = domainFeeds, feedsById = feedsById)
 }
 
 internal suspend fun loadLightweightFeedsAndTags(
     dao: RocheDao,
     includeTagUnreadCounts: Boolean,
+    liveStamp: InboxInputStamp? = null,
+    metadataCache: LightweightInboxMetadataCache? = null,
 ): LightweightFeedsData {
-    val feedsOnly = loadLightweightFeeds(dao)
+    val feedsStamp = liveStamp?.toLightweightFeedsStamp()
+    val feedsOnly =
+        if (feedsStamp != null && metadataCache != null) {
+            metadataCache.getFeeds(feedsStamp)
+                ?: loadLightweightFeeds(dao).also { metadataCache.putFeeds(feedsStamp, it) }
+        } else {
+            loadLightweightFeeds(dao)
+        }
+    val tagsStamp = if (includeTagUnreadCounts) liveStamp?.toTagUnreadStamp() else null
+    val domainTags =
+        if (tagsStamp != null && metadataCache != null) {
+            metadataCache.getTags(tagsStamp)
+                ?: loadDomainTags(dao, includeTagUnreadCounts = true).also {
+                    metadataCache.putTags(tagsStamp, it)
+                }
+        } else {
+            loadDomainTags(dao, includeTagUnreadCounts = includeTagUnreadCounts)
+        }
+    return feedsOnly.copy(tags = domainTags)
+}
+
+private suspend fun loadDomainTags(
+    dao: RocheDao,
+    includeTagUnreadCounts: Boolean,
+): List<TagItem> {
     val tags = dao.getAllTags()
     val tagUnreadById =
         if (includeTagUnreadCounts && tags.isNotEmpty()) {
@@ -100,15 +133,13 @@ internal suspend fun loadLightweightFeedsAndTags(
         } else {
             emptyMap()
         }
-    val domainTags =
-        tags
-            .map { tag ->
-                TagItem(id = tag.id, name = tag.name, unreadCount = tagUnreadById[tag.id] ?: 0)
-            }
-            .sortedWith(
-                compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
-            )
-    return feedsOnly.copy(tags = domainTags)
+    return tags
+        .map { tag ->
+            TagItem(id = tag.id, name = tag.name, unreadCount = tagUnreadById[tag.id] ?: 0)
+        }
+        .sortedWith(
+            compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
+        )
 }
 
 /**
@@ -116,10 +147,19 @@ internal suspend fun loadLightweightFeedsAndTags(
  * `GROUP BY` queries (~100 rows total), completely decoupled from entries, boards, catalog
  * overview, and EP scores.
  */
-internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData {
+internal suspend fun loadFeedsAndTagsDomainData(
+    dao: RocheDao,
+    preloadedFeedStatsById: Map<String, FeedStatsRow>? = null,
+): FeedsDomainData = loadFeedsAndTagsDomainDataWithStats(dao, preloadedFeedStatsById).first
+
+internal suspend fun loadFeedsAndTagsDomainDataWithStats(
+    dao: RocheDao,
+    preloadedFeedStatsById: Map<String, FeedStatsRow>? = null,
+): Pair<FeedsDomainData, Map<String, FeedStatsRow>> {
     val feeds = dao.getAllFeeds()
     val tags = dao.getAllTags()
-    val feedStatsById = dao.getFeedStats().associateByTo(HashMap(feeds.size)) { it.id }
+    val feedStatsById =
+        preloadedFeedStatsById ?: dao.getFeedStats().associateByTo(HashMap(feeds.size)) { it.id }
     val tagUnreadById =
         dao.getTagUnreadCounts().associateTo(HashMap(tags.size)) { it.id to it.unreadCount }
     val domainFeeds =
@@ -144,7 +184,35 @@ internal suspend fun loadFeedsAndTagsDomainData(dao: RocheDao): FeedsDomainData 
             .sortedWith(
                 compareBy<TagItem, String>(SORT_TITLE_COMPARATOR) { it.name }.thenBy { it.name }
             )
-    return FeedsDomainData(feeds = domainFeeds, tags = domainTags)
+    return FeedsDomainData(feeds = domainFeeds, tags = domainTags) to feedStatsById
+}
+
+internal fun overlayFeedStats(
+    feeds: List<FeedItem>,
+    statsById: Map<String, FeedStatsRow>,
+): List<FeedItem> {
+    if (feeds.isEmpty() || statsById.isEmpty()) return feeds
+    return feeds.map { feed ->
+        val stats = statsById[feed.id]
+        if (stats == null || feed.hasMatchingStats(stats)) {
+            feed
+        } else {
+            feed.copy(
+                unreadCount = stats.unreadCount,
+                consumedCount = stats.consumedCount,
+                entryCount = stats.entryCount,
+                latestEntryAt = stats.latestEntryAt,
+            )
+        }
+    }
+}
+
+private fun FeedItem.hasMatchingStats(stats: FeedStatsRow): Boolean {
+    val countsMatch =
+        unreadCount == stats.unreadCount &&
+            consumedCount == stats.consumedCount &&
+            entryCount == stats.entryCount
+    return countsMatch && latestEntryAt == stats.latestEntryAt
 }
 
 internal fun FeedRow.toDomainFeedItem(
@@ -199,28 +267,33 @@ internal suspend fun hydratePreviewEntriesByIds(
 ): List<InboxEntry> {
     val uniqueIds = entryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     if (uniqueIds.isEmpty()) return emptyList()
-    val rawRows = loadRawPreviewsChunked(dao, uniqueIds)
-    if (rawRows.isEmpty()) return emptyList()
-    val foundIds = rawRows.map { it.id }
-    val lookups = loadScopedPreviewLookups(dao, foundIds, knownFeedsById)
-    val tagsByItemId = loadTagNamesChunked(dao, foundIds)
-    val authorPool = HashMap<String, String>()
-    val byId = HashMap<String, InboxEntry>(hashCollectionCapacity(rawRows.size))
-    for (raw in rawRows) {
-        val row = assemblePreviewRow(raw, lookups, authorPool)
-        byId[row.id] = toInboxEntry(row, tagsByItemId[row.id].orEmpty())
-    }
-    val ordered =
-        if (preserveOrder) {
-            uniqueIds.mapNotNull { byId[it] }
+    return rocheAsyncTrace("roche.inbox.hydratePreviews") {
+        val rawRows = loadRawPreviewsChunked(dao, uniqueIds)
+        if (rawRows.isEmpty()) {
+            emptyList()
         } else {
-            byId.values.sortedWith(
-                compareByDescending<InboxEntry> { it.publishedAt ?: it.createdAt }
-                    .thenByDescending { it.id }
-            )
+            val foundIds = rawRows.map { it.id }
+            val lookups = loadScopedPreviewLookups(dao, foundIds, knownFeedsById)
+            val tagsByItemId = loadTagNamesChunked(dao, foundIds)
+            val authorPool = HashMap<String, String>()
+            val byId = HashMap<String, InboxEntry>(hashCollectionCapacity(rawRows.size))
+            for (raw in rawRows) {
+                val row = assemblePreviewRow(raw, lookups, authorPool)
+                byId[row.id] = toInboxEntry(row, tagsByItemId[row.id].orEmpty())
+            }
+            val ordered =
+                if (preserveOrder) {
+                    uniqueIds.mapNotNull { byId[it] }
+                } else {
+                    byId.values.sortedWith(
+                        compareByDescending<InboxEntry> { it.publishedAt ?: it.createdAt }
+                            .thenByDescending { it.id }
+                    )
+                }
+            recentCache?.record(ordered)
+            ordered
         }
-    recentCache?.record(ordered)
-    return ordered
+    }
 }
 
 private suspend fun loadRawPreviewsChunked(

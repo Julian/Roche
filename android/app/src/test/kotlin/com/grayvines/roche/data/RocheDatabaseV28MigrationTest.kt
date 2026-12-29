@@ -229,7 +229,7 @@ class RocheDatabaseV28MigrationTest {
         assertEquals(-8_192, readPragmaInt(conn, "PRAGMA cache_size"))
         assertEquals(2, readPragmaInt(conn, "PRAGMA temp_store"))
         if ("64" in System.getProperty("os.arch").orEmpty()) {
-            assertEquals(67_108_864, readPragmaInt(conn, "PRAGMA mmap_size"))
+            assertEquals(536_870_912, readPragmaInt(conn, "PRAGMA mmap_size"))
         }
         ConfiguredBundledSQLiteDriver().open(":memory:").use { memConn ->
             assertEquals(-8_192, readPragmaInt(memConn, "PRAGMA cache_size"))

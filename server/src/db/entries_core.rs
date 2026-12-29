@@ -67,9 +67,71 @@ pub const IS_LIVE_ITEM_EXISTS_EC_SQL: &str = "(es.inbox_state IN ('unread', 'dis
     )
 )";
 
+/// Variant of [`IS_LIVE_ITEM_EXISTS_EC_SQL`] keyed on `ce.entry_id` + `LEFT JOIN entry_state es`
+/// for queries (such as `FeedRepo` stats) that avoid joining `entries` on every row.
+///
+/// Short-circuits immediately on `es.inbox_state IN ('unread', 'dismissed')` (>99.9% of feed
+/// items) and only probes `entry_content` or `entries` when `inbox_state` is `'none'` / `NULL`.
+pub const IS_LIVE_ENTRY_ID_CE_SQL: &str = "(es.inbox_state IN ('unread', 'dismissed')
+    OR EXISTS (SELECT 1 FROM entry_content ec WHERE ec.entry_id = ce.entry_id)
+    OR EXISTS (
+        SELECT 1 FROM entries i_li
+        WHERE i_li.id = ce.entry_id
+          AND i_li.kind IN ('article', 'paper', 'video', 'podcast_episode')
+          AND EXISTS (
+              SELECT 1 FROM collection_entries ce_li
+              JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
+              WHERE ce_li.entry_id = ce.entry_id
+                AND cs_li.collection_role IN ('want', 'list')
+          )
+    )
+)";
+
+/// Expands to a SQL predicate that holds iff `$col` is a canonical `AutoSi` UTC `+00:00` RFC 3339
+/// string (`YYYY-MM-DDTHH:MM:SS[.(ddd|dddddd|ddddddddd)]+00:00` without trailing `000` fractional
+/// groups), whose ASCII lexicographical order strictly equals chronological UTC order.
+macro_rules! is_canonical_plus_utc_ts_sql {
+    ($col:literal) => {
+        concat!(
+            "(",
+            $col,
+            " GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]+00:00'
+             OR (",
+            $col,
+            " NOT LIKE '%000+00:00'
+                 AND (",
+            $col,
+            " GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9]+00:00'
+                  OR ",
+            $col,
+            " GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00'
+                  OR ",
+            $col,
+            " GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+00:00'
+                 )
+             ))"
+        )
+    };
+}
+pub(crate) use is_canonical_plus_utc_ts_sql;
+
 /// Same as [`IS_LIVE_ITEM_SQL`] for linked sibling alias `e_sib` (joined to `entry_state es_sib`
 /// and `entry_content ec_sib`).
 pub const IS_LIVE_SIBLING_SQL: &str = is_live_item_sql!("e_sib", "es_sib", "ec_sib");
+
+/// Variant of [`IS_LIVE_SIBLING_SQL`] for queries that omit `LEFT JOIN entry_content ec_sib`.
+pub const IS_LIVE_SIBLING_EXISTS_EC_SQL: &str = "(es_sib.inbox_state IN ('unread', 'dismissed')
+    OR EXISTS (SELECT 1 FROM entry_content ec_sib WHERE ec_sib.entry_id = e_sib.id)
+    OR (
+        e_sib.kind IN ('article', 'paper', 'video', 'podcast_episode')
+        AND EXISTS (
+            SELECT 1 FROM collection_entries ce_li
+            JOIN collection_specs cs_li ON cs_li.collection_id = ce_li.collection_id
+            WHERE ce_li.entry_id = e_sib.id
+              AND cs_li.collection_role IN ('want', 'list')
+        )
+    )
+)";
 
 /// Stricter SQL predicate narrowing [`IS_LIVE_ITEM_SQL`] to Feed Inbox emissions belonging to at
 /// least one subscribed `feed_sources` collection regardless of `show_in_inbox` (used when viewing
@@ -270,9 +332,9 @@ pub const IS_STARTED_ONLY_ENTRY_SQL: &str = concat!(
 /// Expands to an SQL expression checking whether `$entry_id_expr` has at least one live
 /// (`merged_into_id IS NULL`) 1-hop `'linked'` sibling `$sib_alias` satisfying `$sib_predicate`.
 ///
-/// Split into two index-backed `EXISTS` arms (`idx_entry_links_a_linked` and
-/// `idx_entry_links_b_linked`) so SQLite always uses B-tree lookups rather than scanning
-/// `entry_links`.
+/// Split into two covering index-backed `EXISTS` arms (`idx_entry_links_linked_cover` and
+/// `idx_entry_links_b_linked_cover`) so SQLite always uses index-only B-tree lookups rather than
+/// scanning `entry_links`.
 macro_rules! exists_linked_live_sibling_sql {
     ($entry_id_expr:expr, $sib_alias:literal, $sib_extra_joins:literal, $sib_predicate:expr) => {
         concat!(
@@ -627,6 +689,229 @@ pub const IS_SIMULCAST_GROUP_CONSUMED_SQL_I: &str = is_simulcast_group_consumed_
 /// Simulcast-only group `'dismissed'` predicate (ignores `rebroadcast_links`).
 pub const IS_SIMULCAST_GROUP_DISMISSED_SQL_I: &str =
     is_simulcast_group_dismissed_sql!("i.id", "es");
+
+/// Fused correlated `WHERE` predicate for Global Inbox Unread (`FROM entry_state es CROSS JOIN
+/// entries i ON i.id = es.entry_id`) matching [`crate::db::group_state_cte::CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL`]
+/// row-for-row without materializing the 10 link-graph CTEs on bounded early-page queries.
+///
+/// Fuses dismissal, consumption, and shadowing per edge-table direction (`rebroadcast_links`
+/// original/rebroadcast, `entry_links` a/b) so unlinked entries (>95% of inbox rows) execute at
+/// most 4 empty B-tree probes and skip all nested 2-hop subqueries.
+macro_rules! corr_sim_peer_handled_sql {
+    ($peer_id:literal) => {
+        concat!(
+            "(EXISTS (
+                SELECT 1
+                FROM entry_links el_pa
+                JOIN entries e_ps ON e_ps.id = el_pa.entry_b_id
+                LEFT JOIN entry_state es_ps ON es_ps.entry_id = e_ps.id
+                WHERE el_pa.entry_a_id = ",
+            $peer_id,
+            "
+                  AND el_pa.status = 'linked'
+                  AND e_ps.merged_into_id IS NULL
+                  AND (
+                      COALESCE(es_ps.inbox_state, 'none') = 'dismissed'
+                      OR EXISTS (
+                          SELECT 1 FROM consumption_log cl_ps
+                          WHERE cl_ps.entry_id = e_ps.id AND cl_ps.status = 'consumed'
+                      )
+                  )
+            ) OR EXISTS (
+                SELECT 1
+                FROM entry_links el_pb
+                JOIN entries e_ps ON e_ps.id = el_pb.entry_a_id
+                LEFT JOIN entry_state es_ps ON es_ps.entry_id = e_ps.id
+                WHERE el_pb.entry_b_id = ",
+            $peer_id,
+            "
+                  AND el_pb.status = 'linked'
+                  AND e_ps.merged_into_id IS NULL
+                  AND (
+                      COALESCE(es_ps.inbox_state, 'none') = 'dismissed'
+                      OR EXISTS (
+                          SELECT 1 FROM consumption_log cl_ps
+                          WHERE cl_ps.entry_id = e_ps.id AND cl_ps.status = 'consumed'
+                      )
+                  )
+            ))"
+        )
+    };
+}
+
+macro_rules! corr_reb_handled_sql {
+    ($entry_id:literal, $newer_state_check:literal) => {
+        concat!(
+            "(EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_rn
+                JOIN entries e_rn ON e_rn.id = rl_rn.rebroadcast_entry_id
+                LEFT JOIN entry_state es_rn ON es_rn.entry_id = e_rn.id
+                WHERE rl_rn.original_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_rn.status = 'linked'
+                  AND e_rn.merged_into_id IS NULL
+                  AND (",
+            $newer_state_check,
+            "
+                      OR EXISTS (
+                          SELECT 1 FROM consumption_log cl_rn
+                          WHERE cl_rn.entry_id = e_rn.id AND cl_rn.status = 'consumed'
+                      )
+                      OR ",
+            corr_sim_peer_handled_sql!("e_rn.id"),
+            "
+                  )
+            ) OR EXISTS (
+                SELECT 1
+                FROM rebroadcast_links rl_ro
+                JOIN entries e_ro ON e_ro.id = rl_ro.original_entry_id
+                LEFT JOIN entry_state es_ro ON es_ro.entry_id = e_ro.id
+                WHERE rl_ro.rebroadcast_entry_id = ",
+            $entry_id,
+            "
+                  AND rl_ro.status = 'linked'
+                  AND rl_ro.has_updates = 0
+                  AND e_ro.merged_into_id IS NULL
+                  AND (
+                      COALESCE(es_ro.inbox_state, 'none') = 'dismissed'
+                      OR EXISTS (
+                          SELECT 1 FROM consumption_log cl_ro
+                          WHERE cl_ro.entry_id = e_ro.id AND cl_ro.status = 'consumed'
+                      )
+                      OR ",
+            corr_sim_peer_handled_sql!("e_ro.id"),
+            "
+                  )
+            ))"
+        )
+    };
+}
+
+macro_rules! global_inbox_unread_corr_probes_sql {
+    () => {
+        concat!(
+            "NOT EXISTS (
+          SELECT 1 FROM consumption_log cl_gc
+          WHERE cl_gc.entry_id = i.id AND cl_gc.status = 'consumed'
+      )
+      AND EXISTS (
+          SELECT 1 FROM collection_entries ce_fi
+          JOIN feed_sources fs_fi ON fs_fi.collection_id = ce_fi.collection_id
+          WHERE ce_fi.entry_id = i.id
+            AND fs_fi.show_in_inbox = 1
+      )
+      AND NOT ",
+            corr_reb_handled_sql!(
+                "i.id",
+                "COALESCE(es_rn.inbox_state, 'none') IN ('unread', 'dismissed')"
+            ),
+            "
+      AND NOT ",
+            exists_linked_live_sibling_sql!(
+                "i.id",
+                "e_sib",
+                "LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+                concat!(
+                    "(COALESCE(es_sib.inbox_state, 'none') = 'dismissed'
+              OR EXISTS (
+                  SELECT 1 FROM consumption_log cl_sib
+                  WHERE cl_sib.entry_id = e_sib.id AND cl_sib.status = 'consumed'
+              )
+              OR (",
+                    sibling_is_feed_inbox_sql!(),
+                    " AND ",
+                    sibling_higher_priority_sql!("i"),
+                    ")
+              OR ",
+                    corr_reb_handled_sql!(
+                        "e_sib.id",
+                        "COALESCE(es_rn.inbox_state, 'none') = 'dismissed'"
+                    ),
+                    ")"
+                )
+            )
+        )
+    };
+}
+
+/// Correlated probe tail of [`GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL`] (assumes the caller already
+/// enforces `es.inbox_state = 'unread' AND i.merged_into_id IS NULL`), allowing cheap/selective
+/// format predicates (`content_type`, `podcast_only`, `has_audio`) to run before link probes.
+pub const GLOBAL_INBOX_UNREAD_CORR_PROBES_SQL: &str = global_inbox_unread_corr_probes_sql!();
+
+pub const GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL: &str = concat!(
+    "es.inbox_state = 'unread'
+      AND i.merged_into_id IS NULL
+      AND ",
+    global_inbox_unread_corr_probes_sql!()
+);
+
+/// Fused correlated unread predicate for feed-scoped views (assumes the caller already enforces
+/// feed membership, `es.inbox_state = 'unread'`, and `i.merged_into_id IS NULL`).
+///
+/// Mirrors [`GLOBAL_INBOX_UNREAD_CORR_PROBES_SQL`] with one deliberate difference: per-feed views
+/// NEVER apply Global Inbox simulcast shadowing (only cross-sibling consumption/dismissal and
+/// same-feed rebroadcast shadowing/consumption/dismissal).
+pub const FEED_INBOX_UNREAD_CORR_PROBES_SQL: &str = concat!(
+    "NOT EXISTS (
+          SELECT 1 FROM consumption_log cl_gc
+          WHERE cl_gc.entry_id = i.id AND cl_gc.status = 'consumed'
+      )
+      AND NOT ",
+    corr_reb_handled_sql!("i.id", "COALESCE(es_rn.inbox_state, 'none') IN ('unread', 'dismissed')"),
+    "
+      AND NOT ",
+    exists_linked_live_sibling_sql!(
+        "i.id",
+        "e_sib",
+        "LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+        concat!(
+            "(COALESCE(es_sib.inbox_state, 'none') = 'dismissed'
+              OR EXISTS (
+                  SELECT 1 FROM consumption_log cl_sib
+                  WHERE cl_sib.entry_id = e_sib.id AND cl_sib.status = 'consumed'
+              )
+              OR ",
+            corr_reb_handled_sql!("e_sib.id", "COALESCE(es_rn.inbox_state, 'none') = 'dismissed'"),
+            ")"
+        )
+    )
+);
+
+/// Fused correlated predicate equivalent to
+/// `NOT IS_GROUP_CONSUMED_SQL_I AND NOT IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I`, halving `entry_links`
+/// probes on bounded Global Inbox Dismissed queries.
+pub const GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL: &str = concat!(
+    "NOT EXISTS (
+          SELECT 1 FROM consumption_log cl_gc
+          WHERE cl_gc.entry_id = i.id AND cl_gc.status = 'consumed'
+      )
+      AND NOT ",
+    is_rebroadcast_only_consumed_sql!("i.id"),
+    "
+      AND NOT ",
+    exists_linked_live_sibling_sql!(
+        "i.id",
+        "e_sib",
+        "LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id",
+        concat!(
+            "(EXISTS (
+                  SELECT 1 FROM consumption_log cl_sib
+                  WHERE cl_sib.entry_id = e_sib.id AND cl_sib.status = 'consumed'
+              )
+              OR (",
+            sibling_is_feed_inbox_sql!(),
+            " AND ",
+            sibling_higher_priority_sql!("i"),
+            ")
+              OR ",
+            is_rebroadcast_only_consumed_sql!("e_sib.id"),
+            ")"
+        )
+    )
+);
 
 /// Group-aware `'consumed'` predicate for entry alias `i`: true if `i`, a live 1-hop simulcast
 /// sibling, a newer linked rebroadcast edition (or its simulcast sibling), or an older linked
@@ -2012,6 +2297,12 @@ mod tests {
             IS_ENGAGED_ENTRY_SQL,
             IS_STARTED_ONLY_ENTRY_SQL,
             IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E,
+            IS_LIVE_ENTRY_ID_CE_SQL,
+            GLOBAL_INBOX_UNREAD_CORR_PROBES_SQL,
+            GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL,
+            FEED_INBOX_UNREAD_CORR_PROBES_SQL,
+            GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL,
+            is_canonical_plus_utc_ts_sql!("es.sort_ts"),
         ] {
             let mut depth = 0i32;
             for ch in sql.chars() {

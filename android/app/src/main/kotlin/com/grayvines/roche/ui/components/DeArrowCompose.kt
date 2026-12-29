@@ -37,14 +37,22 @@ internal data class DeArrowUiResult(
 )
 
 @Composable
+internal fun rememberDeArrowEnabled(): Boolean {
+    val repo = LocalDeArrowRepository.current
+    val enabled by
+        repo?.enabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
+    return enabled
+}
+
+@Composable
 internal fun rememberDeArrowUi(
     url: String?,
     originalTitle: String,
     originalThumbnailUrl: String?,
+    enabledOverride: Boolean? = null,
 ): DeArrowUiResult {
     val repo = LocalDeArrowRepository.current
-    val enabled by
-        repo?.enabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
+    val enabled = enabledOverride ?: rememberDeArrowEnabled()
     val videoId =
         remember(url) {
             if (!url.isNullOrBlank() && url.contains("youtu", ignoreCase = true)) {
@@ -63,13 +71,17 @@ internal fun rememberDeArrowUi(
 }
 
 @Composable
-internal fun rememberInboxEntryDeArrow(entry: InboxEntry): DeArrowUiResult {
+internal fun rememberInboxEntryDeArrow(
+    entry: InboxEntry,
+    enabledOverride: Boolean? = null,
+): DeArrowUiResult {
     val effectiveThumbnail =
         remember(entry.thumbnailUrl, entry.contentHtml, entry.url) { entry.effectiveThumbnailUrl }
     return rememberDeArrowUi(
         url = entry.url,
         originalTitle = entry.title,
         originalThumbnailUrl = effectiveThumbnail,
+        enabledOverride = enabledOverride,
     )
 }
 

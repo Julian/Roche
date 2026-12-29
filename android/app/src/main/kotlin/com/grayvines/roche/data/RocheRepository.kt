@@ -96,6 +96,10 @@ internal constructor(
         domainStreams.prewarmColdStart()
     }
 
+    suspend fun prewarmDefaultInbox() {
+        domainStreams.prewarmDefaultInbox()
+    }
+
     suspend fun resolveCollectionDrawStreaming(
         draw: CollectionDrawSnapshot,
         includeWikipedia: Boolean = false,
@@ -270,6 +274,33 @@ internal constructor(
             return feeds to boards
         }
 
+        private fun createLinkRepositories(
+            inputs: GraphInputs,
+            core: CoreGraph,
+        ): Pair<SimulcastRepository, RebroadcastRepository> {
+            val simulcast =
+                SimulcastRepository(
+                    database = inputs.database,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                    serverApi = inputs.serverApi,
+                    settings = inputs.settings,
+                    syncManager = core.sync,
+                    dispatchers = inputs.dispatchers,
+                )
+            val rebroadcast =
+                RebroadcastRepository(
+                    database = inputs.database,
+                    localPeerIdProvider = inputs.localPeerIdProvider,
+                    mutationNotifier = core.sync,
+                    serverApi = inputs.serverApi,
+                    settings = inputs.settings,
+                    syncManager = core.sync,
+                    dispatchers = inputs.dispatchers,
+                )
+            return simulcast to rebroadcast
+        }
+
         private fun assembleRepositories(inputs: GraphInputs, core: CoreGraph): RocheRepository {
             val domainStreams =
                 DomainStreams(
@@ -296,26 +327,7 @@ internal constructor(
                     mutationNotifier = core.sync,
                     dispatchers = inputs.dispatchers,
                 )
-            val simulcast =
-                SimulcastRepository(
-                    database = inputs.database,
-                    localPeerIdProvider = inputs.localPeerIdProvider,
-                    mutationNotifier = core.sync,
-                    serverApi = inputs.serverApi,
-                    settings = inputs.settings,
-                    syncManager = core.sync,
-                    dispatchers = inputs.dispatchers,
-                )
-            val rebroadcast =
-                RebroadcastRepository(
-                    database = inputs.database,
-                    localPeerIdProvider = inputs.localPeerIdProvider,
-                    mutationNotifier = core.sync,
-                    serverApi = inputs.serverApi,
-                    settings = inputs.settings,
-                    syncManager = core.sync,
-                    dispatchers = inputs.dispatchers,
-                )
+            val (simulcast, rebroadcast) = createLinkRepositories(inputs, core)
             return RocheRepository(
                 sync = core.sync,
                 catalog = core.catalog,

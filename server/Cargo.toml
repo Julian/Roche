@@ -5,6 +5,15 @@ edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-or-later"
 publish = false
+default-run = "roche-server"
+
+[[bin]]
+name = "roche-server"
+path = "src/main.rs"
+
+[[bin]]
+name = "roche-bench"
+path = "src/bin/roche_bench.rs"
 
 [dependencies]
 roche-core = { version = "0.1.0", path = "../core", features = ["sqlx"] }

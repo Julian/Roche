@@ -38,18 +38,30 @@ private const val B_OUTRANKS_A_SQL =
         "OR ($ENTRY_B_SIMULCAST_RANK_SQL = $ENTRY_A_SIMULCAST_RANK_SQL AND e_b.id < e_a.id))"
 
 // Android liveness excludes both merged entries and soft-deleted inbox entries.
-// Use `mergedIntoId > ''` (rather than `IS NOT NULL`) so SQLite always seeks the non-partial
-// `index_entries_mergedIntoId` B-tree instead of full-scanning `entries` when stats are absent.
-private const val CTE_DEAD_E =
+// Use `SELECT +id` with `mergedIntoId > ''` so SQLite always seeks the non-partial
+// `index_entries_mergedIntoId` B-tree instead of full-scanning `entries` via PK order.
+internal const val CTE_MERGED_ENTRIES =
+    "_merged(id) AS (SELECT +id FROM entries WHERE mergedIntoId > '')"
+
+internal const val CTE_DEAD_E =
     "_dead_e(id) AS (" +
-        "SELECT id FROM entries WHERE mergedIntoId > '' " +
+        "SELECT +id FROM entries WHERE mergedIntoId > '' " +
         "UNION " +
         "SELECT entryId FROM entry_state WHERE inboxState = 'deleted')"
 
-// Scan entry_links once into `_sim_live`, then mirror into `_sim` via UNION ALL.
+private const val CTE_DEAD_E_FROM_MERGED =
+    "$CTE_MERGED_ENTRIES, " +
+        "_dead_e(id) AS (" +
+        "SELECT id FROM _merged " +
+        "UNION " +
+        "SELECT entryId FROM entry_state WHERE inboxState = 'deleted')"
+
+// Scan entry_links once into `_sim_live` (`DISTINCT` acts as a SQLite materialization barrier so
+// multi-branch references never inline or rebuild `_dead_e` Bloom filters), then mirror into
+// `_sim`.
 private const val CTE_SIM =
     "_sim_live(a, b) AS (" +
-        "SELECT entry_a_id, entry_b_id FROM entry_links " +
+        "SELECT DISTINCT entry_a_id, entry_b_id FROM entry_links " +
         "WHERE status = 'linked' " +
         "AND entry_a_id NOT IN (SELECT id FROM _dead_e) " +
         "AND entry_b_id NOT IN (SELECT id FROM _dead_e)), " +
@@ -58,11 +70,12 @@ private const val CTE_SIM =
         "UNION ALL " +
         "SELECT b, a FROM _sim_live)"
 
-// Scan rebroadcast_links once into `_reb_raw`, reused by `_reb`, `_reb_sh`, `_reb_sh_tag`,
-// `_prot_ids`, and `_in_progress_candidates`.
+// Scan rebroadcast_links once into `_reb_raw` (`DISTINCT` acts as a SQLite materialization
+// barrier), reused by `_reb`, `_reb_sh`, `_reb_sh_tag`, `_prot_ids`, and `_in_progress_candidates`.
 private const val CTE_REB_RAW =
     "_reb_raw(orig, reb, has_updates) AS (" +
-        "SELECT original_entry_id, rebroadcast_entry_id, has_updates FROM rebroadcast_links " +
+        "SELECT DISTINCT original_entry_id, rebroadcast_entry_id, has_updates " +
+        "FROM rebroadcast_links " +
         "WHERE status = 'linked' " +
         "AND original_entry_id NOT IN (SELECT id FROM _dead_e) " +
         "AND rebroadcast_entry_id NOT IN (SELECT id FROM _dead_e))"
@@ -129,9 +142,9 @@ private const val CTE_SIM_SH_GLOBAL =
         "WHERE es_b.inboxState IN ('unread', 'dismissed') " +
         "AND $B_OUTRANKS_A_SQL " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_sfi " +
-        "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
-        "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
-        "WHERE ce_sfi.entryId = e_b.id AND fe_sfi.mergedIntoId IS NULL))"
+        "CROSS JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
+        "CROSS JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
+        "WHERE ce_sfi.entryId = e_b.id AND +fe_sfi.mergedIntoId IS NULL))"
 
 private const val CTE_SIM_SH_STARRED =
     "_sim_sh_starred(id) AS (" +
@@ -142,10 +155,10 @@ private const val CTE_SIM_SH_STARRED =
         "WHERE es_b.inboxState IN ('unread', 'dismissed') " +
         "AND $B_OUTRANKS_A_SQL " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_sfi " +
-        "INNER JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
-        "INNER JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
+        "CROSS JOIN feed_sources fs_sfi ON fs_sfi.collectionId = ce_sfi.collectionId " +
+        "CROSS JOIN entries fe_sfi ON fe_sfi.id = fs_sfi.collectionId " +
         "WHERE ce_sfi.entryId = e_b.id AND fs_sfi.showInInbox = 1 " +
-        "AND fe_sfi.mergedIntoId IS NULL) " +
+        "AND +fe_sfi.mergedIntoId IS NULL) " +
         "AND EXISTS (SELECT 1 FROM collection_entries ce_sst " +
         "WHERE ce_sst.collectionId = '$STARRED_COLLECTION_ID' AND ce_sst.entryId = e_b.id))"
 
@@ -200,13 +213,55 @@ private const val CTE_ALL_CONSUMED_IDS =
         "AND cl.entryId NOT IN (SELECT id FROM _dead_e) " +
         "UNION SELECT id FROM _prop_c)"
 
+private const val CTE_EXCL_GLOBAL_UNREAD =
+    "_excl(id) AS (" +
+        "SELECT id FROM _dead_e " +
+        "UNION SELECT id FROM _prop_d " +
+        "UNION SELECT id FROM _prop_c " +
+        "UNION SELECT id FROM _reb_sh " +
+        "UNION SELECT id FROM _sim_sh_global)"
+
+private const val CTE_FEED_EXCL =
+    "_feed_excl(id) AS (SELECT id FROM _prop_d UNION SELECT id FROM _reb_sh)"
+
+private const val CTE_SHOWN_FEEDS =
+    "_shown_feeds(id) AS (" +
+        "SELECT fs.collectionId FROM feed_sources fs " +
+        "CROSS JOIN entries fe ON fe.id = fs.collectionId " +
+        "WHERE fs.showInInbox = 1 AND +fe.mergedIntoId IS NULL)"
+
 private const val CTE_BASE_PROP =
     "$CTE_DEAD_E, $CTE_SIM, $CTE_REB_RAW, $CTE_REB, $CTE_PROP_DISMISSED, $CTE_PROP_CONSUMED"
 
+internal const val GROUP_PROP_DISMISSED_ONLY_CTES =
+    "WITH $CTE_DEAD_E, $CTE_SIM, $CTE_REB_RAW, $CTE_REB, $CTE_PROP_DISMISSED "
+
 internal const val GROUP_INBOX_GLOBAL_CTES = "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL "
+
+internal const val GROUP_INBOX_GLOBAL_UNREAD_CTES =
+    "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL, $CTE_EXCL_GLOBAL_UNREAD "
+
+internal const val GROUP_INBOX_GLOBAL_SHOWN_CTES =
+    "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL, $CTE_EXCL_GLOBAL_UNREAD, $CTE_SHOWN_FEEDS "
 
 internal const val GROUP_INBOX_GLOBAL_BATCH_CTES =
     "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL, $CTE_PROT "
+
+internal const val GROUP_INBOX_GLOBAL_BATCH_EXCL_CTES =
+    "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL, $CTE_EXCL_GLOBAL_UNREAD, $CTE_PROT "
+
+internal const val GROUP_INBOX_GLOBAL_BATCH_SHOWN_CTES =
+    "WITH $CTE_BASE_PROP, $CTE_REB_SH, $CTE_SIM_SH_GLOBAL, $CTE_EXCL_GLOBAL_UNREAD, $CTE_PROT, " +
+        "$CTE_SHOWN_FEEDS "
+
+internal const val GROUP_FEED_STATS_CTES =
+    "WITH $CTE_DEAD_E_FROM_MERGED, $CTE_SIM, $CTE_REB_RAW, $CTE_REB, " +
+        "$CTE_PROP_DISMISSED, $CTE_PROP_CONSUMED, $CTE_REB_SH, $CTE_FEED_EXCL "
+
+internal const val IN_SHOWN_FEEDS_ES_EXISTS_EXPR =
+    "EXISTS (SELECT 1 FROM collection_entries ce_fi " +
+        "WHERE ce_fi.entryId = es.entryId " +
+        "AND +ce_fi.collectionId IN (SELECT id FROM _shown_feeds))"
 
 internal const val GROUP_INBOX_FINISHED_CTES =
     "WITH $CTE_DEAD_E, $CTE_SIM, $CTE_REB_RAW, $CTE_REB, $CTE_PROP_CONSUMED, " +
@@ -287,6 +342,32 @@ internal const val IS_PRIMARY_FEED_CE_PREDICATE =
         "WHERE ce_f.entryId = ce.entryId " +
         "AND ce_f.addedAt <= ce.addedAt " +
         "AND (ce_f.addedAt < ce.addedAt OR ce_f.collectionId < ce.collectionId) " +
+        "AND ce_f.collectionId NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
+        "AND (EXISTS (SELECT 1 FROM feed_sources fs_x WHERE fs_x.collectionId = ce_f.collectionId) " +
+        "OR cs_f.role = 'feed' " +
+        "OR (cs_f.collectionId IS NULL AND NOT EXISTS (" +
+        "SELECT 1 FROM entries e_f WHERE e_f.id = ce_f.collectionId " +
+        "AND e_f.kind NOT IN ('publication', 'podcast', 'channel', 'collection')))))"
+
+/**
+ * Equivalent to `FEED_ID_SUBQUERY = :feedId` for `ce_sc` rows where `ce_sc.collectionId = :feedId`.
+ * Validates once that `:feedId` is a feed collection and stops on row 1 of
+ * `index_collection_entries_entryId_addedAt_collectionId` for single-feed entries.
+ */
+internal const val IS_PRIMARY_FEED_CE_SC_PREDICATE =
+    ":feedId NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
+        "AND (EXISTS (SELECT 1 FROM feed_sources fs_self WHERE fs_self.collectionId = :feedId) " +
+        "OR EXISTS (SELECT 1 FROM collection_specs cs_self " +
+        "WHERE cs_self.collectionId = :feedId AND cs_self.role = 'feed') " +
+        "OR (NOT EXISTS (SELECT 1 FROM collection_specs cs_self " +
+        "WHERE cs_self.collectionId = :feedId) " +
+        "AND NOT EXISTS (SELECT 1 FROM entries e_self WHERE e_self.id = :feedId " +
+        "AND e_self.kind NOT IN ('publication', 'podcast', 'channel', 'collection')))) " +
+        "AND NOT EXISTS (SELECT 1 FROM collection_entries ce_f " +
+        "LEFT JOIN collection_specs cs_f ON cs_f.collectionId = ce_f.collectionId " +
+        "WHERE ce_f.entryId = ce_sc.entryId " +
+        "AND ce_f.addedAt <= ce_sc.addedAt " +
+        "AND (ce_f.addedAt < ce_sc.addedAt OR ce_f.collectionId < ce_sc.collectionId) " +
         "AND ce_f.collectionId NOT IN ($SYSTEM_COLLECTION_IDS_SQL) " +
         "AND (EXISTS (SELECT 1 FROM feed_sources fs_x WHERE fs_x.collectionId = ce_f.collectionId) " +
         "OR cs_f.role = 'feed' " +

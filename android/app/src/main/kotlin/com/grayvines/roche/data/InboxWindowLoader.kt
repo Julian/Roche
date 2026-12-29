@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.formatUtcMillisIso
+import com.grayvines.roche.core.rocheAsyncTrace
 import com.grayvines.roche.data.local.BatchDismissSummaryRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
@@ -141,6 +142,7 @@ internal suspend fun loadInboxWindowData(
     recentCache: RecentEntryCache,
     nowInstant: Instant = Instant.now(),
     includeBatchDismissSummary: Boolean = true,
+    metadataCache: LightweightInboxMetadataCache? = null,
 ): InboxWindowData = dao.executeInReadTransaction {
     loadInboxWindowDataInTx(
         dao = dao,
@@ -148,15 +150,18 @@ internal suspend fun loadInboxWindowData(
         recentCache = recentCache,
         nowInstant = nowInstant,
         includeBatchDismissSummary = includeBatchDismissSummary,
+        liveStamp = null,
+        metadataCache = metadataCache,
     )
 }
 
 internal suspend fun loadInboxWindowDataWithStamp(
     dao: RocheDao,
     query: InboxWindowQuery,
-    recentCache: RecentEntryCache,
+    recentCache: RecentEntryCache?,
     nowInstant: Instant = Instant.now(),
     includeBatchDismissSummary: Boolean = true,
+    metadataCache: LightweightInboxMetadataCache? = null,
 ): Pair<InboxWindowData, InboxInputStamp> = dao.executeInReadTransaction {
     val liveStamp = dao.getRepositoryStamp().toInboxInputStamp()
     val data =
@@ -166,6 +171,8 @@ internal suspend fun loadInboxWindowDataWithStamp(
             recentCache = recentCache,
             nowInstant = nowInstant,
             includeBatchDismissSummary = includeBatchDismissSummary,
+            liveStamp = liveStamp,
+            metadataCache = metadataCache,
         )
     data to liveStamp
 }
@@ -173,48 +180,63 @@ internal suspend fun loadInboxWindowDataWithStamp(
 private suspend fun loadInboxWindowDataInTx(
     dao: RocheDao,
     query: InboxWindowQuery,
-    recentCache: RecentEntryCache,
+    recentCache: RecentEntryCache?,
     nowInstant: Instant,
     includeBatchDismissSummary: Boolean,
-): InboxWindowData {
-    val safeLimit = query.limit.coerceAtLeast(1)
-    val rawIds = queryInboxIdsForScope(dao, query, limit = safeLimit + 1)
-    val hasMore = rawIds.size > safeLimit
-    val pageIds = if (hasMore) rawIds.subList(0, safeLimit) else rawIds
-    val hasAnyInScope =
-        pageIds.isNotEmpty() || hasAnyInInboxScope(dao, query.selectedFeedId, query.selectedTag)
-    val batchDismissSummary =
-        if (includeBatchDismissSummary) {
-            queryBatchDismissSummaryForScope(dao, query.toBatchDismissScopeKey(), nowInstant)
-        } else {
-            InboxBatchDismissSummary()
-        }
-    val feedsAndTags = loadLightweightFeedsAndTags(dao, includeTagUnreadCounts = true)
-    val audioQueueIds = dao.getAudioQueueEntryIds()
-    val feedsById = feedsAndTags.feedRows.associateBy { it.id }
-    val allIdsToHydrate = (pageIds + audioQueueIds).distinct()
-    val hydrated =
-        hydratePreviewEntriesByIds(
-            dao = dao,
-            entryIds = allIdsToHydrate,
-            knownFeedsById = feedsById,
-            preserveOrder = true,
-            recentCache = recentCache,
+    liveStamp: InboxInputStamp?,
+    metadataCache: LightweightInboxMetadataCache?,
+): InboxWindowData =
+    rocheAsyncTrace("roche.inbox.loadWindow") {
+        val safeLimit = query.limit.coerceAtLeast(1)
+        val rawIds =
+            rocheAsyncTrace("roche.inbox.queryIds") {
+                queryInboxIdsForScope(dao, query, limit = safeLimit + 1)
+            }
+        val hasMore = rawIds.size > safeLimit
+        val pageIds = if (hasMore) rawIds.subList(0, safeLimit) else rawIds
+        val hasAnyInScope =
+            pageIds.isNotEmpty() || hasAnyInInboxScope(dao, query.selectedFeedId, query.selectedTag)
+        val batchDismissSummary =
+            if (includeBatchDismissSummary) {
+                queryBatchDismissSummaryForScope(dao, query.toBatchDismissScopeKey(), nowInstant)
+            } else {
+                InboxBatchDismissSummary()
+            }
+        val feedsAndTags =
+            rocheAsyncTrace("roche.inbox.feedsAndTags") {
+                loadLightweightFeedsAndTags(
+                    dao = dao,
+                    includeTagUnreadCounts = true,
+                    liveStamp = liveStamp,
+                    metadataCache = metadataCache,
+                )
+            }
+        val audioQueueIds = dao.getAudioQueueEntryIds()
+        val feedsById =
+            feedsAndTags.feedsById.ifEmpty { feedsAndTags.feedRows.associateBy { it.id } }
+        val allIdsToHydrate = (pageIds + audioQueueIds).distinct()
+        val hydrated =
+            hydratePreviewEntriesByIds(
+                dao = dao,
+                entryIds = allIdsToHydrate,
+                knownFeedsById = feedsById,
+                preserveOrder = true,
+                recentCache = recentCache,
+            )
+        val byId = hydrated.associateBy { it.id }
+        val visibleEntries = pageIds.mapNotNull { byId[it] }
+        InboxWindowData(
+            visibleEntries = visibleEntries,
+            entryById = byId,
+            hasMore = hasMore,
+            hasAnyInScope = hasAnyInScope,
+            feeds = feedsAndTags.feeds,
+            tags = feedsAndTags.tags,
+            audioQueueEntryIds = audioQueueIds,
+            batchDismissSummary = batchDismissSummary,
+            isBatchDismissSummaryLoaded = includeBatchDismissSummary,
         )
-    val byId = hydrated.associateBy { it.id }
-    val visibleEntries = pageIds.mapNotNull { byId[it] }
-    return InboxWindowData(
-        visibleEntries = visibleEntries,
-        entryById = byId,
-        hasMore = hasMore,
-        hasAnyInScope = hasAnyInScope,
-        feeds = feedsAndTags.feeds,
-        tags = feedsAndTags.tags,
-        audioQueueEntryIds = audioQueueIds,
-        batchDismissSummary = batchDismissSummary,
-        isBatchDismissSummaryLoaded = includeBatchDismissSummary,
-    )
-}
+    }
 
 internal suspend fun loadInboxBatchDismissSummary(
     dao: RocheDao,
@@ -247,34 +269,36 @@ private suspend fun queryBatchDismissSummaryForScope(
     if (!scope.supportsSummary) {
         return InboxBatchDismissSummary()
     }
-    val cutoff7dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_7_DAYS)
-    val cutoff30dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_30_DAYS)
-    val formatMode = scope.formatFilter.toSqlFormatMode()
-    val starredOnly = scope.filter == InboxFilter.STARRED
-    val row =
-        when {
-            scope.selectedTag != null ->
-                dao.getTagScopedBatchDismissSummary(
-                    tagName = scope.selectedTag,
-                    starredOnly = starredOnly,
-                    formatMode = formatMode,
-                    cutoff7dIso = cutoff7dIso,
-                    cutoff30dIso = cutoff30dIso,
-                )
-            starredOnly ->
-                dao.getVisibleStarredBatchDismissSummary(
-                    formatMode = formatMode,
-                    cutoff7dIso = cutoff7dIso,
-                    cutoff30dIso = cutoff30dIso,
-                )
-            else ->
-                dao.getVisibleUnreadBatchDismissSummary(
-                    formatMode = formatMode,
-                    cutoff7dIso = cutoff7dIso,
-                    cutoff30dIso = cutoff30dIso,
-                )
-        }
-    return row.toDomainSummary(cutoff7dIso = cutoff7dIso, cutoff30dIso = cutoff30dIso)
+    return rocheAsyncTrace("roche.inbox.batchDismissSummary") {
+        val cutoff7dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_7_DAYS)
+        val cutoff30dIso = formatBatchDismissCutoffIso(nowInstant, BATCH_DISMISS_OLDER_THAN_30_DAYS)
+        val formatMode = scope.formatFilter.toSqlFormatMode()
+        val starredOnly = scope.filter == InboxFilter.STARRED
+        val row =
+            when {
+                scope.selectedTag != null ->
+                    dao.getTagScopedBatchDismissSummary(
+                        tagName = scope.selectedTag,
+                        starredOnly = starredOnly,
+                        formatMode = formatMode,
+                        cutoff7dIso = cutoff7dIso,
+                        cutoff30dIso = cutoff30dIso,
+                    )
+                starredOnly ->
+                    dao.getVisibleStarredBatchDismissSummary(
+                        formatMode = formatMode,
+                        cutoff7dIso = cutoff7dIso,
+                        cutoff30dIso = cutoff30dIso,
+                    )
+                else ->
+                    dao.getVisibleUnreadBatchDismissSummary(
+                        formatMode = formatMode,
+                        cutoff7dIso = cutoff7dIso,
+                        cutoff30dIso = cutoff30dIso,
+                    )
+            }
+        row.toDomainSummary(cutoff7dIso = cutoff7dIso, cutoff30dIso = cutoff30dIso)
+    }
 }
 
 internal fun resolveBatchDismissCutoffIso(

@@ -9,6 +9,10 @@ import androidx.room3.RoomRawQuery
 import androidx.room3.Transaction
 import androidx.room3.Update
 
+private const val INBOX_SQL_MODE_ALL = "all"
+private const val INBOX_SQL_MODE_ARCHIVED = "archived"
+private const val INBOX_CORRELATED_FAST_PATH_MAX_LIMIT = 500
+
 @Dao
 interface InboxDao {
     // --- Satellite `entry_content` (FTS-safe upserts) ---
@@ -150,11 +154,8 @@ interface InboxDao {
     // --- Inbox Projections & Search ---
 
     @Query(
-        "$LIVE_INBOX_IDS_CTE SELECT COUNT(*) " +
-            "FROM live_inbox_ids l " +
-            "CROSS JOIN entries e ON e.id = l.id " +
-            "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "WHERE e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
+        "WITH $CTE_DEAD_E, $LIVE_INBOX_IDS_CTE_BODY " +
+            "SELECT COUNT(*) FROM live_inbox_ids WHERE id NOT IN (SELECT id FROM _dead_e)"
     )
     suspend fun countItems(): Int
 
@@ -169,135 +170,203 @@ interface InboxDao {
     @Query(VISIBLE_UNREAD_INBOX_IDS_IN_SQL)
     suspend fun getVisibleUnreadInboxIdsIn(ids: List<String>): List<String>
 
+    @Query(VISIBLE_UNREAD_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getVisibleUnreadAllFormatInboxIds(limit: Int): List<String>
+
+    @Query(VISIBLE_UNREAD_FORMATTED_CORR_INBOX_IDS_SQL)
+    suspend fun getVisibleUnreadFormattedCorrelatedInboxIds(
+        formatMode: String,
+        limit: Int,
+    ): List<String>
+
     @Query(VISIBLE_UNREAD_INBOX_IDS_SQL)
+    suspend fun getVisibleUnreadFormattedInboxIds(
+        formatMode: String,
+        limit: Int,
+    ): List<String>
+
     suspend fun getVisibleUnreadInboxIds(
-        formatMode: String = "all",
+        formatMode: String = INBOX_SQL_MODE_ALL,
+        limit: Int,
+    ): List<String> =
+        when {
+            formatMode == INBOX_SQL_MODE_ALL -> getVisibleUnreadAllFormatInboxIds(limit)
+            limit <= INBOX_CORRELATED_FAST_PATH_MAX_LIMIT ->
+                getVisibleUnreadFormattedCorrelatedInboxIds(formatMode, limit)
+            else -> getVisibleUnreadFormattedInboxIds(formatMode, limit)
+        }
+
+    @Query(VISIBLE_RECENT_ALL_STATUS_ALL_FORMAT_IDS_SQL)
+    suspend fun getVisibleRecentAllStatusAllFormatIds(limit: Int): List<String>
+
+    @Query(VISIBLE_ARCHIVED_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getVisibleArchivedAllFormatInboxIds(limit: Int): List<String>
+
+    @Query(VISIBLE_RECENT_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getVisibleRecentAllFormatInboxIds(
+        statusMode: String,
         limit: Int,
     ): List<String>
 
     @Query(VISIBLE_RECENT_INBOX_IDS_SQL)
-    suspend fun getVisibleRecentInboxIds(
-        statusMode: String = "all",
-        formatMode: String = "all",
+    suspend fun getVisibleRecentFormattedInboxIds(
+        statusMode: String,
+        formatMode: String,
         limit: Int,
     ): List<String>
+
+    suspend fun getVisibleRecentInboxIds(
+        statusMode: String = INBOX_SQL_MODE_ALL,
+        formatMode: String = INBOX_SQL_MODE_ALL,
+        limit: Int,
+    ): List<String> =
+        when {
+            formatMode == INBOX_SQL_MODE_ALL && statusMode == INBOX_SQL_MODE_ALL ->
+                getVisibleRecentAllStatusAllFormatIds(limit)
+            formatMode == INBOX_SQL_MODE_ALL &&
+                statusMode == INBOX_SQL_MODE_ARCHIVED &&
+                limit <= INBOX_CORRELATED_FAST_PATH_MAX_LIMIT ->
+                getVisibleArchivedAllFormatInboxIds(limit)
+            formatMode == INBOX_SQL_MODE_ALL -> getVisibleRecentAllFormatInboxIds(statusMode, limit)
+            else -> getVisibleRecentFormattedInboxIds(statusMode, formatMode, limit)
+        }
+
+    @Query(VISIBLE_STARRED_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getVisibleStarredAllFormatInboxIds(limit: Int): List<String>
 
     @Query(VISIBLE_STARRED_INBOX_IDS_SQL)
-    suspend fun getVisibleStarredInboxIds(
-        formatMode: String = "all",
+    suspend fun getVisibleStarredFormattedInboxIds(
+        formatMode: String,
         limit: Int,
     ): List<String>
 
+    suspend fun getVisibleStarredInboxIds(
+        formatMode: String = INBOX_SQL_MODE_ALL,
+        limit: Int,
+    ): List<String> =
+        if (formatMode == INBOX_SQL_MODE_ALL) {
+            getVisibleStarredAllFormatInboxIds(limit)
+        } else {
+            getVisibleStarredFormattedInboxIds(formatMode, limit)
+        }
+
+    @Query(VISIBLE_FINISHED_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getVisibleFinishedAllFormatInboxIds(limit: Int): List<String>
+
     @Query(VISIBLE_FINISHED_INBOX_IDS_SQL)
+    suspend fun getVisibleFinishedFormattedInboxIds(
+        formatMode: String,
+        limit: Int,
+    ): List<String>
+
     suspend fun getVisibleFinishedInboxIds(
-        formatMode: String = "all",
+        formatMode: String = INBOX_SQL_MODE_ALL,
+        limit: Int,
+    ): List<String> =
+        if (formatMode == INBOX_SQL_MODE_ALL) {
+            getVisibleFinishedAllFormatInboxIds(limit)
+        } else {
+            getVisibleFinishedFormattedInboxIds(formatMode, limit)
+        }
+
+    @Query(FEED_SCOPED_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getFeedScopedAllFormatInboxIds(
+        feedId: String,
+        statusMode: String,
+        limit: Int,
+    ): List<String>
+
+    @Query(FEED_SCOPED_FORMATTED_CORR_INBOX_IDS_SQL)
+    suspend fun getFeedScopedFormattedCorrelatedInboxIds(
+        feedId: String,
+        statusMode: String,
+        formatMode: String,
         limit: Int,
     ): List<String>
 
     @Query(FEED_SCOPED_INBOX_IDS_SQL)
+    suspend fun getFeedScopedFormattedInboxIds(
+        feedId: String,
+        statusMode: String,
+        formatMode: String,
+        limit: Int,
+    ): List<String>
+
     suspend fun getFeedScopedInboxIds(
         feedId: String,
-        statusMode: String = "all",
-        formatMode: String = "all",
+        statusMode: String = INBOX_SQL_MODE_ALL,
+        formatMode: String = INBOX_SQL_MODE_ALL,
+        limit: Int,
+    ): List<String> =
+        when {
+            formatMode == INBOX_SQL_MODE_ALL ->
+                getFeedScopedAllFormatInboxIds(feedId, statusMode, limit)
+            limit <= INBOX_CORRELATED_FAST_PATH_MAX_LIMIT ->
+                getFeedScopedFormattedCorrelatedInboxIds(feedId, statusMode, formatMode, limit)
+            else -> getFeedScopedFormattedInboxIds(feedId, statusMode, formatMode, limit)
+        }
+
+    @Query(TAG_SCOPED_ALL_FORMAT_INBOX_IDS_SQL)
+    suspend fun getTagScopedAllFormatInboxIds(
+        tagName: String,
+        statusMode: String,
+        limit: Int,
+    ): List<String>
+
+    @Query(TAG_SCOPED_FORMATTED_CORR_INBOX_IDS_SQL)
+    suspend fun getTagScopedFormattedCorrelatedInboxIds(
+        tagName: String,
+        statusMode: String,
+        formatMode: String,
         limit: Int,
     ): List<String>
 
     @Query(TAG_SCOPED_INBOX_IDS_SQL)
+    suspend fun getTagScopedFormattedInboxIds(
+        tagName: String,
+        statusMode: String,
+        formatMode: String,
+        limit: Int,
+    ): List<String>
+
     suspend fun getTagScopedInboxIds(
         tagName: String,
-        statusMode: String = "all",
-        formatMode: String = "all",
+        statusMode: String = INBOX_SQL_MODE_ALL,
+        formatMode: String = INBOX_SQL_MODE_ALL,
         limit: Int,
-    ): List<String>
-
-    @Query(VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL)
-    suspend fun getVisibleUnreadBatchDismissSummary(
-        formatMode: String = "all",
-        cutoff7dIso: String,
-        cutoff30dIso: String,
-    ): BatchDismissSummaryRow
-
-    @Query(VISIBLE_STARRED_BATCH_DISMISS_SUMMARY_SQL)
-    suspend fun getVisibleStarredBatchDismissSummary(
-        formatMode: String = "all",
-        cutoff7dIso: String,
-        cutoff30dIso: String,
-    ): BatchDismissSummaryRow
-
-    @Query(FEED_SCOPED_BATCH_DISMISS_SUMMARY_SQL)
-    suspend fun getFeedScopedBatchDismissSummary(
-        feedId: String,
-        starredOnly: Boolean = false,
-        formatMode: String = "all",
-        cutoff7dIso: String,
-        cutoff30dIso: String,
-    ): BatchDismissSummaryRow
-
-    @Query(TAG_SCOPED_BATCH_DISMISS_SUMMARY_SQL)
-    suspend fun getTagScopedBatchDismissSummary(
-        tagName: String,
-        starredOnly: Boolean = false,
-        formatMode: String = "all",
-        cutoff7dIso: String,
-        cutoff30dIso: String,
-    ): BatchDismissSummaryRow
-
-    @Query(BATCH_DISMISSIBLE_UNREAD_INBOX_IDS_SQL)
-    suspend fun getBatchDismissibleUnreadInboxIds(
-        formatMode: String = "all",
-        cutoffIso: String? = null,
-        limit: Int,
-    ): List<String>
-
-    @Query(BATCH_DISMISSIBLE_STARRED_INBOX_IDS_SQL)
-    suspend fun getBatchDismissibleStarredInboxIds(
-        formatMode: String = "all",
-        cutoffIso: String? = null,
-        limit: Int,
-    ): List<String>
-
-    @Query(FEED_SCOPED_BATCH_DISMISSIBLE_IDS_SQL)
-    suspend fun getFeedScopedBatchDismissibleIds(
-        feedId: String,
-        formatMode: String = "all",
-        cutoffIso: String? = null,
-        limit: Int,
-    ): List<String>
-
-    @Query(TAG_SCOPED_BATCH_DISMISSIBLE_IDS_SQL)
-    suspend fun getTagScopedBatchDismissibleIds(
-        tagName: String,
-        formatMode: String = "all",
-        cutoffIso: String? = null,
-        limit: Int,
-    ): List<String>
+    ): List<String> =
+        when {
+            formatMode == INBOX_SQL_MODE_ALL ->
+                getTagScopedAllFormatInboxIds(tagName, statusMode, limit)
+            limit <= INBOX_CORRELATED_FAST_PATH_MAX_LIMIT ->
+                getTagScopedFormattedCorrelatedInboxIds(tagName, statusMode, formatMode, limit)
+            else -> getTagScopedFormattedInboxIds(tagName, statusMode, formatMode, limit)
+        }
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM entry_state es " +
-            "INNER JOIN entries e ON e.id = es.entryId " +
-            "WHERE e.mergedIntoId IS NULL AND $VISIBLE_IN_FEED_INBOX_WHERE LIMIT 1)"
+            "CROSS JOIN entries e ON e.id = es.entryId " +
+            "WHERE +e.mergedIntoId IS NULL AND $VISIBLE_IN_FEED_INBOX_WHERE LIMIT 1)"
     )
     suspend fun hasAnyVisibleInboxItem(): Boolean
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM collection_entries ce_sc " +
-            "INNER JOIN entries e ON e.id = ce_sc.entryId " +
+            "CROSS JOIN entries e ON e.id = ce_sc.entryId " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "WHERE ce_sc.collectionId = :feedId AND $IS_LIVE_ITEM_WHERE " +
+            "WHERE ce_sc.collectionId = :feedId AND $IS_LIVE_ITEM_EXISTS_EC_WHERE " +
             "AND $FEED_ID_SUBQUERY = :feedId LIMIT 1)"
     )
     suspend fun hasAnyFeedScopedInboxItem(feedId: String): Boolean
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM collection_specs cs_tg " +
-            "INNER JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
-            "INNER JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
-            "INNER JOIN entries e ON e.id = ce_tg.entryId " +
+            "CROSS JOIN entries te_tg ON te_tg.id = cs_tg.collectionId " +
+            "CROSS JOIN collection_entries ce_tg ON ce_tg.collectionId = cs_tg.collectionId " +
+            "CROSS JOIN entries e ON e.id = ce_tg.entryId " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
-            "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "WHERE cs_tg.role = 'tag' AND te_tg.mergedIntoId IS NULL " +
-            "AND LOWER(te_tg.title) = LOWER(:tagName) AND $IS_LIVE_ITEM_WHERE LIMIT 1)"
+            "WHERE cs_tg.role = 'tag' AND +te_tg.mergedIntoId IS NULL " +
+            "AND LOWER(te_tg.title) = LOWER(:tagName) AND $IS_LIVE_ITEM_EXISTS_EC_WHERE LIMIT 1)"
     )
     suspend fun hasAnyTagScopedInboxItem(tagName: String): Boolean
 
@@ -310,10 +379,7 @@ interface InboxDao {
 
     @Query(STARRED_LIVE_ENTRY_IDS_SQL) suspend fun getStarredLiveEntryIds(): List<String>
 
-    @Query(
-        "$LIVE_INBOX_IDS_CTE SELECT e.id " +
-            "$INBOX_CTE_FROM_WHERE $INBOX_ORDER_BY_DESC LIMIT :limit"
-    )
+    @Query(RECENT_LIVE_INBOX_ENTRY_IDS_SQL)
     suspend fun getRecentLiveInboxEntryIds(limit: Int): List<String>
 
     @Query("SELECT EXISTS(SELECT 1 $INBOX_FROM_WHERE AND e.id = :id LIMIT 1)")
@@ -324,7 +390,7 @@ interface InboxDao {
 
     @Query(
         "SELECT ce.entryId FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
             "WHERE ce.collectionId = :feedId AND $IS_LIVE_ITEM_WHERE " +
@@ -335,9 +401,9 @@ interface InboxDao {
     @Query(
         "SELECT ce.entryId AS entryId, ce.collectionId AS collectionId, ce.addedAt AS addedAt " +
             "FROM collection_entries ce " +
-            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
-            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
-            "WHERE ce.entryId IN (:entryIds) AND fe.mergedIntoId IS NULL"
+            "CROSS JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "CROSS JOIN entries fe ON fe.id = fs.collectionId " +
+            "WHERE ce.entryId IN (:entryIds) AND +fe.mergedIntoId IS NULL"
     )
     suspend fun getFeedSourceLinksForEntries(entryIds: List<String>): List<FeedEntryLinkRow>
 
@@ -407,10 +473,10 @@ interface InboxDao {
             "e.kind AS entryKind, " +
             "$IS_FINISHED_EXPR AS isFinished " +
             "FROM entries e " +
-            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "CROSS JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
             "WHERE e.id IN (:entryIds) " +
-            "AND e.mergedIntoId IS NULL " +
+            "AND +e.mergedIntoId IS NULL " +
             "AND es.inboxState = 'unread' " +
             "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
             "AND NOT $IS_FINISHED_EXPR " +
@@ -421,7 +487,7 @@ interface InboxDao {
 
     @Query(
         "SELECT e.id FROM collection_entries ce " +
-            "INNER JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
             "WHERE ce.collectionId = :feedId " +
@@ -438,10 +504,12 @@ interface InboxDao {
 
     @Query(
         "SELECT sub.id FROM (" +
-            "SELECT e.id AS id, es.isCachedOffline AS isCachedOffline FROM entries e " +
-            "INNER JOIN entry_state es ON es.entryId = e.id " +
+            "SELECT e.id AS id, es.isCachedOffline AS isCachedOffline FROM collection_entries ce " +
+            "CROSS JOIN entries e ON e.id = ce.entryId " +
+            "CROSS JOIN entry_state es ON es.entryId = e.id " +
             "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-            "WHERE e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
+            "WHERE ce.collectionId = :feedId " +
+            "AND +e.mergedIntoId IS NULL AND es.inboxState = 'unread' " +
             "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
             "AND NOT $IS_FINISHED_EXPR " +
             "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
@@ -450,8 +518,6 @@ interface InboxDao {
             "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '') " +
             "OR (LOWER(COALESCE(e.kind, '')) = 'podcast_episode' " +
             "AND ec.videoUrl IS NOT NULL AND ec.videoUrl != '')) " +
-            "AND EXISTS (SELECT 1 FROM collection_entries ce " +
-            "WHERE ce.entryId = e.id AND ce.collectionId = :feedId) " +
             "ORDER BY COALESCE(e.publishedAt, e.createdAt) DESC, e.createdAt DESC, e.id DESC " +
             "LIMIT :limit" +
             ") sub WHERE sub.isCachedOffline = 0"
@@ -469,9 +535,9 @@ interface InboxDao {
     @Query(
         "SELECT e.id AS entryId, " +
             "snippet(entries_fts, -1, '', '', '…', 14) AS excerpt " +
-            "FROM entries e " +
-            "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
-            "WHERE e.mergedIntoId IS NULL AND entries_fts MATCH :tokenMatchQuery " +
+            "FROM entries_fts " +
+            "CROSS JOIN entries e ON e.rowid = entries_fts.rowid " +
+            "WHERE +e.mergedIntoId IS NULL AND entries_fts MATCH :tokenMatchQuery " +
             "LIMIT :limit"
     )
     suspend fun searchEntryFtsSnippets(
@@ -482,10 +548,10 @@ interface InboxDao {
     @Query(
         "SELECT ec.entryId AS entryId, " +
             "snippet(entry_content_fts, -1, '', '', '…', 14) AS excerpt " +
-            "FROM entry_content ec " +
-            "INNER JOIN entries e ON e.id = ec.entryId " +
-            "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
-            "WHERE e.mergedIntoId IS NULL AND entry_content_fts MATCH :tokenMatchQuery " +
+            "FROM entry_content_fts " +
+            "CROSS JOIN entry_content ec ON ec.rowid = entry_content_fts.rowid " +
+            "CROSS JOIN entries e ON e.id = ec.entryId " +
+            "WHERE +e.mergedIntoId IS NULL AND entry_content_fts MATCH :tokenMatchQuery " +
             "LIMIT :limit"
     )
     suspend fun searchContentFtsSnippets(

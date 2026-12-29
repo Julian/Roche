@@ -222,6 +222,7 @@ class AppGraph(context: Context) : AutoCloseable {
         appScope.launch {
             repository.prewarmColdStart()
             appScope.launch(Dispatchers.Default) {
+                repository.prewarmDefaultInbox()
                 repository.catalog.prewarmEpInBackgroundIfNeeded()
             }
         }

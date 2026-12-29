@@ -65,6 +65,7 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.coverTileInteraction
 import com.grayvines.roche.ui.components.drawPodcastArtworkCanvas
 import com.grayvines.roche.ui.components.rememberBookplateCaptionTypography
+import com.grayvines.roche.ui.components.rememberDeArrowEnabled
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberGridCoverState
 import com.grayvines.roche.ui.components.replaceAccessibilityTitle
@@ -98,6 +99,7 @@ internal fun InboxEntryCoverGrid(
             resolveInboxAspectBucket(selectedFeed?.feedType, state.activeFormatFilter)
         }
     val showChannelName = !isSingleFeedScope
+    val deArrowEnabled = rememberDeArrowEnabled()
     val feedAffinityById =
         remember(state.feeds, isSingleFeedScope) {
             if (isSingleFeedScope) emptyMap() else buildFeedAffinityMap(state.feeds)
@@ -123,6 +125,7 @@ internal fun InboxEntryCoverGrid(
                     aspectRatio = aspectBucket.ratio,
                     showChannelName = showChannelName,
                     isPlayingAudio = entry.id == activeAudioEntryId,
+                    deArrowEnabled = deArrowEnabled,
                     onAction = onAction,
                     onOpenExternalUrl = onOpenExternalUrl,
                 )
@@ -191,6 +194,7 @@ private fun InboxCoverGridTileHost(
     aspectRatio: Float,
     showChannelName: Boolean,
     isPlayingAudio: Boolean,
+    deArrowEnabled: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
@@ -221,6 +225,7 @@ private fun InboxCoverGridTileHost(
             isPlayingAudio = isPlayingAudio,
             showUnreadCornerDot = true,
             feedAffinity = feedAffinity,
+            deArrowEnabled = deArrowEnabled,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -233,6 +238,7 @@ private fun InboxCoverGridTileHost(
             isPlayingAudio = isPlayingAudio,
             style = ReaderCoverTileStyle(showChannelName = showChannelName),
             feedAffinity = feedAffinity,
+            deArrowEnabled = deArrowEnabled,
             onClick = onOpen,
             onLongClick = onLongPress,
         )
@@ -250,9 +256,16 @@ private fun rememberReaderCoverArtwork(
     entry: InboxEntry,
     accessibilityLabel: String,
     contentScale: ContentScale,
+    deArrowEnabled: Boolean? = null,
 ): ReaderCoverArtwork {
     val (primaryThumb, fallbackThumb) = rememberInboxCoverThumbnailUrls(entry)
-    val deArrow = rememberDeArrowUi(entry.url, entry.title, primaryThumb)
+    val deArrow =
+        rememberDeArrowUi(
+            url = entry.url,
+            originalTitle = entry.title,
+            originalThumbnailUrl = primaryThumb,
+            enabledOverride = deArrowEnabled,
+        )
     val effectiveAccessibility =
         replaceAccessibilityTitle(accessibilityLabel, entry.title, deArrow.displayTitle)
     val imageState =
@@ -283,6 +296,7 @@ internal fun ReaderCoverBookplateTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     feedAffinity: FeedAffinity = FeedAffinity.Empty,
+    deArrowEnabled: Boolean? = null,
 ) {
     val colors = LocalRocheColors.current
     val (displayTitle, effectiveAccessibility, imageState) =
@@ -290,6 +304,7 @@ internal fun ReaderCoverBookplateTile(
             entry = entry,
             accessibilityLabel = accessibilityLabel,
             contentScale = style.bookplateContentScale,
+            deArrowEnabled = deArrowEnabled,
         )
 
     Column(
@@ -343,6 +358,7 @@ internal fun ReaderCoverGalleryTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     feedAffinity: FeedAffinity = FeedAffinity.Empty,
+    deArrowEnabled: Boolean? = null,
 ) {
     val colors = LocalRocheColors.current
     val (displayTitle, effectiveAccessibility, imageState) =
@@ -350,6 +366,7 @@ internal fun ReaderCoverGalleryTile(
             entry = entry,
             accessibilityLabel = accessibilityLabel,
             contentScale = ContentScale.Crop,
+            deArrowEnabled = deArrowEnabled,
         )
     val sleeveKicker =
         remember(entry.feedTitle, entry.publishedAt, entry.createdAt) {

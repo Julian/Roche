@@ -8,6 +8,7 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.getAudioQueueEntryIds
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.model.TagItem
@@ -268,6 +269,7 @@ internal suspend fun loadSearchDomainDataFromDao(
     dao: RocheDao,
     catalog: CatalogStore,
     recentEntries: RecentEntryCache,
+    feedStatsCache: FeedStatsCache? = null,
 ): SearchDomainData {
     val catalogSnap = catalog.getSnapshot()
     val recentDiary =
@@ -284,7 +286,13 @@ internal suspend fun loadSearchDomainDataFromDao(
                 recentCache = recentEntries,
             )
         val byId = hydrated.associateBy { it.id }
-        val feedsAndTags = loadFeedsAndTagsDomainData(dao)
+        val statsStamp = feedStatsCache?.let { dao.getRepositoryStamp().toFeedStatsStamp() }
+        val cachedStats = statsStamp?.let { feedStatsCache.get(it) }
+        val (feedsAndTags, computedStats) =
+            loadFeedsAndTagsDomainDataWithStats(dao, preloadedFeedStatsById = cachedStats)
+        if (statsStamp != null && cachedStats == null) {
+            feedStatsCache.put(statsStamp, computedStats)
+        }
         val subscribedFeedIds = feedsAndTags.feeds.mapTo(HashSet()) { it.id }
         val totalLive = dao.countItems()
         SearchDomainData(
@@ -328,6 +336,7 @@ internal suspend fun loadEntryContextModalDataFromDao(
     dao: RocheDao,
     recentEntries: RecentEntryCache,
     entryId: String,
+    feedStatsCache: FeedStatsCache? = null,
 ): EntryContextModalData = dao.executeInReadTransaction {
     val rawEntry =
         hydratePreviewEntriesByIds(
@@ -346,12 +355,14 @@ internal suspend fun loadEntryContextModalDataFromDao(
         }
     }
     val feedsAndTags = loadLightweightFeedsAndTags(dao, includeTagUnreadCounts = false)
+    val feedsWithAffinity =
+        overlayEntryContextFeedStats(dao, feedsAndTags.feeds, entry?.feedId, feedStatsCache)
     val audioQueueIds = dao.getAudioQueueEntryIds()
     val isInWant = dao.getWantEntryIdsIn(listOf(entryId)).isNotEmpty()
     val foundInLinks = entry?.let { resolveContextEntryFoundInLinksInDao(dao, it.id) }.orEmpty()
     EntryContextModalData(
         entry = entry,
-        feeds = feedsAndTags.feeds,
+        feeds = feedsWithAffinity,
         tags = feedsAndTags.tags,
         audioQueueEntryIds = audioQueueIds,
         isInWantQueue = isInWant,
@@ -359,9 +370,26 @@ internal suspend fun loadEntryContextModalDataFromDao(
     )
 }
 
+private suspend fun overlayEntryContextFeedStats(
+    dao: RocheDao,
+    feeds: List<FeedItem>,
+    entryFeedId: String?,
+    feedStatsCache: FeedStatsCache?,
+): List<FeedItem> {
+    if (feeds.isEmpty()) return feeds
+    val cached = feedStatsCache?.getForAffinity(dao.getRepositoryStamp().toFeedAffinityStamp())
+    if (cached != null) {
+        return overlayFeedStats(feeds, cached)
+    }
+    if (entryFeedId.isNullOrBlank()) return feeds
+    val singleFeedStats = dao.getFeedStatsByIds(listOf(entryFeedId)).associateBy { it.id }
+    return overlayFeedStats(feeds, singleFeedStats)
+}
+
 internal suspend fun loadFeedContextModalDataFromDao(
     dao: RocheDao,
     feedId: String,
+    feedStatsCache: FeedStatsCache? = null,
 ): FeedContextModalData = dao.executeInReadTransaction {
     val feedRow = dao.getFeedById(feedId)
     val unreadCount = if (feedRow != null) dao.getUnarchivedItemIdsForFeed(feedId).size else 0
@@ -371,7 +399,17 @@ internal suspend fun loadFeedContextModalDataFromDao(
         } else {
             InboxBatchDismissSummary()
         }
-    val feed = feedRow?.toDomainFeedItem(unreadCount = unreadCount)
+    val feedStats = feedRow?.let {
+        feedStatsCache?.getAtLeast(dao.getRepositoryStamp().toFeedStatsStamp())?.get(feedId)
+            ?: dao.getFeedStatsByIds(listOf(feedId)).firstOrNull()
+    }
+    val feed =
+        feedRow?.toDomainFeedItem(
+            unreadCount = unreadCount,
+            consumedCount = feedStats?.consumedCount ?: 0,
+            entryCount = feedStats?.entryCount ?: 0,
+            latestEntryAt = feedStats?.latestEntryAt,
+        )
     val tags =
         dao.getAllTags()
             .map { TagItem(id = it.id, name = it.name, unreadCount = 0) }

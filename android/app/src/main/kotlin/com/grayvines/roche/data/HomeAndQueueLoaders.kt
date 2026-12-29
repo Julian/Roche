@@ -3,6 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.normalizeConsecutiveFailures
+import com.grayvines.roche.core.rocheAsyncTrace
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.ACTIVE_STARTED_OVERVIEW_LIMIT
 import com.grayvines.roche.data.catalog.CachedEpScores
@@ -116,42 +117,49 @@ internal suspend fun loadHomeDomainDataWithStatus(
     dao: RocheDao,
     catalog: CatalogStore,
     recentCache: RecentEntryCache,
-): HomeDomainLoadResult = dao.executeInReadTransaction {
-    val repositoryStamp = dao.getRepositoryStamp()
-    val warmEp = catalog.resolveWarmEpInTx(dao, repositoryStamp.toCatalogStamp(), includeWtr = true)
-    val unreadCount = dao.countVisibleUnreadInboxItems()
-    val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
-    val recentFallbackIds =
-        if (unreadPreviewIds.size < HOME_UNREAD_PREVIEW_LIMIT) {
-            dao.getVisibleRecentInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
-        } else {
-            emptyList()
+): HomeDomainLoadResult =
+    rocheAsyncTrace("roche.home.load") {
+        dao.executeInReadTransaction {
+            val repositoryStamp = dao.getRepositoryStamp()
+            val warmEp =
+                catalog.resolveWarmEpInTx(dao, repositoryStamp.toCatalogStamp(), includeWtr = true)
+            val unreadCount = dao.countVisibleUnreadInboxItems()
+            val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+            val recentFallbackIds =
+                if (unreadPreviewIds.size < HOME_UNREAD_PREVIEW_LIMIT) {
+                    dao.getVisibleRecentInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
+                } else {
+                    emptyList()
+                }
+            val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
+            val catalogSnapshot = loadHomeCatalogSnapshot(dao, warmEp)
+            val idsToHydrate =
+                (inProgressIds +
+                        unreadPreviewIds +
+                        recentFallbackIds +
+                        catalogSnapshot.wantToReadEntryIds)
+                    .distinct()
+            val hydratedEntries =
+                hydratePreviewEntriesByIds(
+                    dao,
+                    idsToHydrate,
+                    preserveOrder = false,
+                    recentCache = recentCache,
+                )
+            HomeDomainLoadResult(
+                data =
+                    HomeDomainData(
+                        entries = hydratedEntries,
+                        inboxUnreadCount = unreadCount,
+                        offlineEntryCount = dao.countOfflineCachedEntries(),
+                        catalog = catalogSnapshot,
+                        subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet(),
+                    ),
+                needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh,
+                repositoryStamp = repositoryStamp,
+            )
         }
-    val inProgressIds = dao.getInProgressReaderEntryIds(limit = HOME_IN_PROGRESS_LIMIT)
-    val catalogSnapshot = loadHomeCatalogSnapshot(dao, warmEp)
-    val idsToHydrate =
-        (inProgressIds + unreadPreviewIds + recentFallbackIds + catalogSnapshot.wantToReadEntryIds)
-            .distinct()
-    val hydratedEntries =
-        hydratePreviewEntriesByIds(
-            dao,
-            idsToHydrate,
-            preserveOrder = false,
-            recentCache = recentCache,
-        )
-    HomeDomainLoadResult(
-        data =
-            HomeDomainData(
-                entries = hydratedEntries,
-                inboxUnreadCount = unreadCount,
-                offlineEntryCount = dao.countOfflineCachedEntries(),
-                catalog = catalogSnapshot,
-                subscribedFeedIds = dao.getAllSubscribedFeedIds().toHashSet(),
-            ),
-        needsOutOfTxEpRefresh = warmEp.needsOutOfTxRefresh,
-        repositoryStamp = repositoryStamp,
-    )
-}
+    }
 
 private suspend fun loadHomeCatalogSnapshot(
     dao: RocheDao,

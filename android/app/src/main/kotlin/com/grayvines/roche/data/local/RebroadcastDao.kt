@@ -25,39 +25,39 @@ data class SimulcastOnlyHandledStateRow(
 )
 
 private const val REBROADCAST_LIVE_ENTRY_JOIN =
-    "INNER JOIN entries e_p ON e_p.id = p.peerId AND e_p.mergedIntoId IS NULL " +
+    "CROSS JOIN entries e_p ON e_p.id = p.peerId AND +e_p.mergedIntoId IS NULL " +
         "LEFT JOIN entry_state es_p ON es_p.entryId = e_p.id "
 
 private const val REBROADCAST_PEER_CONSUMED_EXPR =
     "(EXISTS (SELECT 1 FROM consumption_log cl_p " +
         "WHERE cl_p.entryId = e_p.id AND cl_p.status = 'consumed') " +
         "OR EXISTS (SELECT 1 FROM entry_links el_pa " +
-        "INNER JOIN entries e_ps ON e_ps.id = el_pa.entry_b_id " +
+        "CROSS JOIN entries e_ps ON e_ps.id = el_pa.entry_b_id " +
         "LEFT JOIN entry_state es_ps ON es_ps.entryId = e_ps.id " +
         "WHERE el_pa.entry_a_id = e_p.id AND el_pa.status = 'linked' " +
-        "AND e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') != 'deleted' " +
+        "AND +e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') != 'deleted' " +
         "AND EXISTS (SELECT 1 FROM consumption_log cl_ps " +
         "WHERE cl_ps.entryId = e_ps.id AND cl_ps.status = 'consumed')) " +
         "OR EXISTS (SELECT 1 FROM entry_links el_pb " +
-        "INNER JOIN entries e_ps ON e_ps.id = el_pb.entry_a_id " +
+        "CROSS JOIN entries e_ps ON e_ps.id = el_pb.entry_a_id " +
         "LEFT JOIN entry_state es_ps ON es_ps.entryId = e_ps.id " +
         "WHERE el_pb.entry_b_id = e_p.id AND el_pb.status = 'linked' " +
-        "AND e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') != 'deleted' " +
+        "AND +e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') != 'deleted' " +
         "AND EXISTS (SELECT 1 FROM consumption_log cl_ps " +
         "WHERE cl_ps.entryId = e_ps.id AND cl_ps.status = 'consumed')))"
 
 private const val REBROADCAST_PEER_DISMISSED_EXPR =
     "(COALESCE(es_p.inboxState, 'none') = 'dismissed' " +
         "OR EXISTS (SELECT 1 FROM entry_links el_da " +
-        "INNER JOIN entries e_ps ON e_ps.id = el_da.entry_b_id " +
+        "CROSS JOIN entries e_ps ON e_ps.id = el_da.entry_b_id " +
         "LEFT JOIN entry_state es_ps ON es_ps.entryId = e_ps.id " +
         "WHERE el_da.entry_a_id = e_p.id AND el_da.status = 'linked' " +
-        "AND e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') = 'dismissed') " +
+        "AND +e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') = 'dismissed') " +
         "OR EXISTS (SELECT 1 FROM entry_links el_db " +
-        "INNER JOIN entries e_ps ON e_ps.id = el_db.entry_a_id " +
+        "CROSS JOIN entries e_ps ON e_ps.id = el_db.entry_a_id " +
         "LEFT JOIN entry_state es_ps ON es_ps.entryId = e_ps.id " +
         "WHERE el_db.entry_b_id = e_p.id AND el_db.status = 'linked' " +
-        "AND e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') = 'dismissed'))"
+        "AND +e_ps.mergedIntoId IS NULL AND COALESCE(es_ps.inboxState, 'none') = 'dismissed'))"
 
 private const val ENTRY_REBROADCAST_PROJECTION_QUERY =
     "SELECT src.entryId AS entryId, " +
@@ -72,20 +72,20 @@ private const val ENTRY_REBROADCAST_PROJECTION_QUERY =
         "SELECT COALESCE(es_rp1.progress, 0.0) AS progress, " +
         "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(es_rp1.interactionUpdatedAt), '')) AS ts, " +
         "e_rp1.id AS id FROM rebroadcast_links rl_rp1 " +
-        "INNER JOIN entries e_rp1 ON e_rp1.id = rl_rp1.rebroadcast_entry_id " +
-        "INNER JOIN entry_state es_rp1 ON es_rp1.entryId = e_rp1.id " +
+        "CROSS JOIN entries e_rp1 ON e_rp1.id = rl_rp1.rebroadcast_entry_id " +
+        "CROSS JOIN entry_state es_rp1 ON es_rp1.entryId = e_rp1.id " +
         "WHERE rl_rp1.original_entry_id = src.entryId AND rl_rp1.status = 'linked' " +
-        "AND rl_rp1.has_updates = 0 AND e_rp1.mergedIntoId IS NULL " +
+        "AND rl_rp1.has_updates = 0 AND +e_rp1.mergedIntoId IS NULL " +
         "AND COALESCE(es_rp1.inboxState, 'none') != 'deleted' " +
         "AND COALESCE(es_rp1.progress, 0.0) > 0.0 AND COALESCE(es_rp1.progress, 0.0) < 1.0 " +
         "UNION ALL " +
         "SELECT COALESCE(es_rp2.progress, 0.0) AS progress, " +
         "strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(es_rp2.interactionUpdatedAt), '')) AS ts, " +
         "e_rp2.id AS id FROM rebroadcast_links rl_rp2 " +
-        "INNER JOIN entries e_rp2 ON e_rp2.id = rl_rp2.original_entry_id " +
-        "INNER JOIN entry_state es_rp2 ON es_rp2.entryId = e_rp2.id " +
+        "CROSS JOIN entries e_rp2 ON e_rp2.id = rl_rp2.original_entry_id " +
+        "CROSS JOIN entry_state es_rp2 ON es_rp2.entryId = e_rp2.id " +
         "WHERE rl_rp2.rebroadcast_entry_id = src.entryId AND rl_rp2.status = 'linked' " +
-        "AND rl_rp2.has_updates = 0 AND e_rp2.mergedIntoId IS NULL " +
+        "AND rl_rp2.has_updates = 0 AND +e_rp2.mergedIntoId IS NULL " +
         "AND COALESCE(es_rp2.inboxState, 'none') != 'deleted' " +
         "AND COALESCE(es_rp2.progress, 0.0) > 0.0 AND COALESCE(es_rp2.progress, 0.0) < 1.0" +
         ") rp " +
@@ -142,9 +142,9 @@ private const val ENTRY_REBROADCAST_PROJECTION_QUERY =
         "SELECT el.entry_b_id AS srcId, el.entry_a_id AS simId FROM entry_links el " +
         "WHERE el.entry_b_id IN (:entryIds) AND el.status = 'linked'" +
         ") sim " +
-        "INNER JOIN entries e_sim ON e_sim.id = sim.simId AND e_sim.mergedIntoId IS NULL " +
+        "CROSS JOIN entries e_sim ON e_sim.id = sim.simId AND +e_sim.mergedIntoId IS NULL " +
         "LEFT JOIN entry_state es_sim ON es_sim.entryId = e_sim.id " +
-        "INNER JOIN rebroadcast_links rl ON rl.original_entry_id = sim.simId AND rl.status = 'linked' " +
+        "CROSS JOIN rebroadcast_links rl ON rl.original_entry_id = sim.simId AND rl.status = 'linked' " +
         "WHERE COALESCE(es_sim.inboxState, 'none') != 'deleted' " +
         "UNION ALL " +
         "SELECT sim.srcId AS srcId, rl.original_entry_id AS peerId, " +
@@ -156,13 +156,13 @@ private const val ENTRY_REBROADCAST_PROJECTION_QUERY =
         "SELECT el.entry_b_id AS srcId, el.entry_a_id AS simId FROM entry_links el " +
         "WHERE el.entry_b_id IN (:entryIds) AND el.status = 'linked'" +
         ") sim " +
-        "INNER JOIN entries e_sim ON e_sim.id = sim.simId AND e_sim.mergedIntoId IS NULL " +
+        "CROSS JOIN entries e_sim ON e_sim.id = sim.simId AND +e_sim.mergedIntoId IS NULL " +
         "LEFT JOIN entry_state es_sim ON es_sim.entryId = e_sim.id " +
-        "INNER JOIN rebroadcast_links rl ON rl.rebroadcast_entry_id = sim.simId " +
+        "CROSS JOIN rebroadcast_links rl ON rl.rebroadcast_entry_id = sim.simId " +
         "AND rl.status = 'linked' AND rl.has_updates = 0 " +
         "WHERE COALESCE(es_sim.inboxState, 'none') != 'deleted'" +
         ") sp " +
-        "INNER JOIN entries e_p ON e_p.id = sp.peerId AND e_p.mergedIntoId IS NULL " +
+        "CROSS JOIN entries e_p ON e_p.id = sp.peerId AND +e_p.mergedIntoId IS NULL " +
         "LEFT JOIN entry_state es_p ON es_p.entryId = e_p.id " +
         "WHERE COALESCE(es_p.inboxState, 'none') != 'deleted' " +
         "UNION ALL " +
@@ -173,15 +173,15 @@ private const val ENTRY_REBROADCAST_PROJECTION_QUERY =
         "FROM rebroadcast_cues rc " +
         "WHERE rc.entry_id IN (:entryIds) AND rc.status = 'detected' " +
         "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_cg1 " +
-        "INNER JOIN entries e_cg1 ON e_cg1.id = rl_cg1.rebroadcast_entry_id " +
+        "CROSS JOIN entries e_cg1 ON e_cg1.id = rl_cg1.rebroadcast_entry_id " +
         "LEFT JOIN entry_state es_cg1 ON es_cg1.entryId = e_cg1.id " +
         "WHERE rl_cg1.original_entry_id = rc.entry_id AND rl_cg1.status = 'linked' " +
-        "AND e_cg1.mergedIntoId IS NULL AND COALESCE(es_cg1.inboxState, 'none') != 'deleted') " +
+        "AND +e_cg1.mergedIntoId IS NULL AND COALESCE(es_cg1.inboxState, 'none') != 'deleted') " +
         "AND NOT EXISTS (SELECT 1 FROM rebroadcast_links rl_cg2 " +
-        "INNER JOIN entries e_cg2 ON e_cg2.id = rl_cg2.original_entry_id " +
+        "CROSS JOIN entries e_cg2 ON e_cg2.id = rl_cg2.original_entry_id " +
         "LEFT JOIN entry_state es_cg2 ON es_cg2.entryId = e_cg2.id " +
         "WHERE rl_cg2.rebroadcast_entry_id = rc.entry_id AND rl_cg2.status = 'linked' " +
-        "AND e_cg2.mergedIntoId IS NULL AND COALESCE(es_cg2.inboxState, 'none') != 'deleted')" +
+        "AND +e_cg2.mergedIntoId IS NULL AND COALESCE(es_cg2.inboxState, 'none') != 'deleted')" +
         ") src GROUP BY src.entryId"
 
 private const val SIMULCAST_ONLY_HANDLED_STATE_QUERY =
@@ -190,7 +190,7 @@ private const val SIMULCAST_ONLY_HANDLED_STATE_QUERY =
         "CASE WHEN $REBROADCAST_PEER_DISMISSED_EXPR THEN 1 ELSE 0 END AS isSimulcastDismissed " +
         "FROM entries e_p " +
         "LEFT JOIN entry_state es_p ON es_p.entryId = e_p.id " +
-        "WHERE e_p.id IN (:entryIds) AND e_p.mergedIntoId IS NULL"
+        "WHERE e_p.id IN (:entryIds) AND +e_p.mergedIntoId IS NULL"
 
 private const val REBROADCAST_CANDIDATE_QUERY =
     "SELECT $LINK_CANDIDATE_SELECT_COLUMNS " +
@@ -242,14 +242,14 @@ interface RebroadcastDao {
 
     @Query(
         "SELECT rl.* FROM rebroadcast_links rl " +
-            "INNER JOIN entries eo ON eo.id = rl.original_entry_id " +
+            "CROSS JOIN entries eo ON eo.id = rl.original_entry_id " +
             "LEFT JOIN entry_state eso ON eso.entryId = eo.id " +
-            "INNER JOIN entries er ON er.id = rl.rebroadcast_entry_id " +
+            "CROSS JOIN entries er ON er.id = rl.rebroadcast_entry_id " +
             "LEFT JOIN entry_state esr ON esr.entryId = er.id " +
             "WHERE rl.status = 'linked' " +
             "AND (rl.original_entry_id IN (:entryIds) OR rl.rebroadcast_entry_id IN (:entryIds)) " +
-            "AND eo.mergedIntoId IS NULL AND COALESCE(eso.inboxState, 'none') != 'deleted' " +
-            "AND er.mergedIntoId IS NULL AND COALESCE(esr.inboxState, 'none') != 'deleted' " +
+            "AND +eo.mergedIntoId IS NULL AND COALESCE(eso.inboxState, 'none') != 'deleted' " +
+            "AND +er.mergedIntoId IS NULL AND COALESCE(esr.inboxState, 'none') != 'deleted' " +
             "ORDER BY rl.original_entry_id ASC, rl.rebroadcast_entry_id ASC"
     )
     suspend fun getActiveLiveRebroadcastLinksForEntries(
@@ -284,33 +284,33 @@ interface RebroadcastDao {
 
     @Query(
         "SELECT e.id FROM rebroadcast_links rl " +
-            "INNER JOIN entries e ON e.id = rl.original_entry_id " +
+            "CROSS JOIN entries e ON e.id = rl.original_entry_id " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "WHERE rl.rebroadcast_entry_id = :entryId AND rl.status = 'linked' " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+            "AND +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
             "UNION " +
             "SELECT e.id FROM rebroadcast_links rl " +
-            "INNER JOIN entries e ON e.id = rl.rebroadcast_entry_id " +
+            "CROSS JOIN entries e ON e.id = rl.rebroadcast_entry_id " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "WHERE rl.original_entry_id = :entryId AND rl.status = 'linked' " +
             "AND rl.has_updates = 0 " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
+            "AND +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
     )
     suspend fun getDirectSatisfiedRebroadcastIds(entryId: String): List<String>
 
     @Query(
         "SELECT e.id FROM rebroadcast_links rl " +
-            "INNER JOIN entries e ON e.id = rl.rebroadcast_entry_id " +
+            "CROSS JOIN entries e ON e.id = rl.rebroadcast_entry_id " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "WHERE rl.original_entry_id = :entryId AND rl.status = 'linked' " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+            "AND +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted' " +
             "UNION " +
             "SELECT e.id FROM rebroadcast_links rl " +
-            "INNER JOIN entries e ON e.id = rl.original_entry_id " +
+            "CROSS JOIN entries e ON e.id = rl.original_entry_id " +
             "LEFT JOIN entry_state es ON es.entryId = e.id " +
             "WHERE rl.rebroadcast_entry_id = :entryId AND rl.status = 'linked' " +
             "AND rl.has_updates = 0 " +
-            "AND e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
+            "AND +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
     )
     suspend fun getDirectSatisfyingRebroadcastIds(entryId: String): List<String>
 

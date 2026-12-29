@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.inbox
 
 import com.grayvines.roche.core.parseIsoInstant
+import com.grayvines.roche.core.rocheTrace
 import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_30_DAYS
 import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
@@ -13,11 +14,14 @@ import com.grayvines.roche.data.InboxWindowEmission
 import com.grayvines.roche.data.InboxWindowQuery
 import com.grayvines.roche.data.SLICE_KEY_INBOX
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
+import com.grayvines.roche.data.local.FeedStatsRow
 import com.grayvines.roche.data.matchesInboxFilter
 import com.grayvines.roche.data.matchesScope
+import com.grayvines.roche.data.overlayFeedStats
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.toBatchDismissScopeKey
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
@@ -38,14 +42,16 @@ import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 
 private data class InboxNavScopeKey(
@@ -100,12 +106,13 @@ private data class InboxBatchSummarySnapshot(
             scope == windowScope &&
             inputStamp != null &&
             windowInputStamp != null &&
-            inputStamp == windowInputStamp
+            inputStamp.isAtLeast(windowInputStamp)
 }
 
 private data class InboxDomainSnapshot(
     val window: InboxWindowSnapshot,
     val summary: InboxBatchSummarySnapshot,
+    val feedStatsById: Map<String, FeedStatsRow> = emptyMap(),
 )
 
 private data class CachedInboxWindowEntry(
@@ -676,51 +683,52 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             }
             .distinctUntilChanged()
 
-    private val sharedInboxStampFlow =
-        env.domainStreams
-            .inboxInputStampFlow()
-            .shareIn(
-                scope = env.scope,
-                started =
-                    SharingStarted.WhileSubscribed(
-                        stopTimeoutMillis = 0L,
-                        replayExpirationMillis = 0L,
-                    ),
-                replay = 1,
-            )
-
-    private val windowSnapshotFlow =
-        env.domainStreams
-            .inboxStamped(queryFlow, sharedInboxStampFlow)
-            .map { emission ->
-                retainedScopes.recordWindowData(emission.query, emission.data, emission.inputStamp)
-                clearLoadingMoreIfLoaded(emission.query, emission.data)
-                InboxWindowSnapshot(
-                    query = emission.query,
-                    data = emission.data,
-                    isLoadingMore = false,
-                    inputStamp = emission.inputStamp,
-                )
-            }
-            .onStart { emit(currentWindowSnapshot(env.domainStreams.latestInboxEmission)) }
-            .distinctUntilChanged()
-
-    private val summarySnapshotFlow =
-        env.domainStreams
-            .inboxBatchDismissSummary(summaryScopeFlow, sharedInboxStampFlow)
-            .map { emission ->
-                InboxBatchSummarySnapshot(
-                    scope = emission.scope,
-                    summary = emission.summary,
-                    inputStamp = emission.inputStamp,
-                )
-            }
-            .onStart { emit(currentSummarySnapshot(env.domainStreams.latestInboxEmission)) }
-            .distinctUntilChanged()
-
-    private val domainSnapshotFlow =
-        combine(windowSnapshotFlow, summarySnapshotFlow, ::InboxDomainSnapshot)
-            .distinctUntilChanged()
+    private val domainSnapshotFlow: Flow<InboxDomainSnapshot> = flow {
+        val settledWindow =
+            MutableStateFlow<Pair<InboxBatchDismissScopeKey, InboxInputStamp>?>(null)
+        val windowFlow =
+            env.domainStreams
+                .inboxStamped(queryFlow)
+                .map { emission ->
+                    retainedScopes.recordWindowData(
+                        emission.query,
+                        emission.data,
+                        emission.inputStamp,
+                    )
+                    clearLoadingMoreIfLoaded(emission.query, emission.data)
+                    settledWindow.value =
+                        emission.query.toBatchDismissScopeKey() to emission.inputStamp
+                    InboxWindowSnapshot(
+                        query = emission.query,
+                        data = emission.data,
+                        isLoadingMore = false,
+                        inputStamp = emission.inputStamp,
+                    )
+                }
+                .onStart { emit(currentWindowSnapshot(env.domainStreams.latestInboxEmission)) }
+                .distinctUntilChanged()
+        val summaryFlow =
+            env.domainStreams
+                .inboxBatchDismissSummaryForSettledWindow(settledWindow.filterNotNull())
+                .map { emission ->
+                    InboxBatchSummarySnapshot(
+                        scope = emission.scope,
+                        summary = emission.summary,
+                        inputStamp = emission.inputStamp,
+                    )
+                }
+                .onStart { emit(currentSummarySnapshot(env.domainStreams.latestInboxEmission)) }
+                .distinctUntilChanged()
+        val feedStatsFlow =
+            env.domainStreams
+                .inboxFeedStatsForSettledWindow(settledWindow.filterNotNull())
+                .onStart { emit(currentFeedStatsSnapshot(env.domainStreams.latestInboxEmission)) }
+                .distinctUntilChanged()
+        emitAll(
+            combine(windowFlow, summaryFlow, feedStatsFlow, ::InboxDomainSnapshot)
+                .distinctUntilChanged()
+        )
+    }
 
     private val syncAndOfflineFlow =
         combine(
@@ -750,8 +758,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 env.transientState.map { it.toTransientFlags() }.distinctUntilChanged(),
                 syncAndOfflineFlow,
             ) { domain, settings, nav, local, flags ->
-                assembleState(domain.window, domain.summary, settings, nav, local, flags) to
-                    domain.window.archiveStamp
+                assembleState(domain, settings, nav, local, flags) to domain.window.archiveStamp
             }
             .distinctUntilChanged()
             .stateInTrackedDestination(
@@ -760,8 +767,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 snapshotNow = {
                     val domain = currentDomainSnapshot()
                     assembleState(
-                        window = domain.window,
-                        summary = domain.summary,
+                        domain = domain,
                         settings = env.currentRedactedSettings(),
                         nav = env.navBackStack.value.toNavScopeKey(),
                         local = env.transientState.value.toTransientFlags(),
@@ -856,8 +862,14 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         return InboxDomainSnapshot(
             window = currentWindowSnapshot(latest),
             summary = currentSummarySnapshot(latest),
+            feedStatsById = currentFeedStatsSnapshot(latest),
         )
     }
+
+    private fun currentFeedStatsSnapshot(latest: InboxWindowEmission?): Map<String, FeedStatsRow> =
+        env.domainStreams
+            .lookupCachedFeedAffinityStats(latest?.inputStamp?.toFeedAffinityStamp())
+            .orEmpty()
 
     private fun currentWindowSnapshot(latest: InboxWindowEmission?): InboxWindowSnapshot {
         val query = currentQuery()
@@ -917,35 +929,46 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
     }
 
     private fun assembleState(
-        window: InboxWindowSnapshot,
-        summary: InboxBatchSummarySnapshot,
+        domain: InboxDomainSnapshot,
         settings: Settings,
         nav: InboxNavScopeKey,
         local: InboxTransientFlags,
         flags: InboxFeatureFlags,
-    ): InboxUiState {
-        val isSyncing = local.isSyncing || flags.isSyncActive
-        val navScope = navScopeFor(nav, local.filters)
-        val data = window.data
-        if (data == null) {
-            return InboxStateAssembly.buildLoading(
-                window,
-                navScope,
-                settings,
-                nav,
-                local,
-                flags,
-                isSyncing,
-            )
+    ): InboxUiState =
+        rocheTrace("roche.inbox.assembleState") {
+            val window = domain.window
+            val isSyncing = local.isSyncing || flags.isSyncActive
+            val navScope = navScopeFor(nav, local.filters)
+            val data = window.data
+            if (data == null) {
+                InboxStateAssembly.buildLoading(
+                    window,
+                    navScope,
+                    settings,
+                    nav,
+                    local,
+                    flags,
+                    isSyncing,
+                )
+            } else {
+                val projection =
+                    buildLoadedProjection(
+                        window = window,
+                        data = data,
+                        summary = domain.summary,
+                        feedStatsById = domain.feedStatsById,
+                        navScope = navScope,
+                        local = local,
+                    )
+                InboxStateAssembly.buildLoaded(projection, settings, nav, local, flags)
+            }
         }
-        val projection = buildLoadedProjection(window, data, summary, navScope, local)
-        return InboxStateAssembly.buildLoaded(projection, settings, nav, local, flags)
-    }
 
     private fun buildLoadedProjection(
         window: InboxWindowSnapshot,
         data: InboxWindowData,
         summary: InboxBatchSummarySnapshot,
+        feedStatsById: Map<String, FeedStatsRow>,
         navScope: InboxBatchDismissScopeKey,
         local: InboxTransientFlags,
     ): LoadedInboxProjection {
@@ -998,13 +1021,14 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 navScope.supportsSummary || windowScope.supportsSummary
             }
         return LoadedInboxProjection(
-            window,
-            data,
-            effectiveVisible,
-            effectiveById,
-            retained,
-            isSummaryPending,
-            windowMatchesNav,
+            window = window,
+            data = data,
+            feedsWithStats = overlayFeedStats(data.feeds, feedStatsById),
+            effectiveVisible = effectiveVisible,
+            effectiveById = effectiveById,
+            retained = retained,
+            isSummaryPending = isSummaryPending,
+            windowMatchesNav = windowMatchesNav,
         )
     }
 
@@ -1175,6 +1199,7 @@ internal fun isVisibleInQueryScope(entry: InboxEntry, query: InboxWindowQuery): 
 private data class LoadedInboxProjection(
     val window: InboxWindowSnapshot,
     val data: InboxWindowData,
+    val feedsWithStats: List<FeedItem>,
     val effectiveVisible: List<InboxEntry>,
     val effectiveById: Map<String, InboxEntry>,
     val retained: RetainedScopeSnapshot,
@@ -1204,7 +1229,7 @@ private object InboxStateAssembly {
             entriesByTag = projection.retained.byTag,
             hasPrecomputedBuckets = true,
             entryById = projection.effectiveById,
-            feeds = projection.data.feeds,
+            feeds = projection.feedsWithStats,
             tags = projection.data.tags,
             audioQueueEntryIds = projection.data.audioQueueEntryIds,
             isManualRefreshing = flags.isManualRefreshing,

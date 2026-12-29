@@ -1,5 +1,6 @@
 mod api;
 pub(crate) mod backup;
+pub mod bench;
 pub mod cli;
 pub(crate) mod config;
 mod content;

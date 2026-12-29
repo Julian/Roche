@@ -210,18 +210,38 @@ interface CatalogEntryDao {
     @Query("SELECT * FROM entries WHERE id = :id LIMIT 1")
     suspend fun getEntryById(id: String): EntryEntity?
 
-    @Query(
-        "SELECT EXISTS(" +
-            "SELECT 1 FROM entries " +
-            "WHERE mergedIntoId IS NULL AND id != :excludeId " +
-            "AND (url = :rawUrl OR url = :canonUrl)" +
-            ")"
-    )
-    suspend fun existsOtherLiveEntryWithUrl(
+    @Query(EXISTS_OTHER_LIVE_ENTRY_WITH_URL_MATCH_KEY_SQL)
+    suspend fun existsOtherLiveEntryWithUrlMatchKey(
+        excludeId: String,
+        urlMatchKey: String,
+        rawUrl: String,
+        canonUrl: String,
+    ): Boolean
+
+    @Query(EXISTS_OTHER_LIVE_NULL_MATCH_KEY_PODCAST_WITH_URL_SQL)
+    suspend fun existsOtherLiveNullMatchKeyPodcastWithUrl(
         excludeId: String,
         rawUrl: String,
         canonUrl: String,
     ): Boolean
+
+    suspend fun existsOtherLiveEntryWithUrl(
+        excludeId: String,
+        rawUrl: String,
+        canonUrl: String,
+    ): Boolean {
+        val matchKeys =
+            listOfNotNull(canonicalizeUrlMatchKey(rawUrl), canonicalizeUrlMatchKey(canonUrl))
+                .distinct()
+        if (
+            matchKeys.any { key ->
+                existsOtherLiveEntryWithUrlMatchKey(excludeId, key, rawUrl, canonUrl)
+            }
+        ) {
+            return true
+        }
+        return existsOtherLiveNullMatchKeyPodcastWithUrl(excludeId, rawUrl, canonUrl)
+    }
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntryIgnore(entry: EntryEntity): Long

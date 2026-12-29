@@ -10,14 +10,17 @@ use url::Url;
 use super::*;
 use crate::db::{
     ArchiveBatchOptions, ArchiveBatchScope, CollectionRole, ConsumptionStatus, ContentType,
-    CreateFeedParams, Db, EntryKind, FeedType, ItemSortField, ItemStatusFilter, SortOrder,
-    UpsertEntryInput,
+    CreateFeedParams, Db, EntryKind, FeedType, ItemSortField, ItemStatusFilter, ReadAtPatch,
+    SortOrder, UpsertEntryInput,
     entries_core::{
-        IS_GROUP_CONSUMED_SQL_E, IS_GROUP_DISMISSED_SQL_E, IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E,
-        IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E, IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
+        FEED_INBOX_UNREAD_CORR_PROBES_SQL, GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL,
+        GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL, IS_GROUP_CONSUMED_SQL_E, IS_GROUP_DISMISSED_SQL_E,
+        IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E, IS_SHADOWED_BY_NEWER_REBROADCAST_SQL_E,
+        IS_SHADOWED_IN_GLOBAL_INBOX_SQL_E,
     },
     group_state_cte::{
-        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_IS_GROUP_DISMISSED_I_SQL, CTE_IS_PROTECTED_ES_SQL,
+        CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL, CTE_IS_GROUP_CONSUMED_I_SQL,
+        CTE_IS_GROUP_DISMISSED_I_SQL, CTE_IS_PROTECTED_ES_SQL, CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL,
         CTE_NOT_GLOBAL_INBOX_SHADOWED_I_SQL, CTE_NOT_REBROADCAST_SHADOWED_I_SQL, GroupStateCteSet,
     },
     verify_foreign_key_integrity,
@@ -404,7 +407,7 @@ async fn cte_predicates_match_legacy_correlated_sql_across_complex_link_graphs()
     .await;
     insert_sim_link(&db, &saved_article.id, &vis_yt_manual_sib.id, "linked").await;
 
-    // Tag a mix of items so `TagRepo::list` exercises `_prop_d` and `_prop_c` too.
+    // Tag a mix of items so `TagRepo::list` exercises group dismissal and consumption too.
     let tag = db.tags().add_named_to_item(&d_a.id, "perf-tag").await.unwrap();
     db.tags().add_to_item(&c_a.id, &tag.id).await.unwrap();
     db.tags().add_to_item(&u1_reb.id, &tag.id).await.unwrap();
@@ -515,6 +518,80 @@ async fn cte_predicates_match_legacy_correlated_sql_across_complex_link_graphs()
         "manual want article (inbox_state='none') must not shadow Feed Inbox YT sibling"
     );
 
+    // D2. Fused correlated SQL parity on the SAME rich multi-hop link graph:
+    //     - `GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL` == `CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL`
+    //     - `FEED_INBOX_UNREAD_CORR_PROBES_SQL` == `CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL`
+    //     - `GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL` == `NOT IS_GROUP_CONSUMED AND NOT IS_SHADOWED_IN_GLOBAL_INBOX`
+    let corr_global_unread = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT i.id FROM entry_state es CROSS JOIN entries i ON i.id = es.entry_id
+             WHERE {GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL}"
+        ),
+    )
+    .await;
+    let cte_global_unread = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT es.entry_id FROM entry_state es
+             WHERE {CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        corr_global_unread, cte_global_unread,
+        "GLOBAL_INBOX_UNREAD_CORR_WHERE_SQL must match CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL across multi-hop graph"
+    );
+
+    let corr_feed_unread = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT i.id FROM entry_state es CROSS JOIN entries i ON i.id = es.entry_id
+             WHERE es.inbox_state = 'unread'
+               AND i.merged_into_id IS NULL
+               AND {FEED_INBOX_UNREAD_CORR_PROBES_SQL}"
+        ),
+    )
+    .await;
+    let cte_feed_unread = fetch_id_set(
+        pool,
+        &format!(
+            "WITH {all_ctes}
+             SELECT es.entry_id FROM entry_state es
+             WHERE {CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        corr_feed_unread, cte_feed_unread,
+        "FEED_INBOX_UNREAD_CORR_PROBES_SQL must match CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL across multi-hop graph"
+    );
+
+    let corr_not_consumed_or_shadowed = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT i.id FROM entries i
+             WHERE i.merged_into_id IS NULL
+               AND {GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL}"
+        ),
+    )
+    .await;
+    let ref_not_consumed_or_shadowed = fetch_id_set(
+        pool,
+        &format!(
+            "SELECT i.id FROM entries i
+             WHERE i.merged_into_id IS NULL
+               AND NOT {IS_GROUP_CONSUMED_SQL_I}
+               AND NOT {IS_SHADOWED_IN_GLOBAL_INBOX_SQL_I}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        corr_not_consumed_or_shadowed, ref_not_consumed_or_shadowed,
+        "GLOBAL_INBOX_NOT_CONSUMED_OR_SHADOWED_CORR_SQL must match unfused reference SQL"
+    );
+
     // E. End-to-end API parity: `count_unread` == `list_filtered_page(Global Inbox Unread).len()`
     let global_unread = db
         .items()
@@ -562,8 +639,8 @@ async fn cte_predicates_match_legacy_correlated_sql_across_complex_link_graphs()
         assert_eq!(f.entry_count, single.entry_count, "feed {} entry_count mismatch", f.id);
     }
 
-    // H. `TagRepo::list` (materialized CTE path reusing `_reb_raw` and `_sim`) vs `TagRepo::get`
-    //    (correlated path) parity, including tag-scoped rebroadcast & simulcast shadowing.
+    // H. `TagRepo::list` vs `TagRepo::get` parity (both correlated), including tag-scoped
+    //    rebroadcast & simulcast shadowing.
     let shadow_tag = db.tags().add_named_to_item(&hidden_pod_ep.id, "shadow-tag").await.unwrap();
     db.tags().add_to_item(&vis_yt_sib.id, &shadow_tag.id).await.unwrap();
     db.tags().add_to_item(&u1_orig.id, &shadow_tag.id).await.unwrap();
@@ -576,7 +653,7 @@ async fn cte_predicates_match_legacy_correlated_sql_across_complex_link_graphs()
         let fetched = db.tags().get(&listed.id).await.unwrap().unwrap();
         assert_eq!(
             listed.unread_count, fetched.unread_count,
-            "TagRepo::list (CTE) vs TagRepo::get (correlated) mismatch for tag {}",
+            "TagRepo::list vs TagRepo::get mismatch for tag {}",
             listed.name
         );
     }
@@ -1626,22 +1703,40 @@ async fn archive_batch_protection_and_dry_run_parity() {
     assert_eq!(actual_eligible, expected_eligible);
     assert_eq!(dry_all.protected_count, 8); // self_prog, self_started, pod_sim, reb_nd, reb_dis_up, reb_nostate, reb_u0_prog, reb_u1_prog
 
-    // Verify actual production SQL built by `resolve_unbounded_scope_in_conn` (both counts and
-    // candidate IDs) uses BOTH partial indexes (`idx_entry_state_partial_progress` and
-    // `idx_consumption_log_status_ts_iso`) instead of scanning all `entry_state` / `consumption_log`.
-    for prot_plan in [
-        db.items().explain_archive_batch_unbounded_counts(None, None).await.unwrap(),
-        db.items().explain_archive_batch_unbounded_ids(None, None).await.unwrap(),
-    ] {
-        assert!(
-            prot_plan.iter().any(|l| l.contains("idx_entry_state_partial_progress")),
-            "expected idx_entry_state_partial_progress in production plan: {prot_plan:?}"
-        );
-        assert!(
-            prot_plan.iter().any(|l| l.contains("idx_consumption_log_status_ts_iso")),
-            "expected idx_consumption_log_status_ts_iso in production plan: {prot_plan:?}"
-        );
-    }
+    // Verify actual single-query production SQL built by `resolve_unbounded_scope_in_conn` uses
+    // BOTH partial indexes (`idx_entry_state_partial_progress` and
+    // `idx_consumption_log_status_ts_iso`), streams `idx_entry_state_inbox_sort` in reverse with
+    // ZERO `TEMP B-TREE FOR ORDER BY` inside `_eligible`, and omits `entries` completely!
+    let prot_plan = db.items().explain_archive_batch_unbounded(None, None).await.unwrap();
+    assert!(
+        prot_plan.iter().any(|l| l.contains("idx_entry_state_partial_progress")),
+        "expected idx_entry_state_partial_progress in production plan: {prot_plan:?}"
+    );
+    assert!(
+        prot_plan.iter().any(|l| l.contains("idx_consumption_log_status_ts_iso")),
+        "expected idx_consumption_log_status_ts_iso in production plan: {prot_plan:?}"
+    );
+    assert!(
+        prot_plan.iter().any(|l| l.contains("idx_entry_state_inbox_sort")),
+        "expected idx_entry_state_inbox_sort in AllUnread no-cutoff plan: {prot_plan:?}"
+    );
+    assert!(
+        !prot_plan.iter().any(|l| l.contains("SCAN entries") || l.contains("SEARCH e ")),
+        "AllUnread no-cutoff batch plan must not join entries: {prot_plan:?}"
+    );
+    let eligible_idx = prot_plan
+        .iter()
+        .position(|l| l.contains("MATERIALIZE _eligible"))
+        .expect("expected MATERIALIZE _eligible in single-query batch plan");
+    let after_eligible = prot_plan[eligible_idx + 1..]
+        .iter()
+        .position(|l| l.contains("COMPOUND QUERY"))
+        .map_or(prot_plan.len(), |rel| eligible_idx + 1 + rel);
+    let eligible_slice = &prot_plan[eligible_idx..after_eligible];
+    assert!(
+        !eligible_slice.iter().any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY")),
+        "_eligible must walk idx_entry_state_inbox_sort in reverse with zero TEMP B-TREE sort: {eligible_slice:?}"
+    );
 
     // Live execution matches dry-run exactly!
     let live_all = db
@@ -1794,10 +1889,7 @@ async fn archive_batch_older_than_days_and_feed_vs_all_unread_divergence() {
     // 4. Verify `EXPLAIN QUERY PLAN` for `Feed` scope drives from `collection_entries` PK!
     let feed_plan = db
         .items()
-        .explain_archive_batch_unbounded_counts(
-            Some(&vis_pod.id),
-            Some(ts("2025-01-01T00:00:00+00:00")),
-        )
+        .explain_archive_batch_unbounded(Some(&vis_pod.id), Some(ts("2025-01-01T00:00:00+00:00")))
         .await
         .unwrap();
     assert!(
@@ -2284,6 +2376,15 @@ async fn feed_select_all_streams_group_by_without_temp_btree_and_preserves_ec_on
             !plan.iter().any(|l| l.contains("entry_content") && l.contains("LEFT-JOIN")),
             "FEED_SELECT_ALL_SQL ({stage}) must not LEFT JOIN entry_content: {plan:?}"
         );
+        assert!(
+            !plan.iter().any(|l| l.contains("SEARCH i USING PRIMARY KEY")),
+            "FEED_SELECT_ALL_SQL ({stage}) must not unconditionally join entries inside stats: {plan:?}"
+        );
+        let stats_cl_probes = plan.iter().filter(|l| l.contains("cl_gc")).count();
+        assert_eq!(
+            stats_cl_probes, 1,
+            "FEED_SELECT_ALL_SQL ({stage}) must probe consumption_log (cl_gc) exactly once per row: {plan:?}"
+        );
     }
 }
 
@@ -2347,5 +2448,1148 @@ async fn migration_044_preserves_sync_clock_counters_and_installs_read_cache_tri
         .await
         .unwrap();
         assert!(found.is_some(), "missing migration 044 trigger {trigger_name}");
+    }
+}
+
+#[tokio::test]
+async fn global_inbox_unread_correlated_early_page_matches_deep_cte_and_skips_cte_materialization()
+{
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Early page (page 1, per_page 50) uses fused correlated predicates without materializing
+    // `_prop_d` / `_prop_c` / `_reb_sh` / `_sim_sh`.
+    let early_plan = db
+        .items()
+        .explain_list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            page: Some(1),
+            per_page: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        early_plan.iter().any(|l| l.contains("idx_entry_state_inbox_sort")),
+        "early page must stream from idx_entry_state_inbox_sort: {early_plan:?}"
+    );
+    assert!(
+        !early_plan.iter().any(|l| l.contains("MATERIALIZE _prop_d")
+            || l.contains("MATERIALIZE _prop_c")
+            || l.contains("MATERIALIZE _reb_sh")
+            || l.contains("MATERIALIZE _sim_sh")),
+        "early page must not materialize link-graph CTEs: {early_plan:?}"
+    );
+
+    // Deep page (page 15, per_page 50 -> offset 700 > 500) falls back to materialized CTEs.
+    let deep_plan = db
+        .items()
+        .explain_list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            page: Some(15),
+            per_page: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        deep_plan.iter().any(|l| l.contains("MATERIALIZE _prop_d")),
+        "deep page should fall back to GLOBAL_INBOX_UNREAD_CTES: {deep_plan:?}"
+    );
+
+    // Format filters (`content_type`, `has_audio`, `podcast_only`) also stay on the correlated
+    // early-page driver when `window_end <= 500`, skipping all link-graph CTE materializations!
+    for fmt_filter in [
+        ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            content_type: Some(ContentType::Article),
+            per_page: Some(50),
+            ..Default::default()
+        },
+        ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            has_audio: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        },
+        ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            podcast_only: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        },
+    ] {
+        let plan = db.items().explain_list_filtered_page(&fmt_filter).await.unwrap();
+        assert!(
+            plan.iter().any(|l| l.contains("idx_entry_state_inbox_sort")),
+            "format-filtered early page must stream idx_entry_state_inbox_sort ({fmt_filter:?}): {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|l| l.contains("MATERIALIZE _prop_d")
+                || l.contains("MATERIALIZE _prop_c")
+                || l.contains("MATERIALIZE _reb_sh")
+                || l.contains("MATERIALIZE _sim_sh")),
+            "format-filtered early page must not materialize link-graph CTEs ({fmt_filter:?}): {plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_045_link_covering_indexes_eliminate_automatic_indexes() {
+    let pool =
+        SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await.unwrap();
+
+    let mut migrator = sqlx::migrate!("./migrations");
+    let pre_045: Vec<_> = migrator.migrations.iter().filter(|m| m.version < 45).cloned().collect();
+    migrator.migrations = std::borrow::Cow::Owned(pre_045);
+    migrator.run(&pool).await.unwrap();
+
+    // Seed entries + active & rejected links before migration 045.
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title)
+         VALUES ('l-a', 'podcast_episode', 'A'),
+                ('l-b', 'video', 'B'),
+                ('l-c', 'podcast_episode', 'C')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_links (entry_a_id, entry_b_id, status, origin)
+         VALUES ('l-a', 'l-b', 'linked', 'manual')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO rebroadcast_links (original_entry_id, rebroadcast_entry_id, status, origin, has_updates)
+         VALUES ('l-a', 'l-c', 'linked', 'manual', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    verify_foreign_key_integrity(&pool).await.unwrap();
+    sqlx::query("ANALYZE").execute(&pool).await.unwrap();
+
+    for expected_idx in [
+        "idx_entry_links_linked_cover",
+        "idx_entry_links_b_linked_cover",
+        "idx_rebroadcast_links_linked_cover",
+        "idx_rebroadcast_links_reb_linked_cover",
+        "idx_entry_state_entry_inbox_sort",
+        "idx_feed_sources_inbox_cover",
+    ] {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(expected_idx)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert!(found.is_some(), "missing covering index {expected_idx}");
+    }
+    for dropped_idx in [
+        "idx_entry_links_a_linked",
+        "idx_entry_links_b_linked",
+        "idx_rebroadcast_links_orig_linked",
+        "idx_rebroadcast_links_reb_linked",
+        "idx_rebroadcast_links_reb_no_updates",
+    ] {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(dropped_idx)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert!(found.is_none(), "expected subsumed narrow index {dropped_idx} to be dropped");
+    }
+
+    // Confirm `_sim_live` and `_reb_raw` scans are index-only with ZERO automatic covering index,
+    // and that all 4 directional correlated probes hit their respective covering partial indexes.
+    let sim_plan = explain_plan_lines(
+        &pool,
+        "SELECT el.entry_a_id, el.entry_b_id FROM entry_links el WHERE el.status = 'linked'",
+    )
+    .await;
+    assert!(
+        sim_plan.iter().any(|l| l.contains("COVERING INDEX idx_entry_links_linked_cover")
+            || l.contains("COVERING INDEX idx_entry_links_b_linked_cover")),
+        "expected covering partial index for _sim_live: {sim_plan:?}"
+    );
+    assert!(
+        !sim_plan.iter().any(|l| l.contains("AUTOMATIC")),
+        "_sim_live must not build an AUTOMATIC index: {sim_plan:?}"
+    );
+
+    let sim_forward_plan = explain_plan_lines(
+        &pool,
+        "SELECT el.entry_b_id FROM entry_links el WHERE el.entry_a_id = 'l-a' AND el.status = 'linked'",
+    )
+    .await;
+    assert!(
+        sim_forward_plan.iter().any(|l| l.contains("COVERING INDEX idx_entry_links_linked_cover")),
+        "expected idx_entry_links_linked_cover for entry_a_id lookup: {sim_forward_plan:?}"
+    );
+
+    let sim_reverse_plan = explain_plan_lines(
+        &pool,
+        "SELECT el.entry_a_id FROM entry_links el WHERE el.entry_b_id = 'l-b' AND el.status = 'linked'",
+    )
+    .await;
+    assert!(
+        sim_reverse_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX idx_entry_links_b_linked_cover")),
+        "expected idx_entry_links_b_linked_cover for entry_b_id lookup: {sim_reverse_plan:?}"
+    );
+
+    let reb_plan = explain_plan_lines(
+        &pool,
+        "SELECT rl.original_entry_id, rl.rebroadcast_entry_id, rl.has_updates
+         FROM rebroadcast_links rl WHERE rl.status = 'linked'",
+    )
+    .await;
+    assert!(
+        reb_plan.iter().any(|l| l.contains("COVERING INDEX idx_rebroadcast_links_linked_cover")
+            || l.contains("COVERING INDEX idx_rebroadcast_links_reb_linked_cover")),
+        "expected covering partial index for _reb_raw: {reb_plan:?}"
+    );
+    assert!(
+        !reb_plan.iter().any(|l| l.contains("AUTOMATIC")),
+        "_reb_raw must not build an AUTOMATIC index: {reb_plan:?}"
+    );
+
+    let reb_orig_plan = explain_plan_lines(
+        &pool,
+        "SELECT rl.rebroadcast_entry_id, rl.has_updates
+         FROM rebroadcast_links rl WHERE rl.original_entry_id = 'l-a' AND rl.status = 'linked'",
+    )
+    .await;
+    assert!(
+        reb_orig_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX idx_rebroadcast_links_linked_cover")),
+        "expected idx_rebroadcast_links_linked_cover for original_entry_id lookup: {reb_orig_plan:?}"
+    );
+
+    let reb_rev_plan = explain_plan_lines(
+        &pool,
+        "SELECT rl.original_entry_id
+         FROM rebroadcast_links rl
+         WHERE rl.rebroadcast_entry_id = 'l-c' AND rl.status = 'linked' AND rl.has_updates = 0",
+    )
+    .await;
+    assert!(
+        reb_rev_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX idx_rebroadcast_links_reb_linked_cover")),
+        "expected idx_rebroadcast_links_reb_linked_cover for rebroadcast_entry_id lookup: {reb_rev_plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn specialized_page_drivers_match_entries_scan_reference_and_explain_plans() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let pod_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &Url::parse("https://drv-pod-vis.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Driver Visible Pod"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let pod_hidden = db
+        .feeds()
+        .create_with_params(
+            FeedType::Podcast,
+            &Url::parse("https://drv-pod-hid.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Driver Hidden Pod"),
+                poll_interval: 30,
+                show_in_inbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let yt_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Youtube,
+            &Url::parse(
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC5555555555555555555555",
+            )
+            .unwrap(),
+            CreateFeedParams {
+                title: Some("Driver Visible YT"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let rss_vis = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &Url::parse("https://drv-rss.example.com/rss").unwrap(),
+            CreateFeedParams {
+                title: Some("Driver Visible RSS"),
+                poll_interval: 30,
+                show_in_inbox: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1. Plain unread articles & episodes with distinct + tied timestamps
+    let art_new = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "The Alpha Essay",
+        "https://drv-rss.example.com/1",
+        Some("2026-06-10T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let art_tie_a = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Beta Tied A",
+        "https://drv-rss.example.com/2",
+        Some("2026-06-08T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let art_tie_b = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Gamma Tied B",
+        "https://drv-rss.example.com/3",
+        Some("2026-06-08T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    // Directly dismissed + consumed dismissed items on tied timestamp to test Archived vs Dismissed!
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&art_tie_a.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&art_tie_b.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&art_tie_b.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+
+    // 2. Propagated-dismissed UNREAD item on the EXACT same tied timestamp as `art_tie_a` (tests
+    //    Arm 1 + Arm 2 merge-sort tie-breaking in `GlobalInboxArchived` & `Dismissed`!).
+    let prop_dis_unread_pod = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Propagated Dismissed Unread Pod",
+        "https://drv-pod-vis.example.com/prop-dis",
+        Some("2026-06-08T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let prop_dis_leaf_yt = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "Propagated Dismissed Leaf YT",
+        "https://drv-yt.example.com/prop-dis-leaf",
+        Some("2026-06-07T10:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &prop_dis_unread_pod.id, &prop_dis_leaf_yt.id, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&prop_dis_leaf_yt.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 3. 2-hop `sim -> reb -> sim` dismissed chain where outer pod stays raw `unread`!
+    let chain_pod_orig = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-Hop Chain Pod Orig",
+        "https://drv-pod-vis.example.com/chain-orig",
+        Some("2026-06-06T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let chain_pod_reb = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "2-Hop Chain Pod Reb",
+        "https://drv-pod-vis.example.com/chain-reb",
+        Some("2026-06-09T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let chain_yt_reb = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "2-Hop Chain YT Reb Dismissed",
+        "https://drv-yt.example.com/chain-yt-reb",
+        Some("2026-06-09T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_reb_link(&db, &chain_pod_orig.id, &chain_pod_reb.id, true, "linked").await;
+    insert_sim_link(&db, &chain_pod_reb.id, &chain_yt_reb.id, "linked").await;
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&chain_yt_reb.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // 4. Same-feed rebroadcast shadowing (`unread` newer shadows `unread` older) vs cross-feed
+    //    simulcast shadowing (hidden pod shadows visible YT in Global Inbox, NOT in YT FeedScoped!).
+    let reb_orig = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Reb Orig Unread",
+        "https://drv-pod-vis.example.com/reb-orig",
+        Some("2026-06-01T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let reb_newer = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Reb Newer Unread",
+        "https://drv-pod-vis.example.com/reb-newer",
+        Some("2026-06-11T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_reb_link(&db, &reb_orig.id, &reb_newer.id, true, "linked").await;
+
+    let hid_pod_ep = seed_feed_item(
+        &db,
+        &pod_hidden.id,
+        "Hidden Pod Primary",
+        "https://drv-pod-hid.example.com/ep1",
+        Some("2026-06-12T10:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    let vis_yt_shadowed = seed_feed_item(
+        &db,
+        &yt_vis.id,
+        "Visible YT Shadowed By Hidden Pod",
+        "https://drv-yt.example.com/shadowed",
+        Some("2026-06-12T11:00:00+00:00"),
+        ContentType::Video,
+    )
+    .await;
+    insert_sim_link(&db, &hid_pod_ep.id, &vis_yt_shadowed.id, "linked").await;
+
+    // 5. Simulcast link giving an article linked audio (tests `GlobalInboxUnreadCorrelated`
+    //    with `has_audio = true`, `podcast_only = true`, and `content_type = Article`!).
+    let art_with_pod = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Article With Linked Pod",
+        "https://drv-rss.example.com/with-pod",
+        Some("2026-06-13T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let pod_with_art = seed_feed_item(
+        &db,
+        &pod_vis.id,
+        "Pod With Linked Article",
+        "https://drv-pod-vis.example.com/with-art",
+        Some("2026-06-13T11:00:00+00:00"),
+        ContentType::Audio,
+    )
+    .await;
+    insert_sim_link(&db, &art_with_pod.id, &pod_with_art.id, "linked").await;
+
+    // 6. Merged intermediate + manual read-non-want archived item + WTR re-read item + `ec`-only
+    //    feed item (no `entry_state` row!) for `TagScoped` & non-inbox `FeedScoped`.
+    let merged_src = seed_feed_item(
+        &db,
+        &rss_vis.id,
+        "Merged Source",
+        "https://drv-rss.example.com/merged-src",
+        Some("2026-06-14T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&art_new.id)
+        .bind(&merged_src.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let (read_non_want, _) = db
+        .items()
+        .save_manual_with_tags(
+            &Url::parse("https://manual.example.com/read-non-want").unwrap(),
+            "Read Non-Want Archived",
+            &[],
+        )
+        .await
+        .unwrap();
+    db.items()
+        .update_with_source(
+            &read_non_want.id,
+            Some(ItemStatus::Archived),
+            None,
+            Some(1.0),
+            ReadAtPatch::MarkRead(ts("2026-06-05T10:00:00+00:00")),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (wtr_reread, _) = db
+        .items()
+        .save_manual_with_tags(
+            &Url::parse("https://manual.example.com/wtr-reread").unwrap(),
+            "WTR Re-read Unread",
+            &[],
+        )
+        .await
+        .unwrap();
+    db.items()
+        .update_with_source(
+            &wtr_reread.id,
+            Some(ItemStatus::Archived),
+            None,
+            Some(1.0),
+            ReadAtPatch::MarkRead(ts("2026-06-05T12:00:00+00:00")),
+            None,
+        )
+        .await
+        .unwrap();
+    db.catalog()
+        .add_collection_entry(WANT_TO_READ_COLLECTION_ID, &wtr_reread.id, None)
+        .await
+        .unwrap();
+
+    // `ec`-only feed item (no `entry_state` row) attached to `rss_vis`
+    sqlx::query(
+        "INSERT INTO entries (id, kind, title, published_at, created_at, updated_at)
+         VALUES ('drv-ec-only', 'article', 'EC Only In Feed', '2026-06-04T10:00:00+00:00', '2026-06-04T10:00:00+00:00', '2026-06-04T10:00:00+00:00')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id) VALUES (?, 'drv-ec-only')",
+    )
+    .bind(&rss_vis.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entry_content (entry_id, content_html, content_type)
+         VALUES ('drv-ec-only', '<p>EC only</p>', 'article')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Attach a broad mix of items to a test tag
+    let tag = db.tags().add_named_to_item(&art_new.id, "driver-parity-tag").await.unwrap();
+    for id in [
+        art_tie_a.id.as_str(),
+        art_tie_b.id.as_str(),
+        prop_dis_unread_pod.id.as_str(),
+        chain_pod_orig.id.as_str(),
+        chain_pod_reb.id.as_str(),
+        reb_orig.id.as_str(),
+        reb_newer.id.as_str(),
+        hid_pod_ep.id.as_str(),
+        vis_yt_shadowed.id.as_str(),
+        art_with_pod.id.as_str(),
+        pod_with_art.id.as_str(),
+        merged_src.id.as_str(),
+        read_non_want.id.as_str(),
+        wtr_reread.id.as_str(),
+        "drv-ec-only",
+    ] {
+        db.tags().add_to_item(id, &tag.id).await.unwrap();
+    }
+
+    // Build exhaustive parity matrix across all 4 specialized drivers!
+    let mut filters: Vec<(&str, ItemFilter)> = Vec::new();
+    let all_statuses = [
+        None,
+        Some(ItemStatusFilter::All),
+        Some(ItemStatusFilter::Unread),
+        Some(ItemStatusFilter::Finished),
+        Some(ItemStatusFilter::Dismissed),
+        Some(ItemStatusFilter::Archived),
+    ];
+
+    // A. TagScoped matrix
+    for status in all_statuses {
+        for inbox_only in [None, Some(true), Some(false)] {
+            filters.push((
+                "tag_scoped_status_inbox",
+                ItemFilter {
+                    tag_id: Some(tag.id.clone()),
+                    status,
+                    inbox_only,
+                    per_page: Some(50),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    filters.push((
+        "tag_scoped_format_sort_page",
+        ItemFilter {
+            tag_id: Some(tag.id.clone()),
+            status: Some(ItemStatusFilter::Unread),
+            content_type: Some(ContentType::Article),
+            sort: Some(ItemSortField::Title),
+            order: Some(SortOrder::Asc),
+            page: Some(1),
+            per_page: Some(2),
+            ..Default::default()
+        },
+    ));
+    filters.push((
+        "tag_scoped_with_feed",
+        ItemFilter {
+            tag_id: Some(tag.id.clone()),
+            feed_id: Some(rss_vis.id.clone()),
+            status: Some(ItemStatusFilter::All),
+            inbox_only: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        },
+    ));
+    filters.push((
+        "tag_scoped_page2",
+        ItemFilter {
+            tag_id: Some(tag.id.clone()),
+            status: Some(ItemStatusFilter::All),
+            page: Some(2),
+            per_page: Some(3),
+            ..Default::default()
+        },
+    ));
+
+    // B. FeedScoped matrix (visible pod, visible rss, visible yt, hidden pod, plus fake feed_id!)
+    for fid in [&pod_vis.id, &rss_vis.id, &yt_vis.id, &pod_hidden.id, &tag.id] {
+        for status in all_statuses {
+            for inbox_only in [Some(true), None] {
+                filters.push((
+                    "feed_scoped_status_inbox",
+                    ItemFilter {
+                        feed_id: Some(fid.clone()),
+                        status,
+                        inbox_only,
+                        per_page: Some(50),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+    }
+    for (sort, order, page, per_page) in [
+        (ItemSortField::PublishedAt, SortOrder::Desc, 1, 2),
+        (ItemSortField::PublishedAt, SortOrder::Desc, 2, 2),
+        (ItemSortField::PublishedAt, SortOrder::Asc, 1, 50),
+        (ItemSortField::Title, SortOrder::Asc, 1, 50),
+        (ItemSortField::CreatedAt, SortOrder::Desc, 1, 50),
+    ] {
+        filters.push((
+            "feed_scoped_sort_page",
+            ItemFilter {
+                feed_id: Some(rss_vis.id.clone()),
+                inbox_only: Some(true),
+                status: Some(ItemStatusFilter::All),
+                sort: Some(sort),
+                order: Some(order),
+                page: Some(page),
+                per_page: Some(per_page),
+                ..Default::default()
+            },
+        ));
+    }
+    filters.push((
+        "feed_scoped_format_podcast_audio",
+        ItemFilter {
+            feed_id: Some(rss_vis.id.clone()),
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            has_audio: Some(true),
+            per_page: Some(50),
+            ..Default::default()
+        },
+    ));
+
+    // C. GlobalInboxArchived & GlobalInboxDismissed matrix
+    for status in [ItemStatusFilter::Archived, ItemStatusFilter::Dismissed] {
+        for (content_type, has_audio, podcast_only) in [
+            (None, None, None),
+            (Some(ContentType::Article), None, None),
+            (Some(ContentType::Audio), None, None),
+            (None, Some(true), None),
+            (None, Some(false), None),
+            (None, None, Some(true)),
+            (None, None, Some(false)),
+        ] {
+            for (page, per_page) in [(1, 50), (1, 2), (2, 2)] {
+                filters.push((
+                    "global_inbox_archived_or_dismissed",
+                    ItemFilter {
+                        inbox_only: Some(true),
+                        status: Some(status),
+                        content_type,
+                        has_audio,
+                        podcast_only,
+                        page: Some(page),
+                        per_page: Some(per_page),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+    }
+
+    // D. GlobalInboxUnreadCorrelated with format filters (`content_type`, `has_audio`, `podcast_only`)
+    for (content_type, has_audio, podcast_only) in [
+        (None, None, None),
+        (Some(ContentType::Article), None, None),
+        (Some(ContentType::Audio), None, None),
+        (Some(ContentType::Video), None, None),
+        (None, Some(true), None),
+        (None, Some(false), None),
+        (None, None, Some(true)),
+        (None, None, Some(false)),
+        (Some(ContentType::Article), Some(true), Some(true)),
+    ] {
+        for (page, per_page) in [(1, 50), (1, 2), (2, 2)] {
+            filters.push((
+                "global_inbox_unread_corr_formats",
+                ItemFilter {
+                    inbox_only: Some(true),
+                    status: Some(ItemStatusFilter::Unread),
+                    content_type,
+                    has_audio,
+                    podcast_only,
+                    page: Some(page),
+                    per_page: Some(per_page),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+
+    for (label, filter) in &filters {
+        let actual = db.items().list_filtered_page(filter).await.unwrap();
+        let expected = db.items().list_filtered_page_force_entries_scan(filter).await.unwrap();
+        let actual_ids: Vec<&str> = actual.items.iter().map(|i| i.id.as_str()).collect();
+        let expected_ids: Vec<&str> = expected.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            (actual_ids, actual.has_more),
+            (expected_ids, expected.has_more),
+            "driver vs EntriesScan mismatch for {label} ({filter:?})"
+        );
+    }
+
+    // Explicit sanity checks on key behaviors:
+    // 1. `vis_yt_shadowed` MUST appear in YT FeedScoped, NOT in Global Inbox Unread.
+    let yt_feed_unread = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            feed_id: Some(yt_vis.id.clone()),
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(yt_feed_unread.items.iter().any(|i| i.id == vis_yt_shadowed.id));
+
+    // 2. `GlobalInboxArchived` includes both `art_tie_b` (consumed+dismissed) and
+    //    `prop_dis_unread_pod` (raw unread in `_prop_d`), while `Dismissed` excludes `art_tie_b`!
+    let gi_archived = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Archived),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let gi_archived_ids: BTreeSet<&str> = gi_archived.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(gi_archived_ids.contains(art_tie_a.id.as_str()));
+    assert!(gi_archived_ids.contains(art_tie_b.id.as_str()));
+    assert!(gi_archived_ids.contains(prop_dis_unread_pod.id.as_str()));
+    assert!(gi_archived_ids.contains(chain_pod_orig.id.as_str()));
+    assert!(gi_archived_ids.contains(chain_pod_reb.id.as_str()));
+
+    let gi_dismissed = db
+        .items()
+        .list_filtered_page(&ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Dismissed),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let gi_dismissed_ids: BTreeSet<&str> =
+        gi_dismissed.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(gi_dismissed_ids.contains(art_tie_a.id.as_str()));
+    assert!(!gi_dismissed_ids.contains(art_tie_b.id.as_str()));
+    assert!(gi_dismissed_ids.contains(prop_dis_unread_pod.id.as_str()));
+
+    // Verify EXPLAIN QUERY PLAN (both pre-ANALYZE and post-ANALYZE!) for every specialized driver.
+    for stage in ["pre-analyze", "post-analyze"] {
+        if stage == "post-analyze" {
+            sqlx::query("ANALYZE").execute(pool).await.unwrap();
+        }
+
+        let tag_plan = db
+            .items()
+            .explain_list_filtered_page(&ItemFilter {
+                tag_id: Some(tag.id.clone()),
+                status: Some(ItemStatusFilter::Unread),
+                per_page: Some(50),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            tag_plan.iter().any(|l| l.contains("SEARCH ce_tf USING")),
+            "TagScoped ({stage}) must drive from ce_tf PK: {tag_plan:?}"
+        );
+        assert!(
+            !tag_plan.iter().any(|l| l.contains("SCAN entries")
+                || l.contains("MATERIALIZE _prop_d")
+                || l.contains("MATERIALIZE _prop_c")),
+            "TagScoped ({stage}) must not full-scan entries or materialize CTEs: {tag_plan:?}"
+        );
+
+        let feed_plan = db
+            .items()
+            .explain_list_filtered_page(&ItemFilter {
+                feed_id: Some(pod_vis.id.clone()),
+                inbox_only: Some(true),
+                status: Some(ItemStatusFilter::Unread),
+                per_page: Some(50),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            feed_plan.iter().any(|l| l.contains("MATERIALIZE _feed_candidates")),
+            "FeedScoped ({stage}) must materialize _feed_candidates: {feed_plan:?}"
+        );
+        assert!(
+            feed_plan.iter().any(|l| l.contains("SEARCH ce_ff USING")),
+            "FeedScoped ({stage}) must drive from ce_ff PK: {feed_plan:?}"
+        );
+        assert!(
+            !feed_plan.iter().any(|l| l.contains("SCAN entries")
+                || l.contains("MATERIALIZE _prop_d")
+                || l.contains("MATERIALIZE _sim_sh")),
+            "FeedScoped ({stage}) must not full-scan entries or materialize full-DB CTEs: {feed_plan:?}"
+        );
+
+        for archived_status in [ItemStatusFilter::Archived, ItemStatusFilter::Dismissed] {
+            let arch_plan = db
+                .items()
+                .explain_list_filtered_page(&ItemFilter {
+                    inbox_only: Some(true),
+                    status: Some(archived_status),
+                    per_page: Some(50),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(
+                arch_plan.iter().any(|l| l.contains("idx_entry_state_inbox_sort")),
+                "GlobalInboxArchived ({archived_status:?}, {stage}) must stream idx_entry_state_inbox_sort: {arch_plan:?}"
+            );
+            assert!(
+                !arch_plan.iter().any(|l| l.contains("SCAN entries")
+                    || l.contains("MATERIALIZE _sim_sh")
+                    || l.contains("MATERIALIZE _prop_c")
+                    || l.contains("MATERIALIZE _reb_sh")),
+                "GlobalInboxArchived ({archived_status:?}, {stage}) must not scan entries or materialize _sim_sh/_prop_c/_reb_sh: {arch_plan:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn archive_batch_unbounded_canonical_fast_path_and_non_canonical_fallback_parity() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://batch-ts-parity.example.com/rss").unwrap(),
+            Some("Batch TS Parity"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // 1. Pure canonical `+00:00` timestamps (whole second, millisecond, microsecond, tie-break).
+    let t_whole = seed_feed_item(
+        &db,
+        &feed.id,
+        "Whole Sec",
+        "https://batch-ts-parity.example.com/whole",
+        Some("2026-04-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let t_tie_a = seed_feed_item(
+        &db,
+        &feed.id,
+        "Tie A",
+        "https://batch-ts-parity.example.com/tie-a",
+        Some("2026-04-01T10:00:00.250+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let t_tie_b = seed_feed_item(
+        &db,
+        &feed.id,
+        "Tie B",
+        "https://batch-ts-parity.example.com/tie-b",
+        Some("2026-04-01T10:00:00.250+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    let t_micro = seed_feed_item(
+        &db,
+        &feed.id,
+        "Micro Sec",
+        "https://batch-ts-parity.example.com/micro",
+        Some("2026-04-01T10:00:00.250500+00:00"),
+        ContentType::Article,
+    )
+    .await;
+
+    let (tie_lo, tie_hi) = if t_tie_a.id < t_tie_b.id {
+        (t_tie_a.id.clone(), t_tie_b.id.clone())
+    } else {
+        (t_tie_b.id.clone(), t_tie_a.id.clone())
+    };
+    let canon_dry = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { dry_run: true, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        canon_dry.archived_ids,
+        vec![t_whole.id.clone(), tie_lo.clone(), tie_hi.clone(), t_micro.id.clone()]
+    );
+
+    // 2. Introduce non-canonical timestamps (`+05:00` earlier UTC instant whose raw ASCII string
+    //    looks LATER, `'Z'` suffix, and empty `''` published_at falling back to old `created_at`).
+    let offset_earlier = seed_feed_item(
+        &db,
+        &feed.id,
+        "Offset +05:00 Earlier UTC",
+        "https://batch-ts-parity.example.com/offset-earlier",
+        None,
+        ContentType::Article,
+    )
+    .await;
+    // 2026-04-01T12:00:00+05:00 == 2026-04-01T07:00:00Z (strictly earlier than 10:00:00Z,
+    // even though '12:00:00+05:00' > '10:00:00+00:00' in ASCII!).
+    sqlx::query("UPDATE entries SET published_at = '2026-04-01T12:00:00+05:00' WHERE id = ?")
+        .bind(&offset_earlier.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let empty_pub_oldest = seed_feed_item(
+        &db,
+        &feed.id,
+        "Empty Pub Oldest Created",
+        "https://batch-ts-parity.example.com/empty-pub",
+        None,
+        ContentType::Article,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE entries SET published_at = '', created_at = '2026-03-01T00:00:00+00:00' WHERE id = ?",
+    )
+    .bind(&empty_pub_oldest.id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let z_suffix_newest = seed_feed_item(
+        &db,
+        &feed.id,
+        "Z Suffix Newest",
+        "https://batch-ts-parity.example.com/z-newest",
+        None,
+        ContentType::Article,
+    )
+    .await;
+    sqlx::query("UPDATE entries SET published_at = '2026-04-02T00:00:00Z' WHERE id = ?")
+        .bind(&z_suffix_newest.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let fallback_dry = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::AllUnread,
+            ArchiveBatchOptions { dry_run: true, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fallback_dry.archived_ids,
+        vec![
+            empty_pub_oldest.id.clone(),
+            offset_earlier.id.clone(),
+            t_whole.id.clone(),
+            tie_lo,
+            tie_hi,
+            t_micro.id.clone(),
+            z_suffix_newest.id.clone(),
+        ],
+        "non-canonical fallback must preserve exact strftime-normalized UTC oldest-first order"
+    );
+
+    // Feed-scoped non-canonical fallback matches AllUnread identically!
+    let feed_fallback_dry = db
+        .items()
+        .archive_batch(
+            &ArchiveBatchScope::Feed { feed_id: feed.id.clone() },
+            ArchiveBatchOptions { dry_run: true, older_than_days: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(feed_fallback_dry.archived_ids, fallback_dry.archived_ids);
+}
+
+#[tokio::test]
+async fn feed_list_packed_counts_and_sort_ts_parity_across_offsets_and_multi_logs() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pool = db.pool();
+
+    let feed = db
+        .feeds()
+        .create(
+            FeedType::Rss,
+            &Url::parse("https://packed-feed.example.com/rss").unwrap(),
+            Some("Packed Feed"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Item 1: unread canonical `+00:00`
+    let unread_item = seed_feed_item(
+        &db,
+        &feed.id,
+        "Unread Canonical",
+        "https://packed-feed.example.com/1",
+        Some("2026-07-01T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    // Item 2: unread + consumed TWICE -> must count as consumed=1, unread=0 (no double-counting!)
+    let consumed_twice = seed_feed_item(
+        &db,
+        &feed.id,
+        "Consumed Twice",
+        "https://packed-feed.example.com/2",
+        Some("2026-07-02T10:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    db.catalog()
+        .log_consumption(&consumed_twice.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&consumed_twice.id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    // Item 3: dismissed + non-UTC +05:00 timestamp representing 2026-07-03T07:00:00Z (latest!)
+    let offset_latest = seed_feed_item(
+        &db,
+        &feed.id,
+        "Dismissed Offset Latest",
+        "https://packed-feed.example.com/3",
+        None,
+        ContentType::Article,
+    )
+    .await;
+    sqlx::query("UPDATE entries SET published_at = '2026-07-03T12:00:00+05:00' WHERE id = ?")
+        .bind(&offset_latest.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entry_state SET inbox_state = 'dismissed' WHERE entry_id = ?")
+        .bind(&offset_latest.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    // Item 4: merged entry -> must be excluded from entry_count, unread_count, and latest_entry_at!
+    let merged_future = seed_feed_item(
+        &db,
+        &feed.id,
+        "Merged Future",
+        "https://packed-feed.example.com/4",
+        Some("2099-01-01T00:00:00+00:00"),
+        ContentType::Article,
+    )
+    .await;
+    sqlx::query("UPDATE entries SET merged_into_id = ? WHERE id = ?")
+        .bind(&unread_item.id)
+        .bind(&merged_future.id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let listed = db.feeds().list().await.unwrap();
+    let by_list = listed.iter().find(|f| f.id == feed.id).unwrap();
+    let by_get = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    for candidate in [by_list, &by_get] {
+        assert_eq!(candidate.entry_count, 3);
+        assert_eq!(candidate.unread_count, 1);
+        assert_eq!(candidate.consumed_count, 1);
+        assert_eq!(candidate.latest_entry_at, Some(ts("2026-07-03T07:00:00+00:00")));
     }
 }

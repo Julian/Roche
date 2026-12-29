@@ -368,6 +368,11 @@ impl Db {
         maintenance::run_periodic_maintenance_with_lock(&self.pool, &self.write_lock).await
     }
 
+    /// Gracefully closes all pooled SQLite connections before file finalization or teardown.
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+
     /// Runs bounded `PRAGMA optimize(0x10002)` under `write_lock` to refresh planner statistics
     /// before shutdown.
     pub async fn run_pragma_optimize(&self) -> Result<()> {

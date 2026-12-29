@@ -117,6 +117,7 @@ import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.drawLeftAccentBar
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.rememberDeArrowEnabled
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolvePodcastFeedCoverFallback
@@ -379,6 +380,10 @@ private fun InboxEntryLazyList(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactWidth = maxWidth < COMPACT_ROW_BREAKPOINT
+        val ultraDense = state.settings.ultraDenseRows
+        val swipeToArchive = state.settings.swipeToArchive
+        val inFlightOfflineEntryIds = state.inFlightOfflineEntryIds
+        val deArrowEnabled = rememberDeArrowEnabled()
         val feedAffinityById =
             remember(state.feeds, isSingleFeedScope) {
                 if (isSingleFeedScope) emptyMap() else buildFeedAffinityMap(state.feeds)
@@ -398,8 +403,11 @@ private fun InboxEntryLazyList(
                     entry = entry,
                     dayBucket = if (showDivider) bucket else null,
                     feedAffinity = entryAffinity,
-                    state = state,
+                    ultraDense = ultraDense,
+                    swipeToArchiveEnabled = swipeToArchive,
                     isCompactWidth = isCompactWidth,
+                    isDownloadingOffline = entry.id in inFlightOfflineEntryIds,
+                    deArrowEnabled = deArrowEnabled,
                     activeAudioEntryId = activeAudioEntryId,
                     nextQueuedAudioId = nextQueuedAudioId,
                     onAction = onAction,
@@ -422,8 +430,11 @@ private fun InboxEntryListItemBlock(
     entry: InboxEntry,
     dayBucket: String?,
     feedAffinity: FeedAffinity,
-    state: InboxUiState,
+    ultraDense: Boolean,
+    swipeToArchiveEnabled: Boolean,
     isCompactWidth: Boolean,
+    isDownloadingOffline: Boolean,
+    deArrowEnabled: Boolean,
     activeAudioEntryId: String?,
     nextQueuedAudioId: String?,
     onAction: (MainAction) -> Unit,
@@ -438,12 +449,13 @@ private fun InboxEntryListItemBlock(
         InboxEntryRowItem(
             entry = entry,
             feedAffinity = feedAffinity,
-            ultraDense = state.settings.ultraDenseRows,
-            swipeToArchiveEnabled = state.settings.swipeToArchive,
+            ultraDense = ultraDense,
+            swipeToArchiveEnabled = swipeToArchiveEnabled,
             isCompactWidth = isCompactWidth,
             isPlayingAudio = entry.id == activeAudioEntryId,
             isQueuedNextAudio = entry.id == nextQueuedAudioId,
-            isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+            isDownloadingOffline = isDownloadingOffline,
+            deArrowEnabled = deArrowEnabled,
             onOpen =
                 resolveInboxEntryOpenAction(
                     entry = entry,
@@ -1518,6 +1530,7 @@ internal fun InboxEntryRowItem(
     isPlayingAudio: Boolean = false,
     isQueuedNextAudio: Boolean = false,
     isDownloadingOffline: Boolean = false,
+    deArrowEnabled: Boolean? = null,
     onPlayAudio: (() -> Unit)? = null,
     onDownloadOffline: (() -> Unit)? = null,
 ) {
@@ -1537,6 +1550,7 @@ internal fun InboxEntryRowItem(
             isPlayingAudio = isPlayingAudio,
             isQueuedNextAudio = isQueuedNextAudio,
             isDownloadingOffline = isDownloadingOffline,
+            deArrowEnabled = deArrowEnabled,
             onOpen = onOpen,
             onLongPress = onLongPress,
             onToggleStar = onToggleStar,
@@ -1565,6 +1579,7 @@ private fun InboxEntryRowSurface(
     isPlayingAudio: Boolean,
     isQueuedNextAudio: Boolean,
     isDownloadingOffline: Boolean,
+    deArrowEnabled: Boolean?,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
     onToggleStar: () -> Unit,
@@ -1572,7 +1587,7 @@ private fun InboxEntryRowSurface(
     onPlayAudio: (() -> Unit)?,
     onDownloadOffline: (() -> Unit)?,
 ) {
-    val deArrow = rememberInboxEntryDeArrow(entry)
+    val deArrow = rememberInboxEntryDeArrow(entry, enabledOverride = deArrowEnabled)
     val hasThumb = rememberHasThumbnailSource(entry) || !deArrow.primaryThumbnailUrl.isNullOrBlank()
     val contentVerticalPadding = if (ultraDense) 6.dp else 10.dp
     Row(

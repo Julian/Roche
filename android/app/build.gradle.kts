@@ -1,9 +1,17 @@
 import com.android.build.api.dsl.ManagedVirtualDevice
+import java.io.File
+import org.gradle.api.DefaultTask
 import org.gradle.api.attributes.Usage
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.process.CommandLineArgumentProvider
 
@@ -201,6 +209,71 @@ private class JnaLibraryPathProvider(
 
 tasks.withType<Test>().configureEach {
     jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
+}
+
+abstract class WriteHostBenchArgfileTask : DefaultTask() {
+    @get:InputFiles @get:Classpath abstract val runtimeClasspath: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val jnaLibraryDirs: ConfigurableFileCollection
+
+    @get:OutputFile abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun writeArgfile() {
+        val out = outputFile.get().asFile
+        out.parentFile.mkdirs()
+        val cp =
+            runtimeClasspath.files
+                .filter { it.exists() }
+                .joinToString(File.pathSeparator) { it.absolutePath }
+        val jnaDir = jnaLibraryDirs.singleFile.absolutePath
+        fun quoteArg(raw: String): String =
+            "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        out.writeText(
+            buildString {
+                appendLine("-Xmx1g")
+                appendLine("-XX:+PreserveFramePointer")
+                appendLine(quoteArg("-Djna.library.path=$jnaDir"))
+                appendLine("-cp")
+                appendLine(quoteArg(cp))
+            }
+        )
+    }
+}
+
+val writeHostBenchClasspath =
+    tasks.register<WriteHostBenchArgfileTask>("writeHostBenchClasspath") {
+        group = "benchmark"
+        description =
+            "Writes a JVM @argfile (build/host-bench/args.txt) with the host unit-test classpath " +
+                "and JNA FFI path for zero-Gradle-overhead Melpomene runs."
+        outputFile.set(layout.buildDirectory.file("host-bench/args.txt"))
+        jnaLibraryDirs.from(hostFfiLib)
+        outputs.upToDateWhen { false }
+    }
+
+val runHostBench =
+    tasks.register<JavaExec>("runHostBench") {
+        group = "benchmark"
+        description =
+            "Runs the Android Host JVM Melpomene benchmark suite " +
+                "(pass args via -ProcheBenchArgs=\"--scale small --smoke\")."
+        mainClass.set("com.grayvines.roche.bench.AndroidBenchMainKt")
+        maxHeapSize = "1g"
+        jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
+        workingDir = rootProject.projectDir.parentFile
+        val rawArgs = providers.gradleProperty("rocheBenchArgs").orNull.orEmpty().trim()
+        if (rawArgs.isNotEmpty()) {
+            args(rawArgs.split(Regex("\\s+")))
+        }
+    }
+
+afterEvaluate {
+    val unitTestClasspath = tasks.named<Test>("testDebugUnitTest").get().classpath
+    writeHostBenchClasspath.configure { runtimeClasspath.from(unitTestClasspath) }
+    runHostBench.configure { classpath(unitTestClasspath) }
 }
 
 dependencies {

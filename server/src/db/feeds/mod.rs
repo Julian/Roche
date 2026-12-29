@@ -15,11 +15,9 @@ use url::Url;
 
 use super::{
     ActivityEntityType, ContentType, DbError, DbResult as Result, EntryKind, FeedType, ItemRepo,
-    SyncRepo, WriteLock, WriteTx, entries_core,
-    group_state_cte::{
-        CTE_IS_GROUP_CONSUMED_I_SQL, CTE_NOT_GROUP_CONSUMED_I_SQL, CTE_NOT_PROP_DISMISSED_I_SQL,
-        CTE_NOT_REBROADCAST_SHADOWED_I_SQL, GroupStateCteSet,
-    },
+    SyncRepo, WriteLock, WriteTx,
+    entries_core::{self, is_canonical_plus_utc_ts_sql},
+    group_state_cte::GroupStateCteSet,
     query_util::{exec_chunked_with_size, fetch_chunked_by_ids, fetch_chunked_scalar_by_ids},
     read_cache::ClockedReadCache,
 };
@@ -125,8 +123,8 @@ JOIN entries e ON e.id = fs.collection_id
 }
 
 const FEED_SELECT_STATS_PREFIX: &str = feed_select_sql!(
-    "COALESCE(stats.unread_count, 0) AS unread_count,
-       COALESCE(stats.consumed_count, 0) AS consumed_count,
+    "COALESCE(stats.packed_counts >> 32, 0) AS unread_count,
+       COALESCE(stats.packed_counts & 4294967295, 0) AS consumed_count,
        COALESCE(stats.entry_count, 0) AS entry_count,
        stats.latest_entry_at",
     ""
@@ -139,7 +137,8 @@ pub(super) fn build_feed_select_with_stats_sql(
     stats_extra_where: &str,
     outer_tail: &str,
 ) -> String {
-    let live_item_sql = entries_core::IS_LIVE_ITEM_EXISTS_EC_SQL;
+    let live_item_sql = entries_core::IS_LIVE_ENTRY_ID_CE_SQL;
+    let canonical_sort_ts_sql = is_canonical_plus_utc_ts_sql!("es.sort_ts");
     let group_ctes = GroupStateCteSet::empty()
         .with_dismissed()
         .with_consumed()
@@ -149,33 +148,45 @@ pub(super) fn build_feed_select_with_stats_sql(
         || format!("WITH {group_ctes}\n"),
         |extra| format!("WITH {extra},\n{group_ctes}\n"),
     );
-    // Stream `GROUP BY {stats_group_col}` directly in `collection_id` index order with zero
-    // `TEMP B-TREE FOR GROUP BY` and zero `LEFT JOIN entry_content` (short-circuiting >99.9% of
-    // feed items on `es.inbox_state IN ('unread', 'dismissed')`). Cheap Bloom-filtered CTE checks
-    // (`_prop_d`, `_reb_sh`, `_prop_c`) precede `EXISTS (consumption_log)` on every row.
+    // Stream `GROUP BY {stats_group_col}` directly in `collection_id` index order with:
+    // 1. ZERO `TEMP B-TREE FOR GROUP BY`.
+    // 2. ZERO unconditional `JOIN entries` across all 60k+ feed rows (`_merged` excludes merged
+    //    rows, `IS_LIVE_ENTRY_ID_CE_SQL` short-circuits on `es.inbox_state`, and `es.sort_ts`
+    //    supplies `latest_entry_at` directly whenever canonical `+00:00`, falling back to a scalar
+    //    `entries` lookup only for missing `entry_state` or non-canonical/malformed timestamps).
+    // 3. Single `EXISTS (consumption_log)` probe per row (bit-packing `unread_count` in the upper
+    //    32 bits and `consumed_count` in the lower 32 bits of one `SUM(CASE ... END)` so SQLite
+    //    cannot duplicate the subquery via flattening).
     format!(
         "{with_prefix}{FEED_SELECT_STATS_PREFIX}LEFT JOIN (
     SELECT {stats_group_col} AS collection_id,
            SUM(CASE
+               WHEN ce.entry_id IN (SELECT id FROM _prop_c)
+                 OR EXISTS (
+                     SELECT 1 FROM consumption_log cl_gc
+                     WHERE cl_gc.entry_id = ce.entry_id AND cl_gc.status = 'consumed'
+                 )
+               THEN 1
                WHEN es.inbox_state = 'unread'
-                AND {CTE_NOT_PROP_DISMISSED_I_SQL}
-                AND {CTE_NOT_REBROADCAST_SHADOWED_I_SQL}
-                AND {CTE_NOT_GROUP_CONSUMED_I_SQL}
-               THEN 1 ELSE 0
-           END) AS unread_count,
-           SUM(CASE
-               WHEN {CTE_IS_GROUP_CONSUMED_I_SQL}
-               THEN 1 ELSE 0
-           END) AS consumed_count,
+                AND ce.entry_id NOT IN (SELECT id FROM _unread_excl)
+               THEN 4294967296
+               ELSE 0
+           END) AS packed_counts,
            COUNT(*) AS entry_count,
-           MAX(COALESCE(
-               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.published_at), '')),
-               strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(TRIM(i.created_at), ''))
-           )) AS latest_entry_at
+           MAX(CASE
+               WHEN {canonical_sort_ts_sql} THEN es.sort_ts
+               ELSE (
+                   SELECT COALESCE(
+                       strftime('%Y-%m-%dT%H:%M:%f+00:00', NULLIF(TRIM(i_ts.published_at), '')),
+                       strftime('%Y-%m-%dT%H:%M:%f+00:00', NULLIF(TRIM(i_ts.created_at), ''))
+                   )
+                   FROM entries i_ts
+                   WHERE i_ts.id = ce.entry_id
+               )
+           END) AS latest_entry_at
     {stats_from}
-    CROSS JOIN entries i ON i.id = ce.entry_id
-    LEFT JOIN entry_state es ON es.entry_id = i.id
-    WHERE i.merged_into_id IS NULL
+    LEFT JOIN entry_state es ON es.entry_id = ce.entry_id
+    WHERE ce.entry_id NOT IN (SELECT id FROM _merged)
       AND {live_item_sql}{stats_extra_where}
     GROUP BY {stats_group_col}
 ) stats ON stats.collection_id = fs.collection_id
@@ -201,7 +212,7 @@ static FEED_SELECT_ALL_SQL: LazyLock<String> = LazyLock::new(|| {
     CROSS JOIN collection_entries ce ON ce.collection_id = fs_s.collection_id",
         "",
         concat!(
-            "ORDER BY COALESCE(stats.consumed_count, 0) DESC,\n",
+            "ORDER BY COALESCE(stats.packed_counts & 4294967295, 0) DESC,\n",
             "         COALESCE(stats.entry_count, 0) DESC,\n",
             "         ",
             crate::db::sql_order_by_title!(

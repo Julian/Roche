@@ -1,0 +1,40 @@
+# Melpomene performance & scaling configuration for Roche (Android Host JVM).
+# For Rust Server & Core benchmarks, use `melpomene.toml`.
+#
+# Quick start:
+#   Android suite diagnose:  mel diagnose --config melpomene.android.toml --bench android_jvm_suite
+#   Android suite compare:   mel compare --config melpomene.android.toml --bench android_jvm_suite
+#   Android scaling:         mel diagnose --config melpomene.android.toml --bench android_jvm_scale --scale
+
+build_cmd = "./android/gradlew -p android :app:writeHostBenchClasspath"
+share_caches = true
+share_paths = ["android/local.properties"]
+owned_prefixes = [
+  "roche_server::",
+  "roche_core::",
+  "com.grayvines.roche.",
+  "server/src/",
+  "core/src/",
+  "android/app/src/",
+]
+
+[objectives]
+rope_percent = 1.0
+max_regression_percent = 2.0
+layout_floor_percent = 3.0
+max_memory_regression_pct = 25.0
+blocks = 32
+
+[[benchmarks]]
+id = "android_jvm_suite"
+command = "java @android/app/build/host-bench/args.txt com.grayvines.roche.bench.AndroidBenchMainKt --scale prod --cache-dir {repo_root}/.cache/benchmarks"
+suite = true
+jit = true
+timeout_seconds = 600
+
+[[benchmarks]]
+id = "android_jvm_scale"
+command = "java @android/app/build/host-bench/args.txt com.grayvines.roche.bench.AndroidBenchMainKt --scale {input} --cache-dir {repo_root}/.cache/benchmarks --filter inbox[window_unread_all_warm] --iters 25"
+scales = ["5000", "25000", "110000"]
+jit = true
+timeout_seconds = 600

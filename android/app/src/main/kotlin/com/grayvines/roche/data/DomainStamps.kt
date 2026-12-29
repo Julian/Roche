@@ -2,7 +2,9 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
+import com.grayvines.roche.data.local.FeedStatsRow
 import com.grayvines.roche.data.local.RepositoryStampRow
+import com.grayvines.roche.model.TagItem
 import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -134,6 +136,21 @@ internal data class InboxInputStamp(
             rebroadcastLinksStamp >= other.rebroadcastLinksStamp &&
             rebroadcastCuesStamp >= other.rebroadcastCuesStamp
 
+    fun maxWith(other: InboxInputStamp): InboxInputStamp =
+        InboxInputStamp(
+            entriesStamp = maxOf(entriesStamp, other.entriesStamp),
+            identsStamp = maxOf(identsStamp, other.identsStamp),
+            specsStamp = maxOf(specsStamp, other.specsStamp),
+            membersStamp = maxOf(membersStamp, other.membersStamp),
+            logsStamp = maxOf(logsStamp, other.logsStamp),
+            statesStamp = maxOf(statesStamp, other.statesStamp),
+            contentsStamp = maxOf(contentsStamp, other.contentsStamp),
+            feedsStamp = maxOf(feedsStamp, other.feedsStamp),
+            entryLinksStamp = maxOf(entryLinksStamp, other.entryLinksStamp),
+            rebroadcastLinksStamp = maxOf(rebroadcastLinksStamp, other.rebroadcastLinksStamp),
+            rebroadcastCuesStamp = maxOf(rebroadcastCuesStamp, other.rebroadcastCuesStamp),
+        )
+
     fun toArchiveRevisionStamp(): ArchiveRevisionStamp =
         ArchiveRevisionStamp(
             entriesStamp = entriesStamp,
@@ -141,6 +158,211 @@ internal data class InboxInputStamp(
             logsStamp = logsStamp,
             membersStamp = membersStamp,
         )
+
+    fun toLightweightFeedsStamp(): LightweightFeedsStamp =
+        LightweightFeedsStamp(feedsStamp = feedsStamp, entriesStamp = entriesStamp)
+
+    fun toFeedStatsStamp(): FeedStatsStamp =
+        FeedStatsStamp(
+            entriesStamp = entriesStamp,
+            statesStamp = statesStamp,
+            contentsStamp = contentsStamp,
+            specsStamp = specsStamp,
+            membersStamp = membersStamp,
+            feedsStamp = feedsStamp,
+            logsStamp = logsStamp,
+            entryLinksStamp = entryLinksStamp,
+            rebroadcastLinksStamp = rebroadcastLinksStamp,
+        )
+
+    fun toFeedAffinityStamp(): FeedAffinityStamp =
+        FeedAffinityStamp(
+            entriesStamp = entriesStamp,
+            contentsStamp = contentsStamp,
+            specsStamp = specsStamp,
+            membersStamp = membersStamp,
+            feedsStamp = feedsStamp,
+            logsStamp = logsStamp,
+            entryLinksStamp = entryLinksStamp,
+            rebroadcastLinksStamp = rebroadcastLinksStamp,
+        )
+
+    fun toTagUnreadStamp(): TagUnreadStamp =
+        TagUnreadStamp(
+            entriesStamp = entriesStamp,
+            specsStamp = specsStamp,
+            membersStamp = membersStamp,
+            logsStamp = logsStamp,
+            statesStamp = statesStamp,
+            contentsStamp = contentsStamp,
+            entryLinksStamp = entryLinksStamp,
+            rebroadcastLinksStamp = rebroadcastLinksStamp,
+        )
+}
+
+internal data class FeedStatsStamp(
+    val entriesStamp: Long,
+    val statesStamp: Long,
+    val contentsStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val feedsStamp: Long,
+    val logsStamp: Long,
+    val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+) {
+    fun isAtLeast(other: FeedStatsStamp): Boolean =
+        entriesStamp >= other.entriesStamp &&
+            statesStamp >= other.statesStamp &&
+            contentsStamp >= other.contentsStamp &&
+            specsStamp >= other.specsStamp &&
+            membersStamp >= other.membersStamp &&
+            feedsStamp >= other.feedsStamp &&
+            logsStamp >= other.logsStamp &&
+            entryLinksStamp >= other.entryLinksStamp &&
+            rebroadcastLinksStamp >= other.rebroadcastLinksStamp
+
+    fun toFeedAffinityStamp(): FeedAffinityStamp =
+        FeedAffinityStamp(
+            entriesStamp = entriesStamp,
+            contentsStamp = contentsStamp,
+            specsStamp = specsStamp,
+            membersStamp = membersStamp,
+            feedsStamp = feedsStamp,
+            logsStamp = logsStamp,
+            entryLinksStamp = entryLinksStamp,
+            rebroadcastLinksStamp = rebroadcastLinksStamp,
+        )
+}
+
+/**
+ * Structural/consumption subset of [FeedStatsStamp] omitting `statesStamp`. Inbox only renders Feed
+ * Affinity on unread rows (`entry.isNew`), where `unreadCount >= 1` guarantees
+ * `unreadCount.coerceAtMost(1) == 1`; omitting `statesStamp` avoids re-running `FEED_STATS_SQL` on
+ * every Inbox swipe/dismiss/progress mutation while still refreshing on consumption, feed polls,
+ * feed edits, and link updates.
+ */
+internal data class FeedAffinityStamp(
+    val entriesStamp: Long,
+    val contentsStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val feedsStamp: Long,
+    val logsStamp: Long,
+    val entryLinksStamp: Long = 0L,
+    val rebroadcastLinksStamp: Long = 0L,
+) {
+    fun isAtLeast(other: FeedAffinityStamp): Boolean =
+        entriesStamp >= other.entriesStamp &&
+            contentsStamp >= other.contentsStamp &&
+            specsStamp >= other.specsStamp &&
+            membersStamp >= other.membersStamp &&
+            feedsStamp >= other.feedsStamp &&
+            logsStamp >= other.logsStamp &&
+            entryLinksStamp >= other.entryLinksStamp &&
+            rebroadcastLinksStamp >= other.rebroadcastLinksStamp
+}
+
+/**
+ * Stamp-keyed in-memory cache of per-feed stats (`unreadCount`, `consumedCount`, `entryCount`,
+ * `latestEntryAt`) shared across Feeds, Search, and deferred Inbox Feed Affinity hydration so
+ * `FEED_STATS_SQL` is never re-executed at the same DB revision.
+ */
+internal class FeedStatsCache {
+    private val lock = Any()
+    private var activeStamp: FeedStatsStamp? = null
+    private var statsById: Map<String, FeedStatsRow>? = null
+
+    fun get(stamp: FeedStatsStamp): Map<String, FeedStatsRow>? =
+        synchronized(lock) { if (activeStamp == stamp) statsById else null }
+
+    fun getAtLeast(minStamp: FeedStatsStamp): Map<String, FeedStatsRow>? =
+        synchronized(lock) {
+            val current = activeStamp ?: return null
+            if (current.isAtLeast(minStamp)) statsById else null
+        }
+
+    fun getForAffinity(minStamp: FeedAffinityStamp): Map<String, FeedStatsRow>? =
+        synchronized(lock) {
+            val current = activeStamp ?: return null
+            if (current.toFeedAffinityStamp().isAtLeast(minStamp)) statsById else null
+        }
+
+    fun put(stamp: FeedStatsStamp, stats: Map<String, FeedStatsRow>) {
+        synchronized(lock) {
+            val prev = activeStamp
+            if (prev != null && !stamp.isAtLeast(prev)) return
+            activeStamp = stamp
+            statsById = stats
+        }
+    }
+}
+
+internal data class LightweightFeedsStamp(
+    val feedsStamp: Long,
+    val entriesStamp: Long,
+) {
+    fun isAtLeast(other: LightweightFeedsStamp): Boolean =
+        feedsStamp >= other.feedsStamp && entriesStamp >= other.entriesStamp
+}
+
+internal data class TagUnreadStamp(
+    val entriesStamp: Long,
+    val specsStamp: Long,
+    val membersStamp: Long,
+    val logsStamp: Long,
+    val statesStamp: Long,
+    val contentsStamp: Long,
+    val entryLinksStamp: Long,
+    val rebroadcastLinksStamp: Long,
+) {
+    fun isAtLeast(other: TagUnreadStamp): Boolean =
+        entriesStamp >= other.entriesStamp &&
+            specsStamp >= other.specsStamp &&
+            membersStamp >= other.membersStamp &&
+            logsStamp >= other.logsStamp &&
+            statesStamp >= other.statesStamp &&
+            contentsStamp >= other.contentsStamp &&
+            entryLinksStamp >= other.entryLinksStamp &&
+            rebroadcastLinksStamp >= other.rebroadcastLinksStamp
+}
+
+/**
+ * Stamp-keyed in-memory cache for lightweight Inbox feeds (`feedsStamp`, `entriesStamp`) and tags
+ * with unread counts ([TagUnreadStamp]). Avoids re-querying and re-sorting 400+ feeds on every
+ * pagination, filter/format/scope switch, or single-item triage mutation (`entry_state` changes
+ * leave `feedsStamp` + `entriesStamp` unchanged).
+ */
+internal class LightweightInboxMetadataCache {
+    private val lock = Any()
+    private var feedsStamp: LightweightFeedsStamp? = null
+    private var cachedFeeds: LightweightFeedsData? = null
+    private var tagsStamp: TagUnreadStamp? = null
+    private var cachedTags: List<TagItem>? = null
+
+    fun getFeeds(stamp: LightweightFeedsStamp): LightweightFeedsData? =
+        synchronized(lock) { if (feedsStamp == stamp) cachedFeeds else null }
+
+    fun putFeeds(stamp: LightweightFeedsStamp, data: LightweightFeedsData) {
+        synchronized(lock) {
+            val prev = feedsStamp
+            if (prev != null && !stamp.isAtLeast(prev)) return
+            feedsStamp = stamp
+            cachedFeeds = data
+        }
+    }
+
+    fun getTags(stamp: TagUnreadStamp): List<TagItem>? =
+        synchronized(lock) { if (tagsStamp == stamp) cachedTags else null }
+
+    fun putTags(stamp: TagUnreadStamp, tags: List<TagItem>) {
+        synchronized(lock) {
+            val prev = tagsStamp
+            if (prev != null && !stamp.isAtLeast(prev)) return
+            tagsStamp = stamp
+            cachedTags = tags
+        }
+    }
 }
 
 internal const val MAX_BATCH_DISMISS_SUMMARY_CACHE_ENTRIES = 16
@@ -312,8 +534,10 @@ internal class ColdStartPrewarmCache {
     private val lock = Any()
     private var homePrewarm: PrewarmedHomeSnapshot? = null
     private var shellPrewarm: PrewarmedShellUnreadSnapshot? = null
+    private var inboxPrewarm: InboxWindowEmission? = null
     private var liveHomeCommitted = false
     private var liveShellCommitted = false
+    private var liveInboxCommitted = false
 
     @Volatile
     var latestHome: HomeDomainData? = null
@@ -419,6 +643,71 @@ internal class ColdStartPrewarmCache {
             liveShellCommitted = true
             shellPrewarm = null
             latestShellUnreadSnapshot = snapshot
+        }
+    }
+
+    fun recordInboxPrewarm(
+        emission: InboxWindowEmission,
+        minArchiveStamp: ArchiveRevisionStamp,
+        minInputStamp: InboxInputStamp?,
+    ): Boolean =
+        synchronized(lock) {
+            if (liveInboxCommitted) return false
+            if (!minArchiveStamp.isZero && !emission.archiveStamp.isAtLeast(minArchiveStamp)) {
+                return false
+            }
+            if (minInputStamp != null && !emission.inputStamp.isAtLeast(minInputStamp)) {
+                return false
+            }
+            val prev = inboxPrewarm
+            if (prev != null && !emission.inputStamp.isAtLeast(prev.inputStamp)) {
+                return false
+            }
+            inboxPrewarm = emission
+            true
+        }
+
+    fun peekValidPrewarmedInbox(
+        minArchiveStamp: ArchiveRevisionStamp,
+        minInputStamp: InboxInputStamp?,
+    ): InboxWindowEmission? =
+        synchronized(lock) {
+            val cached = inboxPrewarm ?: return null
+            val staleArchive =
+                !minArchiveStamp.isZero && !cached.archiveStamp.isAtLeast(minArchiveStamp)
+            val staleInput = minInputStamp != null && !cached.inputStamp.isAtLeast(minInputStamp)
+            if (liveInboxCommitted || staleArchive || staleInput) {
+                inboxPrewarm = null
+                null
+            } else {
+                cached
+            }
+        }
+
+    /**
+     * One-shot consumption of a matching prewarmed default Inbox window. Always clears any stored
+     * prewarm entry and marks live Inbox committed so background prewarm can never resurrect stale
+     * snapshots after Inbox has been subscribed.
+     */
+    fun consumeMatchingInbox(
+        query: InboxWindowQuery,
+        stamp: InboxInputStamp,
+    ): InboxWindowEmission? =
+        synchronized(lock) {
+            val cached = inboxPrewarm
+            inboxPrewarm = null
+            liveInboxCommitted = true
+            if (cached == null || cached.query != query || cached.inputStamp != stamp) {
+                null
+            } else {
+                cached
+            }
+        }
+
+    fun markLiveInboxCommitted() {
+        synchronized(lock) {
+            liveInboxCommitted = true
+            inboxPrewarm = null
         }
     }
 }
@@ -699,6 +988,31 @@ internal fun RepositoryStampRow.toHomeStamp(): HomeStamp =
         entryLinksStamp = entryLinksStamp,
         rebroadcastLinksStamp = rebroadcastLinksStamp,
         rebroadcastCuesStamp = rebroadcastCuesStamp,
+    )
+
+internal fun RepositoryStampRow.toFeedStatsStamp(): FeedStatsStamp =
+    FeedStatsStamp(
+        entriesStamp = entriesStamp,
+        statesStamp = statesStamp,
+        contentsStamp = contentsStamp,
+        specsStamp = specsStamp,
+        membersStamp = membersStamp,
+        feedsStamp = feedsStamp,
+        logsStamp = logsStamp,
+        entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
+    )
+
+internal fun RepositoryStampRow.toFeedAffinityStamp(): FeedAffinityStamp =
+    FeedAffinityStamp(
+        entriesStamp = entriesStamp,
+        contentsStamp = contentsStamp,
+        specsStamp = specsStamp,
+        membersStamp = membersStamp,
+        feedsStamp = feedsStamp,
+        logsStamp = logsStamp,
+        entryLinksStamp = entryLinksStamp,
+        rebroadcastLinksStamp = rebroadcastLinksStamp,
     )
 
 internal fun RepositoryStampRow.toFeedsStamp(): FeedsStamp =

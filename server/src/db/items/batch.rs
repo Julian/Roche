@@ -10,6 +10,7 @@ use crate::{
         entries_core::{
             IS_GROUP_CONSUMED_SQL_E, IS_GROUP_DISMISSED_SQL_E,
             IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E, IS_UNREAD_INBOX_ENTRY_SQL,
+            is_canonical_plus_utc_ts_sql,
         },
         group_state_cte::{
             CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL, CTE_IS_PROTECTED_ES_SQL,
@@ -155,35 +156,106 @@ fn push_unbounded_scope_cte_from_where(
     }
 }
 
-fn build_unbounded_counts_qb(
+/// Single-query unbounded batch resolver when `older_than_cutoff` is `None`:
+/// - Evaluates the link-graph + protection CTEs ONCE (instead of twice).
+/// - Avoids joining `entries` completely by reading `es.sort_ts` from `entry_state`.
+/// - For `AllUnread`, reverse-scans covering index `idx_entry_state_inbox_sort` in exact
+///   `(es.sort_ts ASC, es.entry_id ASC)` order with ZERO `TEMP B-TREE FOR ORDER BY`.
+/// - Emits a single summary row (`entry_id IS NULL`) carrying `(total_count, protected_count,
+///   non_canonical_count)` followed by up to `max_batch` oldest-first unprotected `entry_id`s.
+///   If any row has a non-canonical `sort_ts` (e.g. non-UTC offset, blank, or malformed string),
+///   the caller falls back to [`build_unbounded_ids_fallback_qb`] for exact `strftime` ordering.
+fn build_unbounded_single_no_cutoff_qb(
     prefix: &str,
     scope: UnboundedBatchScope<'_>,
-    older_than_cutoff: Option<UtcDateTime>,
+    max_batch: i64,
 ) -> QueryBuilder<Sqlite> {
     let mut qb = QueryBuilder::new(prefix);
-    unbounded_scope_cte_set(scope).push_with_clause(&mut qb);
-    qb.push("SELECT COUNT(*), COALESCE(SUM(CASE WHEN ")
-        .push(CTE_IS_PROTECTED_ES_SQL)
-        .push(" THEN 1 ELSE 0 END), 0)");
-    push_unbounded_scope_cte_from_where(
-        &mut qb,
-        scope,
-        older_than_cutoff,
-        older_than_cutoff.is_some(),
-    );
+    qb.push("WITH ");
+    unbounded_scope_cte_set(scope).push_ctes(&mut qb);
+    qb.push(
+        ",\n_eligible(entry_id, sort_ts, is_protected) AS MATERIALIZED (\n    SELECT es.entry_id, es.sort_ts, CASE WHEN ",
+    )
+    .push(CTE_IS_PROTECTED_ES_SQL)
+    .push(" THEN 1 ELSE 0 END");
+    push_unbounded_scope_cte_from_where(&mut qb, scope, None, false);
+    qb.push(
+        " ORDER BY es.sort_ts ASC, es.entry_id ASC\n)\n\
+         SELECT NULL AS entry_id,\n\
+                COUNT(*) AS total_count,\n\
+                COALESCE(SUM(is_protected), 0) AS protected_count,\n\
+                COALESCE(SUM(CASE WHEN ",
+    )
+    .push(is_canonical_plus_utc_ts_sql!("sort_ts"))
+    .push(
+        " THEN 0 ELSE 1 END), 0) AS non_canonical_count\n\
+         FROM _eligible\n\
+         UNION ALL\n\
+         SELECT entry_id, 0, 0, 0\n\
+         FROM (\n\
+             SELECT entry_id\n\
+             FROM _eligible\n\
+             WHERE is_protected = 0\n\
+             LIMIT ",
+    )
+    .push_bind(max_batch)
+    .push("\n)");
     qb
 }
 
-fn build_unbounded_ids_qb(
+/// Single-query unbounded batch resolver when `older_than_cutoff` is `Some(_)`:
+/// evaluates the link-graph + protection CTEs ONCE, normalizes timestamps via
+/// `EFFECTIVE_ITEM_TIMESTAMP_SQL_E` (honoring non-UTC offsets and blank/null `published_at`),
+/// and returns both summary counts and up to `max_batch` oldest-first candidate IDs.
+fn build_unbounded_single_with_cutoff_qb(
     prefix: &str,
     scope: UnboundedBatchScope<'_>,
-    older_than_cutoff: Option<UtcDateTime>,
+    older_than_cutoff: UtcDateTime,
+    max_batch: i64,
+) -> QueryBuilder<Sqlite> {
+    let mut qb = QueryBuilder::new(prefix);
+    qb.push("WITH ");
+    unbounded_scope_cte_set(scope).push_ctes(&mut qb);
+    qb.push(
+        ",\n_eligible(entry_id, eff_ts, is_protected) AS MATERIALIZED (\n    SELECT es.entry_id, ",
+    )
+    .push(EFFECTIVE_ITEM_TIMESTAMP_SQL_E)
+    .push(", CASE WHEN ")
+    .push(CTE_IS_PROTECTED_ES_SQL)
+    .push(" THEN 1 ELSE 0 END");
+    push_unbounded_scope_cte_from_where(&mut qb, scope, Some(older_than_cutoff), true);
+    qb.push(
+        "\n)\n\
+         SELECT NULL AS entry_id,\n\
+                COUNT(*) AS total_count,\n\
+                COALESCE(SUM(is_protected), 0) AS protected_count\n\
+         FROM _eligible\n\
+         UNION ALL\n\
+         SELECT entry_id, 0, 0\n\
+         FROM (\n\
+             SELECT entry_id\n\
+             FROM _eligible\n\
+             WHERE is_protected = 0\n\
+             ORDER BY eff_ts ASC, entry_id ASC\n\
+             LIMIT ",
+    )
+    .push_bind(max_batch)
+    .push("\n)");
+    qb
+}
+
+/// Fallback candidate-ID query used ONLY when `older_than_cutoff` is `None` AND at least one
+/// eligible row carries a non-canonical `entry_state.sort_ts` (e.g. non-UTC offset, `'Z'`, blank,
+/// or malformed `published_at`), preserving 100% parity with `EFFECTIVE_ITEM_TIMESTAMP_SQL_E`.
+fn build_unbounded_ids_fallback_qb(
+    prefix: &str,
+    scope: UnboundedBatchScope<'_>,
     max_batch: i64,
 ) -> QueryBuilder<Sqlite> {
     let mut qb = QueryBuilder::new(prefix);
     unbounded_scope_cte_set(scope).push_with_clause(&mut qb);
     qb.push("SELECT es.entry_id");
-    push_unbounded_scope_cte_from_where(&mut qb, scope, older_than_cutoff, true);
+    push_unbounded_scope_cte_from_where(&mut qb, scope, None, true);
     qb.push(" AND ")
         .push(CTE_NOT_PROTECTED_ES_SQL)
         .push(" ORDER BY ")
@@ -198,11 +270,47 @@ async fn resolve_unbounded_scope_in_conn(
     scope: UnboundedBatchScope<'_>,
     older_than_cutoff: Option<UtcDateTime>,
 ) -> Result<ResolvedBatchCandidates> {
-    let mut counts_qb = build_unbounded_counts_qb("", scope, older_than_cutoff);
-    let (total_i64, protected_i64): (i64, i64) =
-        counts_qb.build_query_as().fetch_one(&mut *conn).await?;
-    let total_count = u64::try_from(total_i64).unwrap_or(0);
-    let protected_count = u64::try_from(protected_i64).unwrap_or(0);
+    let max_batch = i64::try_from(MAX_BATCH_DISMISS_IDS).unwrap_or(5_000);
+
+    if let Some(cutoff) = older_than_cutoff {
+        let mut qb = build_unbounded_single_with_cutoff_qb("", scope, cutoff, max_batch);
+        let rows: Vec<(Option<String>, i64, i64)> =
+            qb.build_query_as().fetch_all(&mut *conn).await?;
+        let mut total_count = 0u64;
+        let mut protected_count = 0u64;
+        let mut candidate_ids = Vec::with_capacity(rows.len().saturating_sub(1));
+        for (entry_id, total_i64, protected_i64) in rows {
+            if let Some(id) = entry_id {
+                candidate_ids.push(id);
+            } else {
+                total_count = u64::try_from(total_i64).unwrap_or(0);
+                protected_count = u64::try_from(protected_i64).unwrap_or(0);
+            }
+        }
+        let total_eligible_count = total_count.saturating_sub(protected_count);
+        return Ok(ResolvedBatchCandidates {
+            candidate_ids,
+            total_eligible_count,
+            protected_count,
+        });
+    }
+
+    let mut qb = build_unbounded_single_no_cutoff_qb("", scope, max_batch);
+    let rows: Vec<(Option<String>, i64, i64, i64)> =
+        qb.build_query_as().fetch_all(&mut *conn).await?;
+    let mut total_count = 0u64;
+    let mut protected_count = 0u64;
+    let mut non_canonical_count = 0i64;
+    let mut candidate_ids = Vec::with_capacity(rows.len().saturating_sub(1));
+    for (entry_id, total_i64, protected_i64, non_canon_i64) in rows {
+        if let Some(id) = entry_id {
+            candidate_ids.push(id);
+        } else {
+            total_count = u64::try_from(total_i64).unwrap_or(0);
+            protected_count = u64::try_from(protected_i64).unwrap_or(0);
+            non_canonical_count = non_canon_i64;
+        }
+    }
     let total_eligible_count = total_count.saturating_sub(protected_count);
 
     if total_eligible_count == 0 {
@@ -213,9 +321,10 @@ async fn resolve_unbounded_scope_in_conn(
         });
     }
 
-    let max_batch = i64::try_from(MAX_BATCH_DISMISS_IDS).unwrap_or(5_000);
-    let mut ids_qb = build_unbounded_ids_qb("", scope, older_than_cutoff, max_batch);
-    let candidate_ids: Vec<String> = ids_qb.build_query_scalar().fetch_all(&mut *conn).await?;
+    if non_canonical_count > 0 {
+        let mut fallback_qb = build_unbounded_ids_fallback_qb("", scope, max_batch);
+        candidate_ids = fallback_qb.build_query_scalar().fetch_all(&mut *conn).await?;
+    }
 
     Ok(ResolvedBatchCandidates { candidate_ids, total_eligible_count, protected_count })
 }
@@ -505,32 +614,27 @@ impl ItemRepo<'_> {
         Ok(u64::try_from(matched_requested.len()).unwrap_or(u64::MAX))
     }
 
-    /// Executes `EXPLAIN QUERY PLAN` against the exact production counts SQL built by
+    /// Executes `EXPLAIN QUERY PLAN` against the exact single-query production SQL built by
     /// `resolve_unbounded_scope_in_conn`.
     #[cfg(test)]
-    pub(crate) async fn explain_archive_batch_unbounded_counts(
-        &self,
-        feed_id: Option<&str>,
-        older_than_cutoff: Option<UtcDateTime>,
-    ) -> Result<Vec<String>> {
-        let scope = feed_id.map_or(UnboundedBatchScope::AllUnread, UnboundedBatchScope::Feed);
-        let mut qb = build_unbounded_counts_qb("EXPLAIN QUERY PLAN ", scope, older_than_cutoff);
-        let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;
-        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
-    }
-
-    /// Executes `EXPLAIN QUERY PLAN` against the exact production candidate-IDs SQL built by
-    /// `resolve_unbounded_scope_in_conn`.
-    #[cfg(test)]
-    pub(crate) async fn explain_archive_batch_unbounded_ids(
+    pub(crate) async fn explain_archive_batch_unbounded(
         &self,
         feed_id: Option<&str>,
         older_than_cutoff: Option<UtcDateTime>,
     ) -> Result<Vec<String>> {
         let scope = feed_id.map_or(UnboundedBatchScope::AllUnread, UnboundedBatchScope::Feed);
         let max_batch = i64::try_from(MAX_BATCH_DISMISS_IDS).unwrap_or(5_000);
-        let mut qb =
-            build_unbounded_ids_qb("EXPLAIN QUERY PLAN ", scope, older_than_cutoff, max_batch);
+        let mut qb = older_than_cutoff.map_or_else(
+            || build_unbounded_single_no_cutoff_qb("EXPLAIN QUERY PLAN ", scope, max_batch),
+            |cutoff| {
+                build_unbounded_single_with_cutoff_qb(
+                    "EXPLAIN QUERY PLAN ",
+                    scope,
+                    cutoff,
+                    max_batch,
+                )
+            },
+        );
         let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;
         Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }

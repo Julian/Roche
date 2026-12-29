@@ -9,12 +9,12 @@ private const val EMPTY_STR = ""
 private const val EMPTY_TERMS_MSG = "terms must not be empty"
 private const val UNION_SEP = " UNION "
 private const val ENTRY_FTS_BRANCH_SQL =
-    "SELECT e.id FROM entries e " +
-        "INNER JOIN entries_fts ON e.rowid = entries_fts.rowid " +
+    "SELECT e.id FROM entries_fts " +
+        "CROSS JOIN entries e ON e.rowid = entries_fts.rowid " +
         "WHERE entries_fts MATCH ?"
 private const val CONTENT_FTS_BRANCH_SQL =
-    "SELECT ec.entryId FROM entry_content ec " +
-        "INNER JOIN entry_content_fts ON ec.rowid = entry_content_fts.rowid " +
+    "SELECT ec.entryId FROM entry_content_fts " +
+        "CROSS JOIN entry_content ec ON ec.rowid = entry_content_fts.rowid " +
         "WHERE entry_content_fts MATCH ?"
 private const val COLLECTION_IDS_BRANCH_SQL =
     "SELECT DISTINCT ce.entryId FROM collection_entries ce " +
@@ -23,18 +23,18 @@ private const val FALLBACK_IDS_BRANCH_SQL = "SELECT value FROM json_each(?)"
 private const val EMPTY_MATCH_BRANCH_SQL = "SELECT '' WHERE 1 = 0"
 private const val DIARY_FTS_BRANCH_SQL =
     "SELECT cl.rowid FROM entries_fts " +
-        "INNER JOIN entries e ON e.rowid = entries_fts.rowid " +
-        "INNER JOIN consumption_log cl ON cl.entryId = e.id " +
+        "CROSS JOIN entries e ON e.rowid = entries_fts.rowid " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
         "WHERE entries_fts MATCH ? AND $DIARY_VISIBLE_ENTRY_WHERE"
 private const val DIARY_NOTES_BRANCH_SQL =
     "SELECT cl.rowid FROM consumption_log cl " +
-        "INNER JOIN entries e ON e.id = cl.entryId " +
+        "CROSS JOIN entries e ON e.id = cl.entryId " +
         "WHERE cl.notes IS NOT NULL AND cl.notes LIKE ? ESCAPE '\\' " +
         "AND $DIARY_VISIBLE_ENTRY_WHERE"
 private const val DIARY_FEED_IDS_BRANCH_SQL =
     "SELECT DISTINCT cl.rowid FROM collection_entries ce " +
-        "INNER JOIN entries e ON e.id = ce.entryId " +
-        "INNER JOIN consumption_log cl ON cl.entryId = e.id " +
+        "CROSS JOIN entries e ON e.id = ce.entryId " +
+        "CROSS JOIN consumption_log cl ON cl.entryId = e.id " +
         "WHERE ce.collectionId IN (SELECT value FROM json_each(?)) " +
         "AND $DIARY_VISIBLE_ENTRY_WHERE"
 private const val INBOX_MATCHED_ORDER_SQL =
@@ -135,7 +135,7 @@ internal fun buildInboxWorkspaceSearchRawQuery(
             .append(index)
             .append(".id = t0.id ")
     }
-    sql.append("INNER JOIN entries e ON e.id = t0.id ")
+    sql.append("CROSS JOIN entries e ON e.id = t0.id ")
         .append("LEFT JOIN entry_state es ON es.entryId = e.id ")
         .append("LEFT JOIN entry_content ec ON ec.entryId = e.id ")
         .append("WHERE ")
@@ -145,7 +145,7 @@ internal fun buildInboxWorkspaceSearchRawQuery(
         .append(" LIMIT ?) ")
         .append(INBOX_SEARCH_COLUMNS)
         .append("FROM matched_ids m ")
-        .append("INNER JOIN entries e ON e.id = m.id ")
+        .append("CROSS JOIN entries e ON e.id = m.id ")
         .append("LEFT JOIN entry_state es ON es.entryId = e.id ")
         .append("LEFT JOIN entry_content ec ON ec.entryId = e.id ")
         .append(INBOX_MATCHED_ORDER_SQL)
@@ -176,8 +176,8 @@ internal fun buildDiaryWorkspaceSearchRawQuery(
     sql.append(") SELECT ")
         .append(DIARY_LOG_ROW_COLUMNS)
         .append(" FROM matched m ")
-        .append("INNER JOIN consumption_log cl ON cl.rowid = m.logRowId ")
-        .append("INNER JOIN entries e ON e.id = cl.entryId ")
+        .append("CROSS JOIN consumption_log cl ON cl.rowid = m.logRowId ")
+        .append("CROSS JOIN entries e ON e.id = cl.entryId ")
         .append(DIARY_MATCHED_ORDER_SQL)
         .append(" LIMIT ?")
     return buildRoomRawQuery(sql.toString(), textBindings, limit)

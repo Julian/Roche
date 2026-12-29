@@ -57,15 +57,15 @@ interface FeedDao {
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM feed_sources fs " +
-            "INNER JOIN entries e ON e.id = fs.collectionId " +
-            "WHERE fs.collectionId = :id AND e.mergedIntoId IS NULL LIMIT 1)"
+            "CROSS JOIN entries e ON e.id = fs.collectionId " +
+            "WHERE fs.collectionId = :id AND +e.mergedIntoId IS NULL LIMIT 1)"
     )
     suspend fun feedExists(id: String): Boolean
 
     @Query(
         "SELECT fs.collectionId FROM feed_sources fs " +
-            "INNER JOIN entries e ON e.id = fs.collectionId " +
-            "WHERE e.mergedIntoId IS NULL"
+            "CROSS JOIN entries e ON e.id = fs.collectionId " +
+            "WHERE +e.mergedIntoId IS NULL"
     )
     suspend fun getAllSubscribedFeedIds(): List<String>
 
@@ -79,9 +79,9 @@ interface FeedDao {
             "COALESCE(NULLIF(TRIM(fs.feedTitle), ''), NULLIF(TRIM(fe.title), '')) AS feedTitle, " +
             "fs.feedUrl AS feedUrl " +
             "FROM collection_entries ce " +
-            "INNER JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
-            "INNER JOIN entries fe ON fe.id = fs.collectionId " +
-            "WHERE ce.entryId IN (:entryIds) AND fe.mergedIntoId IS NULL " +
+            "CROSS JOIN feed_sources fs ON fs.collectionId = ce.collectionId " +
+            "CROSS JOIN entries fe ON fe.id = fs.collectionId " +
+            "WHERE ce.entryId IN (:entryIds) AND +fe.mergedIntoId IS NULL " +
             "ORDER BY ce.entryId ASC, ce.addedAt ASC, ce.collectionId ASC"
     )
     suspend fun getPrimaryFeedTitlesForEntries(entryIds: List<String>): List<EntryFeedTitleRow>
@@ -93,34 +93,34 @@ interface FeedDao {
     @Query(
         "SELECT e.id AS id, e.title AS name, cs.color AS color " +
             "FROM collection_specs cs " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
-            "WHERE cs.role = 'tag' AND e.mergedIntoId IS NULL"
+            "CROSS JOIN entries e ON e.id = cs.collectionId " +
+            "WHERE cs.role = 'tag' AND +e.mergedIntoId IS NULL"
     )
     suspend fun getAllTags(): List<TagRow>
 
     @Query(
         "SELECT e.id AS id, e.title AS name, cs.color AS color " +
             "FROM collection_specs cs " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
-            "WHERE cs.role = 'tag' AND e.mergedIntoId IS NULL " +
+            "CROSS JOIN entries e ON e.id = cs.collectionId " +
+            "WHERE cs.role = 'tag' AND +e.mergedIntoId IS NULL " +
             "AND LOWER(e.title) = LOWER(:name) LIMIT 1"
     )
     suspend fun getTagByName(name: String): TagRow?
 
     @Query(
         "SELECT e.title FROM collection_entries ce " +
-            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
-            "WHERE ce.entryId = :itemId AND cs.role = 'tag' AND e.mergedIntoId IS NULL " +
+            "CROSS JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
+            "CROSS JOIN entries e ON e.id = cs.collectionId " +
+            "WHERE ce.entryId = :itemId AND cs.role = 'tag' AND +e.mergedIntoId IS NULL " +
             "ORDER BY $ENTRY_ORDER_BY_TITLE_ASC, e.title ASC"
     )
     suspend fun getTagNamesForItem(itemId: String): List<String>
 
     @Query(
         "SELECT ce.entryId AS itemId, e.title AS name FROM collection_entries ce " +
-            "INNER JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
-            "INNER JOIN entries e ON e.id = cs.collectionId " +
-            "WHERE ce.entryId IN (:itemIds) AND cs.role = 'tag' AND e.mergedIntoId IS NULL " +
+            "CROSS JOIN collection_specs cs ON cs.collectionId = ce.collectionId " +
+            "CROSS JOIN entries e ON e.id = cs.collectionId " +
+            "WHERE ce.entryId IN (:itemIds) AND cs.role = 'tag' AND +e.mergedIntoId IS NULL " +
             "ORDER BY ce.entryId ASC, $ENTRY_ORDER_BY_TITLE_ASC, e.title ASC"
     )
     suspend fun getTagNamesForItems(itemIds: List<String>): List<ItemTagNameRow>

@@ -54,8 +54,7 @@ _sim(a, b) AS MATERIALIZED (
 )";
 
 /// Live `'linked'` rebroadcast edges excluding merged endpoints (reused by `_reb`, `_reb_sh`,
-/// `_prot_ids`, and tag rebroadcast shadowing so `rebroadcast_links` and `_merged` are scanned
-/// only once).
+/// and `_prot_ids` so `rebroadcast_links` and `_merged` are scanned only once).
 const REB_RAW_CTE_SQL: &str = "_reb_raw(orig, reb, has_updates) AS MATERIALIZED (
     SELECT rl.original_entry_id, rl.rebroadcast_entry_id, rl.has_updates
     FROM rebroadcast_links rl
@@ -68,9 +67,12 @@ const REB_RAW_CTE_SQL: &str = "_reb_raw(orig, reb, has_updates) AS MATERIALIZED 
 /// from `b`:
 /// - `(orig, reb)` unconditionally (newer rebroadcast satisfies older original),
 /// - `(reb, orig)` when `has_updates = 0` (un-updated rebroadcast inherits older original).
+///
+/// Uses `UNION ALL` to avoid a 6k-row sort + automatic index on `_reb_raw`; downstream `_prop_d`
+/// and `_prop_c` deduplicate final IDs with `UNION`.
 const REB_EDGES_CTE_SQL: &str = "_reb(a, b) AS MATERIALIZED (
     SELECT orig, reb FROM _reb_raw
-    UNION
+    UNION ALL
     SELECT reb, orig FROM _reb_raw WHERE has_updates = 0
 )";
 
@@ -89,7 +91,7 @@ _reb_d(id) AS MATERIALIZED (
     FROM _reb r
     CROSS JOIN entry_state es ON es.entry_id = r.b
     WHERE es.inbox_state = 'dismissed'
-    UNION
+    UNION ALL
     SELECT r.a
     FROM _reb r
     WHERE r.b IN (SELECT id FROM _sim_d)
@@ -121,7 +123,7 @@ _reb_c(id) AS MATERIALIZED (
         SELECT 1 FROM consumption_log cl
         WHERE cl.entry_id = r.b AND cl.status = 'consumed'
     )
-    UNION
+    UNION ALL
     SELECT r.a
     FROM _reb r
     WHERE r.b IN (SELECT id FROM _sim_c)
@@ -164,6 +166,31 @@ const GLOBAL_INBOX_SHADOW_CTE_SQL: &str = concat!(
     "
 )"
 );
+
+/// Combined unread-exclusion set (`_prop_d UNION _reb_sh`) emitted whenever both dismissed and
+/// rebroadcast shadowing are active, collapsing two per-row Bloom-filtered `NOT IN` probes into
+/// one inside `FeedRepo` stats.
+const UNREAD_DISMISSED_OR_REB_SH_CTE_SQL: &str = "_unread_excl(id) AS MATERIALIZED (
+    SELECT id FROM _prop_d
+    UNION
+    SELECT id FROM _reb_sh
+)";
+
+/// Combined Global Inbox unread exclusion set (`_merged UNION _prop_d UNION _prop_c UNION _reb_sh
+/// UNION _sim_sh`), collapsing 5 separate per-row ephemeral B-tree / Bloom-filter `NOT IN` probes
+/// into 1 across 30k+ unread rows in `count_unread`, `archive_batch(AllUnread)`, and deep Global
+/// Inbox pagination.
+const GLOBAL_INBOX_UNREAD_EXCL_CTE_SQL: &str = "_gi_excl(id) AS MATERIALIZED (
+    SELECT id FROM _merged
+    UNION
+    SELECT id FROM _prop_d
+    UNION
+    SELECT id FROM _prop_c
+    UNION
+    SELECT id FROM _reb_sh
+    UNION
+    SELECT id FROM _sim_sh
+)";
 
 /// Live entry IDs protected from batch dismiss, matching `IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E`:
 /// - Self in Audio Up Next (`UP_NEXT_COLLECTION_ID`), in progress (`0.03 <= progress < 0.98`), or
@@ -333,16 +360,11 @@ pub const CTE_IS_UNREAD_INBOX_ENTRY_STATE_SQL: &str = concat!(
 /// `show_in_inbox = 1` feed). Shared across `count_unread`, `list_filtered_page` Global Inbox
 /// Unread, and `archive_batch(AllUnread)` (requires [`GLOBAL_INBOX_UNREAD_CTES`] in scope).
 ///
-/// All cheap Bloom-filtered `NOT IN` CTE checks (`_merged`, `_prop_d`, `_prop_c`, `_reb_sh`,
-/// `_sim_sh`) precede the base-table `EXISTS (consumption_log)` and `EXISTS (collection_entries)`
-/// probes so excluded rows are filtered out before touching base tables.
+/// Uses the single combined Bloom-filtered `_gi_excl` CTE (`_merged ∪ _prop_d ∪ _prop_c ∪ _reb_sh
+/// ∪ _sim_sh`) before probing `consumption_log` and `collection_entries`/`feed_sources`.
 pub const CTE_IS_GLOBAL_INBOX_UNREAD_ES_SQL: &str = concat!(
     "es.inbox_state = 'unread' AND ",
-    "es.entry_id NOT IN (SELECT id FROM _merged) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _prop_d) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _prop_c) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _reb_sh) AND ",
-    "es.entry_id NOT IN (SELECT id FROM _sim_sh) AND ",
+    "es.entry_id NOT IN (SELECT id FROM _gi_excl) AND ",
     "NOT EXISTS (
         SELECT 1 FROM consumption_log cl_gc
         WHERE cl_gc.entry_id = es.entry_id AND cl_gc.status = 'consumed'
@@ -361,42 +383,6 @@ pub const CTE_IS_PROTECTED_ES_SQL: &str = "es.entry_id IN (SELECT id FROM _prot_
 
 /// Negation of [`CTE_IS_PROTECTED_ES_SQL`] (requires `_prot_ids` CTE in scope).
 pub const CTE_NOT_PROTECTED_ES_SQL: &str = "es.entry_id NOT IN (SELECT id FROM _prot_ids)";
-
-/// Tag-scoped rebroadcast shadowing predicate backed by the materialized `_reb_raw` CTE
-/// (requires `_reb_raw` in scope, e.g. via `with_dismissed()` or `with_consumed()`), with tag
-/// entry alias `e` and member entry alias `i`.
-pub const CTE_TAG_REBROADCAST_SHADOW_SQL: &str = " AND NOT EXISTS (
-    SELECT 1
-    FROM _reb_raw rl_sh
-    CROSS JOIN entry_state es_rl_sh ON es_rl_sh.entry_id = rl_sh.reb
-    WHERE rl_sh.orig = i.id
-      AND es_rl_sh.inbox_state IN ('unread', 'dismissed')
-      AND EXISTS (
-          SELECT 1 FROM collection_entries ce_rb_t
-          WHERE ce_rb_t.collection_id = e.id AND ce_rb_t.entry_id = rl_sh.reb
-      )
-)";
-
-/// Appends the tag-scoped simulcast shadowing `AND NOT EXISTS (...)` predicate backed by the
-/// materialized `_sim` CTE (requires `_sim` in scope, e.g. via `with_dismissed()` or
-/// `with_consumed()`), delegating shared sibling eligibility predicates to
-/// `push_sibling_predicates`.
-pub fn push_cte_tag_simulcast_shadow(
-    qb: &mut QueryBuilder<Sqlite>,
-    push_sibling_predicates: impl FnOnce(&mut QueryBuilder<Sqlite>),
-) {
-    qb.push(
-        " AND NOT EXISTS (
-            SELECT 1
-            FROM _sim s_sh
-            CROSS JOIN entries e_sib ON e_sib.id = s_sh.b
-            LEFT JOIN entry_state es_sib ON es_sib.entry_id = e_sib.id
-            LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id
-            WHERE s_sh.a = i.id
-              AND ",
-    );
-    push_sibling_predicates(qb);
-}
 
 /// Composable bitmask selecting which link-driven `MATERIALIZED` CTEs to emit so each caller
 /// materializes ONLY the minimal dependency closure required by its active predicates.
@@ -516,6 +502,17 @@ impl GroupStateCteSet {
         if self.has_global_inbox_shadow() {
             emit(GLOBAL_INBOX_SHADOW_CTE_SQL);
         }
+        if self.has_dismissed() && self.has_rebroadcast_shadow() && !self.has_global_inbox_shadow()
+        {
+            emit(UNREAD_DISMISSED_OR_REB_SH_CTE_SQL);
+        }
+        if self.has_dismissed()
+            && self.has_consumed()
+            && self.has_rebroadcast_shadow()
+            && self.has_global_inbox_shadow()
+        {
+            emit(GLOBAL_INBOX_UNREAD_EXCL_CTE_SQL);
+        }
         if self.has(Self::BATCH_PROTECTION) {
             emit(BATCH_PROTECTION_CTES_SQL);
         }
@@ -548,7 +545,7 @@ impl GroupStateCteSet {
     /// static `LazyLock<String>` SQL queries.
     #[must_use]
     pub fn render_ctes(self) -> String {
-        let mut parts: Vec<&'static str> = Vec::with_capacity(9);
+        let mut parts: Vec<&'static str> = Vec::with_capacity(11);
         self.visit_parts(|part| parts.push(part));
         parts.join(",\n")
     }

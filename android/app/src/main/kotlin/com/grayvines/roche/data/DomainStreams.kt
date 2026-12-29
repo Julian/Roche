@@ -2,12 +2,14 @@ package com.grayvines.roche.data
 
 import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.RocheDispatchers
+import com.grayvines.roche.core.rocheAsyncTrace
 import com.grayvines.roche.data.boards.ProjectedBoardsSnapshot
 import com.grayvines.roche.data.boards.RawBoardTables
 import com.grayvines.roche.data.boards.projectBoardsSnapshot
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
+import com.grayvines.roche.data.local.FeedStatsRow
 import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.toCatalogStamp
@@ -20,7 +22,16 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -34,9 +45,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal const val SLICE_KEY_SHELL = "shell"
 internal const val SLICE_KEY_HOME = "home"
@@ -159,10 +174,14 @@ internal constructor(
     private val boardsLoadMutex = Mutex()
     private val prewarmCache = ColdStartPrewarmCache()
     private val batchDismissSummaryCache = InboxBatchDismissSummaryCache(nowMillis)
+    private val inboxMetadataCache = LightweightInboxMetadataCache()
+    private val feedStatsCache = FeedStatsCache()
     private var cachedBoardTables: CachedBoardTablesState? = null
     private var cachedBoardsProjection: CachedBoardsBase? = null
     private val activeSliceCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val sliceArchiveStamps = ConcurrentHashMap<String, ArchiveRevisionStamp>()
+    private val latestCommittedArchiveStampRef = AtomicReference(ArchiveRevisionStamp.ZERO)
+    private val latestObservedInputStampRef = AtomicReference<InboxInputStamp?>(null)
     private val latestBoardsStamp = AtomicReference<BoardRevisionStamp?>(null)
     private val latestInboxEmissionRef = AtomicReference<InboxWindowEmission?>(null)
     private val _hydrationRevision = MutableStateFlow(0L)
@@ -172,7 +191,12 @@ internal constructor(
         get() = prewarmCache.latestShellUnreadSnapshot
 
     internal val latestInboxEmission: InboxWindowEmission?
-        get() = latestInboxEmissionRef.get()
+        get() =
+            latestInboxEmissionRef.get()
+                ?: prewarmCache.peekValidPrewarmedInbox(
+                    minArchiveStamp = latestCommittedArchiveStampRef.get(),
+                    minInputStamp = latestObservedInputStampRef.get(),
+                )
 
     internal val latestInbox: Pair<InboxWindowQuery, InboxWindowData>?
         get() = latestInboxEmission?.let { it.query to it.data }
@@ -229,7 +253,13 @@ internal constructor(
     internal val catalogOverviewLoadCount = AtomicInteger(0)
 
     private val throttledStampFlow: Flow<RepositoryStampRow> =
-        buildThrottledStampFlow(dao, catalog, syncManager)
+        buildSharedThrottledStampFlow(
+            dao = dao,
+            catalog = catalog,
+            syncManager = syncManager,
+            upstreamDispatcher = dispatchers.default,
+            onObservedStamp = ::recordObservedRepositoryStamp,
+        )
 
     internal val homeStamped: Flow<Pair<HomeDomainData, ArchiveRevisionStamp>> = flow {
         var prevCompStamp: Long? = null
@@ -256,6 +286,7 @@ internal constructor(
                         epRev = epRev,
                         comparisonChanged = comparisonChanged,
                     )
+                recordCommittedArchiveStamp(emission.second)
                 prevCompStamp = stamp.comparisonsStamp
                 emit(emission)
             }
@@ -270,8 +301,7 @@ internal constructor(
             .map {
                 beforeDomainLoad?.invoke()
                 feedsLoadCount.incrementAndGet()
-                dao.executeInReadTransaction { loadFeedsAndTagsDomainData(dao) }
-                    .also { latestFeeds = it }
+                loadFeedsAndRecordStats(dao, feedStatsCache).also { latestFeeds = it }
             }
             .flowOn(dispatchers.default)
 
@@ -357,7 +387,7 @@ internal constructor(
             .map { stamp ->
                 beforeDomainLoad?.invoke()
                 val loaded =
-                    loadSearchDomainDataFromDao(dao, catalog, recentEntries).also {
+                    loadSearchDomainDataFromDao(dao, catalog, recentEntries, feedStatsCache).also {
                         latestSearch = it
                     }
                 loaded to stamp.toArchiveRevisionStamp()
@@ -413,12 +443,13 @@ internal constructor(
             .map { stamp ->
                 beforeDomainLoad?.invoke()
                 resolveShellUnreadEmission(
-                    dao = dao,
-                    prewarmCache = prewarmCache,
-                    shellUnreadLoadCount = shellUnreadLoadCount,
-                    stamp = stamp,
-                    optimisticIdsProvider = optimisticIdsProvider,
-                )
+                        dao = dao,
+                        prewarmCache = prewarmCache,
+                        shellUnreadLoadCount = shellUnreadLoadCount,
+                        stamp = stamp,
+                        optimisticIdsProvider = optimisticIdsProvider,
+                    )
+                    .also { recordCommittedArchiveStamp(it.archiveStamp) }
             }
             .flowOn(dispatchers.default)
 
@@ -437,42 +468,59 @@ internal constructor(
             }
             .distinctUntilChanged()
             .conflate()
-            .map { (_, query) ->
-                beforeDomainLoad?.invoke()
-                inboxLoadCount.incrementAndGet()
-                val (data, liveStamp) =
-                    loadInboxWindowDataWithStamp(
-                        dao = dao,
-                        query = query,
-                        recentCache = recentEntries,
-                        nowInstant = Instant.ofEpochMilli(nowMillis()),
-                        includeBatchDismissSummary = false,
-                    )
-                val emission = InboxWindowEmission(query, data, liveStamp)
-                latestInboxEmissionRef.updateAndGet { prev ->
-                    if (prev == null || emission.inputStamp.isAtLeast(prev.inputStamp)) {
-                        emission
-                    } else {
-                        prev
-                    }
-                }
-                emission
+            .map { (stamp, query) ->
+                resolveInboxWindowEmission(
+                    dao = dao,
+                    query = query,
+                    stamp = stamp,
+                    latestInboxEmissionRef = latestInboxEmissionRef,
+                    prewarmCache = prewarmCache,
+                    recentEntries = recentEntries,
+                    inboxMetadataCache = inboxMetadataCache,
+                    inboxLoadCount = inboxLoadCount,
+                    beforeDomainLoad = beforeDomainLoad,
+                    nowMillis = nowMillis,
+                )
             }
             .flowOn(dispatchers.default)
+
+    internal fun inboxFeedStatsForSettledWindow(
+        settledWindowFlow: Flow<Pair<InboxBatchDismissScopeKey, InboxInputStamp>>
+    ): Flow<Map<String, FeedStatsRow>> =
+        settledWindowFlow
+            .filter { (scope, _) -> scope.selectedFeedId == null }
+            .map { (_, stamp) -> stamp.toFeedAffinityStamp() }
+            .distinctUntilChanged()
+            .conflate()
+            .map { triggerStamp ->
+                resolveInboxFeedAffinityStatsEmission(dao, feedStatsCache, triggerStamp)
+            }
+            .flowOn(dispatchers.default)
+
+    internal fun lookupCachedFeedAffinityStats(
+        expectedStamp: FeedAffinityStamp?
+    ): Map<String, FeedStatsRow>? = expectedStamp?.let { feedStatsCache.getForAffinity(it) }
 
     internal fun inboxBatchDismissSummary(
         scopeFlow: Flow<InboxBatchDismissScopeKey>,
         stampFlow: Flow<InboxInputStamp> = inboxInputStampFlow(),
     ): Flow<InboxBatchDismissSummaryEmission> =
-        combine(
+        inboxBatchDismissSummaryForSettledWindow(
+            combine(
                 stampFlow.distinctUntilChanged(),
                 scopeFlow.distinctUntilChanged(),
             ) { stamp, scope ->
-                stamp to scope
+                scope to stamp
             }
+        )
+
+    internal fun inboxBatchDismissSummaryForSettledWindow(
+        settledWindowFlow: Flow<Pair<InboxBatchDismissScopeKey, InboxInputStamp>>
+    ): Flow<InboxBatchDismissSummaryEmission> =
+        settledWindowFlow
             .distinctUntilChanged()
             .conflate()
-            .map { (triggerStamp, scope) ->
+            .map { (scope, triggerStamp) ->
                 resolveInboxBatchDismissSummaryEmission(
                     dao = dao,
                     cache = batchDismissSummaryCache,
@@ -585,7 +633,7 @@ internal constructor(
             .map { it.toEntryContextModalStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map { loadEntryContextModalDataFromDao(dao, recentEntries, entryId) }
+            .map { loadEntryContextModalDataFromDao(dao, recentEntries, entryId, feedStatsCache) }
             .flowOn(dispatchers.default)
 
     internal fun feedContextModal(feedId: String): Flow<FeedContextModalData> =
@@ -593,7 +641,7 @@ internal constructor(
             .map { it.toFeedsStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map { loadFeedContextModalDataFromDao(dao, feedId) }
+            .map { loadFeedContextModalDataFromDao(dao, feedId, feedStatsCache) }
             .flowOn(dispatchers.default)
 
     internal fun areActiveArchiveSlicesHydratedAt(required: ArchiveRevisionStamp): Boolean {
@@ -618,11 +666,42 @@ internal constructor(
         val loaded = loadHomeWithWarmEpAlignmentResult(dao, catalog, recentEntries)
         val epRevAfter = catalog.epWarmupRevision.value
         val hadWarmEpAfter = catalog.hasWarmEpCache()
+        recordObservedRepositoryStamp(loaded.repositoryStamp)
+        recordCommittedArchiveStamp(loaded.repositoryStamp.toArchiveRevisionStamp())
         prewarmCache.recordPrewarm(
             loaded = loaded,
             epRevBefore = epRevBefore,
             epRevAfter = epRevAfter,
             hadWarmEpCache = hadWarmEpBefore && hadWarmEpAfter,
+        )
+    }
+
+    /**
+     * Asynchronously prewarms the default unscoped Unread Inbox window (`UNREAD`, `ALL`, without
+     * running the DB-wide batch-dismiss summary scan) into the dedicated prewarm slot after Home
+     * cold-start prewarm completes so opening Inbox from Home renders immediately on Frame 1 when
+     * the DB stamp has not advanced. Never poisons [recentEntries] or overwrites live emissions.
+     */
+    internal suspend fun prewarmDefaultInbox() {
+        catalog.ensureSystemSeeded()
+        if (latestInboxEmissionRef.get() != null) return
+        val defaultQuery = InboxWindowQuery()
+        val (data, liveStamp) =
+            loadInboxWindowDataWithStamp(
+                dao = dao,
+                query = defaultQuery,
+                recentCache = null,
+                nowInstant = Instant.ofEpochMilli(nowMillis()),
+                includeBatchDismissSummary = false,
+                metadataCache = inboxMetadataCache,
+            )
+        val stampAfterTx = dao.getRepositoryStamp().toInboxInputStamp()
+        if (stampAfterTx != liveStamp) return
+        val emission = InboxWindowEmission(defaultQuery, data, liveStamp)
+        prewarmCache.recordInboxPrewarm(
+            emission = emission,
+            minArchiveStamp = latestCommittedArchiveStampRef.get(),
+            minInputStamp = latestObservedInputStampRef.get(),
         )
     }
 
@@ -657,8 +736,20 @@ internal constructor(
     internal fun recordArchiveSliceCommitted(sliceKey: String, stamp: ArchiveRevisionStamp) {
         if (!stamp.isZero) {
             sliceArchiveStamps.merge(sliceKey, stamp) { prev, next -> prev.maxWith(next) }
+            recordCommittedArchiveStamp(stamp)
         }
         notifySliceHydrated()
+    }
+
+    private fun recordCommittedArchiveStamp(stamp: ArchiveRevisionStamp) {
+        if (!stamp.isZero) {
+            latestCommittedArchiveStampRef.updateAndGet { prev -> prev.maxWith(stamp) }
+        }
+    }
+
+    private fun recordObservedRepositoryStamp(row: RepositoryStampRow) {
+        val input = row.toInboxInputStamp()
+        latestObservedInputStampRef.updateAndGet { prev -> prev?.maxWith(input) ?: input }
     }
 
     internal fun recordBoardsCommitted(stamp: BoardRevisionStamp) {
@@ -671,6 +762,182 @@ internal constructor(
     private fun notifySliceHydrated() {
         _hydrationRevision.update { it + 1L }
     }
+}
+
+private sealed interface SharedStampEvent<out T> {
+    data class Value<T>(val value: T) : SharedStampEvent<T>
+
+    data class Failure(val error: Throwable) : SharedStampEvent<Nothing>
+
+    data object Complete : SharedStampEvent<Nothing>
+}
+
+internal fun buildSharedThrottledStampFlow(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    syncManager: SyncManager,
+    upstreamDispatcher: CoroutineDispatcher,
+    onObservedStamp: (RepositoryStampRow) -> Unit,
+): Flow<RepositoryStampRow> =
+    buildThrottledStampFlow(dao, catalog, syncManager)
+        .onEach(onObservedStamp)
+        .shareRefCounted(upstreamDispatcher)
+
+/**
+ * Shares a single upstream collection across all concurrent downstream collectors without attaching
+ * long-lived jobs to an external background scope. Starts lazily on the first collector and
+ * synchronously cancels and joins the upstream job when the last collector leaves, preventing
+ * lingering Room queries after database teardown and avoiding `backgroundScope` drain deadlocks.
+ */
+private fun <T> Flow<T>.shareRefCounted(upstreamDispatcher: CoroutineDispatcher): Flow<T> {
+    val upstream = this
+    val lock = Any()
+    var activeCollectors = 0
+    var sharedBus: MutableSharedFlow<SharedStampEvent<T>>? = null
+    var upstreamScopeJob: Job? = null
+
+    fun acquireBus(): MutableSharedFlow<SharedStampEvent<T>> {
+        var startedScopeJob: Job? = null
+        val bus =
+            synchronized(lock) {
+                activeCollectors += 1
+                if (activeCollectors == 1) {
+                    val nextBus =
+                        MutableSharedFlow<SharedStampEvent<T>>(
+                            replay = 1,
+                            extraBufferCapacity = 0,
+                            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                        )
+                    sharedBus = nextBus
+                    val scopeJob = SupervisorJob()
+                    upstreamScopeJob = scopeJob
+                    startedScopeJob = scopeJob
+                }
+                checkNotNull(sharedBus)
+            }
+        startedScopeJob?.let { scopeJob ->
+            CoroutineScope(scopeJob + upstreamDispatcher).launch {
+                pumpSharedUpstream(upstream, bus)
+            }
+        }
+        return bus
+    }
+
+    fun releaseBus(): Job? =
+        synchronized(lock) {
+            activeCollectors -= 1
+            if (activeCollectors == 0) {
+                sharedBus = null
+                upstreamScopeJob.also { upstreamScopeJob = null }
+            } else {
+                null
+            }
+        }
+
+    return flow {
+        val bus = acquireBus()
+        try {
+            bus.takeWhile { event ->
+                    when (event) {
+                        is SharedStampEvent.Value -> true
+                        is SharedStampEvent.Failure -> throw event.error
+                        SharedStampEvent.Complete -> false
+                    }
+                }
+                .collect { event -> emit((event as SharedStampEvent.Value<T>).value) }
+        } finally {
+            val jobToCancel = releaseBus()
+            if (jobToCancel != null) {
+                withContext(NonCancellable) { jobToCancel.cancelAndJoin() }
+            }
+        }
+    }
+}
+
+private suspend fun <T> pumpSharedUpstream(
+    upstream: Flow<T>,
+    bus: MutableSharedFlow<SharedStampEvent<T>>,
+) {
+    try {
+        upstream.collect { value -> bus.tryEmit(SharedStampEvent.Value(value)) }
+        bus.tryEmit(SharedStampEvent.Complete)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+        bus.tryEmit(SharedStampEvent.Failure(e))
+    }
+}
+
+internal suspend fun loadFeedsAndRecordStats(
+    dao: RocheDao,
+    feedStatsCache: FeedStatsCache,
+): FeedsDomainData = dao.executeInReadTransaction {
+    val liveStamp = dao.getRepositoryStamp().toFeedStatsStamp()
+    val cachedStats = feedStatsCache.get(liveStamp)
+    val (data, stats) = loadFeedsAndTagsDomainDataWithStats(dao, cachedStats)
+    if (cachedStats == null) {
+        feedStatsCache.put(liveStamp, stats)
+    }
+    data
+}
+
+internal suspend fun resolveInboxFeedAffinityStatsEmission(
+    dao: RocheDao,
+    cache: FeedStatsCache,
+    triggerStamp: FeedAffinityStamp,
+): Map<String, FeedStatsRow> {
+    cache.getForAffinity(triggerStamp)?.let {
+        return it
+    }
+    return dao.executeInReadTransaction {
+        val liveStamp = dao.getRepositoryStamp().toFeedStatsStamp()
+        cache.getForAffinity(liveStamp.toFeedAffinityStamp())
+            ?: dao.getFeedStats().associateBy { it.id }.also { cache.put(liveStamp, it) }
+    }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun resolveInboxWindowEmission(
+    dao: RocheDao,
+    query: InboxWindowQuery,
+    stamp: InboxInputStamp,
+    latestInboxEmissionRef: AtomicReference<InboxWindowEmission?>,
+    prewarmCache: ColdStartPrewarmCache,
+    recentEntries: RecentEntryCache,
+    inboxMetadataCache: LightweightInboxMetadataCache,
+    inboxLoadCount: AtomicInteger,
+    beforeDomainLoad: (suspend () -> Unit)?,
+    nowMillis: () -> Long,
+): InboxWindowEmission {
+    val cached = latestInboxEmissionRef.get()
+    if (cached != null && cached.query == query && cached.inputStamp == stamp) {
+        return cached
+    }
+    val prewarmed = prewarmCache.consumeMatchingInbox(query, stamp)
+    if (prewarmed != null) {
+        recentEntries.record(prewarmed.data.entryById.values)
+        latestInboxEmissionRef.updateAndGet { prev ->
+            if (prev == null || prewarmed.inputStamp.isAtLeast(prev.inputStamp)) prewarmed else prev
+        }
+        return prewarmed
+    }
+    prewarmCache.markLiveInboxCommitted()
+    beforeDomainLoad?.invoke()
+    inboxLoadCount.incrementAndGet()
+    val (data, liveStamp) =
+        loadInboxWindowDataWithStamp(
+            dao = dao,
+            query = query,
+            recentCache = recentEntries,
+            nowInstant = Instant.ofEpochMilli(nowMillis()),
+            includeBatchDismissSummary = false,
+            metadataCache = inboxMetadataCache,
+        )
+    val emission = InboxWindowEmission(query, data, liveStamp)
+    latestInboxEmissionRef.updateAndGet { prev ->
+        if (prev == null || emission.inputStamp.isAtLeast(prev.inputStamp)) emission else prev
+    }
+    return emission
 }
 
 internal fun buildThrottledStampFlow(
@@ -851,21 +1118,25 @@ internal suspend fun loadShellUnreadSnapshot(
     dao: RocheDao,
     optimisticIdsProvider: () -> Set<String>,
     archiveStamp: ArchiveRevisionStamp = ArchiveRevisionStamp.ZERO,
-): ShellUnreadSnapshot = dao.executeInReadTransaction {
-    val count = dao.countVisibleUnreadInboxItems()
-    val liveIds = optimisticIdsProvider()
-    if (liveIds.isEmpty()) {
-        ShellUnreadSnapshot(count = count, archiveStamp = archiveStamp)
-    } else {
-        val unreadIds =
-            liveIds.toList().chunked(SHELL_UNREAD_ID_CHUNK_SIZE).flatMapTo(HashSet()) { chunk ->
-                dao.getVisibleUnreadInboxIdsIn(chunk)
+): ShellUnreadSnapshot =
+    rocheAsyncTrace("roche.shell.unreadCount") {
+        dao.executeInReadTransaction {
+            val count = dao.countVisibleUnreadInboxItems()
+            val liveIds = optimisticIdsProvider()
+            if (liveIds.isEmpty()) {
+                ShellUnreadSnapshot(count = count, archiveStamp = archiveStamp)
+            } else {
+                val unreadIds =
+                    liveIds.toList().chunked(SHELL_UNREAD_ID_CHUNK_SIZE).flatMapTo(HashSet()) {
+                        chunk ->
+                        dao.getVisibleUnreadInboxIdsIn(chunk)
+                    }
+                ShellUnreadSnapshot(
+                    count = count,
+                    queriedIds = liveIds,
+                    countedVisibleUnreadIds = unreadIds,
+                    archiveStamp = archiveStamp,
+                )
             }
-        ShellUnreadSnapshot(
-            count = count,
-            queriedIds = liveIds,
-            countedVisibleUnreadIds = unreadIds,
-            archiveStamp = archiveStamp,
-        )
+        }
     }
-}

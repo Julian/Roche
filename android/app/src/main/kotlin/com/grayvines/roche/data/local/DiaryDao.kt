@@ -432,9 +432,9 @@ interface DiaryDao {
             OR e.id IN (
                 SELECT ce_ft.entryId
                 FROM feed_sources fs_ft
-                INNER JOIN entries fe_ft ON fe_ft.id = fs_ft.collectionId
-                INNER JOIN collection_entries ce_ft ON ce_ft.collectionId = fs_ft.collectionId
-                WHERE fe_ft.mergedIntoId IS NULL
+                CROSS JOIN entries fe_ft ON fe_ft.id = fs_ft.collectionId
+                CROSS JOIN collection_entries ce_ft ON ce_ft.collectionId = fs_ft.collectionId
+                WHERE +fe_ft.mergedIntoId IS NULL
                   AND COALESCE(NULLIF(TRIM(fs_ft.feedTitle), ''), NULLIF(TRIM(fe_ft.title), ''))
                       LIKE :likePattern ESCAPE '\'
             )
@@ -458,7 +458,7 @@ interface DiaryDao {
 
     @Query(
         "SELECT COUNT(*) FROM consumption_log cl " +
-            "INNER JOIN entries e ON e.id = cl.entryId " +
+            "CROSS JOIN entries e ON e.id = cl.entryId " +
             "WHERE $DIARY_VISIBLE_ENTRY_WHERE AND cl.entryId = :entryId"
     )
     suspend fun countDiaryLogsForEntry(entryId: String): Int

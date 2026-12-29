@@ -53,6 +53,8 @@ abstract class RocheDatabase : RoomDatabase() {
 
     abstract fun inboxDao(): InboxDao
 
+    abstract fun inboxBatchDismissDao(): InboxBatchDismissDao
+
     abstract fun feedDao(): FeedDao
 
     abstract fun catalogEntryDao(): CatalogEntryDao
@@ -147,6 +149,7 @@ internal fun reinstallSchemaTriggers(connection: SQLiteConnection) {
 private class CompositeRocheDao(private val db: RocheDatabase) :
     RocheDao,
     InboxDao by db.inboxDao(),
+    InboxBatchDismissDao by db.inboxBatchDismissDao(),
     FeedDao by db.feedDao(),
     CatalogEntryDao by db.catalogEntryDao(),
     CollectionDao by db.collectionDao(),
@@ -450,7 +453,10 @@ private object RocheSchemaCallback : RoomDatabase.Callback() {
     }
 }
 
-private const val MMAP_SIZE_BYTES_64BIT = 67_108_864L
+// 512 MiB virtual-memory mmap cap on 64-bit devices (SQLite maps min(file_size, mmap_size) of
+// clean, shared file-backed page cache, keeping 32-bit at 0L). Covers 500+ MiB production DBs
+// including late-offset B-tree indexes without per-page pread() syscalls or anonymous RSS growth.
+private const val MMAP_SIZE_BYTES_64BIT = 536_870_912L
 
 internal class ConfiguredBundledSQLiteDriver(
     private val delegate: BundledSQLiteDriver = BundledSQLiteDriver()
@@ -478,8 +484,8 @@ internal fun is64BitRuntime(): Boolean =
 
 // Keep per-connection page cache at 8 MiB (-8192 KiB): Room's WAL pool can hold up to 5
 // concurrent connections (~40 MiB worst-case RSS), staying well within Android lmkd budgets.
-// File-backed 64-bit connections additionally enable a modest 64 MiB mmap window so repeated
-// cold/warm B-tree reads avoid syscall overhead without risking 32-bit virtual-memory exhaustion.
+// File-backed 64-bit connections additionally enable a 512 MiB mmap window (shared clean file
+// cache, min(file_size, mmap_size)) so cold/warm B-tree reads avoid pread() syscall overhead.
 internal fun configureConnectionPragmas(
     connection: SQLiteConnection,
     mmapSizeBytes: Long? = null,
