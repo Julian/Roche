@@ -18,6 +18,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -518,6 +519,8 @@ abstract class SyncDirectoryTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val inputDir: DirectoryProperty
 
+    @get:Input @get:Optional abstract val requiredFileName: Property<String>
+
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -525,6 +528,10 @@ abstract class SyncDirectoryTask : DefaultTask() {
         val src = inputDir.get().asFile
         if (!src.isDirectory || src.listFiles().isNullOrEmpty()) {
             throw GradleException("Expected non-empty directory at ${src.absolutePath}")
+        }
+        val required = requiredFileName.orNull?.takeIf { it.isNotEmpty() }
+        if (required != null && !src.resolve(required).isFile) {
+            throw GradleException("Expected prebuilt file '$required' inside ${src.absolutePath}")
         }
         fileSystemOperations.sync {
             from(src)
@@ -573,14 +580,18 @@ val hostPlatformProvider =
 val uniffiBuildRoot = layout.buildDirectory.dir("generated/uniffi")
 
 val buildHostFfiLib =
-    tasks.register<BuildHostFfiLibTask>("buildHostFfiLib") {
-        group = "build"
-        description = "Builds host native libroche_core_ffi for bindgen and JVM unit tests."
-        repoRoot.set(repoRootDir)
-        cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
-        hostPlatform.set(hostPlatformProvider)
-        rustSources.from(rustFfiInputs)
-        outputDir.set(uniffiBuildRoot.map { it.dir("hostLib") })
+    if (prebuiltFfiRootDir == null) {
+        tasks.register<BuildHostFfiLibTask>("buildHostFfiLib") {
+            group = "build"
+            description = "Builds host native libroche_core_ffi for bindgen and JVM unit tests."
+            repoRoot.set(repoRootDir)
+            cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
+            hostPlatform.set(hostPlatformProvider)
+            rustSources.from(rustFfiInputs)
+            outputDir.set(uniffiBuildRoot.map { it.dir("hostLib") })
+        }
+    } else {
+        null
     }
 
 val generatedKotlinDirProvider =
@@ -591,7 +602,7 @@ val generatedKotlinDirProvider =
                 description = "Generates Kotlin UniFFI bindings for roche-core-ffi."
                 repoRoot.set(repoRootDir)
                 cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
-                hostLibDir.set(buildHostFfiLib.flatMap { it.outputDir })
+                hostLibDir.set(checkNotNull(buildHostFfiLib).flatMap { it.outputDir })
                 rustSources.from(rustFfiInputs)
                 outputDir.set(uniffiBuildRoot.map { it.dir("kotlin") })
             }
@@ -645,6 +656,7 @@ val generatedJniLibsDirProvider =
         null
     }
 
+val prebuiltHostLibDir: File? = prebuiltFfiRootDir?.resolve("hostLib")
 val prebuiltKotlinDir: File? = prebuiltFfiRootDir?.resolve("kotlin")
 val prebuiltJniLibsDir: File? = prebuiltFfiRootDir?.resolve("jniLibs")
 
@@ -679,11 +691,24 @@ androidComponents {
     }
 }
 
+val hostFfiLibDirProvider =
+    if (prebuiltHostLibDir != null) {
+        tasks
+            .register<SyncDirectoryTask>("syncPrebuiltHostFfiLib") {
+                inputDir.fileValue(prebuiltHostLibDir)
+                requiredFileName.set(FfiBuildHelpers.hostSharedLibName())
+                outputDir.set(uniffiBuildRoot.map { it.dir("prebuiltHostLib") })
+            }
+            .flatMap { it.outputDir }
+    } else {
+        checkNotNull(buildHostFfiLib).flatMap { it.outputDir }
+    }
+
 val hostFfiLibElements =
     configurations.consumable("hostFfiLibElements") {
         attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-host-ffi-lib")) }
     }
 
-artifacts { add(hostFfiLibElements.name, buildHostFfiLib.flatMap { it.outputDir }) }
+artifacts { add(hostFfiLibElements.name, hostFfiLibDirProvider) }
 
 dependencies { api(libs.jna) { artifact { type = "aar" } } }

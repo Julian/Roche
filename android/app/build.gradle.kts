@@ -76,7 +76,11 @@ val releasePassword = providers.gradleProperty("rocheStorePassword").orElse(keyc
 
 val isCi = providers.environmentVariable("CI").isPresent
 val maxUnitTestForks =
-    (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, if (isCi) 2 else 4)
+    if (isCi) {
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
+    } else {
+        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    }
 
 android {
     namespace = "com.grayvines.roche"

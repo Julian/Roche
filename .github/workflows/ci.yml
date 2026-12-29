@@ -23,8 +23,143 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  changes:
+    name: Detect changed stacks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.detect.outputs.web }}
+      rust_lint: ${{ steps.detect.outputs.rust_lint }}
+      rust_build: ${{ steps.detect.outputs.rust_build }}
+      rust_test: ${{ steps.detect.outputs.rust_test }}
+      web_a11y: ${{ steps.detect.outputs.web_a11y }}
+      android: ${{ steps.detect.outputs.android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type != 'tag' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Determine affected stacks
+        id: detect
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          emit() {
+            local web="$1" rust_lint="$2" rust_build="$3" rust_test="$4" web_a11y="$5" android="$6" reason="$7"
+            {
+              printf 'web=%s\n' "$web"
+              printf 'rust_lint=%s\n' "$rust_lint"
+              printf 'rust_build=%s\n' "$rust_build"
+              printf 'rust_test=%s\n' "$rust_test"
+              printf 'web_a11y=%s\n' "$web_a11y"
+              printf 'android=%s\n' "$android"
+            } >> "$GITHUB_OUTPUT"
+            echo "Affected stacks ($reason): web=$web rust_lint=$rust_lint rust_build=$rust_build rust_test=$rust_test web_a11y=$web_a11y android=$android"
+            {
+              echo "### Affected stacks ($reason)"
+              echo "- \`web\`: \`$web\`"
+              echo "- \`rust_lint\`: \`$rust_lint\`"
+              echo "- \`rust_build\`: \`$rust_build\`"
+              echo "- \`rust_test\`: \`$rust_test\`"
+              echo "- \`web_a11y\`: \`$web_a11y\`"
+              echo "- \`android\`: \`$android\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          if [ "$REF_TYPE" = "tag" ] || [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            emit true true true true true true "full matrix for ref_type=$REF_TYPE event=$EVENT_NAME"
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+            head="$PR_HEAD_SHA"
+          else
+            base="$PUSH_BEFORE"
+            head="$HEAD_SHA"
+          fi
+
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${base}^{commit}" 2>/dev/null \
+            || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            emit true true true true true true "fallback: base/head commit unavailable"
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! changed="$(git -c core.quotePath=false diff --no-renames --name-only "${base}...${head}")"; then
+              emit true true true true true true "fallback: git diff failed"
+            fi
+          else
+            if ! changed="$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$head")"; then
+              emit true true true true true true "fallback: git diff failed"
+            fi
+          fi
+
+          if [ -z "$changed" ]; then
+            emit true true true true true true "fallback: empty diff"
+          fi
+
+          web=false
+          rust_lint=false
+          rust_build=false
+          rust_test=false
+          web_a11y=false
+          android=false
+
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            case "$path" in
+              .github/workflows/ci.yml|.pre-commit-config.yaml|testdata/*)
+                emit true true true true true true "shared config/testdata changed: $path"
+                ;;
+              .cargo/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|core/*|core-ffi/*)
+                web=true
+                rust_lint=true
+                rust_build=true
+                rust_test=true
+                web_a11y=true
+                android=true
+                ;;
+              deny.toml|rustfmt.toml)
+                web=true
+                rust_lint=true
+                ;;
+              server/*|.sqlx/*|web/*)
+                web=true
+                rust_lint=true
+                rust_build=true
+                rust_test=true
+                web_a11y=true
+                ;;
+              web-a11y/*)
+                web=true
+                web_a11y=true
+                ;;
+              android/*)
+                android=true
+                ;;
+              *.md|LICENSE|.gitignore|melpomene*.toml|.github/dependabot.yml|.github/release.yml|.github/SECURITY.md|.github/workflows/zizmor.yml)
+                ;;
+              *)
+                emit true true true true true true "unrecognized path changed: $path"
+                ;;
+            esac
+          done <<< "$changed"
+
+          emit "$web" "$rust_lint" "$rust_build" "$rust_test" "$web_a11y" "$android" "path diff"
+
   web:
     name: Web frontend (Svelte + TypeScript)
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -57,7 +192,8 @@ jobs:
 
   lint:
     name: Rust lint & pre-commit
-    needs: [web]
+    needs: [changes, web]
+    if: always() && !cancelled() && needs.changes.result == 'success' && (needs.web.result == 'success' || needs.web.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -67,18 +203,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Download built web SPA assets
+        if: needs.changes.outputs.rust_lint == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
           path: web/dist
-      - name: Install pinned Rust toolchain and lint tools
+      - name: Install lint tools (and pinned Rust toolchain when needed)
+        env:
+          NEED_RUST: ${{ needs.changes.outputs.rust_lint }}
         run: |
-          for attempt in 1 2 3; do
-            (rustup show active-toolchain || rustup toolchain install) && break
-            test "$attempt" -lt 3 || exit 1
-            sleep 5
-          done
-
           mkdir -p "$HOME/.cargo/bin"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -117,19 +250,28 @@ jobs:
           install_tool prek \
             "https://github.com/j178/prek/releases/download/v0.6.2/prek-x86_64-unknown-linux-gnu.tar.gz" \
             "fb79ab5581e7aec52bb13c5e00903c71f8e2e7502af9d4b0a5428229cd735e00"
-          install_tool cargo-deny \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
-            "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
-          install_tool cargo-machete \
-            "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz" \
-            "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
-
           prek --version
-          cargo deny --version
-          cargo machete --version
+
+          if [ "$NEED_RUST" = "true" ]; then
+            for attempt in 1 2 3; do
+              (rustup show active-toolchain || rustup toolchain install) && break
+              test "$attempt" -lt 3 || exit 1
+              sleep 5
+            done
+
+            install_tool cargo-deny \
+              "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
+              "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+            install_tool cargo-machete \
+              "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz" \
+              "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
+
+            cargo deny --version
+            cargo machete --version
+          fi
       - name: Restore Rust cache
         id: rust-cache
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && needs.changes.outputs.rust_lint == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -141,12 +283,19 @@ jobs:
           restore-keys: |
             rust-lint-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Clear stale Cargo target on main cache miss
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changes.outputs.rust_lint == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: rm -rf target
       - name: Run prek
-        run: prek run --all-files --skip web-check
+        env:
+          NEED_RUST: ${{ needs.changes.outputs.rust_lint }}
+        run: |
+          if [ "$NEED_RUST" = "true" ]; then
+            prek run --all-files --skip web-check
+          else
+            prek run --all-files --skip web-check --skip fmt --skip clippy --skip cargo-deny --skip cargo-machete
+          fi
       - name: Prune workspace artifacts before saving Rust cache
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changes.outputs.rust_lint == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: >
           rm -rf
           target/*/build/roche-* target/*/*/build/roche-*
@@ -158,7 +307,7 @@ jobs:
           target/*/*/deps/roche_* target/*/*/deps/libroche_*
           target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
       - name: Save Rust cache
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changes.outputs.rust_lint == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -170,7 +319,8 @@ jobs:
 
   test:
     name: Rust server tests
-    needs: [web]
+    needs: [changes, web]
+    if: needs.changes.outputs.rust_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -235,10 +385,13 @@ jobs:
           key: rust-test-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'server/Cargo.toml') }}
 
   build-server:
-    name: Build Rust server release binary
-    needs: [web]
+    name: Build Rust server binary
+    needs: [changes, web]
+    if: needs.changes.outputs.web_a11y == 'true' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,6 +418,87 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
+          key: rust-build-server-dev-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
+          restore-keys: |
+            rust-build-server-dev-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Clear stale Cargo target on main cache miss
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf target
+      - name: Build server binary
+        env:
+          SQLX_OFFLINE: "true"
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/server-bin"
+          if [ "$REF_TYPE" = "tag" ]; then
+            cargo build --release --locked --bin roche-server
+            cp target/release/roche-server "$RUNNER_TEMP/server-bin/roche-server"
+          else
+            # Non-tag runs build a fast dev binary (hot crates already opt-level=2 in Cargo.toml)
+            # so web-a11y starts in ~1 min; build-server-release verifies --release in parallel.
+            cargo build --locked --bin roche-server
+            cp target/debug/roche-server "$RUNNER_TEMP/server-bin/roche-server"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.ref_type == 'tag' && 'roche-server-linux-x86_64' || 'roche-server-linux-x86_64-debug' }}
+          path: ${{ runner.temp }}/server-bin/roche-server
+          retention-days: 1
+          if-no-files-found: error
+      - name: Prune workspace artifacts before saving Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: >
+          rm -rf
+          target/*/build/roche-* target/*/*/build/roche-*
+          target/*/incremental target/*/*/incremental
+          target/debug/roche-* target/debug/libroche_* target/debug/uniffi-bindgen*
+          target/release/roche-* target/release/libroche_*
+          target/*/android-ffi/libroche_*
+          target/*/deps/roche_* target/*/deps/libroche_*
+          target/*/*/deps/roche_* target/*/*/deps/libroche_*
+          target/*/.fingerprint/roche-* target/*/*/.fingerprint/roche-*
+      - name: Save Rust cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: rust-build-server-dev-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
+
+  build-server-release:
+    name: Rust server release build check
+    needs: [changes, web]
+    if: github.ref_type != 'tag' && needs.changes.outputs.rust_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download built web SPA assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Install pinned Rust toolchain
+        run: |
+          for attempt in 1 2 3; do
+            (rustup show active-toolchain || rustup toolchain install) && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
           key: rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
           restore-keys: |
             rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
@@ -274,13 +508,7 @@ jobs:
       - name: Build server release binary
         env:
           SQLX_OFFLINE: "true"
-        run: cargo build --release --locked -p roche-server
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: roche-server-linux-x86_64
-          path: target/release/roche-server
-          retention-days: 1
-          if-no-files-found: error
+        run: cargo build --release --locked --bin roche-server
       - name: Prune workspace artifacts before saving Rust cache
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
         run: >
@@ -305,10 +533,21 @@ jobs:
           key: rust-build-server-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'server/Cargo.toml') }}
 
   web-a11y:
-    name: Web accessibility (Playwright + axe-core)
-    needs: [build-server]
+    name: Web accessibility (Playwright + axe-core — shard ${{ matrix.label }})
+    needs: [changes, build-server]
+    if: needs.changes.outputs.web_a11y == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            label: "1 of 3"
+          - shard: 2
+            label: "2 of 3"
+          - shard: 3
+            label: "3 of 3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -323,11 +562,11 @@ jobs:
       - name: Download built server binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: roche-server-linux-x86_64
-          path: target/release
+          name: ${{ github.ref_type == 'tag' && 'roche-server-linux-x86_64' || 'roche-server-linux-x86_64-debug' }}
+          path: target/a11y-bin
       - name: Install Playwright and axe-core
         run: |
-          chmod +x target/release/roche-server
+          chmod +x target/a11y-bin/roche-server
           for attempt in 1 2 3; do
             pnpm --dir web-a11y install --frozen-lockfile --ignore-scripts && break
             test "$attempt" -lt 3 || exit 1
@@ -340,46 +579,29 @@ jobs:
           done
       - name: Run Playwright WCAG AA accessibility checks
         env:
-          ROCHE_SERVER_BIN: ${{ github.workspace }}/target/release/roche-server
-        run: pnpm --dir web-a11y test
+          ROCHE_SERVER_BIN: ${{ github.workspace }}/target/a11y-bin/roche-server
+          SHARD_INDEX: ${{ matrix.shard }}
+        run: pnpm --dir web-a11y exec playwright test --shard="$SHARD_INDEX/3"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() || cancelled()
         with:
-          name: web-a11y-report
+          name: web-a11y-report-shard-${{ matrix.shard }}
           retention-days: 7
           path: |
             web-a11y/playwright-report/
             web-a11y/test-results/
           if-no-files-found: ignore
 
-  checks:
-    name: Android build, lint and unit tests
+  android-ffi:
+    name: Android Rust FFI & Gradle prep
+    needs: [changes]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          cache-read-only: ${{ github.ref_name != 'main' }}
-          cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
-      - name: Install pinned Rust toolchain and Android targets
-        run: |
-          for attempt in 1 2 3; do
-            (rustup show active-toolchain || rustup toolchain install) && break
-            test "$attempt" -lt 3 || exit 1
-            sleep 5
-          done
-          for attempt in 1 2 3; do
-            rustup target add aarch64-linux-android x86_64-linux-android && break
-            test "$attempt" -lt 3 || exit 1
-            sleep 5
-          done
       - name: Ensure Android NDK is available
         id: ndk
         run: |
@@ -411,11 +633,49 @@ jobs:
           if [ -z "$ndk_version" ]; then
             ndk_version="$(basename "$ndk_dir")"
           fi
-          echo "Resolved Android NDK: $ndk_version ($ndk_dir)"
+          os_version="unknown"
+          if [ -f /etc/os-release ]; then
+            os_version="$(awk -F'=' '/^VERSION_ID=/{gsub(/"/, "", $2); print $2; exit}' /etc/os-release)"
+          fi
+          echo "Resolved Android NDK: $ndk_version ($ndk_dir), OS: $os_version"
           printf 'version=%s\n' "$ndk_version" >> "$GITHUB_OUTPUT"
+          printf 'os_version=%s\n' "$os_version" >> "$GITHUB_OUTPUT"
+      - name: Restore prebuilt FFI outputs cache
+        id: ffi-outputs-cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/core-ffi/build/generated/uniffi/hostLib/
+            android/core-ffi/build/generated/uniffi/kotlin/
+            android/core-ffi/build/generated/uniffi/jniLibs/
+          key: android-ffi-outputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ndk.outputs.os_version }}-${{ steps.ndk.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'core/Cargo.toml', 'core/build.rs', 'core/uniffi.toml', 'core/src/**', 'core-ffi/Cargo.toml', 'core-ffi/build.rs', 'core-ffi/uniffi.toml', 'core-ffi/src/**', 'android/core-ffi/build.gradle.kts') }}
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.ffi-outputs-cache.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        if: steps.ffi-outputs-cache.outputs.cache-hit != 'true'
+        with:
+          cache-read-only: true
+          cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
+      - name: Install pinned Rust toolchain and Android targets
+        if: steps.ffi-outputs-cache.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3; do
+            (rustup show active-toolchain || rustup toolchain install) && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
+          for attempt in 1 2 3; do
+            rustup target add aarch64-linux-android x86_64-linux-android && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 5
+          done
       - name: Restore Rust cache
         id: rust-cache
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && steps.ffi-outputs-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -427,9 +687,10 @@ jobs:
           restore-keys: |
             rust-checks-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.ndk.outputs.version }}-
       - name: Clear stale Cargo target on main cache miss
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ffi-outputs-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: rm -rf target
-      - name: Prefetch Gradle distribution, plugins, and dependencies
+      - name: Prefetch Gradle distribution, plugins, and dependencies for release tags
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         run: |
           extra_flags=""
           for attempt in 1 2 3 4 5; do
@@ -438,29 +699,43 @@ jobs:
             extra_flags="--refresh-dependencies --stacktrace"
             sleep $((attempt * 10))
           done
-      - name: Formatting, detekt, lint, unit tests, and test builds
+      - name: Ensure Gradle wrapper and plugins are available
+        if: github.ref_type != 'tag' && steps.ffi-outputs-cache.outputs.cache-hit != 'true'
+        run: |
+          extra_flags=""
+          for attempt in 1 2 3; do
+            ./android/gradlew -p android --no-configuration-cache :core-ffi:help $extra_flags >/dev/null && break
+            test "$attempt" -lt 3 || exit 1
+            extra_flags="--refresh-dependencies"
+            sleep $((attempt * 5))
+          done
+      - name: Build Android UniFFI bindings, host library, and native libraries
+        if: steps.ffi-outputs-cache.outputs.cache-hit != 'true'
         env:
-          FFI_RERUN_FLAGS: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true' && ':core-ffi:buildHostFfiLib --rerun :core-ffi:generateUniffiBindings --rerun :core-ffi:buildAndroidFfiLibs --rerun' || '' }}
-        run: >
-          ./android/gradlew -p android
-          spotlessCheck detekt :app:lintDebug :app:testDebugUnitTest
-          :core-ffi:generateUniffiBindings :core-ffi:buildAndroidFfiLibs
-          :app:compileDebugAndroidTestKotlin
-          :baselineprofile:compileNonMinifiedReleaseKotlin
-          :releasesmoke:compileReleaseKotlin
-          $FFI_RERUN_FLAGS
-      - name: Upload prebuilt Android UniFFI bindings and native libraries
+          FFI_TASK_ARGS: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true' && ':core-ffi:buildHostFfiLib --rerun :core-ffi:generateUniffiBindings --rerun :core-ffi:buildAndroidFfiLibs --rerun' || ':core-ffi:buildHostFfiLib :core-ffi:generateUniffiBindings :core-ffi:buildAndroidFfiLibs' }}
+        run: ./android/gradlew -p android $FFI_TASK_ARGS
+      - name: Save prebuilt FFI outputs cache
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ffi-outputs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/core-ffi/build/generated/uniffi/hostLib/
+            android/core-ffi/build/generated/uniffi/kotlin/
+            android/core-ffi/build/generated/uniffi/jniLibs/
+          key: android-ffi-outputs-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ndk.outputs.os_version }}-${{ steps.ndk.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'core/Cargo.toml', 'core/build.rs', 'core/uniffi.toml', 'core/src/**', 'core-ffi/Cargo.toml', 'core-ffi/build.rs', 'core-ffi/uniffi.toml', 'core-ffi/src/**', 'android/core-ffi/build.gradle.kts') }}
+      - name: Upload prebuilt Android UniFFI bindings, host library, and native libraries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: roche-core-ffi-android
           path: |
+            android/core-ffi/build/generated/uniffi/hostLib/
             android/core-ffi/build/generated/uniffi/kotlin/
             android/core-ffi/build/generated/uniffi/jniLibs/
           retention-days: 1
           if-no-files-found: error
       - name: Prune workspace artifacts before saving Rust cache
         id: rust-cache-prep
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ffi-outputs-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf \
             target/*/build/roche-* target/*/*/build/roche-* \
@@ -480,7 +755,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Save Rust cache
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache-prep.outputs.ready == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ffi-outputs-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache-prep.outputs.ready == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -489,21 +764,17 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: rust-checks-v1-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.ndk.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'core/Cargo.toml', 'core-ffi/Cargo.toml', 'android/core-ffi/build.gradle.kts') }}
-      - name: Package Gradle distribution, dependencies, and build cache for downstream release jobs
+      - name: Package Gradle distribution and dependencies for downstream release jobs
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         run: |
           ./android/gradlew -p android --stop
           gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
-          gradle_paths=(wrapper/dists caches/modules-2)
-          if [ -d "$gradle_home/caches/build-cache-1" ]; then
-            gradle_paths+=(caches/build-cache-1)
-          fi
           tar -cf "$RUNNER_TEMP/gradle-deps.tar" \
             -C "$gradle_home" \
             --exclude='*.lock' \
             --exclude='*.lck' \
             --exclude='gc.properties' \
-            "${gradle_paths[@]}"
+            wrapper/dists caches/modules-2
       - name: Upload Gradle distribution and dependencies
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -513,10 +784,65 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  checks:
+    name: Android lint and unit tests
+    needs: [changes, android-ffi]
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request' }}
+          cache-disabled: ${{ github.ref_type == 'tag' }} # zizmor: ignore[cache-poisoning]
+      - name: Download pre-fetched Gradle distribution and dependencies
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/android-gradle-deps
+      - name: Restore Gradle distribution and dependencies
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          tar -xf "$RUNNER_TEMP/android-gradle-deps/gradle-deps.tar" -C "$gradle_home"
+          rm -rf "$RUNNER_TEMP/android-gradle-deps"
+      - name: Download prebuilt Android UniFFI bindings, host library, and native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roche-core-ffi-android
+          path: ${{ runner.temp }}/roche-core-ffi-android
+      - name: Prefetch Gradle distribution, plugins, and dependencies
+        if: github.ref_type != 'tag'
+        run: |
+          extra_flags=""
+          for attempt in 1 2 3 4 5; do
+            ./android/gradlew -p android --no-configuration-cache prefetchDependencies $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            test "$attempt" -lt 5 || exit 1
+            extra_flags="--refresh-dependencies --stacktrace"
+            sleep $((attempt * 10))
+          done
+      - name: Formatting, detekt, lint, unit tests, and test builds
+        run: >
+          ./android/gradlew -p android
+          spotlessCheck detekt :app:lintDebug :app:testDebugUnitTest
+          :app:compileDebugAndroidTestKotlin
+          :baselineprofile:compileNonMinifiedReleaseKotlin
+          :releasesmoke:compileReleaseKotlin
+          -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+
   android-release-check:
     name: Android release build check
-    if: github.ref_type != 'tag'
-    needs: [checks]
+    needs: [changes, android-ffi]
+    if: github.ref_type != 'tag' && needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -546,21 +872,69 @@ jobs:
             sleep 5
           done
 
+  android-release-lint:
+    name: Android release lint
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [android-ffi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-disabled: true
+      - name: Download pre-fetched Gradle distribution and dependencies
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-gradle-deps
+          path: ${{ runner.temp }}/android-gradle-deps
+      - name: Restore Gradle distribution and dependencies
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          tar -xf "$RUNNER_TEMP/android-gradle-deps/gradle-deps.tar" -C "$gradle_home"
+          rm -rf "$RUNNER_TEMP/android-gradle-deps"
+      - name: Download prebuilt Android UniFFI bindings and native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roche-core-ffi-android
+          path: ${{ runner.temp }}/roche-core-ffi-android
+      - name: Lint Android release variant
+        run: |
+          extra_flags=""
+          for attempt in 1 2 3; do
+            ./android/gradlew -p android :app:lintRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            test "$attempt" -lt 3 || exit 1
+            extra_flags="--refresh-dependencies"
+            sleep 5
+          done
+
   instrumented:
     name: Instrumented tests (Pixel 10 Pro, API 37 — shard ${{ matrix.label }})
-    needs: [checks]
+    needs: [changes, android-ffi]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 0
-            label: "1 of 3"
+            label: "1 of 5"
           - shard: 1
-            label: "2 of 3"
+            label: "2 of 5"
           - shard: 2
-            label: "3 of 3"
+            label: "3 of 5"
+          - shard: 3
+            label: "4 of 5"
+          - shard: 4
+            label: "5 of 5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -613,7 +987,7 @@ jobs:
         run: >
           ./android/gradlew -p android :app:pixel10ProApi37DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
-          -Pandroid.testInstrumentationRunnerArguments.numShards=3
+          -Pandroid.testInstrumentationRunnerArguments.numShards=5
           -Pandroid.testInstrumentationRunnerArguments.shardIndex="$SHARD_INDEX"
           -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
       - name: Verify instrumented shard executed tests
@@ -651,7 +1025,7 @@ jobs:
   profile:
     name: Record the baseline profile
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [checks]
+    needs: [android-ffi]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -733,10 +1107,11 @@ jobs:
     # Builds the signed R8-minified APK with the recorded baseline profile once, verifies its
     # signature and launches it on a managed emulator, then uploads the exact tested APK.
     # Signing needs ROCHE_RELEASE_KEY_B64 (PKCS#12 key, base64) and ROCHE_RELEASE_KEY_PASSWORD.
+    # Waits for every lint, test, web-a11y, and instrumented check to pass before signing.
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [signing, lint, test, web-a11y, checks, instrumented, profile]
+    needs: [signing, lint, test, web-a11y, android-ffi, checks, android-release-lint, instrumented, profile]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -798,7 +1173,7 @@ jobs:
         run: |
           extra_flags=""
           for attempt in 1 2 3; do
-            ./android/gradlew -p android :app:lintRelease :app:assembleRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
+            ./android/gradlew -p android :app:assembleRelease $extra_flags -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android" && break
             test "$attempt" -lt 3 || exit 1
             extra_flags="--refresh-dependencies"
             sleep 5
@@ -846,7 +1221,7 @@ jobs:
     # A version tag (v0.1.0) publishes the already-built and tested signed APK and server binary
     # as a GitHub release, which Obtainium watches, once every check above has passed.
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [signing, lint, test, build-server, web-a11y, checks, instrumented, profile, build-android-release]
+    needs: [signing, lint, test, build-server, web-a11y, android-ffi, checks, android-release-lint, instrumented, profile, build-android-release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
