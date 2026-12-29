@@ -27,25 +27,116 @@ fn is_tracking_pixel_img(src: &str, width: Option<&str>, height: Option<&str>) -
     width.is_some_and(is_tiny) || height.is_some_and(is_tiny) || is_tracking_image_url(src)
 }
 
+const MAX_LEADING_H1_DEPTH: usize = 32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeadingH1Search {
+    /// Subtree contained no visible content yet; continue scanning subsequent siblings.
+    Empty,
+    /// Found and removed a leading `<h1>` matching the article title.
+    Removed,
+    /// Encountered visible content before any matching `<h1>`; stop scanning.
+    Blocked,
+}
+
+fn is_whitespace_only_children(children: &[DomNode]) -> bool {
+    children.iter().all(|c| matches!(c, DomNode::Text(t) if !has_non_ws_text(t)))
+}
+
+fn is_ignorable_leading_nodes(nodes: &[DomNode], depth: usize) -> bool {
+    if depth >= MAX_LEADING_H1_DEPTH {
+        return false;
+    }
+    nodes.iter().all(|node| match node {
+        DomNode::Text(t) => !has_non_ws_text(t),
+        DomNode::TrustedRawHtml(raw) => !has_non_ws_text(raw),
+        DomNode::Element(el) => match el.tag.as_str() {
+            "br" => true,
+            "img" => is_tracking_pixel_img(
+                el.attr("src").unwrap_or(""),
+                el.attr("width"),
+                el.attr("height"),
+            ),
+            "span" | "p" | "div" | "section" | "header" | "hgroup" | "article" | "main" => {
+                is_ignorable_leading_nodes(&el.children, depth + 1)
+            }
+            _ => false,
+        },
+    })
+}
+
 fn strip_duplicate_leading_h1(nodes: &mut Vec<DomNode>, article_title: Option<&str>) {
     let Some(title) = article_title.map(str::trim).filter(|t| !t.is_empty()) else {
         return;
     };
-    let Some(first_idx) =
-        nodes.iter().position(|n| !matches!(n, DomNode::Text(t) if !has_non_ws_text(t)))
-    else {
-        return;
-    };
-    let DomNode::Element(el) = &nodes[first_idx] else {
-        return;
-    };
-    if el.tag != "h1" {
+    let expected = normalize_title_for_comparison(title);
+    if expected.is_empty() {
         return;
     }
-    let heading_text = extract_plain_text_excerpt(&el.children, 512);
-    if normalize_title_for_comparison(&heading_text) == normalize_title_for_comparison(title) {
-        nodes.drain(..=first_idx);
+    let _ = strip_duplicate_leading_h1_in_nodes(nodes, &expected, 0);
+}
+
+fn strip_duplicate_leading_h1_in_nodes(
+    nodes: &mut Vec<DomNode>,
+    expected_title: &str,
+    depth: usize,
+) -> LeadingH1Search {
+    if depth >= MAX_LEADING_H1_DEPTH {
+        return LeadingH1Search::Blocked;
     }
+    for idx in 0..nodes.len() {
+        match &mut nodes[idx] {
+            DomNode::Text(t) if !has_non_ws_text(t) => {}
+            DomNode::TrustedRawHtml(raw) if !has_non_ws_text(raw) => {}
+            DomNode::Element(el) if el.tag == "br" => {}
+            DomNode::Element(el)
+                if el.tag == "img"
+                    && is_tracking_pixel_img(
+                        el.attr("src").unwrap_or(""),
+                        el.attr("width"),
+                        el.attr("height"),
+                    ) => {}
+            DomNode::Element(el) if el.tag == "h1" => {
+                let heading_text = extract_plain_text_excerpt(&el.children, 512);
+                let normalized = normalize_title_for_comparison(&heading_text);
+                if normalized.is_empty() {
+                    continue;
+                }
+                if normalized == expected_title {
+                    nodes.remove(idx);
+                    return LeadingH1Search::Removed;
+                }
+                return LeadingH1Search::Blocked;
+            }
+            DomNode::Element(el)
+                if el.tag == "p" && is_ignorable_leading_nodes(&el.children, depth + 1) => {}
+            DomNode::Element(el)
+                if matches!(
+                    el.tag.as_str(),
+                    "div" | "section" | "header" | "hgroup" | "article" | "main" | "span"
+                ) =>
+            {
+                match strip_duplicate_leading_h1_in_nodes(
+                    &mut el.children,
+                    expected_title,
+                    depth + 1,
+                ) {
+                    LeadingH1Search::Empty => {}
+                    LeadingH1Search::Removed => {
+                        if !el.has_attr("id") && is_whitespace_only_children(&el.children) {
+                            nodes.remove(idx);
+                        }
+                        return LeadingH1Search::Removed;
+                    }
+                    LeadingH1Search::Blocked => return LeadingH1Search::Blocked,
+                }
+            }
+            DomNode::Text(_) | DomNode::TrustedRawHtml(_) | DomNode::Element(_) => {
+                return LeadingH1Search::Blocked;
+            }
+        }
+    }
+    LeadingH1Search::Empty
 }
 
 #[derive(Default)]
@@ -60,7 +151,9 @@ fn analyze_reader_dom(nodes: &[DomNode], article_url: Option<&Url>, out: &mut Do
         let DomNode::Element(el) = node else {
             continue;
         };
-        if let Some(lvl) = parse_heading_level(&el.tag) {
+        if let Some(lvl) = parse_heading_level(&el.tag)
+            && !extract_plain_text_excerpt(&el.children, 64).is_empty()
+        {
             out.min_heading_level = Some(out.min_heading_level.map_or(lvl, |cur| cur.min(lvl)));
         }
         if let Some(id) = el.attr("id").map(str::trim).filter(|s| !s.is_empty()) {

@@ -942,3 +942,129 @@ fn arxiv_html5_in_page_fragments_and_latexml_chrome_stripping() {
     assert!(hardened.contains(r##"href="#prose-bib.bib1""##), "citation jump broken: {hardened}");
     assert!(hardened.contains(r#"id="prose-S2""#), "section target id missing: {hardened}");
 }
+
+#[test]
+fn server_hardening_strips_duplicate_leading_h1_through_empty_and_nested_wrappers() {
+    // Nested wrapper divs with preceding empty divs (e.g., blog.google / Wikipedia / Substack).
+    let wrapped = concat!(
+        r#"<div><div><div id="siteNotice"></div><div></div></div>"#,
+        r#"<div><div><h1>Unauthorized exfiltration from a testing environment</h1></div></div></div>"#,
+        r#"<p>First body paragraph.</p><h2>Details</h2>"#,
+    );
+    let out = sanitize_and_harden_reader_html(
+        wrapped,
+        None,
+        Some("Unauthorized exfiltration from a testing environment"),
+    );
+    assert!(!out.contains("Unauthorized exfiltration"), "wrapped duplicate h1 survived: {out}");
+    assert!(out.contains("<p>First body paragraph.</p>"), "body lost: {out}");
+    // Remaining top heading (`h2`) shifts cleanly to `h3` after duplicate `h1` is removed.
+    assert!(out.contains("<h3>Details</h3>"), "heading shift wrong: {out}");
+
+    // Non-leading `<h1>` after visible prose must NOT be stripped.
+    let non_leading = "<div><p>Lead-in sentence.</p><h1>Same Title</h1></div>";
+    let kept = sanitize_and_harden_reader_html(non_leading, None, Some("Same Title"));
+    assert!(kept.contains("<h3>Same Title</h3>"), "non-leading h1 was stripped: {kept}");
+
+    // Non-matching leading `<h1>` must NOT be stripped.
+    let mismatch = "<div><div><h1>Different Heading</h1></div><p>Body</p></div>";
+    let kept_mismatch = sanitize_and_harden_reader_html(mismatch, None, Some("Article Title"));
+    assert!(kept_mismatch.contains("<h3>Different Heading</h3>"), "got: {kept_mismatch}");
+
+    // Deeply nested wrappers stay within depth cap without stack overflow.
+    let deep = format!("{}<h1>Title</h1>{}<p>Body</p>", "<div>".repeat(80), "</div>".repeat(80));
+    let deep_out = sanitize_and_harden_reader_html(&deep, None, Some("Title"));
+    assert!(deep_out.contains("<p>Body</p>"));
+
+    // Leading `<br>`, empty `<h1>`, `<p><br></p>`, and tracking pixel do not block stripping.
+    let ignorable_prefix = concat!(
+        r#"<br><p><br></p><p><span></span></p><img src="https://feeds.feedburner.com/~r/x" width="1" height="1">"#,
+        r#"<h1></h1><div><h1>Exact Title</h1></div><p>Body text.</p><h2>Section</h2>"#,
+    );
+    let stripped_prefix =
+        sanitize_and_harden_reader_html(ignorable_prefix, None, Some("Exact Title"));
+    assert!(!stripped_prefix.contains("Exact Title"), "got: {stripped_prefix}");
+    assert!(stripped_prefix.contains("<p>Body text.</p>"), "got: {stripped_prefix}");
+    assert!(
+        stripped_prefix.contains("<h3>Section</h3>"),
+        "empty h1 skewed shift: {stripped_prefix}"
+    );
+}
+
+#[test]
+fn ast_splits_block_containing_anchors_and_inline_wrappers_into_balanced_paragraphs() {
+    let html = concat!(
+        r#"<div><a id="author-1" href="https://blog.google/authors/heather-adkins/">"#,
+        r#"<p>Heather Adkins</p><p>VP, Security Engineering</p></a></div>"#,
+        r#"<div><em>First line<br><br>Second line</em></div>"#,
+        r#"<div><a href="https://example.org/stay">Single<br>Break</a></div>"#,
+        r#"<div>Before <em><br><br>After</em></div>"#,
+        r#"<div><strong><em>Nested trailing<br><br></em></strong>Following</div>"#,
+        r#"<div><strong>Mid<em><br><br></em></strong>AfterMid</div>"#,
+        r#"<div>Lead <strong><em>   <br><br>Inner</em></strong></div>"#,
+        r#"<div><strong><em>Trimmed<br><br>   </em></strong>Tail</div>"#,
+        r#"<div><a id="author-2" href="https://blog.google/authors/chris/"><em> </em><br><br>Chris Betz</a></div>"#,
+        "<div>Pretty<br>\n<br>Printed</div>",
+    );
+    let doc = parse_html_article_document(html, Some("https://blog.google/post"), None);
+    assert_eq!(
+        doc.blocks,
+        vec![
+            ArticleBlock::Paragraph {
+                html: r#"<a id="author-1" href="https://blog.google/authors/heather-adkins/">Heather Adkins</a>"#
+                    .to_owned(),
+            },
+            ArticleBlock::Paragraph {
+                html: r#"<a href="https://blog.google/authors/heather-adkins/">VP, Security Engineering</a>"#
+                    .to_owned(),
+            },
+            ArticleBlock::Paragraph { html: "<em>First line</em>".to_owned() },
+            ArticleBlock::Paragraph { html: "<em>Second line</em>".to_owned() },
+            ArticleBlock::Paragraph {
+                html: r#"<a href="https://example.org/stay">Single<br/>Break</a>"#.to_owned(),
+            },
+            ArticleBlock::Paragraph { html: "Before".to_owned() },
+            ArticleBlock::Paragraph { html: "<em>After</em>".to_owned() },
+            ArticleBlock::Paragraph { html: "<strong><em>Nested trailing</em></strong>".to_owned() },
+            ArticleBlock::Paragraph { html: "Following".to_owned() },
+            ArticleBlock::Paragraph { html: "<strong>Mid</strong>".to_owned() },
+            ArticleBlock::Paragraph { html: "AfterMid".to_owned() },
+            ArticleBlock::Paragraph { html: "Lead".to_owned() },
+            ArticleBlock::Paragraph { html: "<strong><em>Inner</em></strong>".to_owned() },
+            ArticleBlock::Paragraph { html: "<strong><em>Trimmed</em></strong>".to_owned() },
+            ArticleBlock::Paragraph { html: "Tail".to_owned() },
+            ArticleBlock::Paragraph {
+                html: r#"<a id="author-2" href="https://blog.google/authors/chris/">Chris Betz</a>"#
+                    .to_owned(),
+            },
+            ArticleBlock::Paragraph { html: "Pretty".to_owned() },
+            ArticleBlock::Paragraph { html: "Printed".to_owned() },
+        ]
+    );
+    assert_eq!(doc.anchor_block_indices.get("author-1"), Some(&0));
+    assert_eq!(doc.anchor_block_indices.get("author-2"), Some(&15));
+
+    // Per-paragraph anchor accuracy when inline siblings split across multiple paragraphs.
+    let split_anchors = parse_html_article_document(
+        r#"<div>First<br><br><span id="sec2">Second</span></div>"#,
+        None,
+        None,
+    );
+    assert_eq!(split_anchors.blocks.len(), 2);
+    assert_eq!(split_anchors.anchor_block_indices.get("sec2"), Some(&1));
+
+    // Adversarial large-attribute + many-double-`<br>` inputs stay bounded in memory & time.
+    let start = Instant::now();
+    let big_data = "x".repeat(50_000);
+    let repeated_breaks = "a<br><br>".repeat(2_000);
+    let data_attr_input =
+        format!(r#"<div><em data-x="{big_data}">{repeated_breaks}end</em></div>"#);
+    let data_doc = parse_html_article_document(&data_attr_input, None, None);
+    assert_eq!(data_doc.blocks.len(), 2_001);
+
+    let long_href_input =
+        format!(r#"<div><a href="https://example.org/{big_data}">{repeated_breaks}end</a></div>"#);
+    let href_doc = parse_html_article_document(&long_href_input, None, None);
+    assert_eq!(href_doc.blocks.len(), 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+}

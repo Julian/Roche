@@ -87,9 +87,9 @@ fn classify_known_tag(local_lower: &str) -> Option<KnownTagKind> {
         "sub" => KnownTagKind::Format(InlineFormat::Sub),
         "sup" => KnownTagKind::Format(InlineFormat::Sup),
         "script" | "style" | "noscript" | "template" | "svg" | "iframe" | "object" | "embed"
-        | "noembed" | "noframes" | "xmp" | "textarea" | "annotation" | "annotation-xml" => {
-            KnownTagKind::DropContent
-        }
+        | "noembed" | "noframes" | "xmp" | "textarea" | "button" | "select" | "option"
+        | "optgroup" | "datalist" | "audio" | "video" | "canvas" | "annotation"
+        | "annotation-xml" => KnownTagKind::DropContent,
         "br" | "hr" => KnownTagKind::VoidSpace,
         "wbr" => KnownTagKind::VoidSilent,
         "img" | "meta" | "link" | "input" | "source" | "col" | "area" | "base" | "param"
@@ -99,15 +99,13 @@ fn classify_known_tag(local_lower: &str) -> Option<KnownTagKind> {
         "span" | "a" | "font" | "small" | "big" | "mark" | "code" | "kbd" | "samp" | "var"
         | "abbr" | "acronym" | "time" | "u" | "s" | "strike" | "del" | "ins" | "q" | "bdi"
         | "bdo" | "data" | "dfn" | "label" | "ruby" | "rb" | "rt" | "rp" | "rtc" | "tt"
-        | "button" | "select" | "option" | "audio" | "video" | "picture" | "map" | "meter"
-        | "progress" | "output" | "slot" | "sc" | "scp" | "monospace" | "underline"
-        | "overline" | "roman" | "sans-serif" | "styled-content" | "named-content" | "ext-link"
-        | "xref" | "uri" | "inline-formula" | "tex-math" | "alternatives" | "fn" | "email"
-        | "abbrev" | "math" | "mrow" | "mi" | "mn" | "mo" | "mtext" | "mspace" | "msup"
-        | "msub" | "msubsup" | "mfrac" | "msqrt" | "mroot" | "mover" | "munder" | "munderover"
-        | "mstyle" | "mpadded" | "semantics" | "mtable" | "mtr" | "mtd" => {
-            KnownTagKind::InlineStrip
-        }
+        | "picture" | "map" | "meter" | "progress" | "output" | "slot" | "sc" | "scp"
+        | "monospace" | "underline" | "overline" | "roman" | "sans-serif" | "styled-content"
+        | "named-content" | "ext-link" | "xref" | "uri" | "inline-formula" | "tex-math"
+        | "alternatives" | "fn" | "email" | "abbrev" | "math" | "mrow" | "mi" | "mn" | "mo"
+        | "mtext" | "mspace" | "msup" | "msub" | "msubsup" | "mfrac" | "msqrt" | "mroot"
+        | "mover" | "munder" | "munderover" | "mstyle" | "mpadded" | "semantics" | "mtable"
+        | "mtr" | "mtd" => KnownTagKind::InlineStrip,
         _ => return None,
     })
 }

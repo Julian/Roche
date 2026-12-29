@@ -16,7 +16,7 @@ pub const META_CLEAN_CONTENT_TAGS: [&str; 6] =
 
 /// Container tags whose entire contents must be discarded during article prose preprocessing and
 /// final sanitization.
-pub(crate) const PROSE_CLEAN_CONTENT_TAGS: [&str; 15] = [
+pub(crate) const PROSE_CLEAN_CONTENT_TAGS: [&str; 23] = [
     "head",
     "title",
     "script",
@@ -32,12 +32,20 @@ pub(crate) const PROSE_CLEAN_CONTENT_TAGS: [&str; 15] = [
     "xmp",
     "textarea",
     "plaintext",
+    "button",
+    "select",
+    "option",
+    "optgroup",
+    "datalist",
+    "audio",
+    "video",
+    "canvas",
 ];
 
 /// Container tags whose contents are discarded during plain-text extraction (every tag in
 /// [`PROSE_CLEAN_CONTENT_TAGS`] plus `MathML` `<annotation>` / `<annotation-xml>` so presentation
 /// `MathML` text is preserved without doubling hidden TeX/source annotations).
-pub(crate) const PLAIN_TEXT_SKIP_TAGS: [&str; 17] = [
+pub(crate) const PLAIN_TEXT_SKIP_TAGS: [&str; 25] = [
     "head",
     "title",
     "script",
@@ -53,6 +61,14 @@ pub(crate) const PLAIN_TEXT_SKIP_TAGS: [&str; 17] = [
     "xmp",
     "textarea",
     "plaintext",
+    "button",
+    "select",
+    "option",
+    "optgroup",
+    "datalist",
+    "audio",
+    "video",
+    "canvas",
     "annotation",
     "annotation-xml",
 ];

@@ -324,7 +324,7 @@ fn normalize_compose_inline_tags(nodes: &mut Vec<DomNode>) {
 
 pub(super) fn has_visible_dom_text(nodes: &[DomNode]) -> bool {
     nodes.iter().any(|node| match node {
-        DomNode::Text(t) => t.chars().any(|c| !c.is_whitespace()),
+        DomNode::Text(t) => t.chars().any(|c| !is_invisible_char(c)),
         DomNode::TrustedRawHtml(raw) => has_visible_html_text(raw),
         DomNode::Element(el) => has_visible_dom_text(&el.children),
     })
@@ -944,6 +944,237 @@ pub(super) fn normalize_dom_inline_content(
     normalize_dom_nodes_inline_content(&element.children, is_inside_list)
 }
 
+const MAX_INLINE_SPLIT_DEPTH: usize = 32;
+const MAX_SPLIT_ATTR_CLONE_BYTES: usize = 64 * 1024;
+
+pub(super) struct SplitInlineParagraph {
+    pub(super) html: String,
+    pub(super) anchor_ids: Vec<String>,
+}
+
+struct SplitInlineResult {
+    leading_break: bool,
+    segments: Vec<Vec<DomNode>>,
+    trailing_break: bool,
+}
+
+fn is_br_node(node: &DomNode) -> bool {
+    matches!(node, DomNode::Element(el) if el.tag == "br" && el.children.is_empty())
+}
+
+fn allowed_compose_attrs(tag: &str, attrs: &[(String, String)]) -> Vec<(String, String)> {
+    attrs.iter().filter(|(k, v)| is_allowed_compose_attr(tag, k, v)).cloned().collect()
+}
+
+fn attrs_without_id(attrs: &[(String, String)]) -> Vec<(String, String)> {
+    attrs.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("id")).cloned().collect()
+}
+
+fn attrs_byte_len(attrs: &[(String, String)]) -> usize {
+    attrs.iter().map(|(k, v)| k.len() + v.len()).sum()
+}
+
+fn collect_dom_anchor_ids(nodes: &[DomNode], out: &mut Vec<String>) {
+    for node in nodes {
+        let DomNode::Element(el) = node else {
+            continue;
+        };
+        if let Some(id) = el.attr("id").map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(id.to_owned());
+        }
+        collect_dom_anchor_ids(&el.children, out);
+    }
+}
+
+#[derive(Default)]
+struct DoubleBrSplitState {
+    leading_break: bool,
+    segments: Vec<Vec<DomNode>>,
+    current: Vec<DomNode>,
+    pending_br_count: usize,
+    pending_ws: Vec<DomNode>,
+}
+
+impl DoubleBrSplitState {
+    fn mark_paragraph_break(&mut self) {
+        self.pending_br_count = self.pending_br_count.max(2);
+        self.pending_ws.clear();
+    }
+
+    fn flush_breaks(&mut self) {
+        if self.pending_br_count >= 2 {
+            if self.current.is_empty() && self.segments.is_empty() {
+                self.leading_break = true;
+            } else if !self.current.is_empty() {
+                self.segments.push(std::mem::take(&mut self.current));
+            }
+            self.pending_br_count = 0;
+            self.pending_ws.clear();
+        } else if self.pending_br_count == 1 {
+            self.current.push(make_br());
+            self.current.append(&mut self.pending_ws);
+            self.pending_br_count = 0;
+        }
+    }
+
+    fn push_split_element(&mut self, mut el: DomElement, child_split: SplitInlineResult) {
+        if !child_split.leading_break
+            && !child_split.trailing_break
+            && child_split.segments.len() <= 1
+        {
+            self.flush_breaks();
+            el.children = child_split.segments.into_iter().next().unwrap_or_default();
+            self.current.push(DomNode::Element(el));
+            return;
+        }
+        let allowed_attrs = allowed_compose_attrs(&el.tag, &el.attrs);
+        let visible_count =
+            child_split.segments.iter().filter(|seg| has_visible_dom_text(seg)).count();
+        if visible_count > 1
+            && attrs_byte_len(&allowed_attrs).saturating_mul(visible_count)
+                > MAX_SPLIT_ATTR_CLONE_BYTES
+        {
+            if child_split.leading_break {
+                self.mark_paragraph_break();
+            }
+            self.flush_breaks();
+            let trailing = child_split.trailing_break;
+            el.attrs = allowed_attrs;
+            el.children = rejoin_split_children(child_split);
+            self.current.push(DomNode::Element(el));
+            if trailing {
+                self.mark_paragraph_break();
+            }
+            return;
+        }
+        if child_split.leading_break {
+            self.mark_paragraph_break();
+        }
+        let mut emitted_first = false;
+        let mut attrs_no_id: Option<Vec<(String, String)>> = None;
+        for (seg_idx, mut child_seg) in child_split.segments.into_iter().enumerate() {
+            if seg_idx > 0 {
+                self.mark_paragraph_break();
+            }
+            trim_edge_nodes(&mut child_seg, true);
+            if !has_visible_dom_text(&child_seg) {
+                continue;
+            }
+            self.flush_breaks();
+            let attrs = if emitted_first {
+                attrs_no_id.get_or_insert_with(|| attrs_without_id(&allowed_attrs)).clone()
+            } else {
+                emitted_first = true;
+                allowed_attrs.clone()
+            };
+            self.current.push(DomNode::Element(DomElement {
+                tag: el.tag.clone(),
+                attrs,
+                children: child_seg,
+            }));
+        }
+        if child_split.trailing_break {
+            self.mark_paragraph_break();
+        }
+    }
+
+    fn finish(mut self) -> SplitInlineResult {
+        let mut trailing_break = false;
+        if self.pending_br_count >= 2 {
+            if self.current.is_empty() && self.segments.is_empty() {
+                self.leading_break = true;
+            } else {
+                trailing_break = true;
+            }
+        } else if self.pending_br_count == 1 && !self.current.is_empty() {
+            self.current.push(make_br());
+            self.current.append(&mut self.pending_ws);
+        }
+        if !self.current.is_empty() {
+            self.segments.push(self.current);
+        }
+        SplitInlineResult {
+            leading_break: self.leading_break,
+            segments: self.segments,
+            trailing_break,
+        }
+    }
+}
+
+fn rejoin_split_children(child_split: SplitInlineResult) -> Vec<DomNode> {
+    let mut joined = Vec::new();
+    for (idx, seg) in child_split.segments.into_iter().enumerate() {
+        if idx > 0 {
+            joined.push(make_br());
+            joined.push(make_br());
+        }
+        joined.extend(seg);
+    }
+    joined
+}
+
+fn split_dom_nodes_on_double_br(nodes: Vec<DomNode>, depth: usize) -> SplitInlineResult {
+    let mut state = DoubleBrSplitState::default();
+
+    for node in nodes {
+        if is_br_node(&node) {
+            state.pending_br_count += 1;
+            state.pending_ws.clear();
+            continue;
+        }
+        if state.pending_br_count > 0
+            && matches!(&node, DomNode::Text(t) if t.chars().all(is_html_trim_ws))
+        {
+            state.pending_ws.push(node);
+            continue;
+        }
+        match node {
+            DomNode::Element(mut el)
+                if depth < MAX_INLINE_SPLIT_DEPTH && !el.children.is_empty() =>
+            {
+                let child_split =
+                    split_dom_nodes_on_double_br(std::mem::take(&mut el.children), depth + 1);
+                state.push_split_element(el, child_split);
+            }
+            other => {
+                state.flush_breaks();
+                state.current.push(other);
+            }
+        }
+    }
+
+    state.finish()
+}
+
+pub(super) fn normalize_dom_nodes_inline_paragraphs(
+    nodes: &[DomNode],
+) -> Vec<SplitInlineParagraph> {
+    let work = normalize_inline_dom_nodes_with_options(nodes, false, true);
+    if !has_visible_dom_text(&work) {
+        return Vec::new();
+    }
+    let split = split_dom_nodes_on_double_br(work, 0);
+    let mut paragraphs = Vec::with_capacity(split.segments.len());
+    for mut seg in split.segments {
+        trim_edge_nodes(&mut seg, true);
+        if !has_visible_dom_text(&seg) {
+            continue;
+        }
+        let mut anchor_ids = Vec::new();
+        collect_dom_anchor_ids(&seg, &mut anchor_ids);
+        unwrap_container_tags_in_dom(&mut seg, false);
+        trim_edge_nodes(&mut seg, true);
+        let mut raw_html = String::with_capacity(64);
+        serialize_compose_nodes(&seg, &mut raw_html, true);
+        let collapsed = collapse_excess_br_tags(&raw_html);
+        let html = trim_html_ws(&collapsed);
+        if has_visible_html_text(html) {
+            paragraphs.push(SplitInlineParagraph { html: html.to_owned(), anchor_ids });
+        }
+    }
+    paragraphs
+}
+
 pub(super) fn normalize_dom_nodes_inline_content(
     nodes: &[DomNode],
     is_inside_list: bool,
@@ -966,13 +1197,21 @@ pub(super) fn normalize_dom_nodes_inline_content(
 }
 
 fn normalize_inline_dom_nodes(nodes: &[DomNode], is_inside_list: bool) -> Vec<DomNode> {
+    normalize_inline_dom_nodes_with_options(nodes, is_inside_list, false)
+}
+
+fn normalize_inline_dom_nodes_with_options(
+    nodes: &[DomNode],
+    is_inside_list: bool,
+    preserve_id_containers: bool,
+) -> Vec<DomNode> {
     let mut work = nodes.to_vec();
     strip_inline_media(&mut work);
     flatten_nested_quotes(&mut work);
     flatten_inline_pre_and_tables(&mut work);
     flatten_lists_in_dom(&mut work, is_inside_list);
     unwrap_paragraphs_in_dom(&mut work);
-    unwrap_container_tags_in_dom(&mut work);
+    unwrap_container_tags_in_dom(&mut work, preserve_id_containers);
     normalize_compose_inline_tags(&mut work);
     normalize_text_nodes_in_dom(&mut work);
     trim_edge_nodes(&mut work, true);
@@ -1283,15 +1522,17 @@ fn unwrap_paragraphs_in_dom(nodes: &mut Vec<DomNode>) {
     *nodes = out;
 }
 
-fn unwrap_container_tags_in_dom(nodes: &mut Vec<DomNode>) {
+fn unwrap_container_tags_in_dom(nodes: &mut Vec<DomNode>, preserve_id_containers: bool) {
     let mut out = Vec::with_capacity(nodes.len());
     for node in std::mem::take(nodes) {
         let DomNode::Element(mut el) = node else {
             out.push(node);
             continue;
         };
-        unwrap_container_tags_in_dom(&mut el.children);
-        if INLINE_UNWRAP_CONTAINER_TAGS.contains(&el.tag.as_str()) {
+        unwrap_container_tags_in_dom(&mut el.children, preserve_id_containers);
+        let keep_for_id =
+            preserve_id_containers && el.attr("id").is_some_and(|id| !id.trim().is_empty());
+        if INLINE_UNWRAP_CONTAINER_TAGS.contains(&el.tag.as_str()) && !keep_for_id {
             out.extend(el.children);
         } else {
             out.push(DomNode::Element(el));

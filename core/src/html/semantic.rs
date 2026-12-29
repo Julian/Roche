@@ -39,7 +39,8 @@ pub(super) struct TypographicFlags {
     superscript: Option<bool>,
     subscript: Option<bool>,
     small: Option<bool>,
-    hidden: Option<bool>,
+    display_none: Option<bool>,
+    visibility_hidden: Option<bool>,
 }
 
 impl TypographicFlags {
@@ -68,21 +69,33 @@ impl TypographicFlags {
         if other.small.is_some() {
             self.small = other.small;
         }
-        if other.hidden.is_some() {
-            self.hidden = other.hidden;
+        if other.display_none.is_some() {
+            self.display_none = other.display_none;
+        }
+        if other.visibility_hidden.is_some() {
+            self.visibility_hidden = other.visibility_hidden;
         }
     }
 
+    const fn is_hidden(self) -> bool {
+        matches!(self.display_none, Some(true)) || matches!(self.visibility_hidden, Some(true))
+    }
+
+    const fn has_inline_typography(self) -> bool {
+        self.italic.is_some()
+            || self.bold.is_some()
+            || self.underline.is_some()
+            || self.strikethrough.is_some()
+            || self.monospace.is_some()
+            || self.superscript.is_some()
+            || self.subscript.is_some()
+            || self.small.is_some()
+    }
+
     const fn is_empty(self) -> bool {
-        self.italic.is_none()
-            && self.bold.is_none()
-            && self.underline.is_none()
-            && self.strikethrough.is_none()
-            && self.monospace.is_none()
-            && self.superscript.is_none()
-            && self.subscript.is_none()
-            && self.small.is_none()
-            && self.hidden.is_none()
+        !self.has_inline_typography()
+            && self.display_none.is_none()
+            && self.visibility_hidden.is_none()
     }
 }
 
@@ -261,25 +274,73 @@ fn parse_cleaned_css_into(
 
         if header.starts_with('@') {
             let header_lower = header.to_ascii_lowercase();
-            if header_lower.starts_with("@media") && !header_lower.contains("print") {
+            if matches_css_at_rule(&header_lower, "@media") && !header_lower.contains("print") {
                 parse_cleaned_css_into(body, true, depth + 1, out);
+            } else if matches_css_at_rule(&header_lower, "@layer") {
+                // Lightweight source-order heuristic (does not reorder `@layer` declarations).
+                parse_cleaned_css_into(body, inside_media, depth + 1, out);
             }
             continue;
         }
 
         let mut flags = parse_css_declarations(body);
         if inside_media {
-            flags.hidden = None;
+            if flags.display_none == Some(true) {
+                flags.display_none = None;
+            }
+            if flags.visibility_hidden == Some(true) {
+                flags.visibility_hidden = None;
+            }
         }
         if flags.is_empty() {
             continue;
         }
         for selector in header.split(',') {
-            if let Some(cls) = extract_target_class_from_selector(selector) {
-                out.entry(cls).or_default().merge_over(flags);
+            let Some((cls, is_standalone)) = extract_target_class_from_selector(selector) else {
+                continue;
+            };
+            let mut sel_flags = flags;
+            if !is_standalone {
+                sel_flags.display_none = None;
+                sel_flags.visibility_hidden = None;
+            }
+            if sel_flags.is_empty() {
+                continue;
+            }
+            // Stylesheet `display: <non-none>` / `visibility: visible` may cancel a prior
+            // `display: none` / `visibility: hidden` on the same standalone class (e.g.
+            // mobile-first `@media (min-width: ...) { .panel { display: flex } }`), but is never
+            // persisted as `Some(false)` in `css_rules` so unrelated classes cannot defeat HTML
+            // `hidden` or multi-class hiding.
+            let cancels_display = sel_flags.display_none == Some(false);
+            let cancels_visibility = sel_flags.visibility_hidden == Some(false);
+            if cancels_display {
+                sel_flags.display_none = None;
+            }
+            if cancels_visibility {
+                sel_flags.visibility_hidden = None;
+            }
+            if (cancels_display || cancels_visibility)
+                && let Some(existing) = out.get_mut(&cls)
+            {
+                if cancels_display && existing.display_none == Some(true) {
+                    existing.display_none = None;
+                }
+                if cancels_visibility && existing.visibility_hidden == Some(true) {
+                    existing.visibility_hidden = None;
+                }
+            }
+            if !sel_flags.is_empty() {
+                out.entry(cls).or_default().merge_over(sel_flags);
             }
         }
     }
+}
+
+fn matches_css_at_rule(header_lower: &str, keyword: &str) -> bool {
+    header_lower.strip_prefix(keyword).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '(')
+    })
 }
 
 const fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
@@ -310,7 +371,7 @@ const fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
     None
 }
 
-fn extract_target_class_from_selector(raw_selector: &str) -> Option<String> {
+fn extract_target_class_from_selector(raw_selector: &str) -> Option<(String, bool)> {
     let trimmed = raw_selector.trim();
     if trimmed.is_empty() || trimmed.contains(':') || trimmed.contains('[') {
         return None;
@@ -337,6 +398,8 @@ fn extract_target_class_from_selector(raw_selector: &str) -> Option<String> {
             return None;
         }
     }
+    let is_standalone =
+        !trimmed.chars().any(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'));
     let last_compound =
         trimmed.rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~')).next()?;
     let dot_pos = last_compound.find('.')?;
@@ -352,22 +415,65 @@ fn extract_target_class_from_selector(raw_selector: &str) -> Option<String> {
     if !class_part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return None;
     }
-    Some(class_part.to_ascii_lowercase())
+    Some((class_part.to_ascii_lowercase(), is_standalone))
+}
+
+fn apply_css_declaration(flags: &mut TypographicFlags, part: &str) {
+    let Some((raw_prop, raw_val)) = part.split_once(':') else {
+        return;
+    };
+    let prop = raw_prop.trim().to_ascii_lowercase();
+    let val = raw_val.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
+    if !val.is_empty() {
+        apply_css_property(flags, &prop, &val);
+    }
 }
 
 #[must_use]
 fn parse_css_declarations(decls: &str) -> TypographicFlags {
     let mut flags = TypographicFlags::default();
-    for part in decls.split(';') {
-        let Some((raw_prop, raw_val)) = part.split_once(':') else {
-            continue;
-        };
-        let prop = raw_prop.trim().to_ascii_lowercase();
-        let val = raw_val.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
-        if val.is_empty() {
-            continue;
+    let bytes = decls.as_bytes();
+    let mut stmt_start = 0usize;
+    let mut brace_depth = 0usize;
+    let mut saw_brace_in_stmt = false;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(_) if b == b'\\' => {
+                i += 2;
+                continue;
+            }
+            Some(q) if b == q => quote = None,
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'{' => {
+                brace_depth += 1;
+                saw_brace_in_stmt = true;
+            }
+            None if b == b'}' => {
+                if brace_depth > 0 {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        stmt_start = i + 1;
+                        saw_brace_in_stmt = false;
+                    }
+                }
+            }
+            None if b == b';' && brace_depth == 0 => {
+                if !saw_brace_in_stmt {
+                    apply_css_declaration(&mut flags, &decls[stmt_start..i]);
+                }
+                stmt_start = i + 1;
+                saw_brace_in_stmt = false;
+            }
+            Some(_) | None => {}
         }
-        apply_css_property(&mut flags, &prop, &val);
+        i += 1;
+    }
+    if brace_depth == 0 && !saw_brace_in_stmt && stmt_start < bytes.len() {
+        apply_css_declaration(&mut flags, &decls[stmt_start..]);
     }
     flags
 }
@@ -425,11 +531,19 @@ fn apply_css_property(flags: &mut TypographicFlags, prop: &str, val: &str) {
         "font-size" if is_small_css_font_size(val) => {
             flags.small = Some(true);
         }
-        "display" if val == "none" => {
-            flags.hidden = Some(true);
+        "display" => {
+            if val == "none" {
+                flags.display_none = Some(true);
+            } else if !matches!(val, "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+                flags.display_none = Some(false);
+            }
         }
-        "visibility" if val == "hidden" => {
-            flags.hidden = Some(true);
+        "visibility" => {
+            if matches!(val, "hidden" | "collapse") {
+                flags.visibility_hidden = Some(true);
+            } else if val == "visible" {
+                flags.visibility_hidden = Some(false);
+            }
         }
         _ => {}
     }
@@ -452,8 +566,47 @@ fn is_small_css_font_size(val: &str) -> bool {
     false
 }
 
+fn has_responsive_display_utility(class_attr: &str) -> bool {
+    class_attr.split_whitespace().any(|raw_tok| {
+        let tok = raw_tok.to_ascii_lowercase();
+        if let Some(rest) = tok
+            .strip_prefix("d-sm-")
+            .or_else(|| tok.strip_prefix("d-md-"))
+            .or_else(|| tok.strip_prefix("d-lg-"))
+            .or_else(|| tok.strip_prefix("d-xl-"))
+            .or_else(|| tok.strip_prefix("d-xxl-"))
+        {
+            return !rest.is_empty() && rest != "none";
+        }
+        if let Some(rest) = tok
+            .strip_prefix("sm:")
+            .or_else(|| tok.strip_prefix("md:"))
+            .or_else(|| tok.strip_prefix("lg:"))
+            .or_else(|| tok.strip_prefix("xl:"))
+            .or_else(|| tok.strip_prefix("2xl:"))
+        {
+            return matches!(
+                rest,
+                "block"
+                    | "inline-block"
+                    | "inline"
+                    | "flex"
+                    | "inline-flex"
+                    | "grid"
+                    | "inline-grid"
+                    | "table"
+                    | "contents"
+                    | "flow-root"
+                    | "list-item"
+            );
+        }
+        false
+    })
+}
+
 fn builtin_class_flags(class_attr: &str) -> TypographicFlags {
     let mut flags = TypographicFlags::default();
+    let has_responsive_show = has_responsive_display_utility(class_attr);
     for raw_tok in class_attr.split_whitespace() {
         let tok = raw_tok.to_ascii_lowercase();
         match tok.as_str() {
@@ -461,13 +614,13 @@ fn builtin_class_flags(class_attr: &str) -> TypographicFlags {
             | "screen-reader-text"
             | "visually-hidden"
             | "pp-visually-hidden"
-            | "d-none"
-            | "u-hidden"
-            | "hidden"
             | "sharedaddy"
             | "jp-relatedposts"
             | "jetpack-likes-widget-wrapper" => {
-                flags.hidden = Some(true);
+                flags.display_none = Some(true);
+            }
+            "d-none" | "u-hidden" | "hidden" if !has_responsive_show => {
+                flags.display_none = Some(true);
             }
             "author-line" | "byline" | "post-byline" | "article-byline" | "entry-byline"
             | "author-bio" | "author-credit" | "author-affiliation" | "subtitle"
@@ -564,6 +717,7 @@ pub(super) fn preprocess_semantic_fragment(raw_html: &str, base_url: Option<&Url
         && !contains_ascii_case_insensitive(raw_html, b"<lite-vimeo")
         && !contains_ascii_case_insensitive(raw_html, b"<annotation")
         && !contains_ascii_case_insensitive(raw_html, b"<pre")
+        && !contains_ascii_case_insensitive(raw_html, b"<button")
     {
         return raw_html.to_owned();
     }
@@ -586,10 +740,11 @@ fn preprocess_fragment_nodes(
         return vec![DomNode::Text(raw_html.to_owned())];
     }
     let mut root = parse_html_fragment(raw_html);
+    let empty_rules = HashMap::new();
+    unwrap_semantic_buttons(&mut root, false, base_url, &empty_rules);
     strip_clean_content_tags(&mut root);
     rewrite_video_embeds(&mut root, base_url);
     pre_prose::reflow_prose_pre_nodes(&mut root);
-    let empty_rules = HashMap::new();
     let config = TransformConfig { css_rules: &empty_rules, preserve_img_class };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
@@ -637,6 +792,7 @@ pub(super) fn preprocess_parsed_dom(
     base_url: Option<&Url>,
     options: PreprocessDomOptions,
 ) -> PreprocessedHtml {
+    unwrap_semantic_buttons(&mut root, false, base_url, css_rules);
     strip_clean_content_tags(&mut root);
     if options.extract_article {
         strip_page_boilerplate(&mut root, false);
@@ -675,6 +831,83 @@ pub(super) fn preprocess_parsed_dom(
     let mut out = String::with_capacity(256);
     serialize_nodes(&transformed, &mut out);
     PreprocessedHtml { html: out, first_thumbnail, first_paragraph, plain_text_fallback }
+}
+
+fn is_heading_tag(tag: &str) -> bool {
+    matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
+fn contains_valid_content_img(nodes: &[DomNode], base_url: Option<&Url>) -> bool {
+    nodes.iter().any(|node| {
+        let DomNode::Element(el) = node else {
+            return false;
+        };
+        if el.tag == "img" {
+            resolve_thumbnail_from_img_attrs(
+                el.attr("src"),
+                el.attr("width"),
+                el.attr("height"),
+                el.attr("class"),
+                el.attr("alt"),
+                base_url,
+            )
+            .is_some()
+        } else {
+            !matches!(el.tag.as_str(), "svg" | "script" | "style" | "template" | "noscript")
+                && contains_valid_content_img(&el.children, base_url)
+        }
+    })
+}
+
+fn has_visible_non_button_content(nodes: &[DomNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        DomNode::Text(t) => has_non_ws_text(t),
+        DomNode::TrustedRawHtml(raw) => !raw.trim().is_empty(),
+        DomNode::Element(el) => {
+            el.tag != "button"
+                && !matches!(el.tag.as_str(), "svg" | "script" | "style" | "template" | "noscript")
+                && (el.tag == "img" || has_visible_non_button_content(&el.children))
+        }
+    })
+}
+
+/// Unwraps `<button>` elements that serve as semantic heading labels (W3C ARIA accordion
+/// headings with no sibling text outside the button) or accessible lightbox image wrappers before
+/// `strip_clean_content_tags` drops UI buttons (`Copy link`, `Share`, like counters, etc.).
+fn unwrap_semantic_buttons(
+    nodes: &mut Vec<DomNode>,
+    in_button_only_heading: bool,
+    base_url: Option<&Url>,
+    css_rules: &HashMap<String, TypographicFlags>,
+) {
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in std::mem::take(nodes) {
+        let DomNode::Element(mut el) = node else {
+            out.push(node);
+            continue;
+        };
+        if el.tag == "button"
+            && (resolve_element_flags(&el, css_rules).is_hidden()
+                || is_page_boilerplate_element(&el, false))
+        {
+            out.push(DomNode::Element(el));
+            continue;
+        }
+        let child_in_heading = if is_heading_tag(&el.tag) {
+            !has_visible_non_button_content(&el.children)
+        } else {
+            in_button_only_heading
+        };
+        unwrap_semantic_buttons(&mut el.children, child_in_heading, base_url, css_rules);
+        if el.tag == "button"
+            && (in_button_only_heading || contains_valid_content_img(&el.children, base_url))
+        {
+            out.extend(el.children);
+        } else {
+            out.push(DomNode::Element(el));
+        }
+    }
+    *nodes = out;
 }
 
 fn strip_clean_content_tags(nodes: &mut Vec<DomNode>) {
@@ -1020,9 +1253,14 @@ fn is_page_boilerplate_element(el: &DomElement, inside_blockquote: bool) -> bool
     if el.attr("aria-modal").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
         return true;
     }
+    if let Some(haspopup) = el.attr("aria-haspopup")
+        && matches!(haspopup.trim().to_ascii_lowercase().as_str(), "menu" | "listbox")
+    {
+        return true;
+    }
     if let Some(role) = el.attr("role")
         && matches!(
-            role.to_ascii_lowercase().as_str(),
+            role.trim().to_ascii_lowercase().as_str(),
             "navigation"
                 | "banner"
                 | "contentinfo"
@@ -1030,11 +1268,17 @@ fn is_page_boilerplate_element(el: &DomElement, inside_blockquote: bool) -> bool
                 | "search"
                 | "dialog"
                 | "alertdialog"
+                | "menu"
+                | "menubar"
+                | "toolbar"
         )
     {
         return true;
     }
     if el.attr("id").is_some_and(is_boilerplate_id) {
+        return true;
+    }
+    if el.attr("data-component").is_some_and(is_boilerplate_component) {
         return true;
     }
     el.attr("class").is_some_and(|cls| cls.split_whitespace().any(is_boilerplate_class))
@@ -1073,9 +1317,85 @@ fn is_boilerplate_id(id: &str) -> bool {
     )
 }
 
+const STATE_MODIFIER_PREFIXES: [&str; 15] = [
+    "has", "no", "with", "without", "hide", "show", "enable", "disable", "enabled", "disabled",
+    "allow", "supports", "not", "is", "use",
+];
+
+fn has_component_suffix(lower: &str, suffix: &str) -> bool {
+    if lower == suffix {
+        return true;
+    }
+    let Some(raw_prefix) = lower.strip_suffix(suffix) else {
+        return false;
+    };
+    if !(raw_prefix.ends_with('-') || raw_prefix.ends_with('_')) {
+        return false;
+    }
+    let trimmed_prefix = raw_prefix.trim_end_matches(['-', '_']);
+    if trimmed_prefix.is_empty() {
+        return false;
+    }
+    let mut segs = trimmed_prefix.split(['-', '_']).filter(|s| !s.is_empty());
+    let first = segs.next();
+    let last = segs.next_back().or(first);
+    !first.is_some_and(|s| STATE_MODIFIER_PREFIXES.contains(&s))
+        && !last.is_some_and(|s| STATE_MODIFIER_PREFIXES.contains(&s))
+}
+
+fn is_boilerplate_component(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    let base = lower.split("--").next().unwrap_or(&lower);
+    [
+        "share-dropdown",
+        "social-share-dropdown",
+        "social-share",
+        "article-tags",
+        "post-tags",
+        "copy-popup-component",
+        "newsletter-signup",
+        "related-articles",
+        "ai-summary",
+    ]
+    .iter()
+    .any(|suffix| has_component_suffix(base, suffix))
+}
+
+const BOILERPLATE_CLASS_SUFFIXES: [&str; 27] = [
+    "share-menu",
+    "share-dropdown",
+    "share-buttons",
+    "share-links",
+    "share-dialog",
+    "share-popover",
+    "share-widget",
+    "share-bar",
+    "share-actions",
+    "social-share",
+    "social-links",
+    "article-tags",
+    "post-tags",
+    "entry-tags",
+    "story-tags",
+    "related-posts",
+    "related-articles",
+    "related-stories",
+    "newsletter-signup",
+    "subscribe-box",
+    "article-newsletter",
+    "copy-toast",
+    "copy-share",
+    "cookie-banner",
+    "cookie-notice",
+    "cookie-consent",
+    "ai-summary",
+];
+
 fn is_boilerplate_class(raw_tok: &str) -> bool {
+    let lower = raw_tok.to_ascii_lowercase();
+    let base = lower.split("--").next().unwrap_or(&lower);
     matches!(
-        raw_tok.to_ascii_lowercase().as_str(),
+        base,
         "comments"
             | "comments-area"
             | "comment-section"
@@ -1108,15 +1428,10 @@ fn is_boilerplate_class(raw_tok: &str) -> bool {
             | "jp-relatedposts"
             | "jp-relatedposts-i2"
             | "pp-read-next"
-            | "related-posts"
-            | "related-articles"
             | "more-stories"
-            | "share-menu"
-            | "share-dropdown"
-            | "share-buttons"
-            | "share-links"
-            | "social-share"
-            | "social-links"
+            | "share-box"
+            | "share-panel"
+            | "copy-link"
             | "site-header"
             | "site-footer"
             | "logo-grid"
@@ -1124,11 +1439,6 @@ fn is_boilerplate_class(raw_tok: &str) -> bool {
             | "widget-area"
             | "breadcrumb"
             | "breadcrumbs"
-            | "cookie-banner"
-            | "cookie-notice"
-            | "cookie-consent"
-            | "newsletter-signup"
-            | "subscribe-box"
             | "ltx_page_logo"
             | "ltx_page_header"
             | "ltx_page_footer"
@@ -1142,7 +1452,7 @@ fn is_boilerplate_class(raw_tok: &str) -> bool {
             | "ar5iv-footer"
             | "desktop_header"
             | "mobile_header"
-    )
+    ) || BOILERPLATE_CLASS_SUFFIXES.iter().any(|suffix| has_component_suffix(base, suffix))
 }
 
 fn is_arxiv_ltx_document(el: &DomElement) -> bool {
@@ -1156,12 +1466,25 @@ fn is_explicit_article_body(el: &DomElement) -> bool {
     if el.attr("itemprop").is_some_and(|p| p.eq_ignore_ascii_case("articlebody")) {
         return true;
     }
+    if is_container_tag(&el.tag)
+        && el.attr("data-component").is_some_and(|raw| {
+            let lower = raw.trim().to_ascii_lowercase();
+            let base = lower.split("--").next().unwrap_or(&lower);
+            ["article-body", "article-content", "post-body", "post-content"]
+                .iter()
+                .any(|suffix| has_component_suffix(base, suffix))
+        })
+    {
+        return true;
+    }
     let Some(cls) = el.attr("class") else {
         return false;
     };
     cls.split_whitespace().any(|tok| {
+        let lower = tok.to_ascii_lowercase();
+        let base = lower.split("--").next().unwrap_or(&lower);
         matches!(
-            tok.to_ascii_lowercase().as_str(),
+            base,
             "entry-content"
                 | "post-content"
                 | "wp-block-post-content"
@@ -1173,6 +1496,13 @@ fn is_explicit_article_body(el: &DomElement) -> bool {
                 | "post-full-content"
                 | "gh-content"
                 | "available-content"
+                | "article-container__content"
+                | "article__body"
+                | "article__content"
+                | "post__body"
+                | "post__content"
+                | "entry__content"
+                | "story__body"
         )
     })
 }
@@ -1249,16 +1579,20 @@ fn resolve_element_flags(
 ) -> TypographicFlags {
     let mut flags = TypographicFlags::default();
     if el.has_attr("hidden") {
-        flags.hidden = Some(true);
+        flags.display_none = Some(true);
     }
     if let Some(class_attr) = el.attr("class") {
+        let has_responsive_show = has_responsive_display_utility(class_attr);
+        flags.merge_over(builtin_class_flags(class_attr));
         for raw_tok in class_attr.split_whitespace() {
             let tok = raw_tok.to_ascii_lowercase();
-            if let Some(css_flags) = css_rules.get(&tok) {
-                flags.merge_over(*css_flags);
+            if let Some(mut css_flags) = css_rules.get(&tok).copied() {
+                if has_responsive_show && matches!(tok.as_str(), "d-none" | "u-hidden" | "hidden") {
+                    css_flags.display_none = None;
+                }
+                flags.merge_over(css_flags);
             }
         }
-        flags.merge_over(builtin_class_flags(class_attr));
     }
     if let Some(style_attr) = el.attr("style") {
         flags.merge_over(parse_css_declarations(style_attr));
@@ -1283,6 +1617,8 @@ fn normalize_pre_code_children(children: &mut [DomNode], pre_lang: Option<&str>)
             "role",
             "itemprop",
             "aria-modal",
+            "aria-haspopup",
+            "data-component",
             "data-lang",
             "data-language",
         ]);
@@ -1336,13 +1672,22 @@ fn transform_node(
     };
 
     let own = resolve_element_flags(&el, config.css_rules);
-    if own.hidden == Some(true) {
+    if own.is_hidden() {
         return;
     }
 
     // Preserve presentation MathML subtrees untouched; `ammonia` sanitizes tags & attributes downstream.
     if el.tag == "math" {
-        el.remove_attrs(&["class", "style", "hidden", "role", "itemprop", "aria-modal"]);
+        el.remove_attrs(&[
+            "class",
+            "style",
+            "hidden",
+            "role",
+            "itemprop",
+            "aria-modal",
+            "aria-haspopup",
+            "data-component",
+        ]);
         out.push(DomNode::Element(el));
         return;
     }
@@ -1367,6 +1712,8 @@ fn transform_node(
         "role",
         "itemprop",
         "aria-modal",
+        "aria-haspopup",
+        "data-component",
         "data-lang",
         "data-language",
     ]);
@@ -1430,7 +1777,7 @@ fn transform_node(
     }
 
     // Unwrap bare `<span>` without `id` if its styles were lifted into semantic child elements.
-    if el.tag == "span" && el.attrs.is_empty() && !effective.is_empty() {
+    if el.tag == "span" && el.attrs.is_empty() && effective.has_inline_typography() {
         out.extend(el.children);
     } else {
         out.push(DomNode::Element(el));
@@ -1569,8 +1916,8 @@ mod tests {
         let rules = parse_stylesheet_typographic_rules(html);
         assert_eq!(rules.get("author-line").and_then(|f| f.italic), Some(true));
         assert_eq!(rules.get("custom-bold").and_then(|f| f.bold), Some(true));
-        assert_eq!(rules.get("hidden-banner").and_then(|f| f.hidden), Some(true));
-        assert_eq!(rules.get("pp-sidenotes").and_then(|f| f.hidden), None);
+        assert!(rules.get("hidden-banner").is_some_and(|f| f.is_hidden()));
+        assert!(!rules.get("pp-sidenotes").is_some_and(|f| f.is_hidden()));
         assert!(!rules.contains_key("nav-only"));
     }
 
@@ -1647,5 +1994,152 @@ mod tests {
         assert!(out.contains(r#"<figure class="paper-equation">"#), "got: {out}");
         assert!(out.contains(r#"<span class="paper-eqno">(1)</span>"#), "got: {out}");
         assert!(!out.contains("extra"), "unlisted class leaked: {out}");
+    }
+
+    #[test]
+    fn test_parse_stylesheet_supports_css_layers_and_responsive_unhide() {
+        let html = r"
+        <html><head><style>
+            @layer base, components;
+            @layer components {
+                .dropdown-menu { display: grid; visibility: hidden; }
+                .reverse-order-menu { visibility: hidden; display: flex; }
+                .copy-toast { display: none; }
+                .mobile-first-panel { display: none; }
+                @media (min-width: 1025px) {
+                    .mobile-first-panel { display: flex; }
+                    .mobile-only-divider { display: none; }
+                }
+                .layer-italic { font-style: italic; }
+            }
+            @layer {
+                .anon-hidden { visibility: collapse; }
+            }
+        </style></head><body></body></html>
+        ";
+        let rules = parse_stylesheet_typographic_rules(html);
+        assert!(rules.get("dropdown-menu").is_some_and(|f| f.is_hidden()));
+        assert!(rules.get("reverse-order-menu").is_some_and(|f| f.is_hidden()));
+        assert!(rules.get("copy-toast").is_some_and(|f| f.is_hidden()));
+        assert!(rules.get("anon-hidden").is_some_and(|f| f.is_hidden()));
+        // Mobile-first top-level `display: none` overridden to `display: flex` inside `@media`
+        // must stay visible, and `@media` `display: none` must not hide elements.
+        assert!(!rules.get("mobile-first-panel").is_some_and(|f| f.is_hidden()));
+        assert!(!rules.get("mobile-only-divider").is_some_and(|f| f.is_hidden()));
+        assert_eq!(rules.get("layer-italic").and_then(|f| f.italic), Some(true));
+
+        // Deeply nested `@layer` blocks are depth-capped just like `@media`.
+        let nesting = 20_000usize;
+        let mut deep_css = String::with_capacity(nesting * 8 + 128);
+        for _ in 0..nesting {
+            deep_css.push_str("@layer{");
+        }
+        deep_css.push_str(".too-deep-layer { display: none; }");
+        for _ in 0..nesting {
+            deep_css.push('}');
+        }
+        deep_css.push_str(".after-deep-layer { display: none; }");
+        let deep_rules = parse_stylesheet_typographic_rules(&format!(
+            "<html><head><style>{deep_css}</style></head></html>"
+        ));
+        assert!(!deep_rules.contains_key("too-deep-layer"));
+        assert!(deep_rules.get("after-deep-layer").is_some_and(|f| f.is_hidden()));
+    }
+
+    #[test]
+    fn test_preprocess_strips_bem_boilerplate_and_aria_menu_triggers() {
+        let html = r#"<html><body><article>
+            <div class="uni-share-dropdown" data-component="uni-share-dropdown">
+                <uni-cta aria-haspopup="menu">Share</uni-cta>
+                <ul class="uni-social-share"><li><a href="https://x.com">x.com</a></li></ul>
+            </div>
+            <div role="toolbar"><a href="/print">Print</a></div>
+            <p>Actual article prose paragraph.</p>
+            <div class="uni-article-newsletter--bottom"><p>Get news in your inbox.</p></div>
+            <div class="uni-blog-article-tags article-tags" data-component="uni-article-tags">
+                <span>Posted in:</span>
+                <nav><a href="/security">Security</a></nav>
+            </div>
+        </article></body></html>"#;
+        let out = preprocess_semantic_html(html, &HashMap::new(), true);
+        assert!(out.contains("Actual article prose paragraph."), "got: {out}");
+        for forbidden in ["Share", "x.com", "Print", "Get news in your inbox", "Posted in:"] {
+            assert!(!out.contains(forbidden), "unexpected '{forbidden}' in: {out}");
+        }
+    }
+
+    #[test]
+    fn test_css_nesting_contextual_visibility_hidden_attr_and_state_modifier_guards() {
+        let html = r#"<html><head><style>
+            @layer components {
+                .article-body {
+                    display: block;
+                    &.is-collapsed { opacity: 0; display: none; }
+                    @media (max-width: 600px) { padding: 0; display: none; }
+                    content: "x; display: none; y";
+                    font-style: italic;
+                }
+                .card { display: flex; font-weight: 400; }
+                .copy-toast { display: none; }
+                .dropdown-menu { display: grid; visibility: hidden; }
+                .is-open .dropdown-menu { visibility: visible; }
+                .is-collapsed .section-body { display: none; }
+                .mobile-panel { display: none; }
+                .d-none { display: none !important; }
+                @media (min-width: 1025px) { .mobile-panel { display: flex; } }
+            }
+        </style></head><body>
+            <article class="post has-related-posts with-share-bar no-cookie-banner">
+                <div class="section-body"><p>Visible section prose.</p></div>
+                <div class="card" hidden><p>Must stay hidden via attr.</p></div>
+                <div class="mobile-panel" hidden><p>Mobile panel hidden via attr.</p></div>
+                <div class="copy-toast card"><p>Must stay hidden via multi-class.</p></div>
+                <div class="dropdown-menu"><p>Closed dropdown stays hidden.</p></div>
+                <div class="d-none d-md-block"><p>Bootstrap desktop content.</p></div>
+                <div class="hidden md:flex"><p>Tailwind desktop content.</p></div>
+                <p>Inline <span aria-haspopup="dialog">quorum</span> term.</p>
+                <h3><button aria-expanded="true">Accordion Heading</button></h3>
+                <h2>Details <button class="copy-link">Copy heading</button><button type="button">Edit section</button></h2>
+                <button hidden><img src="https://example.org/hidden.png" alt="Secret"></button>
+                <button style="display:none"><img src="https://example.org/hidden-style.png" alt="Secret2"></button>
+                <button class="share-dropdown"><img src="https://example.org/share-img.png" alt="ShareImg"></button>
+                <figure><button class="zoom"><img src="https://example.org/diagram.png" alt="Diagram"><span class="sr-only">Zoom</span></button><figcaption>Fig 1</figcaption></figure>
+                <button>Copy link</button>
+            </article>
+        </body></html>"#;
+        let rules = parse_stylesheet_typographic_rules(html);
+        assert!(!rules.get("article-body").is_some_and(|f| f.is_hidden()));
+        assert_eq!(rules.get("article-body").and_then(|f| f.italic), Some(true));
+        assert!(rules.get("dropdown-menu").is_some_and(|f| f.is_hidden()));
+        assert!(!rules.get("section-body").is_some_and(|f| f.is_hidden()));
+
+        let out = preprocess_semantic_html(html, &rules, true);
+        for required in [
+            "Visible section prose.",
+            "Bootstrap desktop content.",
+            "Tailwind desktop content.",
+            "quorum",
+            "<h3>Accordion Heading</h3>",
+            "<h2>Details </h2>",
+            "https://example.org/diagram.png",
+            "Fig 1",
+        ] {
+            assert!(out.contains(required), "missing '{required}' in: {out}");
+        }
+        for forbidden in [
+            "Must stay hidden via attr",
+            "Mobile panel hidden via attr",
+            "Must stay hidden via multi-class",
+            "Closed dropdown stays hidden",
+            "Copy heading",
+            "Edit section",
+            "hidden.png",
+            "hidden-style.png",
+            "share-img.png",
+            "Zoom",
+            "Copy link",
+        ] {
+            assert!(!out.contains(forbidden), "unexpected '{forbidden}' in: {out}");
+        }
     }
 }

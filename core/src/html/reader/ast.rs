@@ -12,8 +12,8 @@ use super::{
         BR_XHTML, DOUBLE_BR_XHTML, NormalizedInlineContent, contains_any_tag, ensure_strong_html,
         extract_pre_code_text, format_list_item_element_html, has_visible_dom_text,
         has_visible_html_text, normalize_dom_element_inline_html, normalize_dom_inline_content,
-        normalize_dom_nodes_inline_content, parse_preprocessed_article_nodes,
-        select_own_list_items, strip_inline_html_to_plain_text, trim_html_ws,
+        normalize_dom_nodes_inline_content, normalize_dom_nodes_inline_paragraphs,
+        parse_preprocessed_article_nodes, select_own_list_items, strip_inline_html_to_plain_text,
         validate_article_img_element,
     },
     resolve_safe_public_http_href_with_url,
@@ -294,7 +294,7 @@ fn flush_tracked_inline_nodes(
         return;
     }
     let start_idx = out.len();
-    flush_inline_node_refs(inline_nodes, base_url, out, true);
+    flush_inline_node_refs(inline_nodes, base_url, out, true, anchor_block_indices);
     if out.len() > start_idx && anchor_block_indices.is_some() {
         for node in inline_nodes {
             if let DomNode::Element(el) = node {
@@ -365,7 +365,8 @@ fn dispatch_block_element(
         }
         "p" => {
             let refs: Vec<&DomNode> = element.children.iter().collect();
-            flush_inline_node_refs(&refs, base_url, out, false);
+            let mut no_anchors: Option<&mut HashMap<String, u32>> = None;
+            flush_inline_node_refs(&refs, base_url, out, false, &mut no_anchors);
             true
         }
         "table" => {
@@ -1081,6 +1082,7 @@ fn flush_inline_node_refs(
     base_url: Option<&Url>,
     out: &mut Vec<ArticleBlock>,
     split_double_br: bool,
+    anchor_block_indices: &mut Option<&mut HashMap<String, u32>>,
 ) {
     if nodes.is_empty() {
         return;
@@ -1089,9 +1091,16 @@ fn flush_inline_node_refs(
     for &node in nodes {
         match node {
             DomNode::Element(el) if el.tag == "img" => {
-                flush_inline_scratch_buffer(&mut buffer, out, split_double_br);
+                flush_inline_scratch_buffer(
+                    &mut buffer,
+                    out,
+                    split_double_br,
+                    anchor_block_indices,
+                );
                 if let Some(img_block) = parse_img_element(el, base_url) {
+                    let block_idx = out.len();
                     out.push(img_block);
+                    register_anchor_id(el.attr("id"), block_idx, anchor_block_indices);
                 }
             }
             DomNode::Element(el) if contains_any_tag(&el.children, &["img"]) => {
@@ -1102,37 +1111,44 @@ fn flush_inline_node_refs(
                     remove_descendant_tag(&mut text_clone.children, "img");
                     buffer.push(DomNode::Element(text_clone));
                 }
-                flush_inline_scratch_buffer(&mut buffer, out, split_double_br);
+                flush_inline_scratch_buffer(
+                    &mut buffer,
+                    out,
+                    split_double_br,
+                    anchor_block_indices,
+                );
                 out.extend(images);
             }
             _ => buffer.push(node.clone()),
         }
     }
-    flush_inline_scratch_buffer(&mut buffer, out, split_double_br);
+    flush_inline_scratch_buffer(&mut buffer, out, split_double_br, anchor_block_indices);
 }
 
 fn flush_inline_scratch_buffer(
     buffer: &mut Vec<DomNode>,
     out: &mut Vec<ArticleBlock>,
     split_double_br: bool,
+    anchor_block_indices: &mut Option<&mut HashMap<String, u32>>,
 ) {
     if buffer.is_empty() {
         return;
     }
-    let normalized = normalize_dom_nodes_inline_content(buffer, false).html;
-    buffer.clear();
-    if !has_visible_html_text(&normalized) {
-        return;
-    }
-    if split_double_br && normalized.contains(DOUBLE_BR_XHTML) {
-        for segment in normalized.split(DOUBLE_BR_XHTML) {
-            let trimmed = trim_html_ws(segment);
-            if has_visible_html_text(trimmed) {
-                out.push(ArticleBlock::Paragraph { html: trimmed.to_owned() });
+    if split_double_br {
+        for para in normalize_dom_nodes_inline_paragraphs(buffer) {
+            let block_idx = out.len();
+            out.push(ArticleBlock::Paragraph { html: para.html });
+            for id in &para.anchor_ids {
+                register_anchor_id(Some(id.as_str()), block_idx, anchor_block_indices);
             }
         }
+        buffer.clear();
     } else {
-        out.push(ArticleBlock::Paragraph { html: normalized });
+        let normalized = normalize_dom_nodes_inline_content(buffer, false).html;
+        buffer.clear();
+        if has_visible_html_text(&normalized) {
+            out.push(ArticleBlock::Paragraph { html: normalized });
+        }
     }
 }
 

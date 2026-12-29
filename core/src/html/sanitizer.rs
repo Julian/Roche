@@ -208,6 +208,8 @@ struct HtmlMetaAccumulator {
     microdata_channel_authors: Vec<String>,
     citation_abstract: Option<String>,
     meta_desc: Option<String>,
+    og_desc: Option<String>,
+    twitter_desc: Option<String>,
     raw_meta_images: Vec<String>,
     saw_base_href: bool,
     base_href: Option<Url>,
@@ -488,12 +490,12 @@ impl HtmlSanitizer {
         });
         let isbn = acc.isbn.take().or_else(|| jsonld.isbn.take());
         let meta_image = resolve_preferred_meta_thumbnail_url(&acc.raw_meta_images, effective_base);
-        let meta_summary = acc
-            .citation_abstract
-            .take()
-            .or_else(|| acc.meta_desc.take())
-            .map(|desc| Self::plain_text_excerpt_preserving_math(&desc, MAX_SUMMARY_CHARS))
-            .filter(|s| !s.is_empty());
+        let meta_summary = resolve_preferred_meta_summary(
+            acc.citation_abstract.take(),
+            acc.meta_desc.take(),
+            acc.og_desc.take(),
+            acc.twitter_desc.take(),
+        );
 
         let is_yt = base_url.is_some_and(|u| is_youtube_any_host(u.host_str()))
             || canonical_url.as_ref().is_some_and(|u| is_youtube_any_host(u.host_str()));
@@ -871,8 +873,14 @@ impl HtmlSanitizer {
             "citation_abstract" if acc.citation_abstract.is_none() => {
                 acc.citation_abstract = Some(content.to_owned());
             }
-            "description" | "og:description" | "twitter:description" if acc.meta_desc.is_none() => {
+            "description" if acc.meta_desc.is_none() => {
                 acc.meta_desc = Some(content.to_owned());
+            }
+            "og:description" if acc.og_desc.is_none() => {
+                acc.og_desc = Some(content.to_owned());
+            }
+            "twitter:description" if acc.twitter_desc.is_none() => {
+                acc.twitter_desc = Some(content.to_owned());
             }
             "citation_author" => {
                 let clean = normalize_plain_text(content);
@@ -883,7 +891,7 @@ impl HtmlSanitizer {
             "dc.creator" | "dcterms.creator" => {
                 collect_split_or_raw_author(content, &mut acc.dc_creators);
             }
-            "author" | "article:author" | "byl" => {
+            "author" | "authors" | "article:author" | "article-author" | "byl" => {
                 if is_name_attr
                     && lower == "author"
                     && let Some(clean) = clean_video_channel_name(content)
@@ -1056,6 +1064,62 @@ fn collect_preview_meta_nodes(
             );
         }
     }
+}
+
+const MIN_CONCISE_SOCIAL_DESC_CHARS: usize = 20;
+
+const fn is_cjk_summary_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn effective_summary_length(text: &str) -> usize {
+    text.chars().map(|ch| if is_cjk_summary_char(ch) { 3 } else { 1 }).sum()
+}
+
+fn resolve_preferred_meta_summary(
+    citation_abstract: Option<String>,
+    meta_desc: Option<String>,
+    og_desc: Option<String>,
+    twitter_desc: Option<String>,
+) -> Option<String> {
+    if let Some(abs) = citation_abstract {
+        let s = HtmlSanitizer::plain_text_excerpt_preserving_math(&abs, MAX_SUMMARY_CHARS);
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let meta_clean = meta_desc.map(|d| normalize_plain_text(&d)).filter(|s| !s.is_empty());
+    let social_candidates: Vec<String> = [og_desc, twitter_desc]
+        .into_iter()
+        .flatten()
+        .map(|d| normalize_plain_text(&d))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let chosen = match meta_clean {
+        Some(meta) => {
+            if meta.chars().count() > MAX_SUMMARY_CHARS {
+                social_candidates
+                    .into_iter()
+                    .find(|social| {
+                        social.chars().count() <= MAX_SUMMARY_CHARS
+                            && effective_summary_length(social) >= MIN_CONCISE_SOCIAL_DESC_CHARS
+                    })
+                    .unwrap_or(meta)
+            } else {
+                meta
+            }
+        }
+        None => social_candidates.into_iter().next()?,
+    };
+    let truncated = HtmlSanitizer::plain_text_truncate(&chosen, MAX_SUMMARY_CHARS);
+    (!truncated.is_empty()).then_some(truncated)
 }
 
 fn resolve_preferred_meta_thumbnail_url(
@@ -2989,5 +3053,189 @@ mod tests {
         );
         let snap_empty = HtmlSanitizer::extract_snapshot_with_base(empty_then_same, Some(&base));
         assert!(!snap_empty.content_html.contains("2612.32252v1"));
+    }
+
+    #[test]
+    fn test_extract_snapshot_handles_blog_google_article_body_and_metadata() {
+        let base = Url::parse(
+            "https://blog.google/innovation-and-ai/technology/safety-security/unauthorized-exfiltration-testing-environment/",
+        )
+        .unwrap();
+        let long_body_desc = "On December 24 and 25, 2026, Google experienced a cyber intrusion into a standalone cloud testing environment hosting Gemini models. ".repeat(4);
+        let html = format!(
+            r#"<!DOCTYPE html>
+            <html>
+              <head>
+                <title>Unauthorized exfiltration from a testing environment</title>
+                <meta name="description" content="{long_body_desc}" />
+                <meta name="article-author" content="Heather Adkins, Chris Betz" />
+                <meta property="og:title" content="Unauthorized exfiltration from a testing environment" />
+                <meta property="og:description" content="Security teams recently identified unauthorized external access to a standalone testing environment. Here&#x27;s what we know." />
+                <meta name="authors" content="Heather Adkins,Chris Betz" />
+                <script type="application/ld+json">
+                  {{"@type":"NewsArticle","author":{{"@type":"Person","name":"Heather Adkins"}}}}
+                </script>
+              </head>
+              <body>
+                <main>
+                  <article class="uni-article-wrapper">
+                    <section class="uni-article-hero">
+                      <h1>Unauthorized exfiltration from a testing environment</h1>
+                      <p>Dec 29, 2026</p><span>|</span>
+                      <div class="uni-share-dropdown" data-component="uni-share-dropdown">
+                        <uni-cta aria-haspopup="menu">Share</uni-cta>
+                        <div class="uni-share-dropdown__menu" aria-hidden="true">
+                          <ul class="uni-social-share">
+                            <li><a href="https://twitter.com/intent/tweet">x.com</a></li>
+                            <li><button><span>Copy link</span></button></li>
+                          </ul>
+                        </div>
+                      </div>
+                      <hr>
+                      <a href="https://blog.google/authors/heather-adkins/"><p>Heather Adkins</p><p>VP, Security Engineering</p></a>
+                      <p>Chris Betz</p><p>CISO, Google Cloud</p>
+                      <hr>
+                    </section>
+                    <div class="article-container__ai-box-container">
+                      <audio controls><p>Your browser does not support the audio element.</p></audio>
+                      <button>Listen to article</button>
+                      <select><option>1X</option><option>1.5X</option></select>
+                    </div>
+                    <section class="uni-container article-container">
+                      <div class="uni-content uni-blog-article-container article-container__content" data-component="uni-article-body">
+                        <div class="rich-text">
+                          <p>On December 24 and 25, 2026, Google experienced a cyber intrusion into a standalone cloud testing environment.</p>
+                          <p>Our security teams blocked the attacker’s access to the testing environment.</p>
+                        </div>
+                        <div class="uni-blog-article-tags article-tags" data-component="uni-article-tags">
+                          <span>Posted in:</span>
+                          <nav><a href="https://blog.google/innovation-and-ai/technology/safety-security/">Safety &amp; Security</a></nav>
+                        </div>
+                      </div>
+                    </section>
+                  </article>
+                </main>
+              </body>
+            </html>"#
+        );
+
+        let snap = HtmlSanitizer::extract_snapshot_with_base(&html, Some(&base));
+        assert_eq!(snap.authors, vec!["Heather Adkins", "Chris Betz"]);
+        assert_eq!(snap.author.as_deref(), Some("Heather Adkins, Chris Betz"));
+        assert_eq!(
+            snap.summary.as_deref(),
+            Some(
+                "Security teams recently identified unauthorized external access to a standalone testing environment. Here's what we know."
+            )
+        );
+        assert!(snap.content_html.contains("On December 24 and 25, 2026"));
+        assert!(snap.content_html.contains("blocked the attacker"));
+        for forbidden in [
+            "Dec 29, 2026",
+            "x.com",
+            "Copy link",
+            "Share",
+            "Heather Adkins",
+            "Chris Betz",
+            "Your browser does not support",
+            "Listen to article",
+            "1.5X",
+            "Posted in:",
+        ] {
+            assert!(
+                !snap.content_html.contains(forbidden),
+                "unexpected '{forbidden}' in: {}",
+                snap.content_html
+            );
+        }
+
+        // Concise `<meta name="description">` still takes priority over `og:description`.
+        let concise_meta_html = r#"<html><head>
+            <meta name="description" content="Concise editorial summary from meta description." />
+            <meta property="og:description" content="Different social share summary text." />
+        </head><body><article><p>Body text.</p></article></body></html>"#;
+        let concise_snap = HtmlSanitizer::extract_snapshot(concise_meta_html);
+        assert_eq!(
+            concise_snap.summary.as_deref(),
+            Some("Concise editorial summary from meta description.")
+        );
+    }
+
+    #[test]
+    fn test_extract_snapshot_strips_css_layer_popovers_and_interactive_controls() {
+        let base = Url::parse("https://blog.example.org/posts/demo").unwrap();
+        let layered_article = r#"<html><head><style>
+            @layer components {
+                .popover-menu { display: grid; visibility: hidden; }
+                .desktop-callout { display: none; }
+                @media (min-width: 1024px) { .desktop-callout { display: block; } }
+            }
+        </style></head><body><article>
+            <div class="popover-menu"><ul><li><a href="https://x.com">x.com</a></li></ul></div>
+            <div class="desktop-callout"><p>Desktop callout stays visible.</p></div>
+            <button>Like 31</button>
+            <select><option>English</option></select>
+            <audio><p>No audio support</p></audio>
+            <video><p>No video support</p></video>
+            <canvas>Canvas fallback</canvas>
+            <p>Clean essay paragraph.</p>
+        </article></body></html>"#;
+        let layered_snap = HtmlSanitizer::extract_snapshot_with_base(layered_article, Some(&base));
+        assert!(layered_snap.content_html.contains("Desktop callout stays visible."));
+        assert!(layered_snap.content_html.contains("Clean essay paragraph."));
+        for forbidden in [
+            "x.com",
+            "Like 31",
+            "English",
+            "No audio support",
+            "No video support",
+            "Canvas fallback",
+        ] {
+            assert!(
+                !layered_snap.content_html.contains(forbidden),
+                "unexpected '{forbidden}' in: {}",
+                layered_snap.content_html
+            );
+        }
+        assert_eq!(
+            HtmlSanitizer::plain_text_excerpt(
+                "<button>Copy</button><audio>No audio</audio><p>Visible prose.</p>",
+                320
+            ),
+            "Visible prose."
+        );
+        assert_eq!(
+            HtmlSanitizer::plain_text_excerpt_preserving_math(
+                "<button>Copy</button><select><option>1X</option></select><audio>No audio</audio><p>Keep Option&lt;T&gt; prose.</p>",
+                320
+            ),
+            "Keep Option<T> prose."
+        );
+
+        // Concise CJK og:description (< 20 raw chars) and twitter:description fallback when
+        // og:description is out of range are both handled cleanly.
+        let long_meta = "Detailed body text dumped verbatim into meta description. ".repeat(10);
+        let cjk_html = format!(
+            r#"<html><head>
+                <meta name="description" content="{long_meta}" />
+                <meta property="og:description" content="テスト環境からの不正流出について" />
+            </head><body><article><p>Body.</p></article></body></html>"#
+        );
+        assert_eq!(
+            HtmlSanitizer::extract_snapshot(&cjk_html).summary.as_deref(),
+            Some("テスト環境からの不正流出について")
+        );
+
+        let twitter_fallback_html = format!(
+            r#"<html><head>
+                <meta name="description" content="{long_meta}" />
+                <meta property="og:description" content="Short" />
+                <meta name="twitter:description" content="Clean concise standfirst summary from Twitter card." />
+            </head><body><article><p>Body.</p></article></body></html>"#
+        );
+        assert_eq!(
+            HtmlSanitizer::extract_snapshot(&twitter_fallback_html).summary.as_deref(),
+            Some("Clean concise standfirst summary from Twitter card.")
+        );
     }
 }
